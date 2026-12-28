@@ -310,7 +310,7 @@ extern const porf_thk_t porf_thk_ptr[];
 #define porf_thk_of(idx) (porf_thk_ptr[idx])
 #endif
 extern const u32 porf_thk_count;
-${Array.from({ length: DYN_REGS + 1 }, (_, n) => `${st}PORF_NOINLINE jsval porf_call_nonfn${n}(${dynCallParams(n)});\n`).join('')}`;
+${Array.from({ length: DYN_REGS + 1 }, (_, n) => `${st}PORF_NOINLINE PORF_CC jsval porf_call_nonfn${n}(${dynCallParams(n)});\n`).join('')}`;
   const dynCallDefs = () => {
     let out = '';
     for (let n = 0; n <= DYN_REGS; n++) {
@@ -1648,23 +1648,23 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `${st}PORF_NOINLINE jsval porf_
   };
   const linkProtosOf = () => {
     const linkProtos = [
-      `${st}jsval porf_call_dynamic(jsval fn, jsval thisv, jsval newtv, i32 argc, jsbits* argv);\n`,
-      `${st}jsval porf_call_dynamic_arr(jsval fn, jsval thisv, jsval newtv, jsval arr);\n`
+      `${st}PORF_CC jsval porf_call_dynamic(jsval fn, jsval thisv, jsval newtv, i32 argc, jsbits* argv);\n`,
+      `${st}PORF_CC jsval porf_call_dynamic_arr(jsval fn, jsval thisv, jsval newtv, jsval arr);\n`
     ];
     if (usesDynReg) {
       linkProtos.push(`typedef PORF_CC jsval (*porf_thk_t)(${dynThunkParams});\n`, dynTableDecls());
       for (let n = 0; n <= DYN_REGS; n++) linkProtos.push(`${split ? '' : 'static inline '}PORF_CC jsval porf_call${n}(${dynCallParams(n)});\n`);
     }
-    if (usesSyncAsync) linkProtos.push(`${st}jsval porf_async_call_sync(u32 idx, jsval callee, u32 env, jsval thisv, jsval newtv, i32 argc, jsbits* argv);\n`);
+    if (usesSyncAsync) linkProtos.push(`${st}PORF_CC jsval porf_async_call_sync(u32 idx, jsval callee, u32 env, jsval thisv, jsval newtv, i32 argc, jsbits* argv);\n`);
     if (usesCoro) {
       // coroutine entry points called from user code / builtins above their definitions
-      linkProtos.push(`${st}jsval porf_coro_start(u8 flags, u32 idx, jsval callee, u32 env, jsval thisv, jsval newtv, i32 argc, jsbits* argv);\n`);
+      linkProtos.push(`${st}PORF_CC jsval porf_coro_start(u8 flags, u32 idx, jsval callee, u32 env, jsval thisv, jsval newtv, i32 argc, jsbits* argv);\n`);
       linkProtos.push(`${st}i32 __Porffor_coroutine_resume(jsval gen, jsval value, i32 mode);\n`);
-      linkProtos.push(`${st}jsval __Porffor_coroutine_value(jsval gen);\n`);
+      linkProtos.push(`${st}PORF_CC jsval __Porffor_coroutine_value(jsval gen);\n`);
       linkProtos.push(`${st}i32 __Porffor_coroutine_raw(jsval gen);\n`);
       linkProtos.push(`${st}i32 __Porffor_coroutine_awaiting(jsval gen);\n`);
       linkProtos.push(`${st}void __Porffor_coroutine_setRaw(i32 raw);\n`);
-      linkProtos.push(`${st}jsval __Porffor_coroutine_callee(jsval gen);\n`);
+      linkProtos.push(`${st}PORF_CC jsval __Porffor_coroutine_callee(jsval gen);\n`);
     }
     return linkProtos;
   };
@@ -2159,7 +2159,7 @@ ${splitThunks ? [ ...new Set(thkOf) ].map(x => `PORF_CC jsval ${x}(${dynThunkPar
 const u32 porf_thk_count = ${linkFuncs.length}u;
 `);
     // proxies and throws
-    for (let n = 0; n <= DYN_REGS; n++) emit(`${st}PORF_NOINLINE jsval porf_call_nonfn${n}(${dynCallParams(n)}) {
+    for (let n = 0; n <= DYN_REGS; n++) emit(`${st}PORF_NOINLINE PORF_CC jsval porf_call_nonfn${n}(${dynCallParams(n)}) {
   ${proxyCall ? `if (porf_jv_type(fn) == ${TYPES.proxy}) {
     jsbits argv[${n || 1}] = { ${n ? dynRegs(n).map((_, j) => `porf_pack(a${j})`).join(', ') : '0'} };
     return porf_call_dynamic(fn, thisv, JV_UNDEFINED, ${n}, argv);
@@ -2191,7 +2191,7 @@ const u32 porf_thk_count = ${linkFuncs.length}u;
   emit(`${st}const ${invokeFn.length > 65535 ? 'u32' : 'u16'} porf_invoke_slot[] = { ${invokeSlot.join(', ') || '0'} };\n`);
   emit(`${st}void* const porf_invoke_fn[] = { ${invokeFn.join(', ')} };\n`);
   emit(`${st}const u16 porf_invoke_shape[] = { ${invokeShape.join(', ')} };\n`);
-  emit(`${st}jsval porf_invoke(u32 idx, jsval callee, u32 env, jsval thisv, jsval newtv, i32 argc, jsbits* argv) {\n`);
+  emit(`${st}PORF_CC jsval porf_invoke(u32 idx, jsval callee, u32 env, jsval thisv, jsval newtv, i32 argc, jsbits* argv) {\n`);
     emit('  (void)callee; (void)env; (void)thisv; (void)newtv; (void)argc; (void)argv;\n');
     emit('  const u32 slot = porf_invoke_slot[idx];\n');
     emit('  void* const fn = porf_invoke_fn[slot];\n');
@@ -2202,7 +2202,7 @@ const u32 porf_thk_count = ${linkFuncs.length}u;
       else emit('  porf_unreachable("uncompiled function");\n  return JV_UNDEFINED;\n}\n');
 
     if (usesCoro) {
-      emit(`${st}jsval porf_coro_dispatch(porf_coro_call* call) {\n  switch (call->idx) {\n`);
+      emit(`${st}PORF_CC jsval porf_coro_dispatch(porf_coro_call* call) {\n  switch (call->idx) {\n`);
       for (let i = 0; i < linkFuncs.length; i++) {
         const f = linkFuncs[i];
         if (needsCoro(f)) emit(`    case ${i}: ${returnBoxed(f, `${fnSym(f)}(call)`)}\n`);
@@ -2218,7 +2218,7 @@ const u32 porf_thk_count = ${linkFuncs.length}u;
 
     if (usesCoro || usesSyncAsync) {
       emit(`
-${st}jsval porf_promise_settled(jsval value, i32 state) {
+${st}PORF_CC jsval porf_promise_settled(jsval value, i32 state) {
   const u32 p = porf_alloc(PORF_PROMISE_SIZE, ${TYPES.promise});
   *(jsbits*)(MEM + p + PORF_PROMISE_RESULT) = porf_pack(value);
   *(u32*)(MEM + p + PORF_PROMISE_FULFILL_HEAD) = 0;
@@ -2237,7 +2237,7 @@ ${st}jsval porf_promise_settled(jsval value, i32 state) {
 
     if (usesSyncAsync) {
       emit(`
-${st}jsval porf_async_call_sync(u32 idx, jsval callee, u32 env, jsval thisv, jsval newtv, i32 argc, jsbits* argv) {
+${st}PORF_CC jsval porf_async_call_sync(u32 idx, jsval callee, u32 env, jsval thisv, jsval newtv, i32 argc, jsbits* argv) {
   const i32 try_idx = porf_try_depth++;
   if (_setjmp(porf_try_ensure()[try_idx]) == 0) {
     const jsval result = porf_invoke(idx, callee, env, thisv, newtv, argc, argv);
@@ -2326,7 +2326,7 @@ ${st}i32 __Porffor_coroutine_resume(jsval gen, jsval value, i32 mode) {
 
 // the value the coroutine just produced: its final return value once done, otherwise the
 // most recently yielded value
-${st}jsval __Porffor_coroutine_value(jsval gen) {
+${st}PORF_CC jsval __Porffor_coroutine_value(jsval gen) {
   porf_coro_call* call = porf_coro_unbox(gen);
   return call->state == 3 ? call->result : call->channel;
 }
@@ -2343,11 +2343,11 @@ ${st}void __Porffor_coroutine_setRaw(i32 raw) {
   porf_coro_cur->raw = raw;
 }
 
-${st}jsval __Porffor_coroutine_callee(jsval gen) {
+${st}PORF_CC jsval __Porffor_coroutine_callee(jsval gen) {
   return porf_coro_unbox(gen)->callee;
 }
 
-${st}jsval porf_coro_start(u8 flags, u32 idx, jsval callee, u32 env, jsval thisv, jsval newtv, i32 argc, jsbits* argv) {
+${st}PORF_CC jsval porf_coro_start(u8 flags, u32 idx, jsval callee, u32 env, jsval thisv, jsval newtv, i32 argc, jsbits* argv) {
   porf_promise_run_coro_reaction_impl = porf_promise_run_coro_reaction_coro;
   const u32 frame = porf_coro_frame_bytes(idx);
   const u8 kind = flags & 7u;
@@ -2397,7 +2397,7 @@ ${st}jsval porf_coro_start(u8 flags, u32 idx, jsval callee, u32 env, jsval thisv
 
 `);
     }
-    emit(`${st}jsval porf_call_dynamic(jsval fn, jsval thisv, jsval newtv, i32 argc, jsbits* argv) {
+    emit(`${st}PORF_CC jsval porf_call_dynamic(jsval fn, jsval thisv, jsval newtv, i32 argc, jsbits* argv) {
   if (porf_jv_type(fn) != ${TYPES.function}) {
     ${proxyCall ? `// __Porffor_proxy_call(proxy, this, newTarget, ...args)
     if (porf_jv_type(fn) == ${TYPES.proxy}) {
@@ -2422,7 +2422,7 @@ ${st}jsval porf_coro_start(u8 flags, u32 idx, jsval callee, u32 env, jsval thisv
   return porf_invoke(idx, fn, env, thisv, newtv, argc, argv);
 }
 // spread calls use array iteration semantics: holes become present undefined values.
-${st}jsval porf_call_dynamic_arr(jsval fn, jsval thisv, jsval newtv, jsval arr) {
+${st}PORF_CC jsval porf_call_dynamic_arr(jsval fn, jsval thisv, jsval newtv, jsval arr) {
   const u32 a = (u32)arr.val;
   const i32 argc = PORF_ARR_LEN(a);
   jsbits* argv = (jsbits*)(MEM + PORF_ARR_ENT(a));
@@ -4897,7 +4897,8 @@ ${st}u8* PORF_SET_ONCE porf_mem;
 #else
 #define PORF_THK_ATTR PORF_NOINLINE
 #endif
-// js functions take and return a jsval's number in a float register and its type in a general one
+// js functions, and runtime helpers returning a jsval, pass its number in a float register and its type in a general one.
+// even inlined helpers need this: a plain return is lowered to two integers, and the number can then stay in an integer register
 #if defined(__clang__) && defined(__aarch64__)
 #define PORF_CC __attribute__((swiftcall))
 #else
@@ -4971,8 +4972,8 @@ static inline int porf_jv_is_num(jsval v) { return v.type == ${TYPES.number}; }
 static inline i32 porf_jv_type(jsval v) { return v.type; }
 static inline f64 porf_jv_val(jsval v) { return v.val; }
 static inline u32 porf_jv_ptr(jsval v) { return (u32)v.val; }
-static inline jsval porf_box_num(f64 d) { return (jsval){d, ${TYPES.number}}; }
-static inline jsval porf_box(f64 payload, i32 type) {
+static inline PORF_CC jsval porf_box_num(f64 d) { return (jsval){d, ${TYPES.number}}; }
+static inline PORF_CC jsval porf_box(f64 payload, i32 type) {
   return type == ${TYPES.number} ? porf_box_num(payload) : (jsval){payload, type};
 }
 static jsbits porf_pack_bigint(f64 d);
@@ -4989,11 +4990,11 @@ ${sti}jsbits porf_arr_pack(jsval v) {
   const jsbits b = porf_pack(v);
   return b == 0 ? JV_ZERO_BITS : b;
 }
-${st}PORF_NOINLINE jsval porf_unpack_bigint(jsbits b) {
+${st}PORF_NOINLINE PORF_CC jsval porf_unpack_bigint(jsbits b) {
   return (jsval){(f64)(u32)b + 2251799813685248.0, ${TYPES.bigint}};
 }
 // inline bigints out of line
-static inline jsval porf_unpack(jsbits b) {
+static inline PORF_CC jsval porf_unpack(jsbits b) {
   if ((b & JV_PATTERN) != JV_PATTERN) return porf_box_num(porf_bits_to_f64(b));
   if (b & (1ull << 42)) return porf_unpack_bigint(b);
   return (jsval){(f64)(u32)b, (i32)((b >> 43) & 0xFF)};
@@ -5472,7 +5473,7 @@ ${sti}int porf_arr_has_own(u32 a, u32 i) {
   return *(jsbits*)(MEM + PORF_ARR_ENT(a) + ((u64)i << 3)) != 0;
 }
 
-${sti}jsval porf_arr_get(u32 a, u32 i) {
+${sti}PORF_CC jsval porf_arr_get(u32 a, u32 i) {
   if (i >= (u32)PORF_ARR_LEN(a) || i >= (u32)PORF_ARR_CAP(a)) return JV_UNDEFINED;
   const jsbits b = *(jsbits*)(MEM + PORF_ARR_ENT(a) + ((u64)i << 3));
   if (b == 0) return JV_UNDEFINED;
@@ -5589,7 +5590,7 @@ ${st}void porf_arr_set_len(u32 a, u32 new_len) {
   PORF_ARR_LEN(a) = (i32)new_len;
 }
 
-${st}jsval porf_arr_push(u32 a, jsval v) {
+${st}PORF_CC jsval porf_arr_push(u32 a, jsval v) {
   const i32 len = PORF_ARR_LEN(a);
   const u32 ent = (u32)len < (u32)PORF_ARR_CAP(a) ? PORF_ARR_ENT(a) : porf_arr_grow(a, len + 1);
   *(jsbits*)(MEM + ent + ((u64)len << 3)) = porf_arr_pack(v);
@@ -5607,7 +5608,7 @@ ${st}u32 porf_bstr_new(u32 len) {
   return s;
 }
 
-${st}jsval porf_str_append(jsval a, jsval b) {
+${st}PORF_CC jsval porf_str_append(jsval a, jsval b) {
   volatile u32 keep_a = (u32)a.val, keep_b = (u32)b.val;
   const u32 pa = keep_a, pb = keep_b;
   const u32 la = *(u32*)(MEM + pa), lb = *(u32*)(MEM + pb);
@@ -5651,12 +5652,12 @@ ${st}PORF_NOINLINE void porf_str_seal_call(u32 p) {
   for (u32 i = 0; i < PORF_STR_BUILDERS; i++) if (porf_str_builders[i] == p) porf_str_builder_caps[i] = 0;
 }
 
-${sti}jsval porf_str_seal(jsval v) {
+${sti}PORF_CC jsval porf_str_seal(jsval v) {
   if (v.type == ${TYPES.string} || v.type == ${TYPES.bytestring}) porf_str_seal_call((u32)v.val);
   return v;
 }
 
-${sti}__attribute__((always_inline)) jsval porf_str_concat(jsval a, jsval b) {
+${sti}__attribute__((always_inline)) PORF_CC jsval porf_str_concat(jsval a, jsval b) {
   volatile u32 keep_a = (u32)a.val, keep_b = (u32)b.val;
   const u32 pa = keep_a, pb = keep_b;
   const u32 la = *(u32*)(MEM + pa), lb = *(u32*)(MEM + pb);
@@ -5694,7 +5695,7 @@ ${st}u32 porf_rope_buffer(u32 cap, u32 wide) {
   return buf;
 }
 
-${st}jsval porf_rope_new(u32 len, u32 buf) {
+${st}PORF_CC jsval porf_rope_new(u32 len, u32 buf) {
   volatile u32 keep_buf = buf;
   const u32 r = porf_alloc(12, ${TYPES.__porffor_rope});
   *(u32*)(MEM + r) = len;
@@ -5714,7 +5715,7 @@ ${sti}void porf_rope_copy(u32 buf, const u8* from, u32 n, u32 from_wide) {
   *(u32*)(MEM + buf) = used + n;
 }
 
-${st}jsval porf_rope_append(jsval r, jsval s) {
+${st}PORF_CC jsval porf_rope_append(jsval r, jsval s) {
   volatile u32 keep_r = (u32)r.val, keep_s = (u32)s.val;
   const u32 pr = keep_r, ps = keep_s;
   const u32 len = *(u32*)(MEM + pr), ls = *(u32*)(MEM + ps), wide = s.type == ${TYPES.string};
@@ -5732,7 +5733,7 @@ ${st}jsval porf_rope_append(jsval r, jsval s) {
 }
 
 // a + b of strings for x[k] += b: long results become ropes
-${st}jsval porf_rope_add(jsval a, jsval b) {
+${st}PORF_CC jsval porf_rope_add(jsval a, jsval b) {
   volatile u32 keep_a = (u32)a.val, keep_b = (u32)b.val;
   if (a.type != ${TYPES.__porffor_rope}) {
     if (*(u32*)(MEM + keep_a) + *(u32*)(MEM + keep_b) < 1024) return porf_str_concat(a, b);
@@ -5741,7 +5742,7 @@ ${st}jsval porf_rope_add(jsval a, jsval b) {
   return porf_rope_append(a, b);
 }
 
-${st}jsval porf_rope_flat(jsval r) {
+${st}PORF_CC jsval porf_rope_flat(jsval r) {
   volatile u32 keep_r = (u32)r.val;
   const u32 pr = keep_r, wide = *(u32*)(MEM + *(u32*)(MEM + pr + 4) + 8);
   if (*(u32*)(MEM + pr + 8) == 0) {
@@ -5818,7 +5819,7 @@ ${st}PORF_NOINLINE i32 porf_str_eq(jsval a, jsval b) {
   return ta == ${TYPES.bytestring} ? porf_str_eq_mixed(pa, pb, la) : porf_str_eq_mixed(pb, pa, la);
 }
 
-${st}jsval porf_bstr_of(const char* buf, u32 len) {
+${st}PORF_CC jsval porf_bstr_of(const char* buf, u32 len) {
   const u32 s = porf_bstr_new(len);
   memcpy(MEM + s + 4, buf, len);
   return porf_box((f64)s, ${TYPES.bytestring});
@@ -6065,7 +6066,7 @@ ${st}u32 porf_num_write(char* buf, f64 d) {
   return (u32)(p - buf);
 }
 
-${st}jsval porf_num_to_str(f64 d) {
+${st}PORF_CC jsval porf_num_to_str(f64 d) {
   if (d != d) return porf_bstr_of("NaN", 3);
   if (d == INFINITY) return porf_bstr_of("Infinity", 8);
   if (d == -INFINITY) return porf_bstr_of("-Infinity", 9);
@@ -6074,7 +6075,7 @@ ${st}jsval porf_num_to_str(f64 d) {
   return porf_bstr_of(buf, porf_num_write(buf, d));
 }
 
-${st}jsval porf_num_to_fixed(f64 d, i32 f) {
+${st}PORF_CC jsval porf_num_to_fixed(f64 d, i32 f) {
   if (!(fabs(d) < 1e21)) return porf_num_to_str(d);
   if (d == 0) d = 0;
   char buf[128];
@@ -6091,7 +6092,7 @@ ${st}jsval porf_num_to_fixed(f64 d, i32 f) {
 }
 
 // f < 0: as many digits as needed
-${st}jsval porf_num_to_exponential(f64 d, i32 f) {
+${st}PORF_CC jsval porf_num_to_exponential(f64 d, i32 f) {
   if (!isfinite(d)) return porf_num_to_str(d);
   char buf[128], digits[101];
   char* p = buf;
@@ -6110,7 +6111,7 @@ ${st}jsval porf_num_to_exponential(f64 d, i32 f) {
   return porf_bstr_of(buf, (u32)(p - buf));
 }
 
-${st}jsval porf_num_to_precision(f64 d, i32 prec) {
+${st}PORF_CC jsval porf_num_to_precision(f64 d, i32 prec) {
   if (!isfinite(d)) return porf_num_to_str(d);
   char buf[128], digits[100];
   char* p = buf;
@@ -6142,7 +6143,7 @@ ${st}jsval porf_num_to_precision(f64 d, i32 prec) {
   return porf_bstr_of(buf, (u32)(p - buf));
 }
 
-${st}jsval porf_num_to_radix(f64 d, i32 radix) {
+${st}PORF_CC jsval porf_num_to_radix(f64 d, i32 radix) {
   if (radix == 10 || !isfinite(d)) return porf_num_to_str(d);
   static const char chars[] = "0123456789abcdefghijklmnopqrstuvwxyz";
   char buf[2200];
@@ -6274,9 +6275,9 @@ ${st}f64 porf_parse_int(jsval s, i32 radix) {
 }
 
 // ToString for + and template literals
-${st}jsval porf_to_str(jsval v);
-${sti}jsval porf_str_concat(jsval a, jsval b);
-${st}jsval porf_to_str(jsval v) {
+${st}PORF_CC jsval porf_to_str(jsval v);
+${sti}PORF_CC jsval porf_str_concat(jsval a, jsval b);
+${st}PORF_CC jsval porf_to_str(jsval v) {
   if (porf_jv_is_num(v)) return porf_num_to_str(v.val);
   const i32 t = v.type;
   if (t == ${TYPES.bytestring} || t == ${TYPES.string}) return v;
@@ -6309,7 +6310,7 @@ ${st}jsval porf_to_str(jsval v) {
 }
 
 // template literals: primitives become strings, then one allocation for the whole result
-${st}jsval porf_str_join(i32 n, jsval* parts) {
+${st}PORF_CC jsval porf_str_join(i32 n, jsval* parts) {
   u32 len = 0;
   int wide = 0;
   for (i32 i = 0; i < n; i++) {
@@ -6418,7 +6419,7 @@ ${sti}int porf_is_strlike(jsval v) {
 }
 
 // JS + : string-ish on either side concats; else numeric coercion
-${sti}jsval porf_add(jsval a, jsval b) {
+${sti}PORF_CC jsval porf_add(jsval a, jsval b) {
   if (porf_jv_is_num(a) && porf_jv_is_num(b))
     return porf_box_num(a.val + b.val);
   if (porf_is_strlike(a) || porf_is_strlike(b)) {
@@ -6532,7 +6533,7 @@ ${bigints ? `  if (ta == ${TYPES.bigint}) return porf_bigint_cmp(a, b) == 0;
 
 // own data hit: words direct mapped by shape & 7, each (shape << 16) | slot index
 typedef jsval (PORF_CC *porf_ic_get_fn)(jsval, i32, i32);
-${sti}jsval porf_ic_get_inline(jsval o, i32 key, i32 slot, porf_ic_get_fn miss) {
+${sti}PORF_CC jsval porf_ic_get_inline(jsval o, i32 key, i32 slot, porf_ic_get_fn miss) {
   const u32 ptr = o.type == ${TYPES.object} ? (u32)o.val : 0u;
   const u32 shape = ptr != 0u ? *(u16*)(MEM + ptr + 6u) : 0u;
   const u32 own = *(u32*)(MEM + (u32)slot + (shape & 7u) * 4u);
@@ -6540,7 +6541,7 @@ ${sti}jsval porf_ic_get_inline(jsval o, i32 key, i32 slot, porf_ic_get_fn miss) 
   return shape != 0u && own >> 16u == shape ? porf_box(*(f64*)(MEM + *(u32*)(MEM + ptr + 12u) + (i * 8u + (i >> 3u) * 8u) + 8u), *(u8*)(MEM + *(u32*)(MEM + ptr + 12u) + (i + (i >> 3u) * 64u))) : miss(o, key, slot);
 }
 typedef jsval (PORF_CC *porf_ic_set_fn)(jsval, i32, jsval, i32, i32);
-${sti}jsval porf_ic_set_inline(jsval o, i32 key, jsval v, i32 slot, i32 strict, porf_ic_set_fn miss) {
+${sti}PORF_CC jsval porf_ic_set_inline(jsval o, i32 key, jsval v, i32 slot, i32 strict, porf_ic_set_fn miss) {
   const u32 ptr = o.type == ${TYPES.object} ? (u32)o.val : 0u;
   const u32 shape = ptr != 0u ? *(u16*)(MEM + ptr + 6u) : 0u;
   const u32 own = *(u32*)(MEM + (u32)slot + (shape & 7u) * 4u);
@@ -6569,7 +6570,7 @@ static void porf_init(int argc, char** argv) {
 `;
 };
 
-const PROMISE_DIRECT_RUNTIME = () => `static jsval porf_promise_pending(void) {
+const PROMISE_DIRECT_RUNTIME = () => `static PORF_CC jsval porf_promise_pending(void) {
   const u32 p = porf_alloc(PORF_PROMISE_SIZE, ${TYPES.promise});
   *(jsbits*)(MEM + p + PORF_PROMISE_RESULT) = JV_UNDEFINED_BITS;
   *(u32*)(MEM + p + PORF_PROMISE_FULFILL_HEAD) = 0;
@@ -6639,7 +6640,7 @@ typedef struct porf_coro_call {
 static porf_coro_call* porf_coro_cur = 0;
 #define PORF_CORO_RETURN porf_box(0.0, ${TYPES.__porffor_generator})
 static i32 porf_coro_mode = 0;
-static jsval porf_coro_dispatch(porf_coro_call* call);
+static PORF_CC jsval porf_coro_dispatch(porf_coro_call* call);
 static u32 porf_coro_frame_bytes(u32 idx);
 #ifndef PORF_GC_KIND_CORO
 #define PORF_GC_KIND_CORO 247u
@@ -6734,7 +6735,7 @@ static void porf_coro_finish(porf_coro_call* c) {
 }
 
 // yield* gets throw/return as values, porf_yield_mode says which
-static inline jsval porf_coro_received(porf_coro_call* c, i32 delegate) {
+static inline PORF_CC jsval porf_coro_received(porf_coro_call* c, i32 delegate) {
   c->resume = 0;
   if (c->throw_pending) {
     c->throw_pending = 0;
