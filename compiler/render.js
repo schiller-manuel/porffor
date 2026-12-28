@@ -4459,10 +4459,10 @@ static inline u32 porf_f64_to_u32(f64 d) {
 #define porf_f64_to_i32 porf_sat_i32
 #define porf_f64_to_u32 porf_sat_u32
 #endif
-// js %: positive int32 operands take the integer remainder, the rest (and -0) fmod
+// js %: positive int64 operands take the integer remainder, the rest (and -0) fmod
 static inline f64 porf_mod(f64 a, f64 b) {
-  if (a > 0.0 && a <= 2147483647.0 && b >= 1.0 && b <= 2147483647.0) {
-    const i32 ia = (i32)a, ib = (i32)b;
+  if (a > 0.0 && a < 9223372036854775808.0 && b >= 1.0 && b < 9223372036854775808.0) {
+    const i64 ia = (i64)a, ib = (i64)b;
     if ((f64)ia == a && (f64)ib == b) return (f64)(ia % ib);
   }
   return fmod(a, b);
