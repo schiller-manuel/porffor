@@ -43,7 +43,8 @@ export const __Porffor_uriEncode = (input: any, m1: i32, m2: i32, m3: i32, legac
   }
   if (start == len && !wide) return input;
 
-  let worst: i32 = 3;
+  // most output chars per input char. U+0080 to U+00FF fit a bytestring but are two utf-8 bytes
+  let worst: i32 = legacy ? 3 : 6;
   if (wide) worst = legacy ? 6 : 9;
   const out: bytestring = Porffor.malloc(6 + start + (len - start) * worst);
   const outPtr: i32 = Porffor.IR.ptr(out);
