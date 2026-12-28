@@ -5585,6 +5585,22 @@ const generateMember = (scope, decl, objValue = null) => {
       const getter = includeBuiltin(scope, x);
       const callGetter = recv => Call(getter.index, buildDirectArgs(scope, decl, getter, [], null, recv), getter.retType ?? T.jsval);
 
+      // the size of a view in place, of unknown ones only with one byte per element
+      if (x === '__TypedArray_prototype_byteLength$get' && !globalThis.precompile) {
+        const byteLength = size => {
+          // negative: length -1 is computed from the buffer, whose own length is negative once detached
+          const ptr = JvPtr(obj), length = reuse(scope, Load('i32', ptr, 0));
+          const buffer = Bin('-', T.u32, Load('u32', ptr, 4), Load('u32', ptr, 8));
+          const elements = Select(Bin('<', T.i32, Bin('|', T.i32, length, Load('i32', Bin('-', T.u32, buffer, Const(T.u32, 4)), 0)), Const(T.i32, 0)),
+            builtinCall(scope, '__Porffor_typedArray_length', [ obj ], T.i32), length);
+          return valNumber(Convert(T.f64, size === 1 ? elements : Bin('*', T.i32, elements, Const(T.i32, size))));
+        };
+        if (types.includes(known)) return byteLength(typedArrayElements[known][1]);
+        const bytes = types.filter(t => typedArrayElements[t]?.[1] === 1);
+        bc.push([ bytes, () => byteLength(1) ], [ types.filter(t => !bytes.includes(t)), () => callGetter(obj) ]);
+        continue;
+      }
+
       if (types.includes(known)) return callGetter(obj);
       bc.push([ types, () => callGetter(obj) ]);
     }
