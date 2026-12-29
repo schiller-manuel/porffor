@@ -2624,8 +2624,11 @@ const generateCall = (scope, decl) => {
       () => internalThrow(scope, 'TypeError', `${Prefs.d ? exprText(callee) : 'value'} is not a constructor`));
     thisVal = decl._thisArg ? reuse(scope, generate(scope, decl._thisArg)) : createThisArg(scope, decl, calleeVal);
   } else if (Prefs.d) {
-    emitIf(scope, Bin('!=', T.i32, JvType(calleeVal), Const(T.i32, TYPES.function)),
-      () => internalThrow(scope, 'TypeError', `${exprText(callee)} is not a function`));
+    const isNot = type => Bin('!=', T.i32, JvType(calleeVal), Const(T.i32, type));
+    let invalid = isNot(TYPES.function);
+    // proxies have their own type but are callable if their target is
+    if (definedKeys.has('Proxy')) invalid = Bin('&&', T.i32, invalid, Bin('||', T.i32, isNot(TYPES.proxy), JvFalsy(builtinCall(scope, '__Porffor_proxy_isCallable', [ calleeVal ]))));
+    emitIf(scope, invalid, () => internalThrow(scope, 'TypeError', `${exprText(callee)} is not a function`));
   }
 
   return CallDynamic(calleeVal, coerceValue(thisVal, T.jsval), argVals, decl._new ? calleeVal : null, spreadArr);
