@@ -419,7 +419,7 @@ export const finding = {
 };
 const match = (b, re, s) => {
   if (!re.state) return b.temp('int', `${re.fn}(${s}, 0)`);
-  const from = b.temp('u32', re.last()), ok = b.temp('int', `${from} <= SLEN(${s}) && ${re.fn}(${s}, ${from})`);
+  const last = re.last(), from = b.temp('u32', re.list.some(o => regexOf(o).flags.includes('u')) ? `rx_whole(${s}, ${last})` : last), ok = b.temp('int', `${from} <= SLEN(${s}) && ${re.fn}(${s}, ${from})`);
   re.last(`(${ok} ? rx_cap[1] : 0)`);
   return ok;
 };

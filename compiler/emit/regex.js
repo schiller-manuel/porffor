@@ -76,7 +76,7 @@ export const parse = (src, flags) => {
   // what a character can start with in utf16 when some take two
   const make = r => {
     r = norm(r);
-    const pairs = unicode && r.some(x => x[1] > 0xffff);
+    const pairs = unicode && r.some(x => x[1] > 0xffff || x[0] <= 0xdfff && x[1] >= 0xd800);
     return pairs ? { t: 'set', r: norm([ ...r.filter(x => x[0] <= 0xffff).map(([ a, b ]) => [ a, Math.min(b, 0xffff) ]), [ 0xd800, 0xdbff ] ]), full: r } : { t: 'set', r };
   };
   const total = (() => { let n = 0, cls = false; for (let i = 0; i < src.length; i++) { const c = src[i]; if (c === '\\') i++; else if (c === '[') cls = true; else if (c === ']') cls = false; else if (c === '(' && !cls && (src[i + 1] !== '?' || src[i + 2] === '<' && src[i + 3] !== '=' && src[i + 3] !== '!')) n++; } return n; })();
@@ -221,13 +221,21 @@ const first = n => {
 };
 // which characters can be at the first positions of a match
 const AHEAD = 8;
-const ahead = ast => {
+const ahead = (ast, wide) => {
   const sets = Array.from({ length: AHEAD }, () => []);
   let end = AHEAD;
+  const next = from => from << 1 & (1 << AHEAD + 1) - 1 | (from >> AHEAD & 1) << AHEAD;
   // from and the result: positions as bits
   const walk = (n, from) => {
     switch (n.t) {
-      case 'set': for (let k = 0; k < AHEAD; k++) if (from >> k & 1) sets[k].push(...n.r); return from << 1 & (1 << AHEAD + 1) - 1 | (from >> AHEAD & 1) << AHEAD;
+      case 'set': {
+        for (let k = 0; k < AHEAD; k++) if (from >> k & 1) sets[k].push(...n.r);
+        const to = next(from);
+        if (!wide || !n.full) return to;
+        // the second half of a pair
+        for (let k = 0; k < AHEAD; k++) if (to >> k & 1) sets[k].push([ 0xdc00, 0xdfff ]);
+        return to | next(to);
+      }
       case 'seq': return n.list.reduce((f, x) => walk(x, f), from);
       case 'alt': return n.list.reduce((r, x) => r | walk(x, from), 0);
       case 'group': return walk(n.b, from);
@@ -574,7 +582,7 @@ class Matcher {
     return s;
   }
   vector(ast) {
-    const list = ahead(ast).map((r, k) => {
+    const list = ahead(ast, this.wide).map((r, k) => {
       const low = r.filter(x => x[0] < 256).map(([ a, b ]) => [ a, Math.min(b, 255) ]);
       // wide characters are narrowed to 0 or 255
       if (this.wide && r.some(x => x[1] > 255)) low.push([ 0, 0 ], [ 255, 255 ]);
@@ -660,6 +668,8 @@ static int rx_cap[256];
 static inline __attribute__((always_inline)) u32 rx_lower(u32 c) { return (c >= 'A' && c <= 'Z') || (c >= 0xC0 && c <= 0xDE && c != 0xD7) ? c | 32 : c; }
 static int rx_in(const u32 (*r)[2], u32 n, u32 c) { if (c > r[n - 1][1]) return 0; u32 lo = 0; while (lo < n) { const u32 m = (lo + n) / 2; if (r[m][1] < c) lo = m + 1; else n = m; } return r[lo][0] <= c && r[lo][1] >= c; }
 typedef int (*rx_fn)(u64 s, u32 from);
+// between the halves of a pair: before it
+static NOINLINE u32 rx_whole(u64 s, u32 from) { const u16 *c = (const u16*)SCHARS(s) + from; return SWIDE(s) && from && from < SLEN(s) && (c[0] & 0xFC00) == 0xDC00 && (c[-1] & 0xFC00) == 0xD800 ? from - 1 : from; }
 static u64 rx_group(u64 s, int k) { return rx_cap[k * 2] < 0 ? JV_UNDEFINED_BITS : str_sub(s, rx_cap[k * 2], rx_cap[k * 2 + 1]); }
 static NOINLINE u32 rx_array(u64 s, u32 cid, u32 size, u32 kind, u32 n) {
   int cap[256];

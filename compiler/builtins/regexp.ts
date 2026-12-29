@@ -2722,6 +2722,12 @@ export const __Porffor_regex_undoTo = (target: i32, caps: i32, counters: i32, lo
   return undoTop;
 };
 
+// whether a position is between the halves of a surrogate pair
+export const __Porffor_regex_inPair = (inputPtr: i32, inputLen: i32, pos: i32): boolean => {
+  if (Porffor.fastOr(pos <= 0, pos >= inputLen)) return false;
+  return Porffor.fastAnd((Porffor.IR.loadU16(inputPtr + pos * 2, 4) & 0xFC00) == 0xDC00, (Porffor.IR.loadU16(inputPtr + pos * 2, 2) & 0xFC00) == 0xD800);
+};
+
 // core matcher: attempt at one start position -> end or -1. pc = bytecode offset, sp = input
 // position, backward = 1 inside lookbehind, caps/counters/loopSp/frames live in bufAux
 export const __Porffor_regex_attempt = (code: i32, inputPtr: i32, inputLen: i32, isU16: boolean, cpMode: boolean, flags: i32, nCaps: i32, nSlots: i32, start: i32): i32 => {
@@ -2829,10 +2835,8 @@ export const __Porffor_regex_attempt = (code: i32, inputPtr: i32, inputLen: i32,
             const unit: i32 = isU16 ? Porffor.IR.loadU16(inputPtr + readPos * 2, 4) : Porffor.IR.loadU8(inputPtr + readPos, 4);
             if (isChar) {
               if (unit != wanted) break;
-              if (cpMode && unit >= 0xD800 && unit <= 0xDBFF && readPos + 1 < inputLen) { // only match a lead without its trail
-                const unit2: i32 = Porffor.IR.loadU16(inputPtr + (readPos + 1) * 2, 4);
-                if (unit2 >= 0xDC00 && unit2 <= 0xDFFF) break;
-              }
+              // half of a pair only without the other one
+              if (cpMode && unit >= 0xD800 && unit <= 0xDFFF) if (__Porffor_regex_inPair(inputPtr, inputLen, readPos) || __Porffor_regex_inPair(inputPtr, inputLen, readPos + 1)) break;
             } else {
               if (unit > 255) break;
               if ((Porffor.IR.loadU8(bitmap + (unit >> 3), 0) & (1 << (unit & 7))) == 0) break;
@@ -2871,12 +2875,9 @@ export const __Porffor_regex_attempt = (code: i32, inputPtr: i32, inputLen: i32,
           if (unit != Porffor.IR.loadU16(code + pc, 1)) {
             fail = true;
           } else {
-            // a lead literal must not split a real pair in cp mode
+            // half of a pair only without the other one in cp mode
             let splitsPair: boolean = false;
-            if (cpMode && unit >= 0xD800 && unit <= 0xDBFF && readPos + 1 < inputLen) {
-              const unit2: i32 = Porffor.IR.loadU16(inputPtr + (readPos + 1) * 2, 4);
-              splitsPair = unit2 >= 0xDC00 && unit2 <= 0xDFFF;
-            }
+            if (cpMode && unit >= 0xD800 && unit <= 0xDFFF) splitsPair = __Porffor_regex_inPair(inputPtr, inputLen, readPos) || __Porffor_regex_inPair(inputPtr, inputLen, readPos + 1);
 
             if (splitsPair) {
               fail = true;
@@ -3422,6 +3423,7 @@ export const __Porffor_regex_attempt = (code: i32, inputPtr: i32, inputLen: i32,
               }
 
               if (ok && inputPos != base + capLen) ok = false;
+              if (ok && cpMode && backward != 0) if (__Porffor_regex_inPair(inputPtr, inputLen, base)) ok = false;
               if (ok) {
                 if (backward == 0) sp += capLen;
                   else sp -= capLen;
@@ -3495,7 +3497,7 @@ export const __Porffor_regex_attempt = (code: i32, inputPtr: i32, inputLen: i32,
 
         let ok: boolean = false;
         if (backward == 0) {
-          if (sp + 1 < inputLen) {
+          if (isU16 && sp + 1 < inputLen) {
             const lead: i32 = Porffor.IR.loadU16(inputPtr + sp * 2, 4);
             const trail: i32 = Porffor.IR.loadU16(inputPtr + (sp + 1) * 2, 4);
             if (lead >= 0xD800 && lead <= 0xDBFF && trail >= 0xDC00 && trail <= 0xDFFF &&
@@ -3509,7 +3511,7 @@ export const __Porffor_regex_attempt = (code: i32, inputPtr: i32, inputLen: i32,
             fail = true;
           }
         } else {
-          if (sp - 2 >= 0) {
+          if (isU16 && sp - 2 >= 0) {
             const lead: i32 = Porffor.IR.loadU16(inputPtr + (sp - 2) * 2, 4);
             const trail: i32 = Porffor.IR.loadU16(inputPtr + (sp - 1) * 2, 4);
             if (lead >= 0xD800 && lead <= 0xDBFF && trail >= 0xDC00 && trail <= 0xDFFF &&
@@ -4023,6 +4025,7 @@ export const __Porffor_regex_interpret = (regexp: RegExp, input: any, mode: i32)
   if ((flags & 0b00100001) != 0) { // g or y
     start = Porffor.IR.loadI32(regexp, 8);
     if (start < 0) start = 0;
+    if (Porffor.fastAnd((flags & 0b10010000) != 0, Porffor.type(input) == Porffor.TYPES.string)) if (__Porffor_regex_inPair(Porffor.IR.ptr(input), Porffor.IR.loadI32(input, 0), start)) start -= 1;
   }
   return __Porffor_regex_interpretFrom(regexp, input, mode, start);
 };
