@@ -2240,6 +2240,38 @@ const depdWrapperBody = (scope, node) => {
   return before === '"use strict"\nreturn function (' && after === ') {log.call(deprecate, message, site)\nreturn fn.apply(this, arguments)\n}' ? before + after : unknownValue;
 };
 
+// a.push(v, ...) stores into the array itself, the builtin (and its rest array) is only for what that can't do
+const generatePush = (scope, target, decls) => {
+  includeBuiltin(scope, '__Porffor_array_appendable');
+  const arr = JvPtr(target), res = tmp(scope, T.jsval);
+  const known = decls.map(x => knownType(scope, getNodeType(scope, x)));
+  const values = generateArgs(scope, decls).map(x => reuse(scope, coerceValue(x, T.jsval)));
+  const indexKeys = builtinCall(scope, '__Porffor_object_indexKeysUsed', []);
+
+  const length = () => assign(scope, res, valNumber(Convert(T.f64, LenGet(arr))));
+  const builtin = () => {
+    const params = [ 'r', ...decls.map((_, i) => 'a' + i) ].join(', ');
+    const func = sharedFunc(`((${params}) => __Array_prototype_push(${params}))`, true, true);
+    assign(scope, res, Call(func.index, [ target, ...values ], func.retType));
+  };
+
+  if (values.length === 1) {
+    emitIf(scope, Call(known[0] === TYPES.number ? 'porf_arr_append_num' : 'porf_arr_append', [ arr, values[0], indexKeys ], T.i32), length, builtin);
+    return res;
+  }
+
+  const count = Const(T.u32, values.length);
+  const slot = reuse(scope, Call('porf_arr_room', [ arr, count, indexKeys ], T.u32));
+  emitIf(scope, Bin('!=', T.i32, slot, Const(T.u32, 0)), () => {
+    // packing a BigInt can collect: store once all are packed
+    const packed = values.map((x, i) => tmp(scope, T.u64, Call(known[i] != null ? 'porf_arr_pack' : 'porf_arr_pack_v', [ x ], T.u64)));
+    packed.forEach((x, i) => stmt(scope, Store('u64', slot, i * 8, x)));
+    stmt(scope, Call('porf_arr_added', [ arr, slot, count ], T.none));
+    length();
+  }, builtin);
+  return res;
+};
+
 const generateCall = (scope, decl) => {
   if (decl.type === 'NewExpression') decl._new = true;
 
@@ -2411,17 +2443,27 @@ const generateCall = (scope, decl) => {
           _protoInternalCall: true,
           _sharedDispatch: decl._sharedDispatch
         };
+        const builtin = x === '__Array_prototype_push' && !globalThis.precompile && !spreads && args.length > 0 && args.length <= 8
+          ? () => generatePush(scope, targetTmp, args) : () => generate(scope, builtinCallNode);
         // receivers with own properties can shadow their methods
         const shadowable = calleeMember && !globalThis.precompile && definedKeys.has(protoName);
         const shadowed = () => {
           const out = tmp(scope, T.jsval);
-          // arrays have theirs in the header
-          emitIf(scope, owner === 'Array' ? Bin('!=', T.u32, Load('u32', JvPtr(targetTmp), 12), Const(T.u32, 0)) : JvTruthy(builtinCall(scope, '__Porffor_object_underlyingIfAny', [ targetTmp ])),
+          // arrays have theirs in the header, few programs have one for any other type
+          let own;
+          if (owner === 'Array') own = Bin('!=', T.u32, Load('u32', JvPtr(targetTmp), 12), Const(T.u32, 0));
+            else {
+              own = tmp(scope, T.i32);
+              assign(scope, own, Const(T.i32, 0));
+              emitIf(scope, Call('porf_maybe_underlying', [ JvType(targetTmp) ], T.i32),
+                () => assign(scope, own, JvTruthy(builtinCall(scope, '__Porffor_object_underlyingIfAny', [ targetTmp ]))));
+            }
+          emitIf(scope, own,
             () => assign(scope, out, coerceValue(generate(scope, fallbackCall), T.jsval)),
-            () => assign(scope, out, coerceValue(generate(scope, builtinCallNode), T.jsval)));
+            () => assign(scope, out, coerceValue(builtin(), T.jsval)));
           return out;
         };
-        const call = (owner === 'Array' || owner === 'RegExp' || owner === 'TypedArray' || owner === 'Map' || owner === 'Set' || owner === 'Function' || owner === 'Porffor_Generator' || owner === 'Porffor_AsyncGenerator') && shadowable ? shadowed : () => generate(scope, builtinCallNode);
+        const call = (owner === 'Array' || owner === 'RegExp' || owner === 'TypedArray' || owner === 'Map' || owner === 'Set' || owner === 'Function' || owner === 'Porffor_Generator' || owner === 'Porffor_AsyncGenerator') && shadowable ? shadowed : builtin;
 
         if (owner === 'TypedArray') {
           typedArrayCall = call;
@@ -2735,11 +2777,12 @@ const typeUsed = (scope, x) => {
 
 // one function for a dispatch many sites would otherwise inline, whose own body takes the inline path
 let sharedFuncs;
-const sharedFunc = (src, strict = true) => {
+const sharedFunc = (src, strict = true, takesThis = false) => {
   const cacheKey = strict ? src : '#sloppy:' + src;
   if (sharedFuncs.has(cacheKey)) return sharedFuncs.get(cacheKey);
   const fn = semantic(parse(src)).body[0].expression;
   fn.body._sharedDispatch = true;
+  if (takesThis) fn.body._thisArg = fn.body.arguments.shift();
   fn.strict = strict;
   fn._noClosureEnv = true;
   const [ func ] = generateFunc({}, fn, true);

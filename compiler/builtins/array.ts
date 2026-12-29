@@ -648,6 +648,18 @@ export const __Array_prototype_at = function (this: any, index: any) {
   return __Porffor_array_get(O, k);
 };
 
+// whether push may just store n values: not with index keys on prototypes, or own properties that stop it
+export const __Porffor_array_appendable = (arr: i32, n: i32): i32 => {
+  const len: i32 = Porffor.IR.loadI32(arr, 0);
+  if (Porffor.fastOr(len < 0, len > 2147483647 - n, __Porffor_object_indexKeysUsed() != 0)) return 0;
+
+  const props: i32 = Porffor.IR.loadI32(arr, 12);
+  if (props == 0) return 1;
+  // length is always the first own property
+  if (Porffor.fastOr((Porffor.IR.loadU8(props, 4) & 0b0001) != 0, (__Porffor_object_slotFlags(props as object, 0) & 0b1000) == 0)) return 0;
+  return 1;
+};
+
 // 23.1.3.23 Array.prototype.push (...items)
 // https://tc39.es/ecma262/#sec-array.prototype.push
 export const __Array_prototype_push = function (this: any, ...items: any[]) {
