@@ -31,6 +31,23 @@ export const __Porffor_hashSvz = (key: any): i32 => {
     return hash;
   }
 
+  // equal bigints can be a double or limbs at any address
+  if (t == Porffor.TYPES.bigint) {
+    let hash: i32 = 0;
+    Porffor.c`
+    u64 h = 0;
+    if (porf_bigint_is_heap(${key})) {
+      const u32* limbs = (const u32*)(MEM + porf_bigint_ptr(${key}));
+      for (u32 i = limbs[1] + 1; i > 1; i--) h = h * 0x9e3779b97f4a7c15ull + limbs[i];
+    } else {
+      const u64 n = (u64)fabs(${key}.val);
+      h = (n >> 32) * 0x9e3779b97f4a7c15ull + (u32)n;
+    }
+    h = (h ^ h >> 32) * 0x9e3779b97f4a7c15ull;
+    ${hash} = (i32)(h ^ h >> 32);`;
+    return hash;
+  }
+
   return __Porffor_hashIdentity(key);
 };
 
