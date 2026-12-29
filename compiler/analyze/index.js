@@ -88,7 +88,7 @@ export class Cls {
     this.linked = this.symbols = this.listed = this.named = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.going = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = undefined;
-    this.how = this.callers = this.callable = this.bound = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.pairsAt = this.more = this.maker = this.value = undefined;
+    this.how = this.callers = this.callable = this.bound = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.pairsAt = this.more = this.live = this.maker = this.value = undefined;
   }
 }
 
@@ -1369,7 +1369,7 @@ export class Analysis {
       if (!l.has(key)) { l.add(key); this.reachable(x, key); }
     };
     for (const c of this.classes) if (isTyped(c) && c.accessors) for (const f of c.fields.values())
-      if (f.accessor && (!isBot(f.av) || [ f.getter, f.setter ].some(s => !isBot(s.av) && !(V.isStatic(s.av) && s.av.o[0]?.kind === 'func')))) { this.loosen(c); break; }
+      if (f.accessor && (!isBot(f.av) || [ f.getter, f.setter ].some(s => s.av.f || !s.av.o.every(x => x.kind === 'func')))) { this.loosen(c); break; }
     for (const c of this.classes) if (isTyped(c) && c.protoSlot) {
       const p = c.protoSlot.av;
       if (p.f || p.o.length !== 1) this.expose(c); else c.proto = p.o[0];
@@ -1422,7 +1422,7 @@ export class Analysis {
             for (const x of v.o) if (isTyped(x) && x.kind !== 'array' && this.keyStrings(k) === null && !this.named(x)) this.expose(x);
             break;
           }
-          case 'setprop': for (const x of v.o) if (isTyped(x) && x.kind === 'func' && i.x === 'length') this.expose(x); break;
+          case 'setprop': for (const x of v.o) if (isTyped(x)) if (x.kind === 'func' && i.x === 'length') this.expose(x); else this.settable(x, i.x); break;
           case 'delete': {
             const k = c.vals[i.a[1].id], key = k.sym ? symbolName(k.sym) : constOf(k) ? String(constOf(k).v) : null;
             for (const x of v.o) if (isTyped(x) && (this.field(x, key).accessor || this.wild(x, key))) this.expose(x);
@@ -1469,12 +1469,20 @@ export class Analysis {
     for (let p = x, first = true; p; p = p.proto, first = false) {
       const f = this.field(p, key);
       if (!f.exists) continue;
-      if (f.accessor) { if (!p.single || p.realm) this.expose(x); return; }
+      if (f.accessor) { if (p.realm || !first && !p.single && !this.link(x, p)) this.expose(x); return; }
       if (!first && !p.single && !this.link(x, p)) return this.expose(x);
       if (!f.absent) return;
       // what is above it, for objects that do not have it yet
       if (p.proto && !V.isStatic(this.find(x, p.proto, key))) this.expose(x);
       return;
+    }
+  }
+
+  settable(x, key) {
+    for (let p = x; p && isTyped(p); p = p.proto) {
+      const f = this.field(p, key);
+      if (f.accessor) { if (p !== x && !p.single && !V.isStatic(f.setter.av) && !this.link(x, p)) this.expose(x); return; }
+      if (f.exists && !f.absent) return;
     }
   }
 
