@@ -5,7 +5,7 @@ import os from 'node:os';
 import process from 'node:process';
 import { join } from 'node:path';
 import readTest262, { readOne } from './read.js';
-import { judge, loadPreludes, makeRunner, raiseStackLimit, startTccServer } from './shared.js';
+import { judge, loadPreludes, makeRunner, raiseStackLimit, startTccServer, timeoutArg } from './shared.js';
 
 const __dirname = import.meta.dirname;
 
@@ -19,7 +19,7 @@ const parseOnly = process.argv.includes('--parse-only');
 const resultsPath = join(__dirname, parseOnly ? 'parse-results.json' : 'results.json');
 const diffPath = join(__dirname, parseOnly ? 'parse-diff.json' : 'diff.json');
 const changedSetPath = join(__dirname, parseOnly ? 'parse-changed-set.json' : 'changed-set.json');
-const execTimeout = 5000;
+const execTimeout = timeoutArg(5000);
 if (cluster.isPrimary) {
   cluster.setupPrimary({ execArgv: [ ...process.execArgv, '--experimental-import-text', '--disable-warning=ExperimentalWarning' ] });
   raiseStackLimit();

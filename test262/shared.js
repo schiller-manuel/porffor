@@ -22,6 +22,19 @@ export const raiseStackLimit = () => {
   }
 };
 
+// --timeout=n: time limit in ms for each process of a test (selfhosted compiler, tcc -run, or cc then the binary)
+export const timeoutArg = fallback => {
+  const arg = process.argv.find(x => /^--timeout(=|$)/.test(x));
+  if (!arg) return fallback;
+
+  // node fires timers of 2^31 ms and more at once
+  const ms = Number(arg.slice('--timeout='.length));
+  if (Number.isInteger(ms) && ms > 0 && ms < 2 ** 31) return ms;
+
+  console.error(`expected --timeout=n with n in ms (1 to ${2 ** 31 - 1}), got ${arg}`);
+  process.exit(1);
+};
+
 const resolveTccPath = tcc => {
   execFileSync(tcc, [ '-v' ], { stdio: 'ignore' });
 
