@@ -11,8 +11,8 @@ export const __Map_prototype_get = function (this: Map, key: any) {
   const index: i32 = __Porffor_hashtableLookup(this, key);
   if (index == -1) return undefined;
 
-  const vals: any[] = Porffor.IR.loadI32(this, 4);
-  return vals[index];
+  const vals: i32 = Porffor.IR.loadI32(this, 4);
+  return Porffor.IR.loadJv(Porffor.IR.loadI32(vals, 4) + index * 8, 0);
 };
 
 export const __Map_prototype_set = function (this: Map, key: any, value: any) {

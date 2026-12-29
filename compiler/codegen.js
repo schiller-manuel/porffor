@@ -2449,8 +2449,16 @@ const generateCall = (scope, decl) => {
         const shadowable = calleeMember && !globalThis.precompile && definedKeys.has(protoName);
         const shadowed = () => {
           const out = tmp(scope, T.jsval);
-          // arrays have theirs in the header
-          emitIf(scope, owner === 'Array' ? Bin('!=', T.u32, Load('u32', JvPtr(targetTmp), 12), Const(T.u32, 0)) : JvTruthy(builtinCall(scope, '__Porffor_object_underlyingIfAny', [ targetTmp ])),
+          // arrays have theirs in the header, few programs have one for any other type
+          let own;
+          if (owner === 'Array') own = Bin('!=', T.u32, Load('u32', JvPtr(targetTmp), 12), Const(T.u32, 0));
+            else {
+              own = tmp(scope, T.i32);
+              assign(scope, own, Const(T.i32, 0));
+              emitIf(scope, Call('porf_maybe_underlying', [ JvType(targetTmp) ], T.i32),
+                () => assign(scope, own, JvTruthy(builtinCall(scope, '__Porffor_object_underlyingIfAny', [ targetTmp ]))));
+            }
+          emitIf(scope, own,
             () => assign(scope, out, coerceValue(generate(scope, fallbackCall), T.jsval)),
             () => assign(scope, out, coerceValue(builtin(), T.jsval)));
           return out;

@@ -36,7 +36,7 @@ const BIN_PREC = {
 // inlining these has little perf benefit and significantly increases binary size
 const NEVER_INLINE = new Set([
   '__Porffor_object_get_icSlow', '__Porffor_object_get_icMiss', '__Porffor_object_set_icMiss', '__Porffor_object_get_withHash', '__Porffor_array_holeGet', '__Porffor_array_undefinedGet',
-  '__Porffor_hashtableForward', '__ecma262_ToNumeric', '__RegExp_prototype_exec', '#main_part'
+  '__Porffor_hashtableForward', '__Porffor_hashtableCompact', '__Porffor_hashtableFindEqual', '__Porffor_hashtableFindString', '__Porffor_hashWideStr', '__ecma262_ToNumeric', '__RegExp_prototype_exec', '#main_part'
 ]);
 
 // hot property lookup helpers: inlined into the generic get/set paths
@@ -4184,11 +4184,12 @@ static u32 porf_gc_weakmap_hash(f64 key) {
 
 static void porf_gc_weakmap_insert_bucket(i32 buckets, u32 capacity, f64 key, u32 index) {
   if (buckets == 0 || capacity == 0) return;
-  u32 slot = porf_gc_weakmap_hash(key) & (capacity - 1u);
+  const u32 hash = porf_gc_weakmap_hash(key);
+  u32 slot = hash & (capacity - 1u);
   while (1) {
     const i32 bucket_ptr = buckets + (i32)(slot * 4u);
     if (*(u32*)(MEM + bucket_ptr) == 0u) {
-      *(u32*)(MEM + bucket_ptr) = index + 1u;
+      *(u32*)(MEM + bucket_ptr) = (hash & ~(capacity - 1u)) | (index + 1u);
       return;
     }
     slot = (slot + 1u) & (capacity - 1u);
@@ -5006,6 +5007,7 @@ static jsbits porf_async_context = JV_UNDEFINED_BITS;
 static u32 porf_accessor_keys[64];
 // types that have ever had an underlying object
 static u32 porf_underlying_types[8];
+static inline i32 porf_maybe_underlying(i32 type) { return (i32)(porf_underlying_types[(u32)type >> 5 & 7u] >> ((u32)type & 31u) & 1u); }
 static u32 porf_promise_job_head = 0;
 static u32 porf_promise_job_len = 0;
 static u32 porf_promise_job_cap = 0;
