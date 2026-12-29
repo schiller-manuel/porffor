@@ -175,6 +175,7 @@ export class Emitter {
     this.allocs = new Map();
     this.lateWides = [];
     this.moments = [];
+    this.shifts = false;
     this.statics = new Map();
     this.helpers = main?.helpers ?? new Map();
     this.queue = [];
@@ -507,16 +508,16 @@ export class Emitter {
     }
     for (const l of new Set([ layout, last ])) for (const e of l.envs) types[e.cid] = mask([ [ 4, 'ref' ], ...e.slots.map(s => [ s.off, l.repOf(l.group(s)) ]) ]);
     const { regexps } = this, text = headOf({
-      seg: image.seg, types: Array.from({ length: last.cid }, (_, i) => types[i] ?? '{0}'), slots: slots.length ? slots : [ 0 ], roots: [ 0, ...image.roots ], used: this.link.types,
+      seg: image.seg, types: Array.from({ length: last.cid }, (_, i) => types[i] ?? '{0}'), slots: slots.length ? slots : [ 0 ], roots: [ 0, ...image.roots ], used: this.link.types, shifts: this.shifts,
       tables: regexps.done.size ? regexps.tables() : null, matchers: regexps.text, extra: this.extra.map(x => x.text).join('\n')
     });
-    return { text, matchers: this.regexps.text, kinds: new Map(groups.map(g => [ g.id, CTYPE[layout.repOf(g)] ])), makers: this.makers };
+    return { text, matchers: this.regexps.text, kinds: new Map(groups.map(g => [ g.id, CTYPE[layout.repOf(g)] ])), makers: this.makers, shifts: this.shifts };
   }
 }
 
 // only keeps text, so the rest can be freed before static data is placed
-const headOf = ({ seg, types, slots, roots, used, tables, matchers, extra }) => (offsets, split) =>
-  `#define IMG ${offsets[seg]}u\n` + typedHeap({ types, slots, roots, image: 'IMG', used }) + (tables === null ? '' : REGEX + tables + '\n' + (split ? '' : matchers.join('\n') + '\n')) +
+const headOf = ({ seg, types, slots, roots, used, shifts, tables, matchers, extra }) => (offsets, split) =>
+  `#define IMG ${offsets[seg]}u\n` + typedHeap({ types, slots, roots, image: 'IMG', used, shifts }) + (tables === null ? '' : REGEX + tables + '\n' + (split ? '' : matchers.join('\n') + '\n')) +
     extra.replace(/\x01D(\d+)\x01/g, (_, n) => `${offsets[n]}u`) + '\n';
 
 const EFFECTS = new Set([ 'setprop', 'setelem', 'setvar', 'setmem', 'call', 'callm', 'callspread', 'new', 'newspread', 'super', 'superspread', 'ret', 'throw', 'trypush', 'trypop', 'catch',

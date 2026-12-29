@@ -348,7 +348,7 @@ export const nativeCall = (a, c, i, name, thisv, args, isNew) => {
     return general();
   }
 };
-const UNTYPED = new Set([ 'unshift', 'shift', 'reverse', 'concat', 'sort', 'indexOf' ].map(x => 'Array.prototype.' + x));
+const UNTYPED = new Set([ 'unshift', 'reverse', 'concat', 'sort', 'indexOf' ].map(x => 'Array.prototype.' + x));
 const loose = x => (x.f & (O | BIG | SYM)) !== 0 || x.o.some(c => c.loose && !c.realm);
 const READS = new Set([ 'Array.prototype.join', 'Array.prototype.toString', 'Array.isArray', 'Boolean', 'Object.prototype.valueOf', 'Object.prototype.toString', 'Function.prototype.toString' ]);
 const MAKES = /^((Weak)?(Map|Set)|__Porffor_AsyncLocalStorage|Array|Object|Array\.prototype\.slice|String\.prototype\.(split|match)|RegExp\.prototype\.exec)$/;

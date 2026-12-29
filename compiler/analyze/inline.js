@@ -44,7 +44,6 @@ const ARRAY = {
   fill: argc => argc === 1 ? '(v) { for (let i = 0; i < this.length; i++) PUT(this, i, v); return this; }' : null,
   reverse: () => '() { for (let i = 0, j = this.length - 1; i < j; i++, j--) { const x = AT(this, i); PUT(this, i, AT(this, j)); PUT(this, j, x); } return this; }',
   toReversed: () => '() { const r = []; for (let i = this.length - 1; i >= 0; i--) r.push(AT(this, i)); return r; }',
-  shift: () => '() { const n = this.length; if (n === 0) return undefined; const v = AT(this, 0); for (let i = 1; i < n; i++) PUT(this, i - 1, AT(this, i)); this.pop(); return v; }',
   unshift: argc => argc ? `(${list(argc, 'x')}) { const n = this.length; ${each(argc, x => `this.push(${x});`)} for (let i = n - 1; i >= 0; i--) PUT(this, i + ${argc}, AT(this, i)); ${list(argc, 'x').map((x, i) => `PUT(this, ${i}, ${x});`).join(' ')} return n + ${argc}; }` : null,
   splice: argc => {
     const k = Math.max(argc - 2, 0);
