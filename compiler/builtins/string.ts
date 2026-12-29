@@ -1247,6 +1247,45 @@ export const __Porffor_string_compare = (a: any, b: any): i32 => {
   return 0;
 };
 
+// in en-US, 2 when it takes more than this. per character: order of the letters << 8 | accent << 1 | upper case
+export const __Porffor_string_localeOrder = (a: i32, b: i32, aWide: i32, bWide: i32): i32 => {
+  let out: i32 = 0;
+  Porffor.c`{
+    static const u16 ranks[256] = {
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 256, 512, 768, 1024, 1280, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      1536, 3072, 4096, 7168, 9728, 7424, 6912, 3840, 4352, 4608, 6144, 8192, 2304, 2048, 3584, 6400, 9984, 10240, 10496, 10752, 11008, 11264, 11520, 11776, 12032, 12288, 2816, 2560, 8448, 8704, 8960, 3328,
+      5888, 12545, 12801, 13057, 13313, 13569, 13825, 14081, 14337, 14593, 14849, 15105, 15361, 15617, 15873, 16129, 16385, 16641, 16897, 17153, 17409, 17665, 17921, 18177, 18433, 18689, 18945, 4864, 6656, 5120, 7936, 1792,
+      7680, 12544, 12800, 13056, 13312, 13568, 13824, 14080, 14336, 14592, 14848, 15104, 15360, 15616, 15872, 16128, 16384, 16640, 16896, 17152, 17408, 17664, 17920, 18176, 18432, 18688, 18944, 5376, 9216, 5632, 9472, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      12559, 12555, 12565, 12579, 12573, 12569, 0, 13097, 13583, 13579, 13589, 13597, 14607, 14603, 14613, 14621, 13361, 15907, 16143, 16139, 16149, 16163, 16157, 0, 16167, 17679, 17675, 17685, 17693, 18699, 19201, 0,
+      12558, 12554, 12564, 12578, 12572, 12568, 0, 13096, 13582, 13578, 13588, 13596, 14606, 14602, 14612, 14620, 13360, 15906, 16142, 16138, 16148, 16162, 16156, 0, 16166, 17678, 17674, 17684, 17692, 18698, 19200, 18716
+    };
+    const u8 *const p = MEM + (u32)${a} + 4, *const q = MEM + (u32)${b} + 4;
+    const u32 n = *(const u32*)(p - 4), m = *(const u32*)(q - 4), l = n < m ? n : m;
+    int accent = 0, upper = 0;
+    u32 i = 0;
+    for (;; i++) {
+      // reading past the end stays inside the heap
+      if (!(${aWide} | ${bWide})) for (; i < l; i += 8) {
+        u64 x, y;
+        memcpy(&x, p + i, 8); memcpy(&y, q + i, 8);
+        if (x != y) { i += (u32)__builtin_ctzll(x ^ y) >> 3; break; }
+      }
+        else while (i < l && (${aWide} ? ((const u16*)p)[i] : p[i]) == (${bWide} ? ((const u16*)q)[i] : q[i])) i++;
+      if (i >= l) i = l;
+      const u32 c = i >= n ? 0 : ${aWide} ? ((const u16*)p)[i] : p[i], d = i >= m ? 0 : ${bWide} ? ((const u16*)q)[i] : q[i];
+      const int r = c > 255 ? 0 : ranks[c], s = d > 255 ? 0 : ranks[d];
+      if (i == l) { ${out} = n == m ? accent ? accent < 0 ? -1 : 1 : upper : !(r | s) ? 2 : n < m ? -1 : 1; break; }
+      if (!r || !s) { ${out} = 2; break; }
+      if ((r ^ s) >> 8) { ${out} = r < s ? -1 : 1; break; }
+      if (!accent) accent = (r >> 1) - (s >> 1);
+      if (!upper) upper = (r & 1) - (s & 1);
+    }
+  }`;
+  return out;
+};
+
 export const __String_prototype_localeCompare = function (this: string, compareString: any): -1 | 0 | 1 { return __Porffor_string_compare(this, ecma262.ToString(compareString)); };
 export const __ByteString_prototype_localeCompare = function (this: bytestring, compareString: any): -1 | 0 | 1 { return __Porffor_string_compare(this, ecma262.ToString(compareString)); };
 

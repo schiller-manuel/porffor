@@ -95,6 +95,16 @@ const table = {
     const s = b.temp('u64', b.str(t));
     return i32(`str_index(${s}, ${b.str(arg(b, args, 0))}, ${missing(args[1]) ? '0' : `clampi(${b.f64(args[1])}, SLEN(${s}))`})`, int(-1, 2 ** 30));
   },
+  'String.prototype.localeCompare': (b, i, t, args, isNew, name) => {
+    const locale = args.length > 1 ? constOf(args[1].av) : { v: undefined };
+    if (!args.length || args[0].av.o.length || args[0].av.f & (O | SYM | BIG) || !missing(args[2]) || !locale || !/^(undefined|en(-[A-Z]{2})?)$/.test(String(locale.v))) none();
+    const x = string(b.temp('u64', b.str(t))), y = string(b.temp('u64', b.str(args[0])));
+    const r = b.temp('int', b.em.conv(b.builtin('__Porffor_string_localeOrder', [ ...[ x, y ].map(s => i32(`(int)(u32)${s.code}`)), ...[ x, y ].map(s => i32(`SWIDE(${s.code})`)) ]), 'i32'));
+    b.line(`if (UNLIKELY(${r} == 2)) {`);
+    b.genericNative(i, name, x, [ y, ...args.slice(1) ], isNew, v => b.line(`${r} = ${b.em.conv(v, 'i32')};`));
+    b.line('}');
+    return i32(r, int(-1, 1));
+  },
   'String.prototype.concat': (b, i, t, args) => string(args.reduce((r, x) => `str_cat(${r}, ${b.str(x)})`, b.str(t))),
   'String.fromCharCode': (b, i, t, args) => {
     if (args.length === 1) return string(`str_char((u16)${b.int32(args[0])})`);
