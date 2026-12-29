@@ -2607,7 +2607,7 @@ const generateCall = (scope, decl) => {
     calleeVal = generate(scope, decl.callee);
     if (!decl._new) thisVal = decl._thisArg ? reuse(scope, generate(scope, decl._thisArg)) : createThisArg(scope, decl);
   }
-  calleeVal = reuseBefore(scope, calleeVal, decl.arguments);
+  calleeVal = reuseBefore(scope, coerceValue(calleeVal, T.jsval), decl.arguments);
 
   if (decl.optional) {
     emitIf(scope, nullish(scope, calleeVal), () => {
@@ -4845,7 +4845,7 @@ const generateThrow = (scope, decl) => {
     }
   }
 
-  stmt(scope, Throw(generate(scope, decl.argument)));
+  stmt(scope, Throw(coerceValue(generate(scope, decl.argument), T.jsval)));
 };
 
 // exits inside a try with a finalizer record themselves in #fin_pend and jump to the finalizer, which then completes them
@@ -5894,7 +5894,7 @@ const generateClass = (scope, decl) => {
   // wire constructor + prototype chains to the superclass, null superclass included
   let sup = null;
   if (decl.superClass) {
-    sup = reuseNamed(scope, generate(scope, decl.superClass));
+    sup = reuseNamed(scope, coerceValue(generate(scope, decl.superClass), T.jsval));
     const supIdent = { type: 'Identifier', name: sup[N_A] };
 
     emitIf(scope, Bin('&&', T.i32, Bin('==', T.i32, JvType(sup), Const(T.i32, TYPES.object)), Un('!', T.i32, JvTruthy(sup))),
