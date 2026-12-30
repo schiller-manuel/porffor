@@ -2263,15 +2263,17 @@ export class Body {
   closure(i) {
     const c = this.av(i).o[0], d = this.a.rootEnv(c.env), env = d && this.layout.dynamic(d) ? this.envCode(i.a[0]) : '0';
     if (!isTyped(c)) return this.assign(i, { av: this.av(i), rep: 'box', code: `(${FUNC_B} | porf_fn_new(\x01I${this.em.genericOf(c).index}\x01, ${env}))` });
+    const own = this.layout.fieldsOf(c), made = c.fn.prototyped ? own.find(f => f.name === 'prototype' && f !== c.more) : null;
+    // first, the collector reads what is in the function's slots as soon as something else is allocated
+    const p = made ? this.a.protoOf(c) : null, t = made && this.temp('u32', `${this.em.allocator(p)}()`);
     this.line(`v${i.id} = ALLOC(${c.size}); CID(v${i.id}) = ${c.cid}; M(Env, v${i.id}, 4) = ${env};`);
-    for (const f of this.layout.fieldsOf(c)) {
+    for (const f of own) {
       const g = this.layout.group(f), rep = this.layout.repOf(g);
-      if (f.name === 'prototype' && f !== c.more && c.fn.prototyped) {
-        const p = this.a.protoOf(c);
-        const t = this.temp('u32', `${this.em.allocator(p)}()`), k = this.a.field(p, 'constructor');
+      if (f === made) {
+        const k = this.a.field(p, 'constructor');
         for (const x of this.layout.fieldsOf(p)) if (x.absent && x.def.o.some(o => o.realm)) this.store(x, t, this.layout.group(x).off, this.constSource(x.def).v);
         if (k.stored && !this.layout.isConst(k.av)) this.store(k, t, this.layout.group(k).off, { av: objOf(c), rep: 'ref', code: 'v' + i.id });
-        this.store(f, 'v' + i.id, g.off, { av: objOf(p), rep: 'ref', code: t });
+        this.store(f, 'v' + i.id, g.off, { av: objOf(p), rep: 'ref', code: t }, 'only');
       } else this.line(`M(G${g.id}, v${i.id}, ${g.off}) = ${f.absent ? this.em.conv(this.constSource(f.def).v, rep, g.av) : this.em.literal(UNDEF, rep)};`);
     }
   }
