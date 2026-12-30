@@ -161,7 +161,7 @@ export const covers = (a, name, thisv, args) => {
 export const looks = (a, key, args) => CALLING.has(key) && LOOKS.test(key) && a.above.length === 0 && callable(a, args[0]);
 
 // what x.bind(this, …) gives can be written out, not for a function bound again and again
-export const binds = (a, x) => x.kind === 'func' && !(x.fn.bound > 2) && !x.anyName && (!x.leaked || isBot(a.read(a.fnNames))) && [ 'name', 'length' ].every(k => { const f = a.field(x, k); a.read(f); return !f.exists; });
+export const binds = (a, x) => x.kind === 'func' && !(x.fn.bound > 2) && !x.fn.titled && !x.anyName && (!x.leaked || isBot(a.read(a.fnNames))) && [ 'name', 'length' ].every(k => { const f = a.field(x, k); a.read(f); return !f.exists; });
 export const binder = (fn, n, unit) => {
   const own = fn.usesArguments || fn.rest !== null ? [ '...y' ] : list(Math.max(fn.node.params.length - n, 0), 'y');
   const given = list(n, 'x'), all = [ ...given, ...own ].join(', '), call = `Porffor.callThis(${[ 'f', 't', ...given, ...own ].join(', ')})`;

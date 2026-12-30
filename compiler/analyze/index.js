@@ -101,7 +101,7 @@ export class Cls {
     this.protoSlot = null; // for prototypes only known at runtime
     this.owner = null; // the class or version it is only there for
     // all are set here so objects have one shape
-    this.linked = this.symbols = this.listed = this.named = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.going = false;
+    this.linked = this.symbols = this.listed = this.named = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.going = this.calling = this.nameRead = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = this.some = this.wraps = undefined;
     this.how = this.callers = this.callable = this.bound = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = undefined;
@@ -712,7 +712,7 @@ export class Analysis {
     if (c.loose || this.frozen) return;
     // always are, whatever is in them
     if (c.kind === 'host' && !c.leaked && (c.held || c.gives || c.bound)) return;
-    if (!known(c) || this.fromUnknown(c)) return this.loosen(c);
+    if (!known(c) || this.fromUnknown(c) || c.fn?.title === null) return this.loosen(c);
     c.loose = true;
     this.loosenings++;
     this.retire(c);
@@ -2507,7 +2507,21 @@ export class Analysis {
     if (!f.exists) f.late = true;
     this.writeField(f, v, true);
   }
-  // recv: what getters are called on
+  // functions under computed keys, their title is null when it is only known at runtime
+  titles(v, k, prefix) {
+    if (isBot(k)) return;
+    const key = k.sym ? symbolName(k.sym) : constOf(k) ? String(constOf(k).v) : null, title = key === null ? null : prefix + V.nameOf(key);
+    for (const x of v.o) if (x.kind === 'func') {
+      const { fn } = x;
+      if (fn.title === undefined) fn.title = fn.called === undefined || fn.called === title ? title : null; else if (fn.title !== title) fn.title = null;
+      if (fn.title === null && (x.loose || x.nameRead)) this.loosen(x);
+    }
+  }
+  asksName(x) {
+    x.nameRead = true;
+    if (x.fn?.title === null) this.loosen(x);
+  }
+  // recv: what getters are called on, a class or any value
   lookup(o, key, c = null, i = null, recv = o) {
     if (key === 'length' && o.kind === 'host' && o.type in V.ELEMENTS) return LENGTH;
     if (o.moved) { this.unknown(); return ANY; }
@@ -2516,10 +2530,11 @@ export class Analysis {
     }
     if (o.kind === 'func' && (key === 'name' || key === 'length')) {
       const f = this.field(o, key), own = key === 'name' ? STRING : constAV(o.fn.length);
+      if (key === 'name') this.asksName(o);
       this.read(f);
       if (o.leaked && !isBot(this.read(this.fnNames))) return ANY;
       if (!f.exists) return own;
-      if (f.late) return join(own, this.find(o, o, key, c, i, recv));
+      if (f.late || f.absent) return join(own, this.find(o, o, key, c, i, recv));
     }
     if (key === '__proto__') { this.loosen(o); return ANY; }
     if (o.match && !o.leaked && (key === 'index' || key === 'input')) { o.asked = true; return key === 'index' ? LENGTH : STRING; }
@@ -2728,6 +2743,7 @@ export class Analysis {
       if (x.some) { this.setNative(x, v, constAV(key)); continue; }
       const own = this.field(x, key);
       this.read(own);
+      if (x.kind === 'func' && (key === 'name' || key === 'length') && !own.exists) { this.throws('TypeError'); this.loosen(x); }
       if (x.closed && !own.exists) this.expose(x);
       if (own.accessor) { this.callSetter(c, i, own, x, v); if (isBot(own.av)) continue; }
       if (x.anyAccess && this.wild(x, key)) { const f = this.read(x.anyAccess.setter); if (!isBot(f)) this.callBack(f, objOf(x, x.single), [ v ]); }
@@ -2998,7 +3014,7 @@ export class Analysis {
       } else if (p.loose && !known(p)) { r = this.anything(); return; }
       if (p.kind === 'array') r = join(r, join(join(this.read(p.elem), this.read(p.extra)), V.canBe(facts, 'length') ? this.read(this.lengths) : BOT));
         else if (p.extra) r = join(r, this.read(p.extra));
-      if (p.kind === 'func' && (V.canBe(facts, 'name') || V.canBe(facts, 'length'))) r = join(r, join(STRING, LENGTH));
+      if (p.kind === 'func' && (V.canBe(facts, 'name') || V.canBe(facts, 'length'))) { this.asksName(p); r = join(r, join(STRING, LENGTH)); }
       if (!p.realm) {
         this.ownFields(p);
         for (const f of p.fields.values()) if (f.exists && V.canBe(facts, f.name)) r = join(r, f.accessor ? this.gives(f, x) : this.read(f));
@@ -3093,6 +3109,7 @@ export class Analysis {
       for (const f of x.fields.values()) for (const n of f.readers) this.push(n);
     }
     this.write(x.extra, v);
+    if (defined && x.kind === 'func') for (const n of [ 'name', 'length' ]) if (this.wild(x, n)) this.redefined(x, n, v);
     // prototype of functions stays as it is
     for (const f of x.fields.values()) if (f.exists && (defined || !(f.accessor && isBot(f.av))) && this.wild(x, f.name)) this.write(f, v);
   }
@@ -3497,7 +3514,7 @@ export class Analysis {
         }
         return;
       }
-      case 'setname': return v[0];
+      case 'setname': this.titles(v[0], v[1], i.x.prefix); return v[0];
       case 'room': { const cls = this.arrayAt(i.x.node); cls.elem.of = cls; this.mix(cls); return objOf(cls); }
       case 'push': for (const x of v[0].o) this.write(x.elem, v[1]); return;
       case 'gap': if (v[1].o.some(x => x.holed)) for (const x of v[0].o) { x.holed = true; this.expose(x); } return;

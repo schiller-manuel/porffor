@@ -1,6 +1,6 @@
 // how values are kept in C variables and in memory
 import { Field, goesOver } from '../analyze/index.js';
-import { AV, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, BOT, UNDEF, OBJECT, MAX_INT, join, objOf, isStatic, isTyped, isBot, isPrivate, isSymbolName, symbolName, constOf, unsigned } from '../analyze/value.js';
+import { AV, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, BOT, UNDEF, OBJECT, MAX_INT, join, objOf, isStatic, isTyped, isBot, isPrivate, isSymbolName, symbolName, constAV, constOf, unsigned } from '../analyze/value.js';
 
 const OTHER = U | N | T | F | S | ARGS | O | BIG | SYM | TDZ;
 // b: 0 or 1. ref: null 0, undefined 1 or the address of a typed object. box: any value, NaN-boxed
@@ -195,8 +195,10 @@ export class Layout {
   }
   defaultOf(f) {
     if (f.def) return f.def;
-    const d = f.cls.proto ? this.a.find(f.cls, f.cls.proto, f.name) : UNDEF;
-    if (!isStatic(d)) throw new Error(`${f.name} over a changing default`);
+    const { cls, name } = f;
+    if (cls.kind === 'func' && (name === 'name' || name === 'length')) return f.def = constAV(name === 'name' ? cls.fn.jsName : cls.fn.length ?? 0);
+    const d = cls.proto ? this.a.find(cls, cls.proto, name) : UNDEF;
+    if (!isStatic(d)) throw new Error(`${name} over a changing default`);
     return f.def = d;
   }
   union(x, y) {

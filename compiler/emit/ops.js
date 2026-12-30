@@ -629,8 +629,9 @@ export default B => {
       case 'setname': {
         const f = v(0);
         if (skip) return;
+        if (!f.av.f && f.av.o.every(x => typeof x.fn?.title === 'string')) return done(f);
         this.split(f, f => done(f), f => {
-          this.builtinVoid('__Porffor_function_setName', [ f, v(1), em.constV('') ]);
+          this.builtinVoid('__Porffor_function_setName', [ f, v(1), em.constV(i.x.prefix) ]);
           done(f);
         });
         return;

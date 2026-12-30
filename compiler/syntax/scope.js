@@ -66,7 +66,7 @@ export class Scope {
 
 export class FuncInfo {
   // without what the linker made it unique with
-  get jsName() { return this.name.replace(/(?<=.)#m[0-9a-z]+$/, '').replace(/^__[A-Z][A-Za-z]+_prototype_(?=\w)/, ''); }
+  get jsName() { return this.title ?? this.name.replace(/(?<=.)#m[0-9a-z]+$/, '').replace(/^__[A-Z][A-Za-z]+_prototype_(?=\w)/, ''); }
   constructor(node, parent, kind = '') {
     this.id = nextId++;
     this.node = node;
