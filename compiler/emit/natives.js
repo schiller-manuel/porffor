@@ -174,7 +174,7 @@ const table = {
   },
   'String.prototype.concat': (b, i, t, args) => string(args.reduce((r, x) => `str_cat(${r}, ${b.str(x)})`, b.str(t))),
   'String.fromCharCode': (b, i, t, args) => {
-    if (args.length === 1) return string(`str_char((u16)${b.int32(args[0])})`);
+    if (args.length === 1) return string(`${b.char(i) ? b.withChars('chr_box') : 'str_char'}((u16)${b.int32(args[0])})`);
     return string(args.reduce((r, x) => `str_cat(${r}, str_char((u16)${b.int32(x)}))`, 'EMPTY_B'));
   },
   'String': (b, i, t, args) => string(!args.length ? 'EMPTY_B' : args[0].av.f & SYM ? none() : b.str(args[0])),

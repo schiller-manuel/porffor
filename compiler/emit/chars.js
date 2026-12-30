@@ -19,6 +19,9 @@ const numberOf = av => {
 };
 const TURNED = { __proto__: null, '<': '>', '<=': '>=', '>': '<', '>=': '<=' };
 
+// one pair of parentheses around everything
+const whole = code => { let n = 0; for (let i = 0; i < code.length; i++) if (code[i] === '(') n++; else if (code[i] === ')' && !--n) return i === code.length - 1; return false; };
+
 export default B => {
   const inputs = (b, i) => i.op === 'phi' ? i.a.filter((x, n) => b.v.edges[i.b.first + n]) : [ i.a[0] ];
   B.mayBeChar = function (i) {
@@ -27,9 +30,15 @@ export default B => {
     if (!only(av, S | U) || !(av.f & S)) return false;
     if (passes(i)) return true;
     if (this.isGeneral(i)) return false;
-    if (i.op === 'callm') return i.x.key === 'charAt' && this.ofText(i, withFlags(this.av(i.a[0]), ~NIL));
+    if (i.op === 'callm') return i.x.key === 'charAt' ? this.ofText(i, withFlags(this.av(i.a[0]), ~NIL)) : i.x.key === 'fromCharCode' && i.a.length === 2 && this.givesChar(i);
     const k = this.av(i.a[1]), o = this.fast ? this.a.likely(this.av(i.a[0]), i, k) : this.av(i.a[0]);
     return only(k, NUM | NZ) && only(o, S | NIL) && (o.f & S) !== 0;
+  };
+  B.givesChar = function (i) {
+    const [ o, k ] = i.a.map(x => this.av(x));
+    if (o.f || o.o.length !== 1 || o.o[0].native !== 'String' || !only(k, NUM | NZ)) return false;
+    const f = this.a.lookup(o.o[0], i.x.key);
+    return !f.f && f.o.length === 1 && f.o[0].native === 'String.fromCharCode';
   };
   // those that get to each other are all numbers or none is
   B.char = function (i) {
@@ -72,7 +81,7 @@ export default B => {
       case 'callm': return i.a[0] === x && i.x.key === 'charCodeAt' && this.ofText(i, this.av(x)) && (i.a.length < 2 || constOf(this.av(i.a[1]))?.v === 0) && !this.isGeneral(i);
       case 'bin': {
         const y = this.av(i.a[i.a[0] === x ? 1 : 0]);
-        return /^[!=]==$/.test(i.x) || only(y, /^[!=]=$/.test(i.x) ? S | NIL : S | U) && /^([!=]=|[<>]=?)$/.test(i.x);
+        return i.x === '+' ? only(this.av(i), S) && i.a.some(z => only(this.av(z), S)) : /^[!=]==$/.test(i.x) || only(y, /^[!=]=$/.test(i.x) ? S | NIL : S | U) && /^([!=]=|[<>]=?)$/.test(i.x);
       }
     }
     return false;
@@ -94,7 +103,7 @@ export default B => {
   B.charAt = function (s, at, none) { return this.withChars(`chr_box(chr_at(${s}, ${at}, ${none}))`); };
   // the number of a text there is C for
   B.charOf = function (code) {
-    return /^chr_box\((\w+|chr_at\(.*\))\)$/.test(code) ? code.slice(8, -1) : this.withChars(`chr_of(${code})`);
+    return code.startsWith('chr_box(') && whole(code.slice(7)) ? code.slice(8, -1) : this.withChars(`chr_of(${code})`);
   };
   B.charIn = function (x, code) { const n = this.char(x) ? 'v' + x.id : numberOf(this.av(x)); return n === null ? this.charOf(code) : String(n); };
   // undefined is neither below nor above any

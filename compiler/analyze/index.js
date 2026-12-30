@@ -2845,7 +2845,8 @@ export class Analysis {
       if (k.f & (D | NAN | U) || k.lo < 0 || k.hi >= list.length) r = join(r, UNDEF);
     }
     if (o.f & S) {
-      r = join(r, join(numeric || k.f & S || other ? STRING : BOT, UNDEF));
+      r = join(r, numeric || k.f & S || other ? STRING : BOT);
+      if (!(o.s && !(k.f & ~(I | NZ)) && !k.o.length && k.lo >= 0 && o.s.every(s => k.hi < s.length))) r = join(r, UNDEF);
       if (named & ~U) r = join(r, LENGTH);
     }
     if (o.f & (NUM | BOOL | BIG | SYM)) r = join(r, UNDEF);
