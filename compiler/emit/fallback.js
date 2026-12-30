@@ -582,8 +582,11 @@ export default (Body, Emitter) => {
   B.forInHas = function (i) {
     const v = this.val(i.a[0]), k = this.val(i.a[1]), t = 'x' + this.temps++;
     this.line(`int ${t} = 1;`);
+    const arrays = this.arrays(v.av);
     // proxies were asked when the keys were listed
-    this.split(v, () => {}, v => {
+    this.split(v, o => {
+      if (arrays.length) this.dispatch(o.av.o, o.code, c => ({ text: c.kind, v: c.kind === 'array' }), array => { if (array) this.hasIndex({ ...o, av: { ...o.av, o: arrays } }, this.val(i.a[2]), r => this.line(`${t} = ${r.code};`)); });
+    }, v => {
       if (!(v.av.f & O) && !v.av.o.length) return;
       const b = this.em.conv(v, 'box'), shape = `fs${i.list.id}`, plain = this.moreVars?.has(shape);
       this.line(`if (${plain ? `!((${b} >> 43) == (NULL_B >> 43) && ${shape} && *(u16*)(MEM + (u32)${b} + 6) == (u16)${shape}) && ` : ''}ISOBJECT(${b}) && (${b} >> 43) != (PROXY_B >> 43)) {`);
