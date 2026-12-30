@@ -496,6 +496,8 @@ export class Emitter {
     if (c.generic && !c.awake) {
       const b = new Body(this, c, c, null);
       b.begin(c.sig.f);
+      // called without new it only throws, which needs no version of it
+      b.line(b.needsNew());
       b.line(b.throwText('Error', `${c.fn.jsName || 'a function'} was called by code taken not to`));
       b.line('__builtin_unreachable();');
       return b.flush();
@@ -2923,8 +2925,11 @@ export class Body {
     });
     if (this.c.fn.program) this.finishProgram();
     if (this.c.fn.generator) this.points ??= [];
-    const { sig, fn } = this.c, check = sig.constructs && fn.cls ? `if (UNLIKELY(tnewtarget.type == 0)) ${this.throwText('TypeError', `Class constructor ${fn.jsName} cannot be invoked without 'new'`)}\n` : '';
-    this.end(check + (this.c.steps ? this.stepping() : this.points ? this.coroutine() : 'goto Lb0;'));
+    this.end(this.needsNew() + (this.c.steps ? this.stepping() : this.points ? this.coroutine() : 'goto Lb0;'));
+  }
+  needsNew() {
+    const { sig, fn } = this.c;
+    return sig.constructs && fn.cls ? `if (UNLIKELY(tnewtarget.type == 0)) ${this.throwText('TypeError', `Class constructor ${fn.jsName} cannot be invoked without 'new'`)}\n` : '';
   }
   writeSlow(fast, f) {
     this.begin(f);
