@@ -316,6 +316,7 @@ export class Analysis {
     this.wildOn = new Set(); // objects those can be on
     this.programSize = 0;
     this.converted = new Set(); // classes made primitives
+    this.built = new Set(); // known texts that are on the heap
     this.cloned = 0; // instructions in all clones
     this.perFn = new Map();
     V.hooks.lost = list => { if (!this.frozen) for (const c of list) this.loosen(c); };
@@ -1765,12 +1766,14 @@ export class Analysis {
           return V.withFlags(v, i.x === 'instanceof' ? O : -1, keep.length === v.o.length ? v.o : keep);
         }
         if (i.a.length > 1 && isBot(val(1))) return BOT;
+        let r;
         if (i.x.yes !== undefined) {
           let by = val(1);
           if (i.x.key !== null) by = by.f & ~NIL ? ANY : by.o.reduce((r, o) => join(r, this.lookup(o, i.x.key)), BOT);
-          return by.f & O || !by.o.length ? v : by.o.reduce((r, o) => join(r, told(o, i.x, v)), BOT);
-        }
-        return V.refine(i.x, v, i.a.length > 1 ? val(1) : null);
+          r = by.f & O || !by.o.length ? v : by.o.reduce((r, o) => join(r, told(o, i.x, v)), BOT);
+        } else r = V.refine(i.x, v, i.a.length > 1 ? val(1) : null);
+        if (r.s?.length > 1 && !v.s) for (const x of r.s) this.built.add(x);
+        return r;
       }
 
       case 'getprop': return this.isUnset(c, i) ? this.inherited(c.custom, i.x, c, i) : this.getProp(c, i, this.recv(val(0), i), i.x);
@@ -3280,6 +3283,7 @@ export class Analysis {
           if (a.s && b.s && a.f === S && b.f === S && a.s.length * b.s.length <= 32) {
             const all = [];
             for (const x of a.s) for (const y of b.s) all.push(x + y);
+            if (all.length > 1) for (const x of all) this.built.add(x);
             return V.strings(all);
           }
           const ka = constOf(a), kb = constOf(b);
