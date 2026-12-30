@@ -149,7 +149,8 @@ const owning = (a, o, k = UNDEF) => {
     if (a.now && !a.frozen) (x.enumerated ??= new Set()).add(a.now);
     a.anyKey(x);
     for (const p of x.insts) for (const n of p.props.keys()) a.field(x, n);
-    for (const f of x.fields.values()) if (f.exists && f.absent && (!name || String(name.v) === f.name)) { a.loosen(x); bail(); }
+    // a layout can't tell what was never set
+    for (const f of x.fields.values()) if (f.exists && f.absent && (!name || String(name.v) === f.name)) { a.expose(x); bail(); }
   }
   return BOOLEAN;
 };
