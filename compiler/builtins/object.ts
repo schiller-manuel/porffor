@@ -359,6 +359,15 @@ export const __Porffor_object_instanceof = (obj: any, constr: any): boolean => {
   if (proto == 0) {
     if (!Porffor.object.isObject(constr)) throw new TypeError('instanceof right-hand side is not an object');
 
+    if (Porffor.comptime.flag`hasFunc.Proxy`) {
+      if (Porffor.type(constr) == Porffor.TYPES.proxy) {
+        const handler: any = constr[Symbol.hasInstance];
+        if (handler != null) return !!Porffor.callThis(handler, constr, obj);
+        if (!__Porffor_proxy_isCallable(constr)) throw new TypeError('instanceof right-hand side is not a function');
+        return __Porffor_object_ordinaryHasInstance(constr, obj);
+      }
+    }
+
     // only programs mentioning Symbol.hasInstance can override it
     if (Porffor.comptime.flag`hasFunc.__Porffor_object_hasInstanceUsed`) {
       const handler: any = constr[Symbol.hasInstance];
@@ -381,7 +390,11 @@ export const __Porffor_object_instanceof = (obj: any, constr: any): boolean => {
 // 7.3.22 OrdinaryHasInstance (C, O)
 // https://tc39.es/ecma262/#sec-ordinaryhasinstance
 export const __Porffor_object_ordinaryHasInstance = (constr: any, obj: any): boolean => {
-  if (Porffor.fastOr(Porffor.type(constr) != Porffor.TYPES.function, !Porffor.object.isObject(obj))) return false;
+  let callable: boolean = Porffor.type(constr) == Porffor.TYPES.function;
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (Porffor.type(constr) == Porffor.TYPES.proxy) callable = __Porffor_proxy_isCallable(constr);
+  }
+  if (Porffor.fastOr(!callable, !Porffor.object.isObject(obj))) return false;
 
   const checkProto: any = constr.prototype;
   if (!Porffor.object.isObject(checkProto)) throw new TypeError('instanceof prototype is not an object');
