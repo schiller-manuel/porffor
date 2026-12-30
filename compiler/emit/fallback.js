@@ -751,15 +751,15 @@ export default (Body, Emitter) => {
     b.end('');
     return f;
   };
-  // for printing
+  // for printing, which shows three levels and what is below only by kind. a list of arguments is one more
   E.copier = function () {
     return this.helper('#typed_copy', [ { name: '#o', type: C.u64 } ], C.u64, b => {
       const { layout } = this;
       const self = `\x01F${this.helpers.get('#typed_copy').index}\x01`;
-      this.extra.push({ text: 'static u64 copy_from[64], copy_to[64]; static u32 copy_depth;' });
+      this.extra.push({ text: 'static u64 copy_from[5], copy_to[5]; static u32 copy_depth;' });
       b.line('if (!ISTYPED(to)) return to;');
       b.line('for (u32 i = 0; i < copy_depth; i++) if (copy_from[i] == to) return copy_to[i];');
-      b.line('if (copy_depth == 64) return JV_UNDEFINED_BITS;');
+      b.line('if (copy_depth == 5) return JV_UNDEFINED_BITS;');
       b.line('const u32 o = (u32)to; u64 r = JV_UNDEFINED_BITS; copy_from[copy_depth] = to;');
       b.line('switch (CID(o)) {');
       const r = { av: OBJECT, rep: 'box', code: 'r' };
@@ -782,10 +782,11 @@ export default (Body, Emitter) => {
           b.line('}');
           if (c.match) for (const [ key, v ] of [ [ 'index', b.source(c, 'index', 'o').v ], [ 'input', b.source(c, 'input', 'o').v ], [ 'groups', this.constV(undefined) ] ])
             b.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(b.operand(r), key), right: b.operand(v) });
-        } else for (const f of c.ranked ? c.fields.values() : new Set([ ...[ ...c.insts ].sort((x, y) => y.props.size - x.props.size).flatMap(x => [ ...x.props.keys() ].map(k => c.fields.get(k)).filter(Boolean)), ...c.fields.values() ])) if (f.exists && f.e && f.stored) {
+        } else for (const f of c.ranked ? c.fields.values() : new Set([ ...[ ...c.insts ].sort((x, y) => y.props.size - x.props.size).flatMap(x => [ ...x.props.keys() ].map(k => c.fields.get(k)).filter(Boolean)), ...c.fields.values() ])) if (f.exists && f.e && f.stored && !isPrivate(f.name)) {
           b.line('{');
-          b.line(`const u64 x = ${self}(${this.conv(b.source(c, f.name, 'o').v, 'box')});`);
+          b.line(`u64 x = ${this.conv(b.source(c, f.name, 'o').v, 'box')};`);
           if (f.absent) b.line('if (x != JV_UNDEFINED_BITS) {'); // may never have been set
+          b.line(`x = ${self}(x);`);
           b.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(b.operand(r), f.name), right: b.operand({ av: ANY, rep: 'box', code: 'x' }) });
           b.line(f.absent ? '} }' : '}');
         }
