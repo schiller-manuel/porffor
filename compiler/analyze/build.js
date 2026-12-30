@@ -168,18 +168,23 @@ export default (fn, body, rootScope) => {
     }
     return null;
   };
-  const readBinding = b => lib && top(b.scope) ? shared(b) : inEnv(b) ? !lib && given(b) || typed(emit('getvar', [ env() ], b), b) : b.inTry ? typed(emit('getmem', [], b), b) : read(b);
+  const readBinding = b => lib && top(b.scope) ? shared(b) : inEnv(b) ? !lib && given(b) || typed(emit('getvar', [ env() ], b), b) : read(b);
   const typed = (i, b) => { if (lib && b.type) i.t = declared(b.type); return i; };
   const writeBinding = (b, v) => {
     if (lib && b.type) v = cast(v, declared(b.type));
     if (lib && top(b.scope)) { emit('libset', [ v ], b.name); return; }
-    if (inEnv(b)) emit('setvar', [ env(), v ], b);
-      else if (b.inTry) emit('setmem', [ v ], b);
-      else write(b, v);
+    if (inEnv(b)) { emit('setvar', [ env(), v ], b); return; }
+    write(b, v);
+    if (!b.inTry) return;
+    // handlers find what it was given last in memory
+    const inside = targets.filter(t => t.stores);
+    if (!inside.length) return;
+    const i = emit('setmem', [ v ], b);
+    for (const { stores } of inside) { const l = stores.get(b); if (l) l.push(i); else stores.set(b, [ i ]); }
   };
 
   // break and continue targets, and try blocks to leave on the way
-  const targets = [];
+  const targets = [], guards = [];
   let pendingLabels = [];
 
   // unnamed when it is there for sure
@@ -899,13 +904,13 @@ export default (fn, body, rootScope) => {
 
   const refineVar = (node, how, other = null) => {
     const b = node._b;
-    if (!b || inEnv(b) || b.inTry) return;
+    if (!b || inEnv(b)) return;
     if (lib && isInt(read(b).t)) return;
     write(b, emit('refine', other ? [ read(b), other ] : [ read(b) ], how));
   };
   const narrow = (is, type) => {
     const v = is.of, strip = x => { while (x.op === 'refine') x = x.a[0]; return x; };
-    if (!v || type === TYPES.undefined || v !== RECEIVER && (inEnv(v) || v.inTry || top(v.scope))) return;
+    if (!v || type === TYPES.undefined || v !== RECEIVER && (inEnv(v) || top(v.scope))) return;
     const x = read(v);
     if (!x.t && strip(x) === strip(is.a[0])) write(v, cast(x, narrowed(type)));
   };
@@ -977,7 +982,7 @@ export default (fn, body, rootScope) => {
   };
   const read1 = (node, v) => {
     const b = node._b;
-    return b && !inEnv(b) && !b.inTry && read(b) === v;
+    return b && !inEnv(b) && read(b) === v;
   };
 
   // dropped unless it leaves
@@ -1256,7 +1261,9 @@ export default (fn, body, rootScope) => {
         const end = block();
         // protect: { finalizer } or the handler alone
         const guard = (body, finalizer, handler) => {
-          const mark = { n: 0, finalizer: !!finalizer }, t = { kind: 'try', finalizer, envs: envs.length, mark };
+          const mark = { n: 0, finalizer: !!finalizer };
+          const t = { kind: 'try', finalizer, envs: envs.length, mark, from: cur, outer: targets.filter(x => x.stores), stores: new Map(), loads: new Map() };
+          guards.push(t);
           const B = block(), H = block();
           emit('trypush', [], mark);
           link(cur, B); link(cur, H);
@@ -1269,7 +1276,13 @@ export default (fn, body, rootScope) => {
           const done = finalizer ? block() : end;
           jump(done);
           start(H);
-          handler(emit('catch', [], mark));
+          const e = emit('catch', [], mark);
+          for (const b of t.stores.keys()) {
+            const v = typed(emit('getmem', [], b), b);
+            t.loads.set(b, v);
+            write(b, v);
+          }
+          handler(e);
           if (!finalizer) return;
           seal(done); start(done);
           finallyBlock(finalizer);
@@ -1345,7 +1358,7 @@ export default (fn, body, rootScope) => {
   }
   if (!cur.last() || !isTerm(cur.last().op)) ret(undef());
 
-  const ssa = finish(blocks);
+  const ssa = finish(blocks, guards, read);
   // inline c looks at what its variables are given
   if (!lib && !ssa.ops.has('rawc')) {
     if (fn.program) node.body = node.body.filter(x => x._builtinShadow); else node.body = BUILT;
@@ -1362,8 +1375,34 @@ export default (fn, body, rootScope) => {
 
 const isTerm = op => op === 'jmp' || op === 'br' || op === 'ret' || op === 'throw' || op === 'trypush';
 
+// variables are only kept in memory where a handler uses them, or something after it
+const keepStores = (order, guards, read) => {
+  const used = new Set(), work = [], from = new Map(), kept = new Set();
+  const use = v => { if ((v.op === 'phi' || v.op === 'getmem') && !used.has(v)) { used.add(v); work.push(v); } };
+  for (const t of guards) for (const v of t.loads.values()) from.set(v, t);
+  for (const b of order) for (const i of b.ins) if (i.op !== 'setmem') i.a.forEach(use);
+  while (work.length) {
+    const v = work.pop(), t = from.get(v);
+    if (!t) { v.a.forEach(use); continue; }
+    for (const i of t.stores.get(v.x)) use(i.a[0]);
+    use(read(v.x, t.from));
+  }
+  for (const t of guards) for (const [ b, v ] of t.loads) if (used.has(v)) {
+    for (const i of t.stores.get(b)) kept.add(i);
+    // what it is before the try block, one around it has stored that already
+    if (t.outer.some(o => used.has(o.loads.get(b)))) continue;
+    const i = new Instr('setmem', [ read(b, t.from) ], b, t.from);
+    kept.add(i);
+    t.from.ins.splice(-1, 0, i);
+  }
+  for (const b of order) {
+    b.phis = b.phis.filter(p => used.has(p));
+    b.ins = b.ins.filter(i => i.op === 'setmem' ? kept.has(i) : i.op !== 'getmem' || used.has(i));
+  }
+};
+
 // drops unreachable blocks and redundant phis, numbers the rest
-const finish = blocks => {
+const finish = (blocks, guards, read) => {
   let seen, order;
   const visit = succs => {
     seen = new Set([ blocks[0] ]); order = [];
@@ -1396,6 +1435,7 @@ const finish = blocks => {
     b.preds = b.preds.filter((_, i) => keep[i]);
     for (const phi of b.phis) phi.a = phi.a.filter((_, i) => keep[i]);
   }
+  if (guards.length) keepStores(order, guards, read);
 
   const replaced = new Map();
   const get = v => {
@@ -1469,7 +1509,7 @@ export const tries = ssa => {
 
 // which writes a read of a variable kept in memory can see, handlers see any in the try block
 export const reaching = ssa => {
-  const reads = new Map(), { blocks } = ssa; // null for what the variable starts as
+  const reads = new Map(), { blocks } = ssa;
   if (!ssa.ops.has('getmem')) return reads;
   const inside = push => {
     const out = new Map(), seen = new Set(), work = [ push.b.succs[0] ];
@@ -1486,23 +1526,20 @@ export const reaching = ssa => {
     }
     return out;
   };
-  const start = new Set([ null ]), out = new Map(), handlers = new Map();
+  const out = new Map(), handlers = new Map();
   for (const b of blocks) for (const i of b.ins) if (i.op === 'trypush') handlers.set(b.succs[1], inside(i));
   const into = b => {
     const at = new Map();
     const add = (v, l) => { const s = at.get(v); if (s) for (const x of l) s.add(x); else at.set(v, new Set(l)); };
     for (const p of b.preds) { const o = out.get(p); if (o) for (const [ v, l ] of o) add(v, l); }
-    // written on some ways here only
-    const ways = b.preds.filter(p => out.has(p));
-    for (const v of at.keys()) if (b.id === 0 || ways.some(p => !out.get(p).has(v))) add(v, start);
     const more = handlers.get(b);
-    if (more) for (const [ v, l ] of more) { if (!at.has(v)) add(v, start); add(v, l); }
+    if (more) for (const [ v, l ] of more) add(v, l);
     return at;
   };
   const same = (x, y) => x && x.size === y.size && [ ...x ].every(([ v, l ]) => { const m = y.get(v); return m && m.size === l.size && [ ...l ].every(i => m.has(i)); });
   const go = (b, at, mark) => {
     for (const i of b.ins) {
-      if (mark && i.op === 'getmem') reads.set(i, [ ...at.get(i.x) ?? start ]);
+      if (mark && i.op === 'getmem') reads.set(i, [ ...at.get(i.x) ]);
       if (i.op === 'setmem') at.set(i.x, new Set([ i ]));
     }
     return at;

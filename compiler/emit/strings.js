@@ -87,7 +87,8 @@ export default (B, E) => {
     if (!sums.length) return;
     const out = this.liveOut(), chain = new Map();
     for (const i of sums) {
-      if (this.folded.has(i) || this.checked(i)) continue;
+      // a handler sees what is stored, it would have to be sealed every time
+      if (this.folded.has(i) || this.checked(i) || i.uses.some(u => u.op === 'setmem')) continue;
       let l = i;
       while (this.folded.has(l.a[0])) l = l.a[0];
       const a = l.a[0], info = this.c.appends?.get(i);
@@ -98,7 +99,7 @@ export default (B, E) => {
       if (base.op !== 'phi' && !isSum(vals, base) && !this.isMaybe(base)) continue;
       const names = [ base ];
       for (let k = 0; k < names.length; k++) for (const u of names[k].uses) if (COPIES.has(u.op) && !names.includes(u)) names.push(u);
-      const later = x => out[i.b.id].has(x) || x.uses.some(u => u !== i && this.used.has(u) && u.b === i.b && u.id > i.id && !this.folded.has(u));
+      const held = this.caught(i), later = x => held.has(x) || out[i.b.id].has(x) || x.uses.some(u => u !== i && this.used.has(u) && u.b === i.b && u.id > i.id && !this.folded.has(u));
       // parts are read as they are added
       const others = [], parts = x => x.a.forEach((y, n) => { if (this.folded.has(y)) parts(y); else if (x !== l || n) others.push(y); });
       parts(i);

@@ -3,6 +3,7 @@ import { litOf, NoClone, WRAPPED, SOME } from '../analyze/index.js';
 import { HObj, HOLE } from '../analyze/interp.js';
 import { bindsFirst } from './ops.js';
 import { ELEMENTS, C_TYPES, buffers, AV, ANY, BOT, U, N, S, I, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolName, toNumber, withFlags, objOf, LENGTH, NUMBER, isStatic, mayTrue, mayFalse } from '../analyze/value.js';
+import { tries } from '../analyze/build.js';
 import { valueRep, slotRep, SIZE, CTYPE } from './layout.js';
 import specialize, { intish } from '../analyze/specialize.js';
 import { TYPES } from '../types.js';
@@ -531,7 +532,7 @@ export class Body {
     this.temps = 0;
     this.fast = slow !== null;
     // all are set here so objects have one shape
-    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = undefined;
+    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.handlers = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = undefined;
     this.entries = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = undefined;
     this.mark();
     this.findFolds();
@@ -541,7 +542,7 @@ export class Body {
   apart() {
     const b = new Body(this.em, this.c, this.v, this.slow);
     b.reps = this.reps; b.lows = this.lows; b.wides = this.wides; b.exits = this.exits; b.temps = this.temps; b.fast = this.fast;
-    b.f = this.f; b.first = this.first; b.used = this.used; b.at = this.at; b.out = this.out; b.liveIn = this.liveIn;
+    b.f = this.f; b.first = this.first; b.used = this.used; b.at = this.at; b.out = this.out; b.liveIn = this.liveIn; b.handlers = this.handlers;
     b.tracked = this.tracked; b.folded = this.folded; b.loops = this.loops; b.depths = this.depths; b.views = this.views; b.extended = this.extended;
     b.growing = this.growing; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
     b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
@@ -597,6 +598,8 @@ export class Body {
     const sum = x => x.op === 'bin' && x.x === '+' && x.a.some(y => (this.av(y).f & (O | BIG | SYM)) !== 0);
     return (this.av(i).f & NUM) !== 0 && (sum(i) || i.op === 'phi' && i.a.some(sum) || (i.op === 'toprim' || i.op === 'refine') && this.wide(i.a[0]));
   }
+  // variables kept in memory and how
+  inMemory() { return [ ...this.c.mem ].filter(([ , s ]) => !isBot(s.av)).flatMap(([ b, s ]) => this.wideMem(s) ? [ [ `m${b.id}_v`, 'f64' ], [ `m${b.id}_t`, 'box' ] ] : [ [ 'm' + b.id, slotRep(s.av, !!s.nz) ] ]); }
   // as two of C's
   wideMem(s) { return slotRep(s.av, !!s.nz) === 'box' && (s.av.f & (O | BIG | SYM)) !== 0; }
   ctype(i) { return this.wide(i) ? 'jsval' : CTYPE[this.rep(i)]; }
@@ -660,8 +663,9 @@ export class Body {
     const env = x => { const d = this.av(x); return !(d instanceof AV) && (x.op === 'env' || !d || !this.layout.dynamic(d)); };
     const tracked = x => this.used.has(x) && !env(x) && !(this.av(x) instanceof AV && (this.isConst(x) || isBot(this.av(x))));
     this.tracked = tracked;
-    const ins = blocks.map(() => new Set());
+    const ins = this.liveIn = blocks.map(() => new Set());
     this.out = blocks.map(() => new Set());
+    if (this.c.ssa.ops.has('trypush')) this.handlers = new Map(blocks.filter(b => b.last().op === 'trypush').map(b => [ b.last().x, b.succs[1] ]));
     for (let changed = true; changed;) {
       changed = false;
       for (let n = blocks.length - 1; n >= 0; n--) {
@@ -673,16 +677,22 @@ export class Body {
           for (const x of ins[s.id]) live.add(x);
           s.preds.forEach((p, k) => { if (p === b && this.v.edges[s.first + k]) for (const phi of s.phis) if (this.used.has(phi) && tracked(phi.a[k])) live.add(phi.a[k]); });
         }
+        this.caught(b.last(), live);
         const set = new Set(live);
         for (let k = b.ins.length - 1; k >= 0; k--) this.step(b.ins[k], set);
         for (const p of b.phis) set.delete(p);
         if (set.size !== ins[n].size) { ins[n] = set; changed = true; }
       }
     }
-    this.liveIn = ins;
     return this.out;
   }
+  // in a try block, what its handler uses
+  caught(i, set = new Set()) {
+    if (this.handlers) for (const t of tries(this.c.ssa).get(i)) for (const x of this.liveIn[this.handlers.get(t).id]) set.add(x);
+    return set;
+  }
   step(i, set) {
+    if (i.op === 'trypop') { this.caught(i, set); return; }
     if (this.folded.has(i)) return;
     set.delete(i);
     if (!this.used.has(i) || this.isConst(i) && !this.effect(i)) return;
@@ -2529,7 +2539,9 @@ export class Body {
         const s = this.em.conv(this.val(x), 'box');
         slots.push(this.measured(x) ? `g${x.id}` : `(ISSTR(${s}) ? SLEN(${s}) : 0xffffffffull)`);
       }
-      this.line(`Lx${n}: { u64 L[] = {${slots.join(', ') || '0'}}; ${this.c.sig.ret ? 'return ' : ''}\x01F${this.em.slowOf(this.c).index}\x01(${n}, (u64)(uintptr_t)L); ${this.c.sig.ret ? '' : 'return;'} }`);
+      const inside = this.triesAt(e.i);
+      if (inside.length) for (const [ code, rep ] of this.inMemory()) slots.push(bits({ rep, code }));
+      this.line(`Lx${n}: { u64 L[] = {${slots.join(', ') || '0'}}; ${inside.length ? `porf_try_depth = tf${inside[0]}; ` : ''}${this.c.sig.ret ? 'return ' : ''}\x01F${this.em.slowOf(this.c).index}\x01(${n}, (u64)(uintptr_t)L); ${this.c.sig.ret ? '' : 'return;'} }`);
     });
     if (this.c.fn.program) this.finishProgram();
     if (this.c.fn.generator) this.points ??= [];
@@ -2554,6 +2566,8 @@ export class Body {
         s += ` v${x.id} = ${this.wide(x) ? `porf_unpack(L[${at++}])` : unbits(this.rep(x), `L[${at++}]`)};`;
       }
       for (const x of this.grownOf(e.live)) s += ` g${x.id} = L[${at++}];`;
+      const inside = this.triesAt(e.i);
+      if (inside.length) s += this.inMemory().map(([ name, rep ]) => ` ${name} = ${unbits(rep, `L[${at++}]`)};`).join('') + ' ' + this.retry(inside);
       s += ` goto Le${e.n};\n`;
     }
     this.end(s + '}\n__builtin_unreachable();');
