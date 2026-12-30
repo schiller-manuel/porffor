@@ -21,7 +21,9 @@ export class Binding {
     this.kept = false; // used by statements of the function that run later, see interp.js
     this.inTry = false; // assigned in a try block, kept in memory so a handler sees the last value
     this.writes = 0;
+    this.far = false; // written by functions inside
     this.sets = null; // null for something not known
+    this.holds = undefined; // the only function declared with this name
     this.at = -1; // where a lexical one is declared
     this.early = false; // may be used before that
     this.before = false; // the same for a var, which is undefined there
@@ -851,8 +853,10 @@ export default (program, { module = false, outside = null, shared = null } = {})
     if (!b) continue;
     if (b.scope.func !== f) {
       b.captured = true;
+      if (write) b.far = true;
       if (b.kind === 'var') for (let g = f; g && g !== b.scope.func; g = g.parent) (g.outer ??= new Set()).add(b);
     }
+    if (binds && node._declares) b.holds = b.holds === undefined ? node._declares : null;
     if (b.at >= 0 || b.kind === 'var' && !declared.has(b)) {
       if (binds) b.set ??= order; else lexicals.push([ node, b, f, order ]);
     } else if (b.kind === 'function' || declared.has(b)) {

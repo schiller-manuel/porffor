@@ -1,6 +1,7 @@
 // functions as SSA graphs (Braun et al.)
 import { HOLE, keyOf } from './interp.js';
 import { nameOf } from './value.js';
+import { tests } from './tests.js';
 import { makesFunctions, TRANSPARENT } from '../syntax/scope.js';
 // run nothing of the program
 const QUIET = new Set([ 'const', 'object', 'array', 'closure', 'env', 'param', 'this', 'phi', 'refine', 'typeof', 'getvar', 'setvar', 'getmem', 'setmem' ]);
@@ -161,6 +162,8 @@ export default (fn, body, rootScope) => {
     return i;
   };
   const inEnv = b => b.captured || b.kept || top(b.scope);
+  // captured, but never changed: known here as well as if it weren't
+  const steady = b => !lib && b.captured && !b.kept && !b.inTry && !b.early && !b.before && !b.far && b.writes < (b.kind === 'param' ? 1 : 2) && !top(b.scope) && b.scope.func === fn && !fn.async && !fn.generator;
   // what a captured variable was just given, while nothing else could change it
   const given = b => {
     for (let n = cur.ins.length - 1; n >= 0; n--) {
@@ -170,12 +173,12 @@ export default (fn, body, rootScope) => {
     }
     return null;
   };
-  const readBinding = b => lib && top(b.scope) ? shared(b) : inEnv(b) ? !lib && given(b) || typed(emit('getvar', [ env() ], b), b) : b.inTry ? typed(emit('getmem', [], b), b) : read(b);
+  const readBinding = b => lib && top(b.scope) ? shared(b) : inEnv(b) ? steady(b) ? read(b) : !lib && given(b) || typed(emit('getvar', [ env() ], b), b) : b.inTry ? typed(emit('getmem', [], b), b) : read(b);
   const typed = (i, b) => { if (lib && b.type) i.t = declared(b.type); return i; };
   const writeBinding = (b, v) => {
     if (lib && b.type) v = cast(v, declared(b.type));
     if (lib && top(b.scope)) { emit('libset', [ v ], b.name); return; }
-    if (inEnv(b)) emit('setvar', [ env(), v ], b);
+    if (inEnv(b)) { emit('setvar', [ env(), v ], b); if (steady(b)) write(b, v); }
       else if (b.inTry) emit('setmem', [ v ], b);
       else write(b, v);
   };
@@ -729,11 +732,13 @@ export default (fn, body, rootScope) => {
         write(t, k);
         jump(end);
         start(R);
-        if (node.left.type === 'Identifier') refineVar(node.left, op === '??' ? '==' : op === '&&' ? 'truthy' : 'falsy', op === '??' ? constant(null) : null);
-        write(t, expr(node.right));
+        if (lib || op === '??') { if (node.left.type === 'Identifier') refineVar(node.left, op === '??' ? '==' : op === '&&' ? 'truthy' : 'falsy', op === '??' ? constant(null) : null); }
+          else learn(node.left, l, op === '&&');
+        const r = expr(node.right);
+        write(t, r);
         jump(end);
         seal(end); start(end);
-        return read(t);
+        return op === '??' ? read(t) : comes(read(t), node, l, r);
       }
       case 'UnaryExpression': {
         const op = node.operator, arg = skip(node.argument);
@@ -762,11 +767,12 @@ export default (fn, body, rootScope) => {
         }
         if (op === 'typeof') {
           if (arg.type === 'Identifier' && !arg._b && !arg._arguments && !arg._with) return emit('typeof', [ arg.name === 'undefined' ? undef() : emit('global', [], { name: arg.name, typeof: true }) ]);
-          return emit('typeof', [ expr(arg) ]);
+          const v = expr(arg);
+          return comes(emit('typeof', [ v ]), node, v);
         }
         const v = expr(arg);
         if (op === 'void') return undef();
-        return emit('un', [ op === '!' ? v : toPrim(arg, v, 'number') ], op);
+        return op === '!' ? comes(emit('un', [ v ], op), node, v) : emit('un', [ toPrim(arg, v, 'number') ], op);
       }
       case 'BinaryExpression': {
         const op = node.operator;
@@ -781,8 +787,8 @@ export default (fn, body, rootScope) => {
           return read(t);
         }
         const l = expr(node.left), r = expr(node.right);
-        if (op === 'instanceof' || op === 'in') return emit(op, [ l, r ]);
-        if (op === '===' || op === '!==' || op === '==' || op === '!=') return emit('bin', [ l, r ], op);
+        if (op === 'instanceof' || op === 'in') return comes(emit(op, [ l, r ]), node, l, r);
+        if (op === '===' || op === '!==' || op === '==' || op === '!=') return comes(emit('bin', [ l, r ], op), node, l, r);
         if (lib && loose(op, l, r)) return emit('bin', [ l, r ], op);
         const hint = op === '+' ? 'default' : 'number';
         return emit('bin', operands(node, l, r, hint), op);
@@ -866,12 +872,12 @@ export default (fn, body, rootScope) => {
             i.t = lib.gives(method);
             return i;
           }
-          return emit('callm', [ o, ...exprs(node.arguments) ], { key: c.property.name, node });
+          return comes(emit('callm', [ o, ...exprs(node.arguments) ], { key: c.property.name, node }), node);
         }
         const [ f, thisv ] = callee(c);
         optional(node, f);
         if (spread) return emit('callspread', [ f, thisv, arrayOf(node.arguments, node) ], { node });
-        return emit('call', [ f, thisv, ...exprs(node.arguments) ], { node });
+        return comes(emit('call', [ f, thisv, ...exprs(node.arguments) ], { node }), node);
       }
       case 'NewExpression': {
         const f = expr(node.callee);
@@ -905,7 +911,7 @@ export default (fn, body, rootScope) => {
 
   const refineVar = (node, how, other = null) => {
     const b = node._b;
-    if (!b || inEnv(b) || b.inTry) return;
+    if (!b || inEnv(b) && !steady(b) || b.inTry) return;
     if (lib && isInt(read(b).t)) return;
     write(b, emit('refine', other ? [ read(b), other ] : [ read(b) ], how));
   };
@@ -957,33 +963,54 @@ export default (fn, body, rootScope) => {
       }
       const c = op === 'instanceof' ? emit('instanceof', [ l, r ]) : emit('bin', [ lp, rp ], op);
       branch(c, t, f);
-      const lv = operandVar(node.left), rv = operandVar(node.right);
-      const ty = node.left.type === 'UnaryExpression' && node.left.operator === 'typeof' ? [ node.left.argument, r ] :
-        node.right.type === 'UnaryExpression' && node.right.operator === 'typeof' ? [ node.right.argument, l ] : null;
-      for (const [ side, neg ] of [ [ t, false ], [ f, true ] ]) {
-        start(side);
-        if (ty && op[1] === '=') {
-          if (ty[0].type === 'Identifier') refineVar(ty[0], (op[0] === '=') !== neg ? 'typeof' : '!typeof', ty[1]);
-        } else {
-          if (lv && !ty && read1(lv, l)) refineVar(lv, neg ? NEG[op] : op, r);
-          if (rv && !ty && op !== 'instanceof' && read1(rv, r)) refineVar(rv, neg ? NEG[FLIP[op]] : FLIP[op], l);
-        }
-        jump(side === t ? T : F);
-      }
+      for (const side of [ t, f ]) { start(side); compared(node.left, node.right, op, l, r, side === t); jump(side === t ? T : F); }
       return;
     }
     const v = expr(node);
     branch(v, t, f);
-    const vv = operandVar(node);
-    for (const [ side, how ] of [ [ t, 'truthy' ], [ f, 'falsy' ] ]) {
-      start(side);
-      if (vv && read1(vv, v)) refineVar(vv, how);
-      jump(side === t ? T : F);
-    }
+    for (const side of [ t, f ]) { start(side); learn(node, v, side === t); jump(side === t ? T : F); }
   };
+  const bare = v => { while (v.op === 'refine' || v.op === 'tdz') v = v.a[0]; return v; };
   const read1 = (node, v) => {
     const b = node._b;
-    return b && !inEnv(b) && !b.inTry && read(b) === v;
+    return b && (!inEnv(b) || steady(b)) && !b.inTry && (read(b) === v || !lib && bare(read(b)) === bare(v));
+  };
+
+  // where a value comes from, so a condition on it tells about variables
+  const comes = (v, node, l, r) => { if (!lib) made.set(v, { node, l, r }); return v; };
+  const made = new Map();
+  const learn = (node, v, yes) => {
+    const x = operandVar(node), from = made.get(bare(v));
+    if (x && read1(x, v)) refineVar(x, yes ? 'truthy' : 'falsy');
+    if (!from) return;
+    const { type, operator, left, right, argument } = from.node;
+    if (type === 'LogicalExpression') {
+      if (operator === '&&' === yes) { learn(left, from.l, yes); learn(right, from.r, yes); }
+    } else if (type === 'BinaryExpression') { if (operator !== 'in') compared(left, right, operator, from.l, from.r, yes); }
+      else if (type === 'CallExpression') asked(from.node, bare(v), yes);
+      else if (operator === '!') learn(argument, from.l, !yes);
+  };
+  const compared = (left, right, op, l, r, yes) => {
+    const lv = operandVar(left), rv = operandVar(right);
+    if (/^[=!]/.test(op)) for (const [ x, v, c ] of [ [ left, l, r ], [ right, r, l ] ]) {
+      const from = made.get(bare(v)), of = lib ? x.type === 'UnaryExpression' && x.operator === 'typeof' ? x.argument : null : from?.node.operator === 'typeof' ? skip(from.node.argument) : null;
+      if (of?.type === 'Identifier' && (lib || read1(of, from.l))) refineVar(of, op[0] === '=' === yes ? 'typeof' : '!typeof', c);
+      // f(x) === false
+      if (c.op !== 'const' || typeof c.x !== 'boolean' || op.length < 3 || !from) continue;
+      if (from.node.type === 'CallExpression') asked(from.node, bare(v), op[0] === '=' === yes, c.x);
+        else if (op[0] === '=' === yes || from.node.type === 'BinaryExpression' || from.node.operator === '!') learn(x, v, op[0] === '=' === yes === c.x);
+    }
+    if (lib && [ left, right ].some(x => x.type === 'UnaryExpression' && x.operator === 'typeof')) return;
+    if (lv && read1(lv, l)) refineVar(lv, yes ? op : NEG[op], r);
+    if (rv && op !== 'instanceof' && read1(rv, r)) refineVar(rv, yes ? FLIP[op] : NEG[FLIP[op]], l);
+  };
+  // what a function says about its arguments
+  const asked = (node, v, yes, is) => {
+    if (v.op !== 'call' && (v.op !== 'callm' || typeof v.x.key !== 'string')) return;
+    for (let n = 0; n < 2 && n < node.arguments.length && node.arguments[n].type !== 'SpreadElement'; n++) {
+      const x = node.arguments[n];
+      if (x.type === 'Identifier' && read1(x, v.a[(v.op === 'call' ? 2 : 1) + n])) refineVar(x, { at: n, yes, is, key: v.op === 'callm' ? v.x.key : null }, v.a[0]);
+    }
   };
 
   // dropped unless it leaves
@@ -1241,8 +1268,10 @@ export default (fn, body, rootScope) => {
           branch(emit('bin', [ v, is ], '==='), hit, next);
           start(hit);
           if (lib && v.op === 'intrinsic' && v.x.path === 'type' && is.op === 'const') narrow(v, +is.x);
+          if (!lib) compared(node.discriminant, c.test, '===', v, is, true);
           jump(body);
           start(next);
+          if (!lib && at < 9) compared(node.discriminant, c.test, '===', v, is, false);
         }
         jump(def);
         targets.push({ kind: 'switch', labels, end });
@@ -1367,6 +1396,7 @@ export default (fn, body, rootScope) => {
   const ssa = finish(blocks);
   // inline c looks at what its variables are given
   if (!lib && !ssa.ops.has('rawc')) {
+    tests(fn);
     if (fn.program) node.body = node.body.filter(x => x._builtinShadow); else node.body = BUILT;
     // nodes left in it only tell places apart
     for (const { x, b } of ssa.instrs) {

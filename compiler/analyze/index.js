@@ -12,6 +12,7 @@ import { canMatch } from '../emit/regex.js';
 import { SHARED, strings } from '../syntax/scope.js';
 import { MEMBERS } from '../library/names.js';
 import { known as knownAs, found } from '../emit/intrinsics.js';
+import { told } from './tests.js';
 
 let nextSlot = 0, nextSite = 0;
 const EMPTY = [];
@@ -1764,6 +1765,11 @@ export class Analysis {
           return V.withFlags(v, i.x === 'instanceof' ? O : -1, keep.length === v.o.length ? v.o : keep);
         }
         if (i.a.length > 1 && isBot(val(1))) return BOT;
+        if (i.x.yes !== undefined) {
+          let by = val(1);
+          if (i.x.key !== null) by = by.f & ~NIL ? ANY : by.o.reduce((r, o) => join(r, this.lookup(o, i.x.key)), BOT);
+          return by.f & O || !by.o.length ? v : by.o.reduce((r, o) => join(r, told(o, i.x, v)), BOT);
+        }
         return V.refine(i.x, v, i.a.length > 1 ? val(1) : null);
       }
 

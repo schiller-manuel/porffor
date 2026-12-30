@@ -1255,7 +1255,12 @@ export class Body {
     const name = (t === x ? y : x).x;
     return typeof name === 'string' && /^(string|number|boolean|undefined|function|object|symbol|bigint)$/.test(name) ? { x: t.a[0], name } : null;
   }
-  operandsOf(i) { const t = this.typeTest(i); return t ? [ t.x ] : i.a; }
+  operandsOf(i) {
+    // what it was compared with is only for the analysis, and may be known on one of the ways here
+    if (i.op === 'refine') return i.a.slice(0, 1);
+    const t = this.typeTest(i);
+    return t ? [ t.x ] : i.a;
+  }
   hasType(v, name) {
     const { av } = v, x = v.rep === 'x' ? 'JV_UNDEFINED_BITS' : this.em.conv(v, 'box');
     const funcs = av.o.filter(o => isTyped(o) && o.kind === 'func'), typed = av.o.filter(isTyped);
