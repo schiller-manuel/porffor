@@ -2767,7 +2767,8 @@ export class Analysis {
     for (const x of o.o) {
       let m = x.gives && key === 'next' ? ANY : this.heldBy(x, o.inst, key) ?? this.lookup(x, key, i && c, i);
       if (x.loose && known(x) && this.gotten(x, key)) out.gets = true;
-      if (x.loose && known(x)) { recv = join(recv, objOf(x, o.inst)); f = join(f, m); } else out.push([ objOf(x, o.inst), m ]);
+      // functions that aren't typed are called together
+      if (x.loose && known(x) || !isTyped(x) && !m.f && m.o.length === 1 && /^Function\.prototype\.(call|apply)$/.test(m.o[0].native)) { recv = join(recv, objOf(x, o.inst)); f = join(f, m); } else out.push([ objOf(x, o.inst), m ]);
     }
     if (recv.o.length) out.push([ recv, f ]);
     return out;

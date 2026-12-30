@@ -23,6 +23,10 @@ try { view.sum.apply(view, 5); } catch (e) { say(e.name); }
 say(what(view.all.apply(null, { length: 2, 0: 'x', 1: 'y' })), what(view.sum.apply(view, new Uint8Array([ 3, 4 ]))));
 (function () { for (const n of [ 'tell', 'sum', 'all' ]) say(what(view[n].apply(view, arguments))); })(6, 7, 8);
 delete p.n; p.__proto__ = { n: 'up' }; say(what(pick[3].call(p)), what(pick[3].apply(p, [])));
+// one of several functions that unknown code has too
+const other = process.argv.length > 5, kinds = (x, y, z) => [ x, y, z ].map(v => typeof v + v).join(), mixed = [ 1, 'm', null ];
+say(Reflect.apply(kinds, null, [ 2 ]), (other ? Math.max : kinds).apply(null, mixed));
+say((other ? Math.max : kinds).call(null, 'a', 1, null));
 
 const want = [
   'title T 2',
@@ -84,6 +88,8 @@ const want = [
   'T3',
   '16',
   '3:6|7|8',
-  'up up'
+  'up up',
+  'number2,undefinedundefined,undefinedundefined number1,stringm,objectnull',
+  'stringa,number1,objectnull'
 ];
 want.forEach((x, i) => { if (said[i] !== x) throw new Error(`line ${i + 1}: ${said[i]} instead of ${x}`); });
