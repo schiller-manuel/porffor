@@ -2335,7 +2335,7 @@ export class Analysis {
     if (o.realm && isSymbolName(key) && !o.single?.ownSymbols) return null;
     if (o === this.global && this.realm.globals.has(key) && !o.deleted?.has(key)) return true;
     if (o === this.global && this.realm.lacks(key)) return null;
-    if (this.wild(o, key)) return null;
+    if (this.wild(o, key) || this.inExtra(o, key)) return null;
     if (o.realm) this.asking(o);
     if (o.realm && (o.anyName || !isBot(this.read(this.nameSlot(key))))) return null;
     const list = this.protosOf(o);
@@ -2966,7 +2966,7 @@ export class Analysis {
   }
   long(k) { if (k.f & NUM && k.lo > V.MAX_LENGTH && k.hi < 2 ** 32) this.write(this.lengths, V.int(0, 2 ** 32 - 1)); }
   inExtra(x, key) {
-    return x.kind === 'array' && isTyped(x) && !this.field(x, key).exists && !isBot(this.read(x.extra)) && (x.anyText || /^(true|false|null|undefined|NaN|-|Infinity)/.test(key)) &&
+    return x.kind === 'array' && known(x) && !this.field(x, key).exists && !isBot(this.read(x.extra)) && (x.anyText || /^(true|false|null|undefined|NaN|-|Infinity)/.test(key)) &&
       !isSymbolName(key) && ![ this.realm.ArrayPrototype, this.realm.ObjectPrototype ].some(x => x.props.has(key));
   }
   // null for any
