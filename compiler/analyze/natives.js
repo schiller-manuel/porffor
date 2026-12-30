@@ -333,6 +333,13 @@ const holding = (a, c, i, name, t, args) => {
   if (t.f || its.length < t.o.length || m[2] === 'forEach' && !args.length) a.throws('TypeError');
   return its.length && (m[2] !== 'forEach' || args.length) ? heap[name](a, c, i, V.withFlags(t, 0, its), args, false) : BOT;
 };
+// objects can get another prototype by setting __proto__, or from who has its setter
+const reparents = (a, name, args) => {
+  const set = name === 'Reflect.set', k = set || /^\w+\.getOwnPropertyDescriptor$/.test(name) ? args[1] : name === 'Object.prototype.__lookupSetter__' ? args[0] : name === 'Object.getOwnPropertyDescriptors' ? V.STRING : null;
+  if (!k || !V.canBe(V.keyFacts(k), '__proto__')) return;
+  if (set) for (const x of (args[3] ?? args[0]).o) a.moved(x);
+  if (set ? (args[3] ?? args[0]).f & O : k === args[0] || args[0].f & O || args[0].o.includes(a.ObjectPrototype)) a.write(a.strays, V.ANY);
+};
 const LENGTHS = /\.prototype\.(push|unshift|\w*[iI]ndex(Of)?|search)$/;
 // these ignore their receiver
 const STATIC = /^(Object|Reflect|JSON|Math|Number|String|Symbol)\.\w+$/;
@@ -341,6 +348,7 @@ export const generalCall = (a, c, i, name, thisv, args, isNew) => {
   // classes extending these make their own
   if (!isNew && /^(\w*Array\.(from|of)|Promise\.\w+)$/.test(name) && thisv.o.some(x => x.kind === 'func')) { a.callUnknown([ thisv, ...args ]); return OBJECT; }
   if (!isNew && name === 'Function.prototype.call') return a.callBack(thisv, args[0] ?? UNDEF, args.slice(1));
+  if (!isNew) reparents(a, name, args);
   const known = !isNew && name === 'Function.prototype.apply' ? a.applyBack(c, i, thisv, args[0] ?? UNDEF, args[1] ?? UNDEF) : !isNew && name === 'Reflect.apply' && args.length > 2 ? a.applyBack(c, i, ...args) :
     !isNew || name === 'RegExp' || name === 'Array' || ERRORS.includes(name) ? (isNew ? null : holding(a, c, i, name, thisv, args)) ?? effects(a, c, i, name, thisv, args, isNew) : null;
   if (known) return known;
