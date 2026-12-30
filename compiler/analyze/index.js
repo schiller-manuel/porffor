@@ -281,7 +281,7 @@ const unsets = (ssa, fn) => {
   return out;
 };
 const SMALL_CALLER = 150, CALLBACKS = 60;
-const MAX_VERSIONS = 64, CONTEXTS = 32, MANY = 24, URGENT = 34;
+const MAX_VERSIONS = 64, MOST = 20000, CONTEXTS = 32, MANY = 24, URGENT = 34;
 export class NoClone extends Error {}
 // what numbers and strings ending in one can name
 const NUMBERED_NAME = /(\d|NaN|Infinity)$|^(undefined|null|true|false)$/;
@@ -1233,7 +1233,7 @@ export class Analysis {
         return this.join(per.shared, cls, argc);
       }
       // past this much code or this many versions, one takes the rest
-      if (per.list.length && (per.list.length >= MAX_VERSIONS || this.cloned + ssa.instrs.length > this.programSize * 3 + 200000)) {
+      if (per.list.length && (per.list.length >= MAX_VERSIONS && per.list.length * ssa.instrs.length > MOST || this.cloned + ssa.instrs.length > this.programSize * 3 + 200000)) {
         if (!generic) {
           per.shared = this.make(`s${fn.id}`, cls, ssa, null, argc, false);
           return this.join(per.shared, cls, argc);
