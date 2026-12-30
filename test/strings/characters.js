@@ -197,4 +197,35 @@ function grown(s) {
   return out + wide + out.length + wide.length;
 }
 check('for of grown', grown(text('a-é😀b')), 'aé😀b€é😀b55');
+function points(s) {
+  const out = [];
+  for (let i = 0; i < s.length;) {
+    const c = s.codePointAt(i);
+    out.push(c.toString(16));
+    i += c > 0xffff ? 2 : 1;
+  }
+  return out.join();
+}
+check('points', points(text('aé€😀b')) + points(text('\ude00\ud83d')) + points(text('')), '61,e9,20ac,1f600,62de00,d83d');
+function total(s) {
+  let n = 0;
+  for (let i = 0; i <= s.length; i++) {
+    const c = s.codePointAt(i);
+    n += c === undefined ? 1000 : c;
+  }
+  return n;
+}
+check('points and behind', [ total(text('abc')), total(text('a😀b')), total(text('')) ].join(), '1294,186539,1000');
+function pointed(s) {
+  let r = '';
+  for (const c of s) r += c.codePointAt(0) + (c.codePointAt(1) === undefined ? '' : '+' + c.codePointAt(1)) + ' ';
+  return r;
+}
+check('points of characters', pointed(text('a😀\ud83d')), '97 128512+56832 55357 ');
+function places(s) {
+  let r = '';
+  for (const i of [ undefined, null, -1, 1.9, NaN, 'x', '2', 1e10, true ]) r += s.codePointAt(i) + ' ';
+  return r + s.codePointAt() + ' ' + (s.codePointAt(9) | 0) + ' ' + s.codePointAt(9) * 2 + ' ' + typeof s.codePointAt(9);
+}
+check('points at places', places(text('a😀')) + ' ' + places(text('')), '97 97 undefined 128512 97 97 56832 undefined 128512 97 0 NaN undefined undefined undefined undefined undefined undefined undefined undefined undefined undefined undefined 0 NaN undefined');
 console.log('ok');

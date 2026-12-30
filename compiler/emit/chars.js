@@ -10,6 +10,7 @@ static inline __attribute__((always_inline)) int chr_point(u64 s, u32 i) {
   const u16 *p = (const u16*)SCHARS(s) + i;
   return (p[0] & 0xfc00) == 0xd800 && i + 1 < SLEN(s) && (p[1] & 0xfc00) == 0xdc00 ? (p[0] << 10) + p[1] - 0x35fdc00 : p[0];
 }
+static inline __attribute__((always_inline)) int chr_code(u64 s, i64 i) { return LIKELY((u64)i < SLEN(s)) ? chr_point(s, (u32)i) : -1; }
 static inline int chr_unit(int c) { return c > 0xffff ? 0xd7c0 + (c >> 10) : c; }
 static NOINLINE u64 chr_pair(int c) {
   const u32 p = str_new(2, 1);
@@ -104,7 +105,7 @@ export default B => {
       case 'br': return true;
       case 'un': return i.x === '!';
       case 'getprop': return i.x === 'length' && this.av(x).f === S;
-      case 'callm': return i.a[0] === x && i.x.key === 'charCodeAt' && this.ofText(i, this.av(x)) && (i.a.length < 2 || constOf(this.av(i.a[1]))?.v === 0) && !this.isGeneral(i);
+      case 'callm': return i.a[0] === x && /^(charCode|codePoint)At$/.test(i.x.key) && this.ofText(i, this.av(x)) && (i.a.length < 2 || constOf(this.av(i.a[1]))?.v === 0) && !this.isGeneral(i);
       case 'bin': {
         const y = this.av(i.a[i.a[0] === x ? 1 : 0]);
         return i.x === '+' ? only(this.av(i), S) && i.a.some(z => only(this.av(z), S)) : /^[!=]==$/.test(i.x) || only(y, /^[!=]=$/.test(i.x) ? S | NIL : S | U) && /^([!=]=|[<>]=?)$/.test(i.x);

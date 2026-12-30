@@ -151,6 +151,14 @@ const table = {
     }
     return dbl(`(${c} < 0 ? NAN : (double)${c})`, new AV(I | NAN, 0, 65535));
   },
+  'String.prototype.codePointAt': (b, i, t, args) => {
+    const c = t.char && (missing(args[0]) || constOf(args[0].av)?.v === 0) ? t.char : b.temp('int', b.withChars(`chr_code(${b.str(t)}, ${position(b, args[0])})`));
+    if (b.fast && b.v.checks.has(i)) {
+      b.line(`if (UNLIKELY(${c} < 0)) ${b.exit(i, dbl('UNDEF_D', UNDEF))}`);
+      return i32(c, int(0, 0x10ffff));
+    }
+    return dbl(`(${c} < 0 ? UNDEF_D : (double)${c})`, join(UNDEF, int(0, 0x10ffff)));
+  },
   'String.prototype.charAt': (b, i, t, args) => string(b.char(i) ? b.charAt(b.str(t), position(b, args[0]), -2) : `str_charAt(${b.str(t)}, ${position(b, args[0])})`),
   'String.prototype.slice': (b, i, t, args) => {
     const s = b.temp('u64', b.str(t));
