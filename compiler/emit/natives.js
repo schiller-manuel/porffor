@@ -131,6 +131,55 @@ static NOINLINE double str_float(u64 s, u32 at, u32 n) {
   if (!SWIDE(s) && porf_dec(SCHARS(s) + at, SCHARS(s) + end, 0, &d)) return d;
   return porf_str_to_num(porf_unpack(str_sub(s, at, end)), 0);
 }`;
+// these give 0 for what the library does: other characters than ascii, errors
+const CASED = `
+static NOINLINE u64 str_cased(u64 s, int upper) {
+  const u64 ones = ~0ull / 255, high = ones << 7, from = ones * (upper ? 31 : 63), to = ones * (upper ? 5 : 37);
+  const u32 n = SLEN(s);
+  if (SWIDE(s)) return 0;
+  u64 x, letters;
+  for (u32 i = 0;; i += 8) {
+    if (i >= n) return s;
+    x = str_word(s, i);
+    if (n - i < 8) x &= (1ull << (n - i) * 8) - 1;
+    if (x & high) return 0;
+    letters = (x + from) & ~(x + to) & high;
+    if (letters) break;
+  }
+  const u32 r = str_new(n, 0);
+  u8 *const out = MEM + r + 4;
+  u64 seen = 0;
+  for (u32 i = 0; n > 8 && i < n - 8; i += 8) {
+    x = str_word(s, i);
+    seen |= x;
+    x ^= ((x + from) & ~(x + to) & high) >> 2;
+    memcpy(out + i, &x, 8);
+  }
+  // the last ones once more
+  if (n > 8) {
+    x = str_word(s, n - 8);
+    seen |= x;
+    letters = (x + from) & ~(x + to) & high;
+  }
+  x ^= letters >> 2;
+  memcpy(out + (n > 8 ? n - 8 : 0), &x, 8);
+  return seen & high ? 0 : STR_B(r, 0);
+}`;
+// code gives 0 when the library has to do it
+const orLibrary = (b, i, name, code, t, args) => {
+  const s = string(b.temp('u64', b.str(t)));
+  args = args.map(x => b.layout.isConst(x.av) ? x : x.av.f & U ? box(x.av, b.temp('u64', b.em.conv(x, 'box'))) : keep(b, x));
+  const r = b.temp('u64', code(s.code, ...args));
+  b.line(`if (UNLIKELY(!${r})) {`);
+  b.genericNative(i, name, s, args, false, v => b.line(`${r} = ${b.em.conv(v, 'box')};`));
+  b.line('}');
+  return string(r);
+};
+const cased = upper => (b, i, t, args, isNew, name) => {
+  if (args.length) none();
+  extra(b, CASED);
+  return orLibrary(b, i, name, x => `str_cased(${x}, ${upper})`, t, args);
+};
 const reads = (b, v) => {
   extra(b, READS);
   if (v.slice) return `${v.slice}.s, ${v.slice}.at, ${v.slice}.n`;
@@ -217,6 +266,8 @@ const table = {
     const one = typeof k === 'string' && k.length === 1;
     return i32(`str_index${one ? '_unit' : ''}(${s}, ${one ? k.charCodeAt(0) : b.str(arg(b, args, 0))}, ${at === '0' ? at : at ? `clampw(${at}, SLEN(${s}))` : `clampi(${b.f64(args[1])}, SLEN(${s}))`})`, int(-1, 2 ** 30));
   },
+  'String.prototype.toUpperCase': cased(1),
+  'String.prototype.toLowerCase': cased(0),
   'String.prototype.localeCompare': (b, i, t, args, isNew, name) => {
     const locale = args.length > 1 ? constOf(args[1].av) : { v: undefined };
     if (!args.length || args[0].av.o.length || args[0].av.f & (O | SYM | BIG) || !missing(args[2]) || !locale || !/^(undefined|en(-[A-Z]{2})?)$/.test(String(locale.v))) none();
