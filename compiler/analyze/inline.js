@@ -137,6 +137,9 @@ export const covers = (a, name, thisv, args) => {
   return name !== 'Object.assign' || args.slice(1).every(x => !(x.f & ~(NIL | NUM)) && plain(x));
 };
 
+// on arrays nothing is known about
+export const looks = (a, key, args) => CALLING.has(key) && LOOKS.test(key) && a.above.length === 0 && callable(a, args[0]);
+
 export const binder = (fn, n, unit) => {
   const own = fn.usesArguments || fn.rest !== null ? [ '...y' ] : list(Math.max(fn.node.params.length - n, 0), 'y');
   const given = list(n, 'x'), all = [ ...given, ...own ].join(', '), call = `Porffor.callThis(${[ 'f', 't', ...given, ...own ].join(', ')})`;

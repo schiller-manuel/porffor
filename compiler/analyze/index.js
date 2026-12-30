@@ -5,7 +5,7 @@ import build, { TDZ as UNSET, reaching, tries } from './build.js';
 import * as V from './value.js';
 import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, NIL, ANY, OBJECT, PRIMITIVE, UNDEF, NULL, STRING, BOOLEAN, LENGTH, join, objOf, constAV, constOf, isBot, isPrivate, isSymbolName, symbolName } from './value.js';
 import { nativeCall, generalCall, SPREADS, PRINTS } from './natives.js';
-import { COLLECTIONS, covers, instance } from './inline.js';
+import { COLLECTIONS, covers, looks, instance } from './inline.js';
 import { methodOfAny, fails, pairs, iterator, quiet, converts, taken } from './effects.js';
 import { ERRORS } from '../library/names.js';
 import { canMatch } from '../emit/regex.js';
@@ -1955,7 +1955,7 @@ export class Analysis {
         // only the native apply takes arguments without an object
         if (args[1]?.f === ARGS && !args[1].o.length && list.some(([ , f ]) => f.o.some(x => x.native !== 'Function.prototype.apply'))) { this.argsObject(c.fn); return BOT; }
         for (const [ recv, f ] of list) r = join(r, this.invoke(c, i, f, recv, args, i.a.slice(1).map(litOf)));
-        return r;
+        return o.f & O || o.o.some(x => x.leaked && x.kind === 'array') ? join(r, this.overSome(c, i, i.x.key, o, args)) : r;
       }
       case 'new': {
         const f = val(0);
@@ -3459,6 +3459,34 @@ export class Analysis {
     f.retired = false;
     for (const x of [ thisv, ...args ]) for (const o of x.o) if (!o.realm) { (o.askers ??= new Set()).add(n); (o.lent ??= new Map()).set(n, f); }
     return f;
+  }
+  // a copy for the arrays among values little is known about, the runtime does the others
+  overSome(c, i, key, o, args) {
+    const n = this.node(c.general ?? c, i), name = 'Array.prototype.' + key;
+    args = taken(name, args);
+    if (!this.frozen) {
+      const old = n.over, own = looks(this, key, args) ? this.lookup(this.clsOf(this.realm.ArrayPrototype), key) : null;
+      const fn = own && !own.f && own.o.length === 1 && own.o[0].native === name ? old?.f.fn ?? instance(name, args.length, c.fn.unit) : null;
+      n.over = null;
+      if (fn) {
+        const ctx = this.context(c), some = this.keyed('some array', () => this.newCls('array', this.clsOf(this.realm.ArrayPrototype), 'array'));
+        const f = this.keyed(`over ${name} ${args.length} ${c.fn.id} ${i.id}${ctx ? ' in ' + ctx.id : ''}`, () => this.newCls('func', this.clsOf(this.realm.FunctionPrototype), 'func_' + fn.name));
+        this.loosen(some);
+        f.fn ??= fn;
+        f.how = true;
+        f.ctx = ctx;
+        f.retired = false;
+        (f.callers ??= new Set()).add(n);
+        n.over = { f, on: join(objOf(some), V.withFlags(o, 0, o.o.filter(x => x.kind === 'array' && !isTyped(x)))) };
+      } else if (old) {
+        old.f.callers.delete(n);
+        old.f.retired = !old.f.callers.size;
+      }
+    }
+    if (!n.over) return BOT;
+    const r = this.invoke(c, i, objOf(n.over.f), n.over.on, args);
+    for (const x of r.o) this.expose(x);
+    return V.withFlags(r, -1, r.o.filter(x => !x.leaked));
   }
   manyArgs(f, e) {
     let n = 0;

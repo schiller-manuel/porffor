@@ -2032,6 +2032,16 @@ export class Body {
     this.split(o, o => this.callMethod(i, o, key, args, done), o => this.callRest(i, o, key, args, done));
   }
   callRest(i, o, key, args, done) {
+    const over = (this.c.general ?? this.c).nodes[i.id]?.over;
+    if (!over) return this.callOthers(i, o, key, args, done);
+    const b = this.temp('u64', this.em.conv(o, 'box'));
+    this.line(`if (LIKELY((${b} >> 43) == (${ARRAY_B} >> 43) && porf_arr_plain((u32)${b}))) {`);
+    this.callTarget(i, over.f, this.em.constV(undefined), { av: over.on, rep: 'box', code: b }, args.slice(0, takes('Array.prototype.' + key)), done);
+    this.line('} else {');
+    this.callOthers(i, { ...o, rep: 'box', code: b }, key, args, done);
+    this.line('}');
+  }
+  callOthers(i, o, key, args, done) {
     const general = () => this.genericMethod(i, o, key, args, done);
     if ((this.c.general ?? this.c).nodes[i.id]?.outside) return general();
     if (o.av.f & O || this.a.now?.general) {
