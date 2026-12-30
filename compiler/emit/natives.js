@@ -1,4 +1,4 @@
-import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, LENGTH, join, constOf, isBot, isTyped, int, withFlags, objOf } from '../analyze/value.js';
+import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, LENGTH, join, constOf, isBot, isTyped, int, withFlags, objOf } from '../analyze/value.js';
 import { hintOf, turns, regexOf } from '../analyze/natives.js';
 import { valueRep, SIZE, CTYPE } from './layout.js';
 import { KIND } from './index.js';
@@ -444,6 +444,58 @@ for (const [ name, op ] of [ [ 'Math.max', '>' ], [ 'Math.min', '<' ] ]) table[n
 };
 table['JSON.stringify'] = (b, i, t, args, isNew, name) => b.json(i, name, t, args) ?? none();
 table['Object.prototype.valueOf'] = (b, i, t) => t;
+// maps and sets, see porf_table in render.js
+const boxed = (b, v) => b.temp('u64', b.em.conv(v, 'box'));
+// as it is kept, its hash and what finds it
+const keyOf = (b, v) => {
+  const { f, o } = v.av, find = 'porf_table_find';
+  if (!o.length && !(f & ~(NUM | NZ))) {
+    const x = b.num(v);
+    if (x.rep === 'i32') { const k = b.temp('int', x.code); return { key: `porf_key_int(${k})`, hash: b.temp('u32', `porf_hash_word((u32)${k})`), find }; }
+    const k = b.temp('double', b.f64(v));
+    return { key: `porf_key_num(${k})`, hash: b.temp('u32', `porf_hash_num(${k})`), find };
+  }
+  const key = boxed(b, v);
+  if (f === S && !o.length) {
+    const hash = b.temp('u32', constOf(v.av) ? '0' : `porf_hash_text(${key})`);
+    if (constOf(v.av)) b.line(`{ static u32 h; if (UNLIKELY(!h)) h = porf_hash_text(${key}); ${hash} = h; }`);
+    return { key, hash, find: 'porf_table_find_text' };
+  }
+  return f & (S | NUM | NZ | BIG) ? { key } : { key, hash: b.temp('u32', `porf_hash_word((u32)${key})`), find };
+};
+for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
+  const map = type.endsWith('Map'), weak = type.startsWith('Weak');
+  const on = (name, f) => { table[`${type}.prototype.${name}`] = (b, i, t, args) => {
+    const k = arg(b, args, 0), v = arg(b, args, 1);
+    if (t.av.f || !t.av.o.length || t.av.o.some(o => o.kind !== 'host' || o.type !== type) || [ k, v ].some(x => x.av.f & ARGS || x.av.o.some(o => o.kind === 'regexp'))) none();
+    // others can't be held weakly
+    if (weak && /^[sa]/.test(name) && k.av.f & ~(O | SYM)) none();
+    b.link.include('__Porffor_hashtableNew');
+    return f(b, b.temp('u32', `(u32)${b.em.conv(t, 'box')}`), k, v, t);
+  }; };
+  const found = (b, m, v) => {
+    const { key, hash, find } = keyOf(b, v);
+    return b.temp('i32', find ? `${find}(${m}, ${key}, ${hash})` : `porf_table_find_any(${m}, ${key})`);
+  };
+  on('has', (b, m, k) => bool(`(${found(b, m, k)} >= 0)`));
+  if (map) on('get', (b, m, k, v, t) => {
+    const at = found(b, m, k);
+    return box(t.av.o.reduce((r, x) => join(r, x.kept.av), UNDEF), `(${at} < 0 ? JV_UNDEFINED_BITS : *(jsbits*)(MEM + PORF_TABLE(${m})->val + ((u32)${at} << 3)))`);
+  });
+  on('delete', (b, m, k) => {
+    const at = found(b, m, k);
+    b.line(`if (${at} >= 0) porf_table_drop(${m}, (u32)${at});`);
+    return bool(`(${at} >= 0)`);
+  });
+  on(map ? 'set' : 'add', (b, m, k, v, t) => {
+    const { key, hash, find } = keyOf(b, k), x = map ? boxed(b, v) : 'JV_UNDEFINED_BITS';
+    // entries of 0 are holes
+    const value = map && v.av.f & NUM ? `(${x} ? ${x} : JV_ZERO_BITS)` : x;
+    if (weak || !find) b.line(`porf_table_set_${weak ? 'weak' : 'any'}(${m}, ${key}, ${value});`);
+      else b.line(`porf_table_set(${m}, ${find}(${m}, ${key}, ${hash}), ${key}, ${hash}, ${value});`);
+    return t;
+  });
+}
 for (const [ x, f ] of [ [ 'String.prototype.toString', S ], [ 'String.prototype.valueOf', S ], [ 'Number.prototype.valueOf', I | D | NAN | NZ ], [ 'Boolean.prototype.valueOf', T | F ] ]) table[x] = (b, i, t) => t.av.o.length || t.av.f & ~f ? none() : t;
 for (const x of [ 'error', 'warn', 'info', 'debug' ]) table['console.' + x] = table['console.log'];
 

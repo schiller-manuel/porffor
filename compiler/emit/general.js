@@ -1,5 +1,5 @@
 // values nothing is known about: quick checks inline, the rest in library functions
-import { ANY, U, O, S, NUM, NZ, OBJECT, STRING, NUMBER, BOOLEAN, constOf } from '../analyze/value.js';
+import { ANY, U, O, S, NUM, NZ, OBJECT, STRING, NUMBER, BOOLEAN, LENGTH, constOf } from '../analyze/value.js';
 import { TYPES, TYPE_NAMES, TYPE_FLAGS } from '../types.js';
 import { C, piece, num32, undef, callValue } from './c.js';
 import { canMatch, textOf } from './regex.js';
@@ -154,6 +154,10 @@ export default (Body, Emitter, typeOfAV) => {
       return this.lib('__Porffor_get_at', [ o, k ], av);
     }
     if (k === 'length') return this.lengthAny(o, t, av);
+    if (k === 'size' && (t === TYPES.map || t === TYPES.set)) {
+      const p = this.temp('u32', `(u32)${this.em.conv(o, 'box')}`);
+      return { av: LENGTH, rep: 'i32', code: `(*(i32*)(MEM + *(u32*)(MEM + ${p})) - *(i32*)(MEM + ${p} + 16))` };
+    }
     this.asked(k, o, t);
     if (GOTTEN.has(k)) {
       const gets = this.link.prototypeGetters(k);

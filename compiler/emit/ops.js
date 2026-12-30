@@ -762,21 +762,8 @@ export default B => {
     iterHole() {
       return this.helper('#iter_hole', [ { name: '#v', type: C.u64 }, { name: '#k', type: C.i32 } ], C.u64, b => b.line(`return ${b.builtin('__Porffor_array_undefinedGet', [ any('tv'), { av: LENGTH, rep: 'i32', code: 'tk' } ]).code};`));
     },
-    // where the entry is after the list of keys was replaced, see __Porffor_hashtableForward. pure, so loops read the table once
     tableForward() {
-      const text = `static __attribute__((noinline, cold, pure)) u32 porf_table_forward(u32 table, u32 keys, u32 at) {
-  const u32 now = *(u32*)(MEM + table);
-  while (keys != now) {
-    const u64* list = (const u64*)(MEM + PORF_ARR_ENT(keys));
-    const u32 last = (u32)PORF_ARR_LEN(keys) - 1;
-    u32 live = 0;
-    for (u32 i = 0; i < at && i < last; i++) live += list[i] != ~0ull;
-    at = live;
-    keys = (u32)list[last];
-  }
-  return at;
-}`;
-      if (!this.extra.some(x => x.text === text)) this.extra.push({ text });
+      this.link.include('__Porffor_hashtableForward');
       return 'porf_table_forward';
     },
     // new elements, those up to `to` are for the caller to write before anything else is allocated

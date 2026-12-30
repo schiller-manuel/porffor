@@ -23,11 +23,7 @@ export const __Set_prototype_add = function (this: Set, value: any): this {
 };
 
 export const __Set_prototype_delete = function (this: Set, value: any): boolean {
-  const index: i32 = __Porffor_hashtableLookup(this, value);
-  if (index == -1) return false;
-
-  __Porffor_hashtableTombstone(this, value, index);
-  return true;
+  return __Porffor_hashtableDelete(this, value);
 };
 
 export const __Set_prototype_clear = function (this: Set): void {
@@ -45,8 +41,7 @@ export const __Set_prototype_forEach = function (this: Set, callbackFn: any, thi
 export const Set = function (iterable: any): Set {
   if (!new.target) throw new TypeError("Constructor Set requires 'new'");
 
-  const out: Set = __Porffor_hashtableNew(false);
-  Porffor.IR.gcBarrier(out, Porffor.TYPES.set);
+  const out: Set = __Porffor_hashtableNew(Porffor.TYPES.set);
 
   if (iterable != null) {
     // a subclass's adder is looked up on its prototype
@@ -124,8 +119,7 @@ export const __Porffor_set_close = (iter: any[]): void => {
 };
 
 export const __Porffor_set_copy = (set: Set): Set => {
-  const out: Set = __Porffor_hashtableNew(false);
-  Porffor.IR.gcBarrier(out, Porffor.TYPES.set);
+  const out: Set = __Porffor_hashtableNew(Porffor.TYPES.set);
   for (const x of set) Porffor.callThis(__Set_prototype_add, out, x);
   return out;
 };
@@ -144,8 +138,7 @@ export const __Set_prototype_union = function (this: Set, other: any): Set {
 export const __Set_prototype_intersection = function (this: Set, other: any): Set {
   const rec: any[] = __Porffor_set_record(other);
 
-  const out: Set = __Porffor_hashtableNew(false);
-  Porffor.IR.gcBarrier(out, Porffor.TYPES.set);
+  const out: Set = __Porffor_hashtableNew(Porffor.TYPES.set);
   if (Porffor.callThis(__Set_prototype_size$get, this) <= rec[1]) {
     for (const x of this) {
       if (__Porffor_set_has(rec, x)) Porffor.callThis(__Set_prototype_add, out, x);
