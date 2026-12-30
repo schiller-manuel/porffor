@@ -1957,7 +1957,8 @@ export class Body {
       return { text: !t ? `${src.text} ${c.id}` : own ? `c${t.id} ${f.o[0].id}` : `c${t.id}`, v: { f: held ? this.constSource(held).v : src.v, thisAv } };
     }, (v, classes) => {
       const av = classes.length === 1 ? v.thisAv : withFlags(o.av, 0, classes);
-      if (v.get) return this.found(i, v.get, classes, o, f => this.callValue(i, f, { av, rep: 'ref', code: o.code }, args, done));
+      // the getter runs even when nothing of the function it gives is needed
+      if (v.get) return this.found(i, v.get, classes, o, f => this.callValue(i, f.effect ? { av: f.av, rep: f.rep, code: this.temp(CTYPE[f.rep], f.code) } : f, { av, rep: 'ref', code: o.code }, args, done));
       this.callValue(i, v.f, { av, rep: 'ref', code: o.code }, args, done);
     });
   }
