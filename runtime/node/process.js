@@ -302,21 +302,7 @@ setvbuf(stdout, NULL, _IOLBF, 0);`;
 stdioInit();
 
 export const entryFile = __porffor_entry_file;
-const execPath = executable();
-
-// node's argv: [ execPath, ...execArgv, script, ...args ], without a script for eval and stdin programs
-const rawArgv = [];
-for (let i = 0, arg; (arg = argAt(i)) !== undefined; i++) rawArgv.push(arg);
-const scriptAt = rawArgv.indexOf(entryFile, 1);
-const execArgv = scriptAt > 0 ? rawArgv.slice(1, rawArgv[scriptAt - 1] === '--' ? scriptAt - 1 : scriptAt) : [];
-const argv = [ execPath, ...rawArgv.slice(scriptAt > 0 ? scriptAt + 1 : 1) ];
-if (!/\/\[(eval|stdin)\]$/.test(entryFile)) argv.splice(1, 0, entryFile);
-
-const env = {};
-for (let i = 0, entry; (entry = envAt(i)) !== undefined; i++) {
-  const eq = entry.indexOf('=');
-  if (eq > 0) env[entry.slice(0, eq)] = entry.slice(eq + 1);
-}
+const argv = [], execArgv = [], env = {};
 
 // process.env takes strings only, and writes through to the environment
 const envTraps = {
@@ -366,16 +352,17 @@ function Process() {
 Object.defineProperty(Process, 'name', { value: 'process' });
 Object.setPrototypeOf(Process.prototype, EventEmitter.prototype);
 
+// made while compiling, with what only a start knows filled in below
 const process = Object.assign(new Process(), {
   argv,
-  argv0: rawArgv[0],
+  argv0: '',
   execArgv,
-  execPath,
-  env: new Proxy(env, envTraps),
-  pid: nativeId(0),
-  ppid: nativeId(1),
-  platform,
-  arch: nativeArch(),
+  execPath: '',
+  env: undefined,
+  pid: 0,
+  ppid: 0,
+  platform: '',
+  arch: '',
   title: 'node',
   version: 'v26.12.0',
   versions: { node: '26.12.0', v8: '0.0.0', uv: '1.53.0', zlib: '1.3.1', modules: '144', napi: '10', openssl: '4.0.3' },
@@ -387,8 +374,8 @@ const process = Object.assign(new Process(), {
   },
   exitCode: undefined,
   _exiting: false,
-  noDeprecation: execArgv.includes('--no-deprecation'),
-  sourceMapsEnabled: execArgv.includes('--enable-source-maps'),
+  noDeprecation: false,
+  sourceMapsEnabled: false,
   hrtime,
   memoryUsage,
   uptime: () => {
@@ -488,6 +475,30 @@ Object.defineProperties(process, {
   stdout: { get: () => stdout ??= openStdio(1), enumerable: true, configurable: true },
   stderr: { get: () => stderr ??= openStdio(2), enumerable: true, configurable: true }
 });
+
+process.execPath = executable();
+process.pid = nativeId(0);
+process.ppid = nativeId(1);
+process.platform = platform;
+process.arch = nativeArch();
+
+// node's argv: [ execPath, ...execArgv, script, ...args ], without a script for eval and stdin programs
+const rawArgv = [];
+for (let i = 0, arg; (arg = argAt(i)) !== undefined; i++) rawArgv.push(arg);
+process.argv0 = rawArgv[0];
+const scriptAt = rawArgv.indexOf(entryFile, 1);
+for (let i = 1; i < scriptAt - (rawArgv[scriptAt - 1] === '--' ? 1 : 0); i++) execArgv.push(rawArgv[i]);
+argv.push(process.execPath);
+if (!/\/\[(eval|stdin)\]$/.test(entryFile)) argv.push(entryFile);
+for (let i = scriptAt > 0 ? scriptAt + 1 : 1; i < rawArgv.length; i++) argv.push(rawArgv[i]);
+process.noDeprecation = execArgv.includes('--no-deprecation');
+process.sourceMapsEnabled = execArgv.includes('--enable-source-maps');
+
+for (let i = 0, entry; (entry = envAt(i)) !== undefined; i++) {
+  const eq = entry.indexOf('=');
+  if (eq > 0) env[entry.slice(0, eq)] = entry.slice(eq + 1);
+}
+process.env = new Proxy(env, envTraps);
 
 // node's default 'warning' listener, unless --no-warnings
 let traceHintShown = false;
