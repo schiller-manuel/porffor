@@ -1887,7 +1887,7 @@ export class Body {
     this.line('{');
     const at = this.temp('i64', index);
     const s = this.temp(CTYPE[rep], this.em.conv(v, rep, this.layout.group(slot).av));
-    if (append) this.line(`if (LIKELY(${at} < CAP(${obj}))) LEN(${obj}) = (u32)${at} + 1; else arr_grow(${obj}, ${KIND[rep]}, ${at});`);
+    if (append) this.line(`if (LIKELY(${at} < CAP_ALONE(${obj}))) LEN(${obj}) = (u32)${at} + 1; else arr_grow(${obj}, ${KIND[rep]}, ${at});`);
       else this.line(`if (UNLIKELY((u64)${at} >= LEN(${obj}))) arr_grow(${obj}, ${KIND[rep]}, ${at});`);
     const e = this.temp('u32', `ELS(${obj})`);
     this.line(`M(${this.em.struct(slot)}, ${e}, 8 + ${at} * ${SIZE[rep]}) = ${s};`);

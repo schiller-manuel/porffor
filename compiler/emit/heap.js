@@ -60,6 +60,8 @@ ${Object.values(ELEMENTS).map(({ c }) => c).filter((c, i, l) => l.indexOf(c) ===
 #define CID(o) M(Hdr, o, 0)
 #define LEN(o) M(Len, o, 4)
 #define CAP(o) M(Cap, o, 8)
+// a push writes only the length: when one load gets both, the next push has to wait for that
+#define CAP_ALONE(o) M(Cap volatile, o, 8)
 #define ELS(a) M(Els, a, 12)
 #define ELKIND(e) M(Kind, e, 0)
 enum { EL4 = 1, ELREF = 2, EL8 = 3, ELBOX = 4 };
@@ -563,7 +565,7 @@ static inline __attribute__((always_inline)) void arr_shift(u32 a, u32 kind) {
     LEN(b) = (e + w - b) | MOVED;
     M(Raw8, e, w) = h;
   } else arr_front(a, kind);
-  ELS(a) += w; CAP(a)--; LEN(a)--;
+  ELS(a) += w; CAP_ALONE(a)--; LEN(a)--;
 }
 // to the start of the block again when as much as half of them is free there
 static int arr_back(u32 a, u32 kind, i64 at) {
