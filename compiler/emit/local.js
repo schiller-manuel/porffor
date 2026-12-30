@@ -283,7 +283,7 @@ export default (Body, Emitter) => {
 
   B.makeLocal = function (home, cls) {
     const o = `LOCAL(${home.code})`;
-    this.line(`CID(${o}) = ${cls.cid};${this.em.starting(cls, o)}`);
+    this.line(`M(Hdr, ${o}, 0) = ${cls.cid};${this.em.starting(cls, o)}`);
     return { av: objOf(cls), rep: 'ref', code: o };
   };
   B.pointers = function (s) {

@@ -8,7 +8,7 @@ import specialize, { intish } from '../analyze/specialize.js';
 import { TYPES } from '../types.js';
 import { C } from './c.js';
 import { single } from '../library/annotations.js';
-import typedHeap, { boxBits, hex, UNDEF_NUM, EL, ELS_TAG, INTS, GAPS } from './heap.js';
+import typedHeap, { boxBits, hex, UNDEF_NUM, EL, ELS_TAG, INTS, GAPS, OLD } from './heap.js';
 import { emitNative, finding } from './natives.js';
 import intrinsics, { repOf } from './intrinsics.js';
 import library from '../library/index.js';
@@ -107,7 +107,7 @@ class Image {
     p = this.alloc(c.size);
     this.objs.set(o, p);
     this.queue.push(() => {
-      this.set(p, c.cid);
+      this.set(p, c.kind === 'array' ? c.cid | OLD : c.cid);
       if (c.kind === 'func' && c.env && layout.dynamic(c.env)) this.env(c.env, p + 4);
       for (const f of layout.fieldsOf(c)) {
         const g = layout.group(f), [ kind, name ] = c.live?.includes(f) ? f.name.split(/ (.*)/s) : [], prop = f === c.more ? null : o.props.get(name ?? f.name), q = kind ? prop && { v: prop[kind] ?? undefined } : prop;
@@ -344,7 +344,7 @@ export class Emitter {
     if (f) return f;
     f = `new${c.cid}_${c.name.replace(/\W/g, '_')}`;
     this.allocs.set(c, f);
-    this.makers.set(f, `static inline __attribute__((always_inline)) u32 ${f}(void) { u32 p = ALLOC(${c.size}); CID(p) = ${c.cid};${this.starting(c, 'p')} return p; }\n`);
+    this.makers.set(f, `static inline __attribute__((always_inline)) u32 ${f}(void) { u32 p = ALLOC(${c.size}); SETCID(p, ${c.cid});${this.starting(c, 'p')} return p; }\n`);
     return f;
   }
   // what a new one's fields hold before they are set
@@ -1633,7 +1633,7 @@ export class Body {
     const g = this.layout.group(slot), rep = this.layout.repOf(g);
     const code = this.em.conv(v, rep, g.av);
     this.line(`M(G${g.id}, ${obj}, ${off}) = ${code};`);
-    if ((rep === 'ref' || rep === 'box' || rep === 'jv') && this.heapValue(v) && !/^(\(IMG \+ |LOCAL\()/.test(obj) && !(made && !(v.av.f & BIG) && (made === 'only' || /^(\w+\()?v\d+\)?$/.test(v.code)))) this.line(array ? `WBA(${array}, ${obj}, ${off});` : `WB(${obj}, ${off}, 0);`);
+    if ((rep === 'ref' || rep === 'box' || rep === 'jv') && this.heapValue(v) && !/^(\(IMG \+ |LOCAL\()/.test(obj) && !(made && !(v.av.f & BIG) && (made === 'only' || /^(\w+\()?v\d+\)?$/.test(v.code)))) this.line(array ? `WBA(${array}, ${obj}, ${off});` : `WB(${obj}, ${off});`);
   }
   unlessNumber(v, rep, code) { return rep === 'box' && v.av.f & NUM ? `if (!ISNUM(${code})) ` : ''; }
   heapValue(v) { return v.av.o.some(x => x.alloc || x.ctor || !x.insts.length) || (v.av.f & S && (!v.av.s || v.av.s.some(x => this.a.built.has(x)))) || (v.av.f & (O | BIG | SYM)) !== 0; }
@@ -2389,7 +2389,7 @@ export class Body {
       case 'newenv': {
         const d = this.a.rootEnv(this.av(i)), p = this.av(i.a[0]);
         if (!this.layout.dynamic(d)) return;
-        this.line(`v${i.id} = ALLOC(${d.size}); CID(v${i.id}) = ${d.cid}; M(Env, v${i.id}, 4) = ${p ? this.envRef(i.a[0]) : 0};`);
+        this.line(`v${i.id} = ALLOC(${d.size}); SETCID(v${i.id}, ${d.cid}); M(Env, v${i.id}, 4) = ${p ? this.envRef(i.a[0]) : 0};`);
         this.initEnv(i, d);
         return;
       }
@@ -2499,7 +2499,7 @@ export class Body {
     if ((n || !c.grows) && !made && !c.stored && !c.resized && !c.rewritten && fixed) {
       // elements that never change are shared
       const e = em.image.elements(values.map(v => em.image.valueOf(v.av)), rep);
-      this.line(`${to} = ALLOC(${c.size}); CID(${to}) = ${c.cid}; LEN(${to}) = ${n}; CAP(${to}) = 0; ELS(${to}) = IMG + ${e};`);
+      this.line(`${to} = ALLOC(${c.size}); SETCID(${to}, ${c.cid}); LEN(${to}) = ${n}; CAP(${to}) = 0; ELS(${to}) = IMG + ${e};`);
       return this.initMore(c, to);
     }
     this.line(`${to} = ${made ?? this.newArray(c, n)};`);
@@ -2534,7 +2534,7 @@ export class Body {
     const own = this.layout.fieldsOf(c), made = c.fn.prototyped ? own.find(f => f.name === 'prototype' && f !== c.more) : null;
     // first, the collector reads what is in the function's slots as soon as something else is allocated
     const p = made ? this.a.protoOf(c) : null, t = made && this.temp('u32', `${this.em.allocator(p)}()`);
-    this.line(`v${i.id} = ALLOC(${c.size}); CID(v${i.id}) = ${c.cid}; M(Env, v${i.id}, 4) = ${env};`);
+    this.line(`v${i.id} = ALLOC(${c.size}); SETCID(v${i.id}, ${c.cid}); M(Env, v${i.id}, 4) = ${env};`);
     for (const f of own) {
       const g = this.layout.group(f), rep = this.layout.repOf(g);
       if (f === made) {

@@ -391,7 +391,7 @@ export default B => {
       return { av, rep: 'box', code: `(${ARRAY_B} | ${this.temp('u32', `porf_arr_new(0, ${room()})`)})` };
     }
     const code = this.temp('u32', `ALLOC(${c.size})`);
-    this.line(`CID(${code}) = ${c.cid}; LEN(${code}) = 0; CAP(${code}) = 0; ELS(${code}) = IMG + ${this.em.image.nothing(this.em.rep(c.elem))};`);
+    this.line(`SETCID(${code}, ${c.cid}); LEN(${code}) = 0; CAP(${code}) = 0; ELS(${code}) = IMG + ${this.em.image.nothing(this.em.rep(c.elem))};`);
     this.initMore(c, code);
     return { av, rep: 'ref', code };
   };
@@ -474,7 +474,7 @@ export default B => {
       }
       b.line(`${g ? 'LEN' : 'PORF_ARR_LEN'}(ta) = n + ${dense ? 'k' : 'm'};`);
       if (tell) b.line('if (!ints) ELKIND(to) &= ~INTS;');
-      if (refs) b.line(g ? `WBS(to, at - to, m * ${w});` : `if (to == ta + 16) WB(ta, 0, 0); else WBS(to, at - to, m * ${w});`);
+      if (refs) b.line(`${g ? 'WBS' : 'WBG'}(ta, to, at - to, m * ${w});`);
       if (dense) each('; k < SLEN(ts); k++', () => b.line(`u64 x = arr_bits(p, k); if (x == JV_UNDEFINED_BITS) x = ${em.iterHole()}(ts, (i32)k);`));
     });
   };
@@ -1056,7 +1056,7 @@ export default B => {
   M(Raw, e, 0) = M(Raw, old, 0) & ~(ASKED | MOVED | INSIDE); LEN(e) = (u32)cap;
   if (n) memcpy(P(e, 8), P(old, 8), (size_t)n * w);
   CAP(a) = (u32)cap; ELS(a) = e;
-  WB(a, 12, e);
+  WB(a, 12);
   if (to < cap) arr_clear(a, kind, to, (u32)cap);
 }`;
       if (!this.extra.some(x => x.text === text)) this.extra.push({ text });

@@ -507,7 +507,7 @@ export default (Body, Emitter) => {
       const n = this.temp('u32', `LEN(${o.code})`), k = 'x' + this.temps++;
       set(`arr_new(${cls.cid}, ${cls.size}, ${KIND[rep]}, ${n}, ${n} + 2)`);
       // the list can be old before its last texts are made
-      this.line(`for (u32 ${k} = 0; ${k} < ${n}; ${k}++) { M(${em.struct(cls.elem)}, ELS(v${i.id}), 8 + ${k} * 8) = num_str(${k}); WBE(ELS(v${i.id}), 8 + ${k} * 8, 0); }`);
+      this.line(`for (u32 ${k} = 0; ${k} < ${n}; ${k}++) { M(${em.struct(cls.elem)}, ELS(v${i.id}), 8 + ${k} * 8) = num_str(${k}); WBA(v${i.id}, ELS(v${i.id}), 8 + ${k} * 8); }`);
     }), v => {
       if (!(v.av.f & (S | O)) && !v.av.o.length) return set(list([]));
       this.keysMemo(v, shape, set, copy);
@@ -764,7 +764,7 @@ export default (Body, Emitter) => {
         const g = layout.group(c.more);
         b.line(`if (M(G${g.id}, o, ${g.off}) == JV_UNDEFINED_BITS) {`);
         const made = b.gen({ type: 'ObjectExpression', properties: [] });
-        b.line(`M(G${g.id}, o, ${g.off}) = ${made.code}; WB(o, ${g.off}, 0);`);
+        b.line(`M(G${g.id}, o, ${g.off}) = ${made.code}; WB(o, ${g.off});`);
         b.line('}');
         b.line(`{ const u64 m = M(G${g.id}, o, ${g.off});`);
         b.genVoid({ type: 'AssignmentExpression', operator: '=', left: memberAt(b.operand({ av: OBJECT, rep: 'box', code: 'm' }), b.operand({ av: new AV(S | SYM), rep: 'box', code: 's' })), right: b.operand({ av: ANY, rep: 'box', code: 'tv' }) });
