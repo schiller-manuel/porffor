@@ -4,7 +4,7 @@ import { HObj, HOLE, FLAGS } from './interp.js';
 import build, { TDZ as UNSET, reaching, tries } from './build.js';
 import * as V from './value.js';
 import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, NIL, ANY, OBJECT, PRIMITIVE, UNDEF, NULL, STRING, BOOLEAN, LENGTH, join, objOf, constAV, constOf, isBot, isPrivate, isSymbolName, symbolName } from './value.js';
-import { nativeCall, generalCall, SPREADS } from './natives.js';
+import { nativeCall, generalCall, SPREADS, PRINTS } from './natives.js';
 import { COLLECTIONS, covers, instance } from './inline.js';
 import { methodOfAny, fails, pairs, quiet, converts, taken } from './effects.js';
 import { ERRORS } from './realm.js';
@@ -84,7 +84,7 @@ export class Cls {
     this.protoSlot = null; // for prototypes only known at runtime
     this.owner = null; // the class or version it is only there for
     // all are set here so objects have one shape
-    this.linked = this.symbols = this.listed = this.named = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.stored = this.printed = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.going = false;
+    this.linked = this.symbols = this.listed = this.named = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.stored = this.shown = this.printed = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.going = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = undefined;
     this.how = this.callers = this.callable = this.bound = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.pairsAt = this.more = this.maker = this.value = undefined;
@@ -550,6 +550,7 @@ export class Analysis {
     if (c.realm || c.leaked || c.opened) return;
     c.opened = true;
     this.expose(c);
+    for (const s of [ c.held, c.kept ]) if (s) this.openSlot(s);
     if (!known(c)) return;
     for (const f of c.fields.values()) for (const s of [ f, f.getter, f.setter ]) if (s) this.openSlot(s);
     for (const s of [ c.elem, c.extra ]) if (s) this.openSlot(s);
@@ -3263,6 +3264,7 @@ export class Analysis {
       const one = objOf(x, x.single);
       if (x.kind === 'native') {
         if (SPREADS.has(x.native) && !isBot(e)) r = join(r, nativeCall(this, c, i, x.native, thisv, [ e, e ], false));
+          else if (PRINTS.test(x.native)) r = join(r, nativeCall(this, c, i, x.native, thisv, [ list ], false));
           else { this.escape(list); r = join(r, this.callUnknown([ thisv ])); }
         continue;
       }

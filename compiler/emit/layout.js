@@ -52,17 +52,18 @@ export const signedZeros = a => {
   };
   const seen = new Set(), printed = av => {
     for (const x of av.o ?? []) {
-      if (!isTyped(x) || seen.has(x)) continue;
+      if (!isTyped(x) && !x.shown || seen.has(x)) continue;
       seen.add(x);
       for (const f of x.fields.values()) if (f.exists) { slot(f); printed(f.av); }
-      for (const s of [ x.elem, x.extra ]) if (s) { slot(s); printed(s.av); }
+      for (const s of [ x.elem, x.extra, x.held, x.kept ]) if (s) { slot(s); printed(s.av); }
     }
   };
   const general = v => v?.f !== undefined && ((v.f & O) !== 0 || v.o.some(x => !isTyped(x) && x.kind !== 'native'));
   // give the same for both zeros, or keep the sign
   const EVEN = /^Math\.(abs|imul|clz32|cos|cosh|exp|hypot|log|log2|log10|floor|ceil|round|trunc|max|min)$/;
   const even = (c, i) => i.op === 'callm' && a.methods(c, c.vals[i.a[0].id], i.x.key).every(([ , f ]) => !f.f && f.o.length > 0 && f.o.every(x => EVEN.test(x.native)));
-  const SINKS = new Set([ 'Math.pow', 'Math.atan2', 'console.log', 'Math.sign', 'Object.is' ]);
+  const SINKS = new Set([ 'Math.pow', 'Math.atan2', 'Math.sign', 'Object.is' ]), sinks = v => v.o?.some(x => SINKS.has(x.native) || PRINTS.test(x.native));
+  for (const c of a.classes) if (c.shown) printed(objOf(c));
   for (const c of a.clones.values()) if (c.fn.usesArguments) for (const s of c.args) slot(s);
   for (const c of a.clones.values()) for (const i of c.ssa.instrs) {
     if (!c.reach[i.b.id]) continue;
@@ -72,8 +73,9 @@ export const signedZeros = a => {
     if (CALLS.has(i.op) && general(c.vals[i.a[0].id]) && !even(c, i) || i.op === 'ret' && (c.generic || c.cls?.loose || c.fn.async || c.fn.generator) || LEAVES.has(i.op)) from(c, i);
     if (i.op === 'rt' && i.a.some(x => general(c.vals[x.id]))) from(c, i);
     if (c.nodes[i.id]?.general) from(c, i);
-    if (i.op === 'callm') for (const [ , f ] of a.methods(c, c.vals[i.a[0].id], i.x.key)) if (f.o?.some(x => SINKS.has(x.native) || PRINTS.test(x.native))) { from(c, i); if (f.o.some(x => PRINTS.test(x.native))) for (const y of i.a.slice(1)) printed(c.vals[y.id]); }
-    if (i.op === 'call' && c.vals[i.a[0].id].o?.some(x => SINKS.has(x.native))) from(c, i);
+    // itself, or through call or apply
+    if (i.op === 'callm' && a.methods(c, c.vals[i.a[0].id], i.x.key).some(x => x.some(sinks))) from(c, i);
+    if ((i.op === 'call' || i.op === 'callspread') && sinks(c.vals[i.a[0].id])) from(c, i);
   }
   for (let more = true; more;) {
     while (work.length) from(where.pop(), work.pop());
@@ -149,7 +151,13 @@ export class Layout {
   }
   printed(av) {
     for (const c of av.o) {
-      if (!isTyped(c) || c.printed) continue;
+      if (c.printed) continue;
+      if (c.shown && c.held) {
+        c.printed = [ c.held, c.kept ].some(s => s.av.o.some(x => x.shown));
+        if (c.printed) for (const s of [ c.held, c.kept ]) this.printed(s.av);
+        continue;
+      }
+      if (!isTyped(c)) continue;
       c.printed = c.whole = true;
       for (const f of c.fields.values()) if (f.exists) { f.stored = true; this.printed(f.av); }
       if (c.elem) this.printed(c.elem.av);
@@ -166,6 +174,7 @@ export class Layout {
 
   collect() {
     const { a } = this;
+    for (const c of a.classes) if (c.shown) this.printed(objOf(c));
     const readField = (classes, key, av) => {
       if (this.isConst(av)) return;
       let own = null;
@@ -214,7 +223,6 @@ export class Layout {
           for (const [ recv, f ] of a.methods(c, v(0), i.x.key)) {
             if (!this.isConst(f)) readField(recv.o.length ? recv.o : a.primitiveProto(recv.f), i.x.key, f);
             for (const x of f.o) {
-              if (x.kind === 'native' && PRINTS.test(x.native)) for (const y of i.a.slice(1)) this.printed(c.vals[y.id]);
               if (x.kind === 'native' && x.native.startsWith('Array.prototype.')) {
                 const e = elems(v(0));
                 const res = r.o.filter(y => y.kind === 'array' && isTyped(y));
