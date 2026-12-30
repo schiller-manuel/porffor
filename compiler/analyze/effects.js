@@ -334,6 +334,12 @@ export const OTHERS = {
   'Object.entries': (a, c, i, t, args) => { const e = args.length ? own(a, args[0]) : null; return e && list(a, i, pairs(a, i.x.node, V.textOf(a.namesIn(args[0])), e)); },
   'Object.freeze': same, 'Object.seal': same, 'Object.preventExtensions': same,
   'Object.isFrozen': asks, 'Object.isSealed': asks, 'Object.isExtensible': asks, 'Object.is': asks, 'Array.isArray': asks, 'Object.prototype.isPrototypeOf': asks,
+  'Function.prototype.Symbol.hasInstance': (a, c, i, t, args) => {
+    if (t.f & O) a.unknown();
+    for (const x of t.o ?? []) a.lookup(x, 'prototype', c, i);
+    a.throws('TypeError');
+    return asks(a, c, i, t, args);
+  },
   'Object.create': (a, c, i, t, args) => {
     const p = args[0];
     if (!p || args.length > 1 && args[1].f !== U || p.f & ~N || p.f && p.o.length || p.o.some(x => !known(x) && !x.realm)) return null;
