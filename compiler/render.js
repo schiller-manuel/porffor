@@ -5196,6 +5196,7 @@ PORF_NOINLINE static u32 porf_dfa_step(porf_dfa* d, u32 row, u32 c) {
       case 0x0e: PORF_DFA_ADD(PORF_DFA_U32(pc + 3) << 8); break;
       case 0x1f: PORF_DFA_ADD((pc + 7) << 8); PORF_DFA_ADD(PORF_DFA_U32(pc + 3) << 8); break;
       case 0x12: PORF_DFA_ADD((pc + 4) << 8); break;
+      case 0x21: PORF_DFA_ADD((pc + 1) << 8); break;
       case 0x13: PORF_DFA_ADD((pc + 5) << 8); break;
       case 0x16: if (before == 1) PORF_DFA_ADD((pc + 1) << 8); break;
       case 0x17: if (c == 256) PORF_DFA_ADD((pc + 1) << 8); break;
