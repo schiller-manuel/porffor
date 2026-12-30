@@ -1984,7 +1984,8 @@ export class Analysis {
           known = V.withFlags(o, 0, o.o.filter(isTyped));
         }
         let list = this.methods(c, known, i.x.key, i);
-        if (this.mixedMethods(list)) {
+        // the fast version of a function calls what the general one does
+        if (this.mixedMethods(list) || c.general?.nodes[i.id]?.outside) {
           this.giveOut(i.x.key);
           const rest = list.filter(([ v ]) => !v.o.length || !isTyped(v.o[0])), all = rest.map(([ recv, f ]) => this.methodOf(c, i, f, recv, args, i.x.key));
           this.node(c, i).outside = true;
