@@ -1235,11 +1235,18 @@ export class Body {
         if (x.rep !== 'f64' && y.rep !== 'f64') return `(${x.rep === y.rep ? '' : '(i64)'}${x.code} ${op} ${y.code})`;
         return `(${this.f64(a)} ${op} ${this.f64(b)})`;
       }
-      if (a.av.f === S && b.av.f === S && !a.av.o.length && !b.av.o.length) return `(str_cmp(${em.conv(a, 'box')}, ${em.conv(b, 'box')}) ${op} 0)`;
+      if (constOf(a.av) && !constOf(b.av)) return this.compare((op[0] === '<' ? '>' : '<') + op.slice(1), b, a);
       const x = em.conv(a, 'box'), y = em.conv(b, 'box');
+      // undefined is neither below nor above any
+      if ([ a, b ].every(v => (v.av.f & ~(S | U)) === 0 && !v.av.o.length)) {
+        const k = constOf(b.av)?.v, are = [ a, b ].map((v, n) => v.av.f & U ? `ISSTR(${n ? y : x}) && ` : '').join('');
+        return `(${are}${k?.length === 1 && k < '\u0100' ? `str_cmp_char(${x}, ${k.charCodeAt(0)})` : `str_cmp(${x}, ${y})`} ${op} 0)`;
+      }
       return op[0] === '<' ? `box_lt(${x}, ${y}, ${op.length - 1})` : `box_lt(${y}, ${x}, ${op.length - 1})`;
     }
-    const not = op[0] === '!' ? '!' : '', loose = op.length === 2;
+    const only = (v, f) => !(v.av.f & ~f) && !v.av.o.length, not = op[0] === '!' ? '!' : '';
+    // what is null or undefined isn't loosely equal to a text either
+    const loose = op.length === 2 && !(only(a, S) && only(b, S | NIL) || only(b, S) && only(a, S | NIL));
     if (constOf(a.av) && !constOf(b.av)) [ a, b ] = [ b, a ];
     const nil = v => (v.av.f & ~NIL) === 0 && !v.av.o.length;
     if (nil(a) && !nil(b)) [ a, b ] = [ b, a ];
@@ -1263,20 +1270,24 @@ export class Body {
     if (a.rep === 'b' && b.rep === 'b' || a.rep === 'ref' && b.rep === 'ref' && !(loose && a.av.f & NIL && b.av.f & NIL)) return `(${a.code} ${op[0]}= ${b.code})`;
     const x = em.conv(a, 'box'), y = em.conv(b, 'box');
     const text = constOf(b.av)?.v;
-    if (typeof text === 'string' && (!loose || a.av.f === S && !a.av.o.length) && text.length <= 8 && !/[^\0-\xff]/.test(text)) {
-      const n = [ ...text ].reduceRight((r, c) => r << 8n | BigInt(c.charCodeAt(0)), 0n), is = text === '' ? `SLEN(${x}) == 0` : `str_is(${x}, ${text.length}, ${hex(n)})`;
-      if (a.av.f === S && !a.av.o.length) return `${not}(${is})`;
+    if (typeof text === 'string' && !loose && text.length <= 16 && !/[^\0-\xff]/.test(text)) {
+      const word = s => hex([ ...s ].reduceRight((r, c) => r << 8n | BigInt(c.charCodeAt(0)), 0n)), n = text.length;
+      const is = !n ? `SLEN(${x}) == 0` : n <= 8 ? `str_is(${x}, ${n}, ${word(text)})` : `str_is_long(${x}, ${y}, ${n}, ${word(text.slice(0, 8))}, ${word(text.slice(-8))})`;
+      if (only(a, S)) return `${not}(${is})`;
       const w = this.wideCode(x);
       return w ? `${not}(ISSTR(${x}) && ${is.replace(x, `pk_obj(${w})`)})` : `${not}(ISSTR(${x}) && ${is})`;
     }
-    if (!loose && a.av.f === S && !a.av.o.length && b.av.f === S && !b.av.o.length) return `${not}str_eq(${x}, ${y})`;
-    const plain = v => !(v.av.f & ~(NIL | BOOL)) && v.av.o.every(isTyped);
-    if (!loose && (plain(a) || plain(b))) return `(${x} ${op[0]}= ${y})`;
+    if (!loose && only(a, S) && only(b, S)) return `${not}str_eq(${x}, ${y})`;
+    const plain = f => [ a, b ].some(v => !(v.av.f & ~f) && v.av.o.every(isTyped));
+    if (!loose && plain(NIL | BOOL)) return `(${x} ${op[0]}= ${y})`;
     if (loose && [ a, b ].every(v => !(v.av.f & ~NIL) && v.av.o.every(isTyped))) return `${not}(${x} == ${y} || (ISNIL(${x}) && ISNIL(${y})))`;
     if (!loose && isNum(b)) { const n = this.num(b); return `${not}(ISNUM(${x}) && UD(${x}) == ${n.rep === 'f64' ? n.code : `(double)${n.code}`})`; }
-    if (!loose && b.av.f === S && !b.av.o.length) return `${not}${this.wideCode(x) ? `(ISSTR(${x}) && str_eq(pk_obj(${this.wideCode(x)}), ${y}))` : `(ISSTR(${x}) && str_eq(${x}, ${y}))`}`;
+    const packed = x => this.wideCode(x) ? `pk_obj(${this.wideCode(x)})` : x;
+    if (!loose && only(b, S)) return `${not}(ISSTR(${x}) && str_eq(${packed(x)}, ${y}))`;
+    if (!loose && only(a, S)) return `${not}(ISSTR(${y}) && str_eq(${x}, ${packed(y)}))`;
     if (!loose) {
       if (this.wideCode(x) || this.wideCode(y)) return `${not}jv_seq(${unpacked(x, a.av)}, ${unpacked(y, b.av)})`;
+      if (plain(NIL | BOOL | S)) return `${not}(${x} == ${y}${a.av.f & b.av.f & S ? ` || (ISSTR(${x}) && ISSTR(${y}) && str_eq(${x}, ${y}))` : ''})`;
       return `${not}box_seq(${x}, ${y})`;
     }
     return `${not}box_eq(${x}, ${y})`;

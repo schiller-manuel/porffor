@@ -324,6 +324,7 @@ static u64 arr_join(u32 a, u64 sep) {
   }
   return STR_B(p, wide);
 }
+static inline __attribute__((always_inline)) u64 str_word(u64 s, u32 i) { u64 x; memcpy(&x, SCHARS(s) + i, 8); return x; }
 static NOINLINE int str_eq_slow(u64 a, u64 b) {
   if (SWIDE(a) == SWIDE(b)) return !memcmp(SCHARS(a), SCHARS(b), SWIDE(a) ? SLEN(a) * 2 : SLEN(a));
   const u32 n = SLEN(a);
@@ -338,13 +339,39 @@ static inline __attribute__((always_inline)) int str_is(u64 s, u32 n, u64 text) 
   if (SLEN(s) != n) return 0;
   if (UNLIKELY(SWIDE(s))) return str_is_wide(s, n, text);
   if (n == 1) return SCHARS(s)[0] == (u8)text;
-  u64 x;
-  memcpy(&x, SCHARS(s), 8);
-  return ((x ^ text) << (64 - n * 8)) == 0;
+  return ((str_word(s, 0) ^ text) << (64 - n * 8)) == 0;
+}
+// up to 16 characters: the first and the last eight of t
+static inline __attribute__((always_inline)) int str_is_long(u64 s, u64 t, u32 n, u64 first, u64 last) {
+  if (SLEN(s) != n) return 0;
+  if (UNLIKELY(SWIDE(s))) return str_eq_slow(s, t);
+  return ((str_word(s, 0) ^ first) | (str_word(s, n - 8) ^ last)) == 0;
 }
 static inline __attribute__((always_inline)) int ISFUNC(u64 x) { return (x >> 43) == (FUNC_B >> 43); }
-static inline __attribute__((always_inline)) int str_eq(u64 a, u64 b) { return a == b || (SLEN(a) == SLEN(b) && str_eq_slow(a, b)); }
-static int str_cmp(u64 a, u64 b) { return porf_cmp(porf_unpack(a), porf_unpack(b)); }
+static inline __attribute__((always_inline)) int str_eq(u64 a, u64 b) {
+  if (a == b) return 1;
+  const u32 n = SLEN(a);
+  if (n != SLEN(b)) return 0;
+  if (LIKELY(!SWIDE(a & b))) {
+    if ((str_word(a, 0) ^ str_word(b, 0)) & (n < 8 ? (1ull << n * 8) - 1 : ~0ull)) return 0;
+    if (n <= 8) return 1;
+  }
+  return str_eq_slow(a, b);
+}
+// below, equal or above zero. the first eight characters are enough for most
+static inline __attribute__((always_inline)) int str_cmp(u64 a, u64 b) {
+  if (LIKELY(!SWIDE(a & b))) {
+    const u64 x = __builtin_bswap64(str_word(a, 0)), y = __builtin_bswap64(str_word(b, 0));
+    const u32 n = SLEN(a) < SLEN(b) ? SLEN(a) : SLEN(b);
+    if (x != y && (u32)__builtin_clzll(x ^ y) < n * 8) return x < y ? -1 : 1;
+    if (n <= 8) return SLEN(a) < SLEN(b) ? -1 : SLEN(a) > SLEN(b);
+  }
+  return porf_str_cmp((u32)a, SWIDE(a), (u32)b, SWIDE(b));
+}
+static inline __attribute__((always_inline)) int str_cmp_char(u64 s, int c) {
+  const int d = SLEN(s) ? (int)str_unit(s, 0) - c : -1;
+  return d ? d : SLEN(s) > 1;
+}
 static inline __attribute__((always_inline)) int str_code(u64 s, i64 i) { return LIKELY((u64)i < SLEN(s)) ? (int)str_unit(s, (u32)i) : -1; }
 static u64 str_char(u32 c) {
   if (LIKELY(c < 256)) return STR_B(porf_char_str(c), 0);
