@@ -330,7 +330,9 @@ export const generalCall = (a, c, i, name, thisv, args, isNew) => {
   moved(a, name, thisv);
   // classes extending these make their own
   if (!isNew && /^(\w*Array\.(from|of)|Promise\.\w+)$/.test(name) && thisv.o.some(x => x.kind === 'func')) { a.callUnknown([ thisv, ...args ]); return OBJECT; }
-  const known = !isNew || name === 'RegExp' || name === 'Array' || ERRORS.includes(name) ? effects(a, c, i, name, thisv, args, isNew) : null;
+  if (!isNew && name === 'Function.prototype.call') return a.callBack(thisv, args[0] ?? UNDEF, args.slice(1));
+  const known = !isNew && name === 'Function.prototype.apply' ? a.applyBack(c, i, thisv, args[0] ?? UNDEF, args[1] ?? UNDEF) : !isNew && name === 'Reflect.apply' && args.length > 2 ? a.applyBack(c, i, ...args) :
+    !isNew || name === 'RegExp' || name === 'Array' || ERRORS.includes(name) ? effects(a, c, i, name, thisv, args, isNew) : null;
   if (known) return known;
   a.callUnknown(STATIC.test(name) ? args : [ thisv, ...args ]);
   if (/^(Object\.(defineProperty|fromEntries)|Reflect\.(defineProperty|set)|Proxy)$/.test(name)) a.renamed(args.length > 1 && name !== 'Proxy' ? args[1] : STRING, args[2] ?? ANY);

@@ -3678,6 +3678,13 @@ export class Analysis {
     if (isBot(f) || isBot(list) || isBot(thisv)) return BOT;
     return this.applyTo(c, i, f, thisv, list);
   }
+  // by the runtime's own apply
+  applyBack(c, i, f, thisv, list) {
+    if (list.f & ~NIL || list.o.some(x => x.kind !== 'array')) return null;
+    if (!list.o.length) return this.callBack(f, thisv, []);
+    for (const x of [ ...f.o, ...list.o ]) if (known(x)) this.expose(x);
+    return this.applyTo(c, i, f, thisv, list);
+  }
   callMany(c, i, f, thisv, e, list) {
     let r = BOT;
     for (const x of list.o) this.asking(x);
