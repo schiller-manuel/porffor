@@ -2058,7 +2058,7 @@ export class Body {
   }
   callOthers(i, o, key, args, done) {
     const general = () => this.genericMethod(i, o, key, args, done);
-    if ((this.c.general ?? this.c).nodes[i.id]?.outside) return general();
+    if ((this.c.general ?? this.c).nodes[i.id]?.outside || this.a.leaves(this.v, i, o.av)) return general();
     if (o.av.f & O || this.a.now?.general) {
       if (!(this.c.general ?? this.c).nodes[i.id]?.byName || !this.used.has(i) || this.known(i)) return general();
       // the program has no method of that name

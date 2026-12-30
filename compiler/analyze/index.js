@@ -1991,7 +1991,7 @@ export class Analysis {
         }
         let list = this.methods(c, known, i.x.key, i);
         // the fast version of a function calls what the general one does
-        if (this.mixedMethods(list) || c.general?.nodes[i.id]?.outside) {
+        if (this.mixedMethods(list) || this.leaves(c, i, o)) {
           this.giveOut(i.x.key);
           const rest = list.filter(([ v ]) => !v.o.length || !isTyped(v.o[0])), all = rest.map(([ recv, f ]) => this.methodOf(c, i, f, recv, args, i.x.key));
           this.node(c, i).outside = true;
@@ -2627,6 +2627,8 @@ export class Analysis {
     return out;
   }
 
+  // whether the version this is the fast one of leaves a method of these to general code
+  leaves(c, i, o) { return !!c.general && (c.general.nodes[i.id]?.outside || (c.general.vals[i.a[0].id].f & O) !== 0 && !o.o.every(isTyped)); }
   // more than one function for a kind of value is left to general code
   mixedMethods(list) {
     list = list.filter(([ v ]) => !v.o.length || !isTyped(v.o[0]));
