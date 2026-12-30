@@ -320,15 +320,16 @@ for (let i = 0, entry; (entry = envAt(i)) !== undefined; i++) {
 
 // process.env takes strings only, and writes through to the environment
 const envTraps = {
-  set: (target, key, value) => {
-    if (typeof key === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
-    target[key] = String(value);
-    nativeSetEnv(key, target[key], 1);
+  set: (_, key, value) => {
+    if (typeof key !== 'string') throw new TypeError('Cannot convert a Symbol value to a string');
+    env[key] = `${value}`;
+    nativeSetEnv(key, env[key], 1);
     return true;
   },
-  has: (target, key) => typeof key === 'string' && Object.hasOwn(target, key),
-  deleteProperty: (target, key) => {
-    delete target[key];
+  has: (_, key) => typeof key === 'string' && Object.hasOwn(env, key),
+  deleteProperty: (_, key) => {
+    if (typeof key !== 'string') return true;
+    delete env[key];
     nativeSetEnv(key, '', 0);
     return true;
   }

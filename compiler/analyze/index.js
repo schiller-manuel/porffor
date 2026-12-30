@@ -3131,7 +3131,7 @@ export class Analysis {
         if (x.realm && x !== this.global) this.nameAny(x, v, k);
         if (x.realm && x.kind === 'native') { this.escape(k); this.setNative(x, v, k); continue; }
         this.loosen(x); this.escape(k); this.escape(v);
-        if (!x.realm) this.strew(k, v);
+        if (!x.realm && x.kind !== 'object') this.strew(k, v); // that is only asked for other kinds
         continue;
       }
       for (const s of names) this.setProp(c, i, objOf(x), s, v);

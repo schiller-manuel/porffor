@@ -734,6 +734,7 @@ export class Body {
     if (i.op === 'toprim') return this.av(i.a[0]).o.length > 0 || (this.av(i.a[0]).f & O) !== 0;
     if (i.op === 'bin' || i.op === 'un') return i.x !== '!' && i.x !== '===' && i.x !== '!==' && i.a.some(loose);
     if (i.op === 'in' && (this.av(i.a[1]).f & ~O) !== 0) return true;
+    if (i.op === 'in' && this.isConst(i)) return false;
     if (i.op === 'instanceof') { const f = this.av(i.a[1]); if (f.f || f.o.some(x => x.kind !== 'func' && x.kind !== 'native')) return true; }
     if (i.op === 'instanceof' || i.op === 'in' || i.op === 'forinkeys') return i.a.some(loose);
     if (i.op === 'tdz') return !passed && i.x !== null && (this.av(i.a[0]).f & TDZ) !== 0;
