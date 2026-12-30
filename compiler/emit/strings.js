@@ -279,6 +279,7 @@ export default (B, E) => {
     });
   };
   const LOOKS = new Set([ 'un', 'typeof', 'br', 'refine', 'toprim', 'tdz' ]);
+  const GIVES = /^(at|char(Code)?At|codePointAt|endsWith|includes|(lastI|i)ndexOf|slice|startsWith|substr(ing)?|to(Low|Upp)erCase|trim(Start|End)?)$/;
   const METHODS = new Set([ 'charCodeAt', 'codePointAt', 'charAt', 'at', 'indexOf', 'lastIndexOf', 'includes', 'startsWith', 'endsWith', 'localeCompare' ]);
   B.looks = function (i) {
     switch (i.op) {
@@ -297,6 +298,14 @@ export default (B, E) => {
     if (o.f !== S || i.a.some(x => this.av(x).o.length || this.av(x).f & (O | ARGS)) || (this.c.general ?? this.c).nodes[i.id]?.outside) return false;
     const f = this.a.methods(this.v, o, i.x.key)[0][1];
     return !f.f && f.o.length === 1 && f.o[0].native === `String.prototype.${i.x.key}`;
+  };
+  // a call that does nothing but give a value: left out when that is known or nothing uses it
+  B.onlyGives = function (i) {
+    if (i.op !== 'callm' && i.op !== 'call') return false;
+    if (i.a.some((x, n) => (n || i.op === 'callm') && (this.av(x).o.length || this.av(x).f & (O | ARGS | BIG | SYM)))) return false;
+    if (i.op === 'callm') return GIVES.test(i.x.key) && this.ofText(i, this.av(i.a[0]));
+    const f = this.av(i.a[0]);
+    return !f.f && f.o.length === 1 && /^(Number|String|parseInt|parseFloat)$/.test(f.o[0].native);
   };
   B.sealed = function (x, code) {
     const spare = this.at && this.spareOf(x);

@@ -101,4 +101,12 @@ check('errors and objects', [
   () => text.padStart(n, t), () => text.padEnd(n, t), () => text.repeat({ valueOf: () => 2 }), () => text.at(n), () => text.at(later ? 1 : 10n), () => text.at(later ? 1 : Symbol()), () => text.startsWith(t, 1), () => text.lastIndexOf(t, n), () => text.includes(undefined), () => text.startsWith(null)
 ].map(name).join(' '), 'RangeError RangeError RangeError  TypeError TypeError TypeError TypeError a[..]b[..]c a$.b$.c -a-.-b-.-c- a+b+c ..a.b.c a.b.c.. a.b.ca.b.c undefined TypeError TypeError true 3 false false');
 check('order', order, 'ntntnttn');
+// nobody needs the value, but it has to throw and to convert
+order = '';
+text.includes(t); text.indexOf('b', n); text.slice(n); parseInt(t); Number(n); String(t); text.trim();
+check('order without a value', order, 'tnntnt');
+check('errors without a value', [
+  () => { text.at(later ? 1 : 10n); }, () => { text.slice(later ? 1 : Symbol()); }, () => { text.includes(later ? 'a' : Symbol()); }, () => { parseInt(later ? 'a' : Symbol()); }, () => { Number(later ? 1 : Symbol()); }, () => { (later ? 'a' : undefined).trim(); },
+  () => { text.includes(/a/); }, () => { text.repeat(-1); }, () => { String(later ? 1 : Symbol()); }, () => { text.toUpperCase(); }
+].map(name).join(' '), 'TypeError TypeError TypeError TypeError TypeError TypeError TypeError RangeError undefined undefined');
 console.log('ok');

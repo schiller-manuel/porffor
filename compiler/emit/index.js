@@ -751,6 +751,7 @@ export class Body {
     if (i.op === 'rt' && i.x.name === 'coercible') return !passed && (this.av(i.a[0]).f & NIL) !== 0;
     if (i.op === 'rt' && i.x.name === 'ctorret') return (this.av(i.a[1]).f & TDZ) !== 0 || (this.av(i.a[0]).f & ~(U | O)) !== 0;
     if (i.op === 'intrinsic') return !/^(IR\.(load|ptr|f32|bits)|argc$|type$|fast|as$|array\.has$|regex\.[cg]|text\.(index|sub)$)/.test(i.x.path);
+    if (this.onlyGives(i)) return false;
     if (EFFECTS.has(i.op) || i.op === 'rt' && !QUIET.has(i.x.name)) return true;
     const loose = x => { const v = this.av(x); return !(v instanceof AV) || (v.f & (O | BIG | SYM)) !== 0 || v.o.some(o => !isTyped(o)); };
     if (i.op === 'getprop' && this.accessible(this.av(i.a[0]), i.x)) return true;
