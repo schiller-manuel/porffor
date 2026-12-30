@@ -331,7 +331,7 @@ const WRAPPERS = { __proto__: null, String: STRING, Number: V.NUMBER, Boolean: B
 export const LISTED = new Set([ 'object', 'func', 'array' ]);
 export const WRAPPED = S | NUM | NZ | BOOL | BIG | SYM;
 // what an expression of inline C gives, text after the variable
-const IN_C = [ [ /^porf_(node_(str|cstr|utf16le)|bstr_of|num_to_(str|radix|fixed|exponential|precision))\(/, STRING ], [ /^JV_UNDEFINED$/, UNDEF ] ];
+const IN_C = [ [ /^porf_(node_(str|cstr|utf16le)|bstr_of|num_to_(str|radix|fixed|exponential|precision))\(/, STRING ], [ /^porf_ada_take\(/, join(STRING, UNDEF) ], [ /^JV_UNDEFINED$/, UNDEF ] ];
 const madeInC = text => {
   const parts = [ '' ];
   let depth = 0;
