@@ -89,6 +89,7 @@ export class Cls {
     this.least = 0; // elements each of its arrays starts with
     this.elem = null;
     this.at = null; // what each element can be, for small arrays never changed
+    this.still = null; // who relies on what is in a static one
     this.changed = false;
     this.holed = false; // from a literal with holes
     this.anyName = false; // not only names that end in a number
@@ -549,7 +550,7 @@ export class Analysis {
     } else if (kind === 'native') c.native = o.native;
       // only general arrays tell holes from undefined
       else if (kind === 'array' && o.elems.includes(HOLE) && (o.holed || o.elems.includes(undefined))) { c.holed = true; this.expose(c); for (const x of o.elems) this.write(c.elem, x === HOLE ? UNDEF : this.avOf(x)); }
-      else if (kind === 'array') for (const x of o.elems) this.start(c.elem, x === HOLE ? UNDEF : this.avOf(x));
+      else if (kind === 'array') { c.elem.of = c; for (const x of o.elems) this.start(c.elem, x === HOLE ? UNDEF : this.avOf(x)); }
     if (this.ownLibrary && !c.realm && kind !== 'func') this.loosen(c);
     // the general form knows what can't be written, what nothing writes keeps its layout
     if (o.closed) if (kind === 'object') c.closed = true; else { this.expose(c); this.throws('TypeError'); }
@@ -596,6 +597,8 @@ export class Analysis {
   mix(c) {
     if (c.changed || this.frozen) return;
     c.changed = true;
+    if (c.still) for (const r of c.still.readers) this.push(r);
+    c.still = null;
     if (!c.at) return;
     for (const s of c.at) for (const r of s.readers) this.push(r);
     c.at = null;
@@ -607,8 +610,15 @@ export class Analysis {
     return r;
   }
   nth(x, k) {
-    const n = x.at && constOf(k)?.v;
+    const n = constOf(k)?.v;
     if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) return null;
+    if (!x.at) {
+      const elems = x.realm || x.changed || !x.elem.of ? null : x.single?.elems;
+      if (!elems || n >= elems.length || elems[n] === HOLE) return null;
+      if (!x.still) { x.still = new Slot(`${x.name} as it was`); x.still.part = x.elem; }
+      this.read(x.still);
+      return this.avOf(elems[n]);
+    }
     if (n >= x.at.length) { this.read(x.at[0]); return this.gapOf(); }
     const v = this.read(x.at[n]);
     return v.f & U ? join(v, this.gapOf()) : v;
