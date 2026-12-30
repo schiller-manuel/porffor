@@ -215,20 +215,17 @@ static inline __attribute__((always_inline)) int str_there_known(u64 s, u32 at, 
 }`;
 const LAST = `
 static inline __attribute__((always_inline)) int str_look_back(u64 s, u64 t, u32 i, int wide) {
-  const u32 c = str_unit(t, 0), one = SLEN(t) == 1, step = 8 >> wide;
+  const u32 c = str_unit(t, 0), one = SLEN(t) == 1, step = wide ? 4 : BYTES, bits = 64 / step;
   if (!wide && c > 255) return -1;
-  for (; i >= step - 1; i -= step) {
-    const u32 at = i + 1 - step;
-    for (u64 x = unit_marks(SCHARS(s) + ((size_t)at << wide), c, wide); x;) {
-      const u32 bit = 63 - __builtin_clzll(x), k = at + (bit >> (3 + wide));
+  for (;; i -= step) {
+    const u32 at = i < step ? 0 : i + 1 - step;
+    const u8 *p = SCHARS(s) + ((size_t)at << wide);
+    for (u64 x = (wide ? unit_marks(p, c, 1) : byte_marks(p, c) & FIRSTS) & (~0ull >> (64 - (i + 1 - at) * bits)); x;) {
+      const u32 bit = 63 - __builtin_clzll(x), k = at + bit / bits;
       if (one || str_has(s, t, k)) return k;
       x ^= 1ull << bit;
     }
     if (!at) return -1;
-  }
-  for (;; i--) {
-    if (str_unit(s, i) == c && (one || str_has(s, t, i))) return i;
-    if (!i) return -1;
   }
 }
 static NOINLINE int str_last(u64 s, u64 t, u32 from) {
