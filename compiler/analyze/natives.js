@@ -359,6 +359,58 @@ const STORES = /^((Weak)?(Map|Set)\.prototype\.\w+|__Porffor_AsyncLocalStorage\.
 // printing gets copies of typed objects
 export const PRINTS = /^console\.(log|error|warn|info|debug)$/;
 const KEYS = /^Object\.(hasOwn|prototype\.(hasOwnProperty|propertyIsEnumerable))$/;
+// objects with a layout are written from it (emit/json.js), only others can run something
+const stringify = (a, c, i, v = UNDEF, by = UNDEF, space = UNDEF) => {
+  if (a.now && !a.frozen) a.now.json = v;
+  if ((by.f | space.f) & O || by.o.length || space.o.length || v.f & ARGS || a.above.length) bail();
+  const seen = new Map(), callable = x => x.kind === 'func' || x.kind === 'native' || !!x.bound;
+  const only = t => !(t.f & ~U) && t.o.every(x => x.kind === 'native' && x.native !== '*'), named = f => !V.isPrivate(f.name) && !V.isSymbolName(f.name);
+  // whether it can have no text
+  const look = v => {
+    if (v.f & (O | BIG)) a.unknown();
+    let none = (v.f & (U | SYM | O | BIG)) !== 0;
+    for (const y of v.o) {
+      if (!seen.has(y)) { seen.set(y, true); seen.set(y, one(y)); }
+      none = seen.get(y) || none;
+    }
+    return none;
+  };
+  const made = v => { for (const y of v.o) if (y.kind !== 'host') a.open(y); return look(v); };
+  const one = y => {
+    if (y.realm) return callable(y) && only(a.lookup(y, 'toJSON')) || bail();
+    if (a.now && !a.frozen) for (const k of [ 'enumerated', 'askers' ]) (y[k] ??= new Set()).add(a.now);
+    if (callable(y) || y.kind === 'host') {
+      if (!y.leaked && (callable(y) ? [ 'toJSON' ] : [ 'toJSON', 'toISOString', 'valueOf', 'toString' ]).every(k => only(a.lookup(y, k)))) return callable(y);
+      a.loosen(y);
+    } else if (V.isTyped(y)) {
+      const t = a.lookup(y, 'toJSON');
+      if (V.isBot(t)) return false;
+      a.ownFields(y);
+      const shown = [ ...y.fields.values() ].filter(f => f.exists && f.e && named(f));
+      // what an absent one gives is in its place
+      const inherits = f => f.absent && (a.protosOf(y) ?? []).some(p => { const d = a.find(y, p, f.name); return (d.f & ~U) !== 0 || !d.o.every(callable); });
+      if (t.f !== U || t.o.length || y.accessors || y.extra && !V.isBot(a.read(y.extra)) || y.kind === 'regexp' && shown.some(f => f.name !== 'lastIndex') || shown.some(inherits)) a.open(y);
+        else {
+          if (y.kind === 'object') for (const f of shown) look(a.read(f));
+          if (y.elem) look(a.read(y.elem));
+          return false;
+        }
+    }
+    a.open(y);
+    if (y.leaked || y.anyAccess) {
+      a.loosen(y);
+      a.unknown();
+      return true;
+    }
+    for (const f of y.fields.values()) if (f.exists && named(f)) made(f.accessor ? a.lookup(y, f.name, c, i) : a.read(f));
+    for (const s of [ y.elem, y.extra ]) if (s) made(a.read(s));
+    const t = a.lookup(y, 'toJSON', c, i), able = t.f & O ? t : V.withFlags(t, 0, t.o.filter(callable));
+    return !V.isBot(able) && made(a.callBack(able, objOf(y, y.single), [ STRING ]));
+  };
+  const none = look(v);
+  if (v.o.length || v.f & (O | BIG)) a.throws('TypeError');
+  return none ? join(STRING, UNDEF) : STRING;
+};
 const modelled = (a, c, i, name, thisv, args, isNew) => {
   if (PRINTS.test(name)) {
     const seen = new Set(), look = v => {
@@ -377,6 +429,7 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
     args.forEach(look);
     return UNDEF;
   }
+  if (name === 'JSON.stringify' && !isNew) return stringify(a, c, i, ...args);
   if (loose(thisv) || !heap[name] && !pure[name]) bail('native ' + name);
   if (isNew && /^(Number|String|Boolean)$/.test(name)) bail('new ' + name);
   if ((thisv.o.length || thisv.f & V.NIL) && name.startsWith('String.prototype.')) bail();

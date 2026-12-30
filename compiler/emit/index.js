@@ -15,6 +15,7 @@ import library from '../library/index.js';
 import { takes } from '../analyze/effects.js';
 import { RegexCompiler, REGEX } from './regex.js';
 import fallback from './fallback.js';
+import json from './json.js';
 import strings, { findAppends } from './strings.js';
 
 export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL4', i64: 'EL8', f64: 'EL8', ti: 'EL8' };
@@ -2747,4 +2748,5 @@ const bits = ({ rep, code }) => rep === 'f64' ? `BD(${code})` : rep === 'i64' ||
 const unbits = (rep, code) => rep === 'f64' ? `DB(${code})` : rep === 'box' || rep === 'ti' ? code : `(${CTYPE[rep]})${code}`;
 
 fallback(Body, Emitter);
+json(Body, Emitter);
 strings(Body.prototype, Emitter.prototype);

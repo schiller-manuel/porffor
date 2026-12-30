@@ -859,7 +859,7 @@ export class Analysis {
   indexed(f) {
     if (!f.cls.realm || typeof f.name !== 'string' || !isDigit(f.name.charCodeAt(0)) || f.cls.single !== this.realm.ArrayPrototype && f.cls.single !== this.realm.ObjectPrototype || this.above.includes(f)) return;
     this.above.push(f);
-    for (const x of new Set(this.clones.values())) for (const i of x.ssa.instrs) if (i.op === 'getelem' || i.op === 'callm') this.push(this.node(x, i));
+    for (const x of new Set(this.clones.values())) for (const i of x.ssa.instrs) if (i.op === 'getelem' || i.op === 'callm' || i.op === 'call') this.push(this.node(x, i));
   }
   there(f) {
     f.exists = true;

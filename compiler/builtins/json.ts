@@ -558,7 +558,17 @@ export const __JSON_stringify = (value: any, replacer: any, space: any): string 
   } else {
     value = __Porffor_json_toJSON(value, '');
   }
+  return __Porffor_json_write(value, space, 0, keys);
+};
 
+// something without a layout in an object that has one
+export const __Porffor_json_inside = (value: any, key: any, space: any, depth: i32): string | bytestring | undefined => {
+  value = __Porffor_json_toJSON(value, key);
+  return __Porffor_json_canSerialize(value) ? __Porffor_json_write(value, space, depth, undefined) : undefined;
+};
+
+// depth: how many levels are around it
+export const __Porffor_json_write = (value: any, space: any, depth: i32, keys: any): string | bytestring | undefined => {
   let wideSpace: boolean = false;
   if (space !== undefined) {
     if (Porffor.fastOr(
@@ -608,7 +618,7 @@ export const __JSON_stringify = (value: any, replacer: any, space: any): string 
   let buffer: bytestring = Porffor.malloc(6 + cap);
   __Porffor_json_buf = buffer as i32;
   __Porffor_json_cap = cap;
-  const len: i32 = __Porffor_json_serialize(0, value, 0, space, Porffor.array.new(0), keys);
+  const len: i32 = __Porffor_json_serialize(0, value, depth, space, Porffor.array.new(0), keys);
   buffer = __Porffor_json_buf as bytestring;
   cap = __Porffor_json_cap;
 
