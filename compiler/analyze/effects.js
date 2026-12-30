@@ -602,6 +602,17 @@ OTHERS.Array = (a, c, i, t, args) => {
   const [ x ] = args;
   return list(a, i, args.length === 1 ? join(x.f & (V.NUM | O) ? UNDEF : BOT, withFlags(x, ~(V.NUM | V.NZ))) : args.reduce((r, y) => join(r, y), UNDEF), 'made');
 };
+// numbers from a list
+for (const x in V.ELEMENTS) OTHERS[x] = (a, c, i, t, [ v ], isNew) => {
+  if (!isNew || !v || v.f & ~O || !v.o.length || !v.o.every(y => y.kind === 'array' && known(y))) return null;
+  const e = elements(a, v);
+  a.sees();
+  if (v.f) a.unknown();
+  if (e.f & (V.BIG | V.SYM)) a.throws('TypeError');
+  expose(a, v);
+  converts(a, e);
+  return objOf(a.host(x));
+};
 // these only look at what kind of value they get
 for (const k of [ 'Number.isInteger', 'Number.isSafeInteger', 'Number.isFinite', 'Number.isNaN', 'Object.is' ]) OTHERS[k] = () => BOOLEAN;
 
