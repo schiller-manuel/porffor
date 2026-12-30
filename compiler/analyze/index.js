@@ -966,6 +966,7 @@ export class Analysis {
   begin(f, o) {
     const p = o.props.get(f.name);
     if (!p) return false;
+    f.e = p.e;
     if (p.get || p.set) {
       this.accessor(f);
       if (p.get) f.getter.av = join(f.getter.av, this.avOf(p.get));
@@ -974,7 +975,6 @@ export class Analysis {
       return true;
     }
     this.start(f, this.avOf(p.v));
-    f.e = p.e;
     if (p.ro) f.ro = true;
     if (p.fixed) f.fixed = true;
     return true;
