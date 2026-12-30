@@ -2440,9 +2440,9 @@ export class Analysis {
         if (!c) r = ANY;
           else r = join(r, isBot(g) ? UNDEF : recv.loose && known(recv) ? this.callBack(g, objOf(recv, recv.single), []) : this.invoke(c, i, g, objOf(recv, recv.single), []));
       }
-      if (!f.absent) return r;
     } else r = p.loose && p.realm ? r : this.wild(p, key) ? this.read(p.extra) : BOT;
     if (p.anyAccess && this.wild(p, key)) { const g = this.read(p.anyAccess.getter); if (!isBot(g)) r = join(r, this.callBack(g, objOf(recv, recv.single), [])); }
+    if (f.exists && !f.absent) return r;
     const list = this.protosOf(p);
     if (list === null) { this.unknown(); return ANY; }
     if (p.protoSlot && !list.length) return p.protoSlot.av.f & N ? join(r, UNDEF) : r;
@@ -2617,9 +2617,10 @@ export class Analysis {
       this.read(f);
       if (p.loose && !p.realm && !known(p)) return null;
       if (f.ro) this.fixedSeen++;
-      const any = f.accessor ? f : p.anyAccess && this.wild(p, key) ? p.anyAccess : null;
+      const any = p.anyAccess && this.wild(p, key) ? p.anyAccess : null;
+      if (f.accessor) sets.add(f);
       if (any) sets.add(any);
-      if (any !== p.anyAccess && f.exists && !f.absent) { sure &&= f.accessor; continue; }
+      if (f.exists && !f.absent) { sure &&= f.accessor; continue; }
       const above = this.settersFor(p, key, sets, seen);
       if (above === null) return null;
       sure &&= above;
@@ -2873,7 +2874,7 @@ export class Analysis {
       for (const f of x.fields.values()) for (const n of f.readers) this.push(n);
       for (const s of [ x.anyAccess.getter, x.anyAccess.setter ]) { s.loose = s.keep = s.deep = true; s.leaked = x.leaked; }
     }
-    this.setAny(x, UNDEF, STRING);
+    this.setAny(x, UNDEF, STRING, true);
     this.write(x.anyAccess.getter, get);
     this.write(x.anyAccess.setter, set);
   }
