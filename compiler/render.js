@@ -4985,16 +4985,28 @@ ${st}void porf_arr_set_append(u32 a, u32 i, jsval v) {
   if (v.type == ${TYPES.__porffor_rope}) *(jsbits*)(MEM + PORF_ARR_ENT(a) + ((u64)i << 3)) = PORF_ROPE_BITS | (u32)v.val;
 }
 
-${st}u32 porf_arr_of(u32 n, const jsval* v) {
+${bigints ? `// packs a BigInt for to in a: its heap block can take a collection, which has to find what is before to and can make a old
+// calls nothing but porf_pack_bigint, clang breaks PORF_RARE functions with normal calls on arm64 (llvm/llvm-project#204564)
+static PORF_RARE jsbits porf_arr_pack_bigint(u32 a, const jsbits* to, f64 v) {
+  if (v >= 0.0 && v < 4294967296.0 || v >= 2251799813685248.0) return porf_pack_bigint(v); // no new block
+  const i32 len = PORF_ARR_LEN(a);
+  PORF_ARR_LEN(a) = (i32)(to - (const jsbits*)(MEM + PORF_ARR_ENT(a)));
+  porf_gc_card_fast(a);
+  const jsbits b = porf_pack_bigint(v);
+  PORF_ARR_LEN(a) = len;
+  porf_gc_card_fast(a);
+  return b;
+}
+static inline PORF_ALWAYS_INLINE jsbits porf_arr_pack_to(u32 a, const jsbits* to, jsval v) {
+  if (porf_jv_is_num(v)) return porf_arr_pack(v);
+  return v.type == ${TYPES.bigint} ? porf_arr_pack_bigint(a, to, v.val) : porf_arr_pack(v);
+}
+` : ''}${st}u32 porf_arr_of(u32 n, const jsval* v) {
   const u32 cap = n < 4 ? 4 : n, a = porf_alloc(16 + (cap << 3), ${TYPES.array});
   PORF_ARR_LEN(a) = (i32)n; PORF_ARR_ENT(a) = a + 16; PORF_ARR_CAP(a) = (i32)cap; PORF_ARR_UNDERLYING(a) = 0;
   jsbits* ent = (jsbits*)(MEM + a + 16);
   if (n < 4) memset(ent, 0, 32);
-  for (u32 i = 0; i < n; i++) {
-    ent[i] = porf_arr_pack(v[i]);
-    // a large one is made here, after the array
-    if (v[i].type == ${TYPES.bigint}) porf_gc_barrier(a, ${TYPES.array});
-  }
+  for (u32 i = 0; i < n; i++) ent[i] = ${bigints ? 'porf_arr_pack_to(a, ent + i, v[i])' : 'porf_arr_pack(v[i])'};
   return a;
 }
 ${sti}i32 porf_strict_eq(jsval a, jsval b);
@@ -5272,7 +5284,7 @@ ${st}jsval porf_arr_push_all(u32 a, u32 n, const jsval* v) {
   jsbits* to = (jsbits*)(MEM + ent) + len;
   i32 refs = 0;
   for (u32 i = 0; i < n; i++) {
-    to[i] = porf_arr_pack(v[i]);
+    to[i] = ${bigints ? 'porf_arr_pack_to(a, to + i, v[i])' : 'porf_arr_pack(v[i])'};
     if (porf_gc_type_can_reference(v[i].type)) {
       if (ent != a + 16u) porf_gc_barrier_slot(a, ent, ent + ((len + i) << 3));
         else refs = 1;
