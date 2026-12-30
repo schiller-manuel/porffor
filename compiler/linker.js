@@ -5,6 +5,7 @@ import describeObjects, { TYPED_ARRAY_NAMES } from './library/objects.js';
 import { library } from './compile.js';
 import { TYPES, TYPE_NAMES, TYPED_ARRAY_TYPES, ITERATOR_TYPES } from './types.js';
 import { hashOf, ownerOf, oneByte } from './emit/general.js';
+import { PROMISE_CALLS, COMBINE_CALLS } from './render.js';
 import { declared } from './library/annotations.js';
 import './prefs.js';
 
@@ -389,7 +390,8 @@ export class Linker {
       this.resolveDemands();
       for (const make of this.lazy) make();
       if (this.hasPromises()) {
-        for (const x of [ '__Porffor_promise_resolve', '__Porffor_promise_isPlain' ]) this.include(x);
+        for (const x of PROMISE_CALLS) this.include(x);
+        if (this.included.has('__Porffor_promise_combinator')) for (const x of COMBINE_CALLS) this.include(x);
         this.jobs.text = `(void)${this.call('__Porffor_promise_runJobs', []).text};`;
       }
       this.writeLibrary();

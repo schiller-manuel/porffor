@@ -49,7 +49,7 @@ const SPLIT_BYTES = 128 * 1024;
 // programs with this many functions compile while they render
 export const STREAM_FUNCS = 2000;
 const INLINE_BYTES = 2048;
-const CALLS = [ 'porf_call_dynamic', 'porf_call_dynamic_arr', 'porf_invoke', 'porf_async_call_sync', 'porf_coro_start', 'porf_coro_dispatch', 'porf_coro_frame_bytes', 'porf_promise_resolve', 'porf_promise_of', 'porf_promise_of_error', 'porf_promise_run', 'porf_thk_rel', 'porf_thk_ptr', 'porf_thk_count', 'porf_thk_slow',
+const CALLS = [ 'porf_call_dynamic', 'porf_call_dynamic_arr', 'porf_invoke', 'porf_async_call_sync', 'porf_coro_start', 'porf_coro_dispatch', 'porf_coro_frame_bytes', 'porf_promise_resolve', 'porf_promise_of', 'porf_promise_of_error', 'porf_promise_run', 'porf_promise_element', 'porf_promise_combine', 'porf_thk_rel', 'porf_thk_ptr', 'porf_thk_count', 'porf_thk_slow',
   '__Porffor_coroutine_resume', '__Porffor_coroutine_value', '__Porffor_coroutine_raw', '__Porffor_coroutine_awaiting', '__Porffor_coroutine_setRaw', '__Porffor_coroutine_callee',
   ...Array.from({ length: REGISTERS + 1 }, (_, n) => [ `porf_call${n}`, `porf_call_nonfn${n}` ]).flat() ];
 // matchers of regular expressions take four times as long to compile as other C
@@ -59,6 +59,8 @@ const UNIT_HEAD = '#define PORF_SET_ONCE const\n#include "porf.h"\n';
 
 const cleanIdentRe = /\W/;
 // builtins the c runtime calls
+export const PROMISE_CALLS = [ '__Porffor_promise_resolve', '__Porffor_promise_isPlain' ];
+export const COMBINE_CALLS = [ '__Porffor_promise_outcome', '__Porffor_promise_allRejected', '__Porffor_promise_isThenless', '__Porffor_object_underlyingPtr' ];
 const RUNTIME_BUILTINS = { toStr: '__ecma262_ToString', iterClose: '__Porffor_iterator_close', fatal: '__Porffor_fatal', compare: '__Porffor_compare', getIc: '__Porffor_object_get_ic', getIcOther: '__Porffor_object_get_icOther', getAt: '__Porffor_get_at', setAt: '__Porffor_set_at', setAtStrict: '__Porffor_set_atStrict' };
 // each once, with how often
 const runs = list => list.reduce((out, x) => { if (out.at(-1)?.[0] === x) out.at(-1)[1]++; else out.push([ x, 1 ]); return out; }, []);
@@ -301,16 +303,17 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `${st}PORF_NOINLINE jsval porf_
 
   const promiseCalls = () => {
     if (!promiseResolveFunc) return '';
-    const plain = funcByName.get('__Porffor_promise_isPlain'), resolve = (value, p) => `(void)${fnSym(promiseResolveFunc)}(${value}, ${p});`;
+    const promiseFunc = name => fnSym(funcByName.get('__Porffor_promise_' + name)), resolve = (value, p) => `(void)${fnSym(promiseResolveFunc)}(${value}, ${p});`;
+    const simple = v => `${v}.type <= ${TYPES.symbol} || (${v}.type & 127) == ${TYPES.string}`;
     return `
 ${st}void porf_promise_resolve(u32 p, jsval v) {
-  if (v.type <= ${TYPES.symbol} || (v.type & 127) == ${TYPES.string}) porf_promise_settle(p, porf_pack(v), 1);
+  if (${simple('v')}) porf_promise_settle(p, porf_pack(v), 1);
     else ${resolve('v', `porf_box((f64)p, ${TYPES.promise})`)}
 }
 
 // what an async function gives back
 ${st}jsval porf_promise_of(jsval v) {
-  const i32 simple = v.type <= ${TYPES.symbol} || (v.type & 127) == ${TYPES.string};
+  const i32 simple = ${simple('v')};
   const jsval out = porf_box((f64)porf_promise_new(simple ? porf_pack(v) : JV_UNDEFINED_BITS, simple), ${TYPES.promise});
   if (!simple) ${resolve('v', 'out')}
   return out;
@@ -322,6 +325,64 @@ ${st}jsval porf_promise_of_error(jsval reason) {
   return porf_box((f64)p, ${TYPES.promise});
 }
 
+${combining ? `// an element of what Promise.all and the like combine was settled. the last one, or one that decides, queues the promise for them
+${st}void porf_promise_element(u32 p, u32 i, jsbits value, u32 state, u32 decides) {
+  porf_promise* const a = PORF_PROMISE(p);
+  if (a->resolved) return;
+  if (!(state & decides)) {
+    if (decides == 0) value = porf_pack(${promiseFunc('outcome')}(porf_unpack(value), (i32)state));
+    const u32 values = (u32)a->result;
+    *(jsbits*)(MEM + PORF_ARR_ENT(values) + ((u64)i << 3)) = value == 0 ? JV_ZERO_BITS : value;
+    porf_gc_card_fast(values);
+    if (--a->next != 0) return;
+    value = decides == 1u ? porf_pack(${promiseFunc('allRejected')}(porf_unpack(a->result))) : a->result;
+    state = decides == 1u ? 2u : 1u;
+  }
+  a->resolved = 1;
+  a->job = state == 2u ? PORF_JOB_REJECT : PORF_JOB_THEN;
+  a->result = value;
+  porf_gc_card_fast(p);
+  porf_promise_enqueue(p);
+}
+
+// combines an array when nothing of that runs other code, undefined otherwise
+${st}jsval porf_promise_combine(u32 from, u32 decides) {
+  const i32 len = PORF_ARR_LEN(from);
+  if (len == 0 && (decides & 1u)) return JV_UNDEFINED;
+  for (u32 i = 0; i < (u32)len; i++) {
+    const jsval x = porf_arr_get(from, i);
+    if (x.type == ${TYPES.promise} ? porf_underlying_maybe(x) && ${fnSym(funcByName.get('__Porffor_object_underlyingPtr'))}(x) != 0 : x.type == ${TYPES.undefined} ? !porf_arr_has_own(from, i) : !(${simple('x')}) && !${promiseFunc('isThenless')}(x)) return JV_UNDEFINED;
+  }
+
+  const jsval values = decides == 3u ? JV_UNDEFINED : porf_box((f64)porf_arr_new(len, len), ${TYPES.array});
+  const u32 p = porf_promise_new(porf_pack(values), 0);
+  porf_promise* const a = PORF_PROMISE(p);
+  a->context = porf_async_context;
+  a->handler = 0;
+  a->next = (u32)len;
+  if (len == 0) porf_promise_resolve(p, values);
+  for (u32 i = 0; i < (u32)len; i++) {
+    const jsval x = porf_arr_get(from, i);
+    if (x.type != ${TYPES.promise}) {
+      porf_promise_element(p, i, porf_pack(x), 1, decides);
+      continue;
+    }
+    const u32 other = (u32)x.val;
+    if (PORF_PROMISE(other)->state != 0 || a->resolved) {
+      porf_promise_handle(other);
+      porf_promise_element(p, i, PORF_PROMISE(other)->result, PORF_PROMISE(other)->state, decides);
+      continue;
+    }
+    const u32 job = porf_promise_new(i, 0);
+    PORF_PROMISE(job)->job = (u8)(PORF_JOB_ELEMENT + decides);
+    PORF_PROMISE(job)->context = 0;
+    PORF_PROMISE(job)->handler = p;
+    porf_promise_attach(other, job);
+  }
+  return porf_box((f64)p, ${TYPES.promise});
+}
+
+` : ''}\
 // runs jobs until none is left or a promise is settled. gives back those promise.ts has to run, 0 for none
 ${st}u32 porf_promise_run(u32 until) {
   const jsbits outer = porf_async_context;
@@ -360,7 +421,7 @@ ${usesCoro ? `    if (a->job == PORF_JOB_CORO) {
       continue;
     }
     if (job >= PORF_JOB_THENABLE) {
-      if (job == PORF_JOB_CALL || handler != 0 || !${fnSym(plain)}(porf_unpack(a->result))) { left = p; break; }
+      if (job == PORF_JOB_CALL || handler != 0 || !${promiseFunc('isPlain')}(porf_unpack(a->result))) { left = p; break; }
       porf_promise_follow(p, (u32)a->result);
       continue;
     }
@@ -392,7 +453,7 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
     if (needsCoro(f)) usesCoro = true;
     if (isSyncAsync(f)) usesSyncAsync = true;
   }
-  const promiseResolveFunc = funcByName.get('__Porffor_promise_resolve');
+  const promiseResolveFunc = funcByName.get('__Porffor_promise_resolve'), combining = funcByName.has('__Porffor_promise_combinator');
 
   // static layout: each unit's data and function records, then name strings, then all-zero segments (not stored)
   const align8 = x => (x + 7) & ~7;
@@ -630,7 +691,7 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
   };
 
   // runtime prelude: porf.h + porf_runtime.c in split mode
-  const runtimeRefs = promiseResolveFunc ? [ promiseResolveFunc, funcByName.get('__Porffor_promise_isPlain') ] : [];
+  const runtimeRefs = [ ...promiseResolveFunc ? PROMISE_CALLS : [], ...combining ? COMBINE_CALLS : [] ].map(x => funcByName.get(x));
   const runtimeSyms = {};
   for (const [ key, name ] of Object.entries(RUNTIME_BUILTINS)) {
     const f = funcByName.get(name);
@@ -644,7 +705,7 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
   const preludeOf = () => {
     const prelude = [ RUNTIME_HEAD(prefs, bigints, runtimeSyms, typed.shifts) ];
     prelude.push('#include <math.h>\n');
-    if (runtimeSyms.promises) prelude.push(PROMISE_RUNTIME());
+    if (runtimeSyms.promises) prelude.push(PROMISE_RUNTIME(combining));
     if (usesCoro) prelude.push(CORO_RUNTIME(runtimeSyms.promises));
     if (runtimeSyms.dates) prelude.push(DATE_RUNTIME);
     return prelude;
@@ -2791,7 +2852,7 @@ static void porf_gc_mark_promise_body(i32 body) {
   porf_gc_mark_jsbits(a->result);
   if (a->job != 0) {
     porf_gc_mark_jsbits(a->context);
-    if (a->handler != 0) porf_gc_mark_js((f64)a->handler, ${TYPES.function});
+    if (a->handler != 0) porf_gc_mark_js((f64)a->handler, a->job >= PORF_JOB_ELEMENT ? ${TYPES.promise} : ${TYPES.function});
   }
   const u32 last = a->waiting;
   if (last == 0) return;
@@ -4277,6 +4338,7 @@ typedef struct porf_promise {
 #define PORF_JOB_THENABLE 5  // ask the value's own then
 #define PORF_JOB_CALL 6      // only call the function
 #define PORF_JOB_MICROTASK 7 // without a value, result is the function for errors
+#define PORF_JOB_ELEMENT 8   // + 1 when a value decides, + 2 when an error does: tell the promise in handler, result is the index
 
 ` : ''}static inline f64 porf_bits_to_f64(u64 b) { f64 d; memcpy(&d, &b, 8); return d; }
 static inline u64 porf_f64_to_bits(f64 d) { u64 b; memcpy(&b, &d, 8); return b; }
@@ -7445,10 +7507,13 @@ static i32 porf_local_zone_id(char* out, i32 cap) {
 `;
 
 // what runs user code or built-ins is in promiseCalls
-const PROMISE_RUNTIME = () => `static void porf_promise_resolve(u32 p, jsval v);
+const PROMISE_RUNTIME = combining => `static void porf_promise_resolve(u32 p, jsval v);
 static jsval porf_promise_of(jsval v);
 static jsval porf_promise_of_error(jsval reason);
 static u32 porf_promise_run(u32 until);
+${combining ? `static void porf_promise_element(u32 p, u32 i, jsbits value, u32 state, u32 decides);
+static jsval porf_promise_combine(u32 from, u32 decides);
+` : ''}\
 
 static inline u32 porf_promise_new(jsbits result, u32 state) {
   const u32 p = porf_alloc(sizeof(porf_promise), ${TYPES.promise});
@@ -7481,6 +7546,11 @@ static inline void porf_promise_enqueue(u32 job) {
 static void porf_promise_queue(u32 job, jsbits value, u32 state) {
   porf_promise* const a = PORF_PROMISE(job);
   if (a->job == PORF_JOB_CORO) a->state = (u8)state;
+${combining ? `  else if (a->job >= PORF_JOB_ELEMENT) {
+    porf_promise_element(a->handler, (u32)a->result, value, state, a->job & 3u);
+    return;
+  }
+` : ''}\
   else if (state == 2u) {
     a->handler = (u32)a->result;
     if (a->handler == 0) a->job = PORF_JOB_REJECT;
@@ -7494,16 +7564,17 @@ static void porf_promise_settle(u32 p, jsbits value, u32 state) {
   porf_promise* const a = PORF_PROMISE(p);
   const u32 last = a->waiting;
   a->result = value;
-  a->waiting = 0;
   a->state = (u8)state;
   porf_gc_card_fast(p);
   if (last == 0) return;
+  // they stay its own meanwhile: what allSettled makes for one can collect
   for (u32 job = PORF_PROMISE(last)->next;;) {
     const u32 next = PORF_PROMISE(job)->next;
     porf_promise_queue(job, value, state);
-    if (job == last) return;
+    if (job == last) break;
     job = next;
   }
+  a->waiting = 0;
 }
 
 static PORF_NOINLINE void porf_promise_grow_unhandled(void) {
