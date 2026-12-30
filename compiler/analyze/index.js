@@ -61,9 +61,14 @@ export class Field extends Slot {
     this.e = true;
     this.accessor = false;
     this.getter = this.setter = null;
-    this.runtime = this.ro = this.redefined = this.fixed = this.stored = this.late = false;
+    this.runtime = this.ro = this.redefined = this.fixed = this.stored = this.late = this.shown = false;
     this.def = undefined;
     slots?.push(this);
+  }
+  // some instance can have it enumerable
+  get listed() {
+    const { deleted } = this.cls;
+    return this.e !== false || this.shown || deleted !== undefined && (deleted.has(null) || deleted.has(this.name));
   }
 }
 
@@ -202,7 +207,8 @@ const LIBRARY = new Set([ 'cast', 'rawbin', 'rawlen', 'setrawlen', 'rawelem', 'a
 export const isTyped = V.isTyped;
 // what the language asks of any object, and of the kinds it has itself
 const PROTOCOL = new Set([ 'toString', 'valueOf', 'toJSON', 'then', 'constructor', 'next', 'return', 'throw', 'get', 'set', 'message', 'name', 'stack' ]);
-const STATICS = new Set(Object.keys(MEMBERS).filter(x => !x.endsWith('.prototype')).flatMap(x => MEMBERS[x]).flatMap(x => x.split(' ')));
+// of functions, others like Math aren't called
+const STATICS = new Set(Object.values(MEMBERS).filter(x => x[1].startsWith('length name')).flat().flatMap(x => x.split(' ')));
 const LANGUAGE = new Set([ ...Object.values(MEMBERS).flat().flatMap(x => x.split(' ')), ...PROTOCOL ]);
 const isFrom = i => i.op === 'callm' && i.x.key === 'from' && i.a.length === 2;
 export const known = x => !x.leaked && !x.realm && (x.kind === 'object' || x.kind === 'array' || x.kind === 'func' || x.kind === 'regexp' || x.kind === 'error');
@@ -288,6 +294,17 @@ const callsOf = ssa => {
 };
 // whether it runs as a coroutine: generators, and async functions that wait or that anybody can call
 export const suspends = c => !!c.fn.generator || !!c.fn.async && (c.generic || c.ssa.ops.has('await') && c.ssa.instrs.some(i => i.op === 'await' && c.reach[i.b.id]));
+const bare = x => { while (x.op === 'refine' || x.op === 'tdz') x = x.a[0]; return x; };
+// what gives the own names of an object
+const LISTS_OWN = new Map([ [ 'keys', /^Object\.keys$/ ], [ 'ownKeys', /^Reflect\.ownKeys$/ ], [ 'getOwnPropertyNames', /^Object\.getOwnPropertyNames$/ ] ]);
+// names that other values than texts have too
+const NAMES_OTHERS = /^(-?\d|-?Infinity$|NaN$|undefined$|null$|true$|false$)/;
+// the names a key was compared with and isn't
+const otherThan = k => {
+  const out = new Set();
+  for (; k.op === 'refine'; k = k.a[0]) if ((k.x === '!==' || k.x === '!=') && k.a[1].op === 'const' && typeof k.a[1].x === 'string' && !NAMES_OTHERS.test(k.a[1].x)) out.add(k.a[1].x);
+  return out;
+};
 // what an instruction iterates
 export const goesOver = i => i.op === 'yieldstar' || i.op === 'rt' && i.x.name === 'getiter' ? i.a[0] : i.op === 'rt' && i.x.name === 'pushall' ? i.a[1] : null;
 // what is the object of the function
@@ -851,21 +868,24 @@ export class Analysis {
     return true;
   }
   // false when it can be more than that
-  // give(name, value) for all of its own that is enumerable, null for names only known at runtime
+  // give(name, value) for all of its own that is enumerable, null for names only known at runtime and what they can be
   listed(y, give) {
     this.expose(y);
     this.asking(y);
     if (this.now) (y.enumerated ??= new Set()).add(this.now);
     this.ownFields(y);
-    for (const f of [ ...y.fields.values() ]) if (f.exists && f.e !== false && !isPrivate(f.name)) give(f.name, f.accessor ? this.gives(f, y) : this.read(f));
-    for (const s of [ y.elem, y.extra ]) if (s && !isBot(this.read(s))) give(null, this.read(s));
-    if (y.anyAccess) give(null, this.gives(y.anyAccess, y));
+    for (const f of [ ...y.fields.values() ]) if (f.exists && f.listed && !isPrivate(f.name)) give(f.name, f.accessor ? this.gives(f, y) : this.read(f));
+    if (y.elem && !isBot(this.read(y.elem))) give(null, this.read(y.elem), LENGTH);
+    if (y.extra && !isBot(this.read(y.extra))) give(null, this.read(y.extra), this.lateNames(y));
+    if (y.anyAccess) give(null, this.gives(y.anyAccess, y), this.lateNames(y));
   }
+  // what it was given under names only known at runtime can be called
+  lateNames(x) { return x.kind === 'array' ? V.textOf(V.NUMBERS & (x.anyText ? x.facts : V.ALL_FACTS)) : join(V.textOf(x.facts), x.anySymbol ? V.SYMBOL : BOT); }
   copyAll(to, from) {
     if (to.f || !to.o.every(x => x.kind === 'object' && known(x)) || from.f & (S | O) && !(from.f & O) || !from.o.every(x => LISTED.has(x.kind) && known(x))) return false;
     for (const x of to.o) this.expose(x);
-    if (from.f & O) { this.unknown(); for (const x of to.o) this.setAny(x, ANY, STRING); }
-    for (const y of from.o) this.listed(y, (k, v) => { for (const x of to.o) if (k === null) this.setAny(x, v, STRING); else this.writeField(this.field(x, k), v); });
+    if (from.f & O) { this.unknown(); for (const x of to.o) this.setAny(x, ANY, ANY); }
+    for (const y of from.o) this.listed(y, (k, v, any) => { for (const x of to.o) if (k === null) this.setAny(x, v, any); else this.writeField(this.field(x, k), v); });
     return true;
   }
   givenAs(key, from) {
@@ -969,6 +989,7 @@ export class Analysis {
     const p = o.props.get(f.name);
     if (!p) return false;
     f.e = p.e;
+    if (p.e) f.shown = true;
     if (p.get || p.set) {
       this.accessor(f);
       if (p.get) f.getter.av = join(f.getter.av, this.avOf(p.get));
@@ -1000,8 +1021,12 @@ export class Analysis {
     this.maybeGone(f);
     if (f.cls.realm ? this.now : f.cls.leaked && !implicit(f)) this.defines(f.name);
   }
+  removed(c, key) {
+    if (!c.deleted) { c.deleted = new Set(); for (const n of c.enumerated ?? []) this.push(n); }
+    c.deleted.add(key);
+  }
   gone(c, key) {
-    (c.deleted ??= new Set()).add(key);
+    this.removed(c, key);
     const f = this.field(c, key);
     if (f.exists) { this.maybeGone(f); this.write(f, UNDEF); } else for (const n of f.readers) this.push(n);
   }
@@ -1687,7 +1712,7 @@ export class Analysis {
     const { ArrayPrototype, ObjectPrototype } = this.realm;
     if ([ ArrayPrototype, ObjectPrototype ].some(o => this.clsOf(o).anyName || [ ...o.props.keys() ].some(k => /^\d+$/.test(k)) || this.clsOf(o).digits?.some(f => f.exists)) || this.lookup(this.clsOf(ArrayPrototype), 'join').o.some(x => x.native !== 'Array.prototype.join'))
       for (const c of this.classes) if (c.kind === 'array' && !c.realm) this.loosen(c);
-    for (const c of this.classes) if (isTyped(c) && c.listed && (c.extra && !isBot(c.extra.av) || [ ...c.fields.values() ].some(f => f.exists && f.absent && f.e !== false && !isPrivate(f.name) && !isSymbolName(f.name)))) this.expose(c);
+    for (const c of this.classes) if (isTyped(c) && c.listed && (c.extra && !isBot(c.extra.av) || [ ...c.fields.values() ].some(f => f.exists && f.absent && f.listed && !isPrivate(f.name) && !isSymbolName(f.name)))) this.expose(c);
     this.now = null;
   }
   // finds the prototype at runtime, false when it can't
@@ -1931,7 +1956,10 @@ export class Analysis {
           this.setProp(c, i, o, k, val(2));
           return;
         }
-        if (i.op === 'getelem') return this.getElem(c, i, this.recv(val(0), i, val(1)), val(1), i.x === 'sure');
+        if (i.op === 'getelem') {
+          const o = this.recv(val(0), i, val(1));
+          return this.ownElem(c, i, o, val(1)) ?? this.getElem(c, i, o, val(1), i.x === 'sure');
+        }
         {
           const o = this.recv(val(0), i, val(1)), from = this.sameKey(c, i);
           // text that is appended to only grows in general arrays
@@ -1954,7 +1982,7 @@ export class Analysis {
           if (x.kind !== 'object' || !named(key)) this.expose(x);
           if (x.kind === 'func') for (const n of [ 'name', 'length' ]) if (key === null || key === n) this.redefined(x, n, constAV(n === 'name' ? '' : 0));
           if (x.kind === 'array') this.write(x.elem, UNDEF);
-          (x.deleted ??= new Set()).add(key);
+          this.removed(x, key);
           for (const f of x.fields.values()) if (f.exists) this.maybeGone(f);
         } else {
           this.escape(objOf(x));
@@ -2020,8 +2048,8 @@ export class Analysis {
         for (const o of v.o) {
           if (o.kind !== 'array' && o.kind !== 'object') this.expose(o);
           (o.enumerated ??= new Set()).add(this.now);
-          const named = o.kind === 'array' && !o.loose && [ ...o.fields.values() ].some(f => f.exists && f.e !== false && !isPrivate(f.name) && !isSymbolName(f.name));
-          if (o.loose || o.kind === 'array') { this.write(cls.elem, V.textOf(this.namesAre(o, false))); if (!o.loose && (named || this.keysOf(o.proto) === null)) this.expose(o); continue; }
+          const named = o.kind === 'array' && !o.loose && [ ...o.fields.values() ].some(f => f.exists && f.listed && !isPrivate(f.name) && !isSymbolName(f.name));
+          if (o.loose || o.kind === 'array') { this.write(cls.elem, this.namesIn(objOf(o), false)); if (!o.loose && (named || this.keysOf(o.proto) === null)) this.expose(o); continue; }
           const keys = this.keysOf(o);
           if (keys) for (const k of keys) this.write(cls.elem, constAV(k));
             else { this.loosen(o); this.write(cls.elem, STRING); }
@@ -2450,9 +2478,37 @@ export class Analysis {
     for (const p of this.protosOf(x) ?? [ this.global ]) r &= p.realm ? this.keysOf(p)?.reduce((r, k) => r & V.textFacts(k), V.ALL_FACTS) ?? 0 : this.namesAre(p, false);
     return r;
   }
-  namesIn(v, all = false) {
-    if (v.f & O) return 0;
-    return v.o.reduce((r, x) => r & this.namesAre(x, true, all), v.f & S ? V.DIGITS & (all ? V.textFacts('length') : V.ALL_FACTS) : V.ALL_FACTS);
+  // these names, null when there can be others
+  namesFor(x, own, all, out) {
+    if (!known(x) || x.kind !== 'object' || x.anyAccess) return null;
+    if (this.now) (x.enumerated ??= new Set()).add(this.now);
+    this.asking(x);
+    if (x.extra && !isBot(this.read(x.extra))) return null;
+    this.ownFields(x);
+    for (const k of x.keys ?? EMPTY) if (!isPrivate(k) && !isSymbolName(k)) out.add(k);
+    for (const f of x.fields.values()) if ((f.exists || f.accessor) && (all || f.listed) && !isPrivate(f.name) && !isSymbolName(f.name)) out.add(f.name);
+    if (own) return out;
+    for (const p of this.protosOf(x) ?? [ this.global ]) {
+      const l = p === this.global ? null : p.realm ? this.keysOf(p) : this.namesFor(p, false, all, out);
+      if (!l) return null;
+      if (p.realm) for (const k of l) out.add(k);
+    }
+    return out;
+  }
+  // whether one of them can have symbols
+  someSymbol(v) {
+    return !!(v.f & O) || v.o.some(x => {
+      if (!known(x) || x.kind !== 'object') return true;
+      if (this.now) (x.enumerated ??= new Set()).add(this.now);
+      this.asking(x);
+      this.ownFields(x);
+      return x.anySymbol || [ ...x.fields.values() ].some(f => (f.exists || f.accessor) && isSymbolName(f.name));
+    });
+  }
+  namesIn(v, own = true, all = false) {
+    const names = new Set();
+    if (!(v.f & (O | S)) && v.o.every(x => this.namesFor(x, own, all, names)) && names.size <= V.MAX_TEXTS) return [ ...names ].reduce((r, k) => join(r, constAV(k)), BOT);
+    return V.textOf(v.f & O ? 0 : v.o.reduce((r, x) => r & this.namesAre(x, own, all), v.f & S ? V.DIGITS & (all ? V.textFacts('length') : V.ALL_FACTS) : V.ALL_FACTS));
   }
   ownNames(v, own = true) {
     if (v.f & ~(NIL | NUM | NZ | BOOL)) return null;
@@ -2559,7 +2615,7 @@ export class Analysis {
     // the constructor is one of them
     if (o.some && p === o) {
       if (o.maker) return join(this.find(o, o.proto, key, c, i, recv), this.lookup(this.clsOf(o.maker), key, c, i));
-      if (STATICS.has(key)) { this.unknown(); return ANY; }
+      if (STATICS.has(key) && !this.isMethod(o)) { this.unknown(); return ANY; }
     }
     if (key === 'size' && p === o && p.kind === 'host' && (p.type === 'Map' || p.type === 'Set')) return LENGTH;
     const f = this.field(p, key);
@@ -2815,10 +2871,15 @@ export class Analysis {
       if (x.closed) this.expose(x);
       if (x.loose) this.throws('TypeError'); else this.asking(x);
       const f = this.field(x, key);
-      if (!f.exists) f.e = e;
+      this.shows(f, e);
       if (x.realm) this.escape(v);
       this.writeField(f, v, x.kind === 'object');
     }
+  }
+  // e is how it starts, a later definition can make it enumerable
+  shows(f, e) {
+    if (!f.exists) f.e = e;
+      else if (e && f.e === false && !f.shown) { f.shown = true; for (const n of f.cls.enumerated ?? []) this.push(n); }
   }
   method(o, { key, kind, e }, fn) {
     if (kind !== 'get' && kind !== 'set') return this.define(o, key, fn, e);
@@ -2827,8 +2888,27 @@ export class Analysis {
       if (x.closed) { this.expose(x); this.throws('TypeError'); }
       const f = this.field(x, key);
       this.accessor(f);
-      if (!f.exists) { this.there(f); f.e = e; for (const r of [ ...f.readers, ...x.enumerated ?? [] ]) this.push(r); }
+      this.shows(f, e);
+      if (!f.exists) { this.there(f); for (const r of [ ...f.readers, ...x.enumerated ?? [] ]) this.push(r); }
       this.write(kind === 'get' ? f.getter : f.setter, fn);
+    }
+  }
+  // under names only known at runtime, in literals and classes
+  defineAny(o, k, v, kind) {
+    if (isBot(o) || isBot(k) || isBot(v)) return;
+    const live = kind === 'get' || kind === 'set', own = x => known(x) && !(live && x.kind === 'array'), given = live ? ANY : v;
+    this.renamed(k, given);
+    if (o.f & O || !o.o.every(own)) { this.escape(k); this.escape(v); this.strew(k, given); this.renamesFn(o, k); }
+    if (o.f) this.escape(V.withFlags(o, -1, []));
+    for (const x of o.o) {
+      if (!own(x)) {
+        if (!x.anything) { x.anything = true; for (const n of [ ...this.implicit.readers, ...x.askers ?? [] ]) this.push(n); }
+        this.escape(objOf(x));
+        continue;
+      }
+      this.expose(x);
+      if (x.kind === 'array') this.stretch(x, k);
+      if (live) this.anyAccessor(x, k, kind === 'get' ? v : BOT, kind === 'set' ? v : BOT); else this.setAny(x, v, k, true);
     }
   }
   // [ this, function ] for each kind of receiver
@@ -2970,6 +3050,8 @@ export class Analysis {
       if (p.symbols) this.expose(p);
     }
   }
+  // one of the functions of an object, which have none themselves
+  isMethod(x) { return x.some && !x.maker && x.native !== '*' && !x.native.endsWith('.prototype.*'); }
   // one of the functions of what is there
   someNative(path) {
     const name = OTHERS[path + '.*'] ? path + '.*' : '*';
@@ -2988,7 +3070,7 @@ export class Analysis {
     this.expose(x);
     return join(v, this.callBack(g, objOf(x, x.single), []));
   }
-  anyProp(x, k) {
+  anyProp(x, k, own = false) {
     let r = UNDEF;
     const facts = k ? V.keyFacts(k) : 0;
     const seen = new Set(), visit = p => {
@@ -2997,7 +3079,7 @@ export class Analysis {
       if (this.now) (p.enumerated ??= new Set()).add(this.now);
       if (p.realm) {
         const path = p.maker ? p.native.slice(0, -12) : this.realm.paths.get(p.single);
-        if (!(facts & V.homeOf(path))) r = join(r, objOf(this.someNative(path)));
+        if (!(facts & V.homeOf(path)) && !this.isMethod(p)) r = join(r, objOf(this.someNative(path)));
         if (p === x) for (const [ n, { v } ] of p.single?.props ?? []) if (typeof n === 'string' ? V.canBe(facts, n) : !facts) {
           if (!(v instanceof HObj)) r = join(r, constAV(v)); else if (!v.native) r = join(r, OBJECT);
             else if (path && v.native !== `${path}.${typeof n === 'string' ? n : '@'}`) r = join(r, objOf(this.clsOf(v)));
@@ -3020,7 +3102,7 @@ export class Analysis {
         for (const f of p.fields.values()) if (f.exists && V.canBe(facts, f.name)) r = join(r, f.accessor ? this.gives(f, x) : this.read(f));
         if (p.anyAccess) r = join(r, this.gives(p.anyAccess, x));
       }
-      const list = this.protosOf(p);
+      const list = own ? [] : this.protosOf(p);
       if (list === null) r = ANY; else for (const q of list) { if (q.loose && !q.realm && isTyped(x)) this.expose(x); visit(q); }
     };
     visit(x);
@@ -3058,8 +3140,8 @@ export class Analysis {
   named(x) { return isTyped(x) && (x.kind === 'array' || !x.protoSlot && (x.kind === 'object' && x.ctor === true || x.kind === 'func')); }
   // by any name, reading only
   readable(x) { return this.named(x) || isTyped(x) && x.kind === 'object' && !x.protoSlot; }
-  wild(x, key) { return x.extra !== null && x.kind !== 'array' && !(x.kind === 'func' && key === 'prototype') && V.canBe(x.facts, key); }
-  anyAccessor(x, get, set) {
+  wild(x, key) { return x.extra !== null && x.kind !== 'array' && !(x.kind === 'func' && key === 'prototype') && V.canBe(x.facts, key) && (x.anySymbol || !isSymbolName(key)); }
+  anyAccessor(x, k, get, set) {
     this.expose(x);
     if (!x.anyAccess) {
       x.anyAccess = { getter: new Slot(x.name + '[get ?]'), setter: new Slot(x.name + '[set ?]') };
@@ -3067,7 +3149,7 @@ export class Analysis {
       for (const f of x.fields.values()) for (const n of f.readers) this.push(n);
       for (const s of [ x.anyAccess.getter, x.anyAccess.setter ]) { s.loose = s.keep = s.deep = true; s.leaked = x.leaked; }
     }
-    this.setAny(x, UNDEF, STRING, true);
+    this.setAny(x, UNDEF, k, true);
     this.write(x.anyAccess.getter, get);
     this.write(x.anyAccess.setter, set);
   }
@@ -3095,8 +3177,9 @@ export class Analysis {
       for (const f of [ ...p.fields.values() ]) if (f.accessor && !isPrivate(f.name)) { const g = this.read(f.setter); if (isBot(g)) this.throws('TypeError'); else this.callBack(g, objOf(x, x.single), [ v ]); }
     }
     const facts = x.facts & V.keyFacts(k);
-    if (k.f & (SYM | O)) x.anySymbol = true;
-    if (!x.extra || facts !== x.facts) {
+    const symbols = !x.anySymbol && (k.f & (SYM | O)) !== 0;
+    if (symbols) x.anySymbol = true;
+    if (!x.extra || facts !== x.facts || symbols) {
       if (!x.extra) {
         x.extra = new Slot(x.name + '[?]');
         x.extra.cls = x;
@@ -3164,6 +3247,24 @@ export class Analysis {
     };
     return visit(i.a[2]) && from.length ? { from, rest } : null;
   }
+  // the object a key is an own one of, when it is from a list of these
+  listedOf(c, k) {
+    k = bare(k);
+    if (k.op !== 'rt' || k.x.name !== 'itervalue' || k.a[0].op !== 'rt' || k.a[0].x.name !== 'getiter' || !this.plainIterators()) return null;
+    const list = bare(k.a[0].a[0]);
+    if (list.op !== 'callm' || list.a.length !== 2 || !LISTS_OWN.has(list.x.key)) return null;
+    const o = c.vals[list.a[0].id];
+    if (o.f || !o.o.length || !o.o.every(x => { const f = this.lookup(x, list.x.key); return !f.f && f.o.length === 1 && LISTS_OWN.get(list.x.key).test(f.o[0].native); })) return null;
+    return bare(list.a[1]);
+  }
+  // o[k] with one of the own names of o: nothing above it is read
+  ownElem(c, i, o, k) {
+    if (constOf(k) || o.f & ~NIL || !o.o.length || this.listedOf(c, i.a[1]) !== bare(i.a[0])) return null;
+    for (const x of o.o) if (this.now) (x.enumerated ??= new Set()).add(this.now);
+    if (!o.o.every(x => known(x) && x.kind === 'object' && !x.deleted)) return null;
+    this.escape(k);
+    return o.o.reduce((r, x) => join(r, this.anyProp(x, k, true)), BOT);
+  }
   listedIn(c, k, from) {
     while (k.op === 'refine') k = k.a[0];
     if (k.op !== 'getelem' || k.a[0].op !== 'forinkeys') return false;
@@ -3185,7 +3286,8 @@ export class Analysis {
     for (const x of [ ...to, ...from ]) this.anyKey(x);
     let more = rest;
     for (const x of from) if (x.extra) more = join(more, this.read(x.extra));
-    for (const n of names) {
+    const not = k.f & O || k.o.length ? null : otherThan(i.a[1]);
+    for (const n of names) if (!not?.has(n)) {
       let v = rest;
       for (const x of from) v = join(v, this.lookup(x, n, c, i));
       for (const x of to) this.setProp(c, i, objOf(x), n, v);
@@ -3508,10 +3610,7 @@ export class Analysis {
         const k = v[1].sym ? { v: symbolName(v[1].sym) } : constOf(v[1]);
         if (k && !/^\d/.test(k.v)) {
           if (name === 'defelem') this.define(v[0], k.v, v[2], true); else this.method(v[0], { key: k.v, kind: i.x.kind, e: !!i.x.e }, v[2]);
-        } else {
-          for (const x of v[0].o) if (!x.anything) { x.anything = true; for (const n of this.implicit.readers) this.push(n); for (const n of x.askers ?? []) this.push(n); }
-          for (const x of v) this.escape(x);
-        }
+        } else this.defineAny(v[0], v[1], v[2], name === 'defmethod' && i.x.kind);
         return;
       }
       case 'setname': this.titles(v[0], v[1], i.x.prefix); return v[0];
@@ -3883,6 +3982,7 @@ export class Analysis {
           this.write(g.setter, f.setter.av);
         }
         if (f.exists !== g.exists || f.absent) this.lacks(g);
+        if (f.exists && g.exists && f.listed !== g.listed || f.shown) g.shown = true;
         if (f.e === false && f.exists) g.e = false;
         if (f.exists) this.writeField(g, f.av, true);
         takeWriters(g, f);
@@ -4237,7 +4337,7 @@ const checkInit = a => {
     const r = new Map(set);
     for (const y of from.o) {
       note(copied, cls, y, set);
-      for (const [ k, f ] of y.fields) if (f.exists && f.e !== false && !isPrivate(k) && !set.get(k)) {
+      for (const [ k, f ] of y.fields) if (f.exists && f.listed && !isPrivate(k) && !set.get(k)) {
         note(fronts, cls, k, set);
         r.set(k, !from.f && from.o.every(z => { const g = z.fields.get(k); return g?.exists && !g.absent && g.e !== false; }));
       }
