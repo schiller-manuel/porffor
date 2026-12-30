@@ -94,6 +94,7 @@ for (const name in sources) for (let i = 0; i < 3; i++) {
 
   // to objects without keys
   is('no prototype', Object.assign(Object.create(null), src), set(Object.create(null), src));
+  is('usual prototype', Object.assign(Object.create(Object.getPrototypeOf({ i })), src), set({}, src));
   is('setters of the prototype', Object.assign(Object.create(parent), src), set(Object.create(parent), src));
   is('spread next to setters', { __proto__: parent, ...src }, copy(Object.create(parent), src));
   is('spread after nothing', { ...null, ...{}, ...src }, copy({}, src));
@@ -133,16 +134,17 @@ const inherited = {
 };
 for (const kind in inherited) for (const [ key, src ] of [ [ 'k3', fill({}, 1, 80) ], [ '1003', ids(5, 1) ], [ '1003', ids(200, 1) ], [ 'k3', Object.freeze(fill({}, 1, 90)) ] ]) {
   const name = kind + ' ' + key + ' of ' + Object.keys(src).length;
-  const run = () => [ () => Object.assign({}, src), () => Object.assign(Object.create(null), src), () => ({ ...src }) ].map(make => {
+  const run = () => [ () => Object.assign({}, src), () => Object.assign(Object.create(null), src), () => ({ ...src }), () => Object.assign(Object.create(Object.prototype), src) ].map(make => {
     try { return show(make()); } catch (e) { return e.name; }
   });
   const usual = run();
   Object.defineProperty(Object.prototype, key, inherited[kind]);
   const seen = run();
   delete Object.prototype[key];
-  check(name + ' caught', caught.join(), kind === 'setter' ? String(src[key]) : '');
+  check(name + ' caught', caught.join(), kind === 'setter' ? src[key] + ',' + src[key] : '');
   check(name + ' assigned', seen[0], kind === 'setter' ? show(without({ ...src }, key)) : 'TypeError');
   check(name + ' next to it', seen[1] + seen[2], usual[1] + usual[2]);
+  check(name + ' assigned to a created one', seen[3], seen[0]);
   check(name + ' after', run().join('|'), usual.join('|'));
   caught = [];
 }
@@ -157,6 +159,16 @@ for (let i = 0; i < 50; i++) {
   logs[i * 2].text += '!';
 }
 check('text of the source', log.text, expected);
+
+// setters behind more names than are looked at one by one
+const names = Array.from({ length: 60 }, (_, i) => 'inherited' + i), under = fill({ inherited3: 3, inherited59: 59 }, 1, 200);
+for (const key of names) Object.defineProperty(Object.prototype, key, { set(v) { caught.push(key + v); }, configurable: true });
+check('behind many', show(Object.assign({}, under)), show(fill({}, 1, 200)));
+check('caught behind many', caught.join(), 'inherited33,inherited5959');
+check('spread behind many', show({ ...under }), show(under));
+for (const key of names) delete Object.prototype[key];
+check('none behind many', show(Object.assign({}, under)), show(under));
+caught = [];
 
 // a loop over the keys goes on while copies leave some out
 const looped = fill({}, 1, 80);

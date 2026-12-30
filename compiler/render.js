@@ -4547,8 +4547,18 @@ static porf_key_slot* porf_key_absent(jsbits k, u32 shape) {
 // hashes no key of Object.prototype has, none until it is made
 static u32 porf_root_free[64];
 static u8 porf_root_made;
+// those its keys have, while they are few
+static u32 porf_root_hashes[32];
+static u32 porf_root_count;
 #define PORF_HASH_PROTO 212292208u
 static inline i32 porf_root_lacks(u32 h) { return porf_root_free[h >> 5 & 63u] >> (h & 31u) & 1u; }
+// exact, for objects with so many keys that one of them shares its bit with a name
+static inline i32 porf_root_has(u32 h) {
+  if (porf_root_lacks(h)) return 0;
+  if (!porf_root_made || porf_root_count > 32u) return 1;
+  for (u32 i = 0; i < porf_root_count; i++) if (porf_root_hashes[i] == h) return 1;
+  return 0;
+}
 static void porf_root_add(u32 h) {
   if (!porf_root_made) {
     porf_root_made = 1;
@@ -4556,6 +4566,8 @@ static void porf_root_add(u32 h) {
     porf_root_add(PORF_HASH_PROTO);
   }
   porf_root_free[h >> 5 & 63u] &= ~(1u << (h & 31u));
+  if (porf_root_count < 32u) porf_root_hashes[porf_root_count] = h;
+  porf_root_count++;
   if (porf_keys_none) for (u32 i = 0; i < 2048u; i++) if (porf_key_slots[i].found == PORF_KEY_NONE) porf_key_slots[i].key = ~0ull;
   porf_keys_none = 0;
 }

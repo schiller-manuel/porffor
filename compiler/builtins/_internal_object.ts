@@ -3078,7 +3078,7 @@ export const __Porffor_object_cloneEntries = (dst: any, src: any, plain: boolean
     for (; e < end; e += 20) {
       const u32 w = *(const u32*)(e + 16);
       if (!(w & 4u)) continue;
-      other |= (w & 1u) | ((w >> 8 & 255u) == (u32)${rope}) | ((u32)${check} & !porf_root_lacks(*(const u32*)e));
+      other |= (w & 1u) | ((w >> 8 & 255u) == (u32)${rope}) | (${check} && porf_root_has(*(const u32*)e));
       memcpy(d, e, 16);
       *(u32*)(d + 16) = (w & 0xffff00u) | 14u;
       d += 20;

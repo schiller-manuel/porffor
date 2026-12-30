@@ -938,7 +938,8 @@ export const __Object_create = (proto: any, props: any): object => {
   if (!Porffor.object.isObjectOrNull(proto)) throw new TypeError('Prototype should be an object or null');
 
   const out: object = {};
-  Porffor.object.setPrototype(out, proto);
+  // the default otherwise, with the shapes of literals
+  if (proto !== __Object_prototype) Porffor.object.setPrototype(out, proto);
 
   if (props !== undefined) __Object_defineProperties(out, props);
 
