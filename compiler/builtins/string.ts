@@ -804,18 +804,20 @@ export const __Porffor_string_splitRegex = (str: any, separator: any, limit: num
   const uv: boolean = (Porffor.IR.loadU16(separator, 4) & 0b10010000) != 0;
 
   if (thisLen == 0) {
-    const e0: i32 = __Porffor_regex_interpretFrom(separator, str, 2, 0);
+    const e0: i32 = __Porffor_regex_seek(separator, str, 0);
     out.length = 0;
     if (e0 == -1) Porffor.array.fastPush(out, str);
+      else if (Porffor.comptime.flag`hasFunc.__Porffor_regex_legacyGet`) __Porffor_regex_legacyLast(separator, str, 0);
     return out;
   }
 
   let p: i32 = 0;
   let q: i32 = 0;
   while (q < thisLen) {
-    const e: i32 = __Porffor_regex_interpretFrom(separator, str, 2, q);
+    const e: i32 = __Porffor_regex_seek(separator, str, q);
     if (e == -1) break;
     const mi: i32 = __Porffor_regex_matchStart();
+    if (Porffor.comptime.flag`hasFunc.__Porffor_regex_legacyGet`) __Porffor_regex_legacyLast(separator, str, mi);
     if (mi >= thisLen) break; // only matches starting before the end split
     if (e == p) { // empty match at previous split point: advance
       q = mi + 1;

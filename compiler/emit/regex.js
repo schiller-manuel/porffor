@@ -316,11 +316,6 @@ static NOINLINE i32 rx_find(u64 text, u32 flags) {
   for (u32 k = 0; k < ${this.listed.size}; k++) if (rx_list[k].flags == flags && str_eq(rx_list[k].text, text)) return (i32)(k + 1 + ((u32)rx_list[k].groups << 16));
   return 0;
 }
-static NOINLINE i32 rx_match(u32 k, u64 s, u32 from, u32 caps, u32 groups) {
-  if (from > SLEN(s) || !rx_list[k - 1].match(s, from)) return -1;
-  memcpy(MEM + caps, rx_cap + 2, groups * 8);
-  return rx_cap[1];
-}
 `;
   }
 
