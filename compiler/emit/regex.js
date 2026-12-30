@@ -643,6 +643,15 @@ export const canMatch = (source, flags) => {
   return r;
 };
 
+// what an expression without any choices looks for, null for all others. __Porffor_regex_textBlob does the same at run time
+const CONTROLS = { t: '\t', n: '\n', v: '\v', f: '\f', r: '\r' };
+export const textOf = (source, flags) => {
+  const sign = /[uv]/.test(flags) ? '[\\^$\\\\.*+?()[\\]{}|/]' : '[!-/:-@[-^`{-~]';
+  if (source.length > 1023 || flags.includes('i') && /[a-z\x80-\uffff]/i.test(source) || /[uv]/.test(flags) && /[\ud800-\udfff]/.test(source)) return null;
+  if (!new RegExp(`^(?:[^^$\\\\.*+?()[\\]{}|\\0]|\\\\(?:[tnvfr]|${sign}))+$`).test(source)) return null;
+  return source.replace(/\\(.)/g, (_, c) => CONTROLS[c] ?? c);
+};
+
 export const REGEX = `
 struct rx_entry { u32 id, pos, extra; };
 #define RX_DEPTH 2000000
@@ -702,58 +711,24 @@ static NOINLINE u32 rx_array(u64 s, u32 cid, u32 size, u32 kind, u32 n) {
   }
   return a;
 }
-static u32 (*rx_parts)[3], rx_part_cap;
-static NOINLINE void rx_more(void) { rx_part_cap = rx_part_cap ? rx_part_cap * 2 : 1024; rx_parts = realloc(rx_parts, rx_part_cap * sizeof *rx_parts); if (!rx_parts) porf_throw_new(${TYPES.rangeerror}, 0); }
-#define RX_PART(w, a, b) do { if ((a) < (b)) { if (UNLIKELY(np == rx_part_cap)) rx_more(); rx_parts[np][0] = (w); rx_parts[np][1] = (a); rx_parts[np][2] = (b); np++; total += (b) - (a); } } while (0)
-// expand: the new text can refer to groups
-static NOINLINE u64 rx_replace(rx_fn f, u64 s, u64 to, int global, int groups, int expand) {
-  u32 at = 0, from = 0, n = SLEN(s), tn = SLEN(to), np = 0;
-  u64 total = 0;
-  int any = 0;
+// the places of the matches in str_spots, each with this many groups: the first is the whole match
+static NOINLINE u32 rx_spots(rx_fn f, u64 s, u32 from, int global, u32 groups) {
+  const u32 n = SLEN(s);
+  u32 count = 0, k = 0;
   while (from <= n && f(s, from)) {
-    any = 1;
-    u32 a = rx_cap[0], b = rx_cap[1];
-    RX_PART(0, at, a);
-    if (!expand) RX_PART(1, 0, tn);
-      else for (u32 i = 0, k = 0; i <= tn; i++) {
-        if (i == tn) { RX_PART(1, k, i); break; }
-        if (str_unit(to, i) != '$' || i + 1 >= tn) continue;
-        u32 c = str_unit(to, i + 1), l = 2;
-        int x = 0, y = 0;
-        if (c == '$') { RX_PART(1, k, i + 1); k = i + 2; i++; continue; }
-        if (c == '&') { x = a; y = b; }
-          else if (c == '\`') { x = 0; y = a; }
-          else if (c == '\\'') { x = b; y = n; }
-          else if (c >= '0' && c <= '9') {
-            u32 d = c - '0', e = i + 2 < tn ? str_unit(to, i + 2) - '0' : 99;
-            if (e < 10 && d * 10 + e >= 1 && d * 10 + e < (u32)groups) { d = d * 10 + e; l = 3; }
-            if (!d || d >= (u32)groups) continue;
-            x = rx_cap[d * 2]; y = rx_cap[d * 2 + 1];
-          } else continue;
-        RX_PART(1, k, i);
-        if (x >= 0) RX_PART(0, (u32)x, (u32)y);
-        k = i + l; i = k - 1;
-      }
-    at = b;
-    from = b == a ? b + 1 : b;
+    if (k + groups * 2 > str_spot_room) str_spots_more(k + groups * 2);
+    for (u32 end = k + groups * 2, i = 0; k < end; k++, i++) str_spots[k] = rx_cap[i];
+    count++;
+    from = rx_cap[1] == rx_cap[0] ? rx_cap[1] + 1 : rx_cap[1];
     if (!global) break;
   }
-  if (!any) return s;
-  RX_PART(0, at, n);
-  if (total > 0x1FFFFFE8) porf_throw_new(${TYPES.rangeerror}, 0);
-  if (!total) return EMPTY_B;
-  const int wide = SWIDE(s) || SWIDE(to);
-  const u32 r = str_new((u32)total, wide);
-  u32 o = 0;
-  for (u32 k = 0; k < np; k++) {
-    const u64 t = rx_parts[k][0] ? to : s;
-    const u32 a = rx_parts[k][1], l = rx_parts[k][2] - a;
-    if (!wide) memcpy(MEM + r + 4 + o, SCHARS(t) + a, l);
-      else if (SWIDE(t)) memcpy(MEM + r + 4 + o * 2, SCHARS(t) + a * 2, l * 2);
-      else for (u32 j = 0; j < l; j++) ((u16*)(MEM + r + 4))[o + j] = SCHARS(t)[a + j];
-    o += l;
-  }
-  return STR_B(r, wide);
+  return count;
+}
+static NOINLINE u64 rx_replace(rx_fn f, u64 s, u64 to, int global, u32 groups) {
+  const int refers = str_has_unit(to, '$');
+  if (!refers) groups = 1;
+  const u32 count = rx_spots(f, s, 0, global, groups);
+  return count ? str_fill(s, to, count, groups * 2, refers) : s;
 }
 static NOINLINE void rx_each(rx_fn f, u64 s, int global) {
   u32 from = 0, n = SLEN(s);

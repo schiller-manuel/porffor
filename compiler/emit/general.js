@@ -2,7 +2,7 @@
 import { ANY, U, O, S, NUM, NZ, OBJECT, STRING, NUMBER, BOOLEAN, constOf } from '../analyze/value.js';
 import { TYPES, TYPE_NAMES, TYPE_FLAGS } from '../types.js';
 import { C, piece, num32, undef, callValue } from './c.js';
-import { canMatch } from './regex.js';
+import { canMatch, textOf } from './regex.js';
 
 const TYPED_ARRAYS = [ 'uint8array', 'int8array', 'uint8clampedarray', 'uint16array', 'int16array', 'uint32array', 'int32array', 'bigint64array', 'biguint64array', 'float16array', 'float32array', 'float64array' ];
 const ERRORS = Object.keys(TYPES).filter(x => TYPES[x] >= TYPES.error && TYPES[x] <= TYPES.suppressederror);
@@ -108,7 +108,7 @@ export default (Body, Emitter, typeOfAV) => {
   B.matcher = function (source, flags) {
     flags = flags.replace('d', '');
     try { new RegExp(source, flags); } catch { return; }
-    if (!canMatch(source, flags)) return;
+    if (textOf(source, flags) !== null || !canMatch(source, flags)) return;
     this.em.regexps.list(source, flags, this.em.conv(this.em.constV(source), 'box'));
     this.link.include('__Porffor_regex_matcherOf');
   };

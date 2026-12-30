@@ -3746,7 +3746,45 @@ export const __Porffor_regex_auxRoom = (nCaps: i32, nSlots: i32): void => {
   }
 };
 
+// an expression that is only a text is looked for as one: the text follows its header in place of bytecode. 0 for all others
+export const __Porffor_regex_textBlob = (pattern: any, flags: i32): i32 => {
+  let blob: i32 = 0;
+  Porffor.c`const u64 p = pk_obj(${pattern});
+  const u32 n = SLEN(p), wide = SWIDE(p);
+  int is = n != 0 && n < 1024;
+  for (int pass = 0; pass < 2 && is; pass++) {
+    u32 m = 0;
+    for (u32 i = 0; i < n && is; i++, m++) {
+      static const char controls[] = "tnvfr";
+      u32 c = str_unit(p, i);
+      if (c == 92) {
+        c = ++i < n ? str_unit(p, i) : 0;
+        const char *x = c && c < 128 ? strchr(controls, c) : 0;
+        if (x) c = 9 + (x - controls);
+          else is = c > 32 && c < 127 && (c - 48) > 9 && (c | 32) - 97 > 25 && c != 95 && (!(${flags} & 144) || strchr("^$\\\\.*+?()[]{}|/", c));
+      } else is = c > 127 || !strchr("^$.*+?()[]{}|", c);
+      if (((${flags} & 2) && (c > 127 || (c | 32) - 97 < 26)) || ((${flags} & 144) && c >> 11 == 27)) is = 0;
+      if (!pass) continue;
+      if (wide) ((u16*)(MEM + (u32)${blob} + 48))[m] = c; else MEM[(u32)${blob} + 48 + m] = c;
+    }
+    if (pass || !is) continue;
+    ${blob} = (i32)porf_alloc(48 + (m << wide), 0);
+    memset(MEM + (u32)${blob}, 0, 44);
+    MEM[(u32)${blob} + 41] = 1 + wide;
+    *(u32*)(MEM + (u32)${blob} + 44) = m;
+  }`;
+  return blob;
+};
+
 export const __Porffor_regex_compileBlob = (pattern: any, flags: i32): i32 => {
+  const text: i32 = __Porffor_regex_textBlob(pattern, flags);
+  if (text != 0) {
+    __Porffor_regex_cNames = 0;
+    __Porffor_regex_cCaps = 0;
+    __Porffor_regex_auxRoom(0, 0);
+    return text;
+  }
+
   let matcher: i32 = 0;
   if (Porffor.comptime.flag`hasFunc.__Porffor_regex_matcherOf`) {
     matcher = __Porffor_regex_matcherOf(pattern, flags);
@@ -3958,10 +3996,23 @@ export const __Porffor_regex_legacyFind = (): void => {
   const regexp: any = __Porffor_regex_legacyLater;
   if (Porffor.type(regexp) != Porffor.TYPES.regexp) return;
   const input: any = __Porffor_regex_legacyInput;
-  const end: i32 = __Porffor_regex_seek(regexp as RegExp, input, __Porffor_regex_legacyFrom);
+  let from: i32 = __Porffor_regex_legacyFrom;
+  if (from < 0) {
+    // the last one of all
+    const len: i32 = Porffor.IR.loadI32(input, 0);
+    let at: i32 = 0;
+    while (at <= len) {
+      const end: i32 = __Porffor_regex_seek(regexp as RegExp, input, at);
+      if (end == -1) break;
+      from = __Porffor_regex_matchStart();
+      at = end == from ? __Porffor_regex_advance(input, end, (Porffor.IR.loadU16(regexp, 4) & 0b10010000) != 0) : end;
+    }
+  }
+  const end: i32 = __Porffor_regex_seek(regexp as RegExp, input, from);
   __Porffor_regex_legacyUpdate(regexp as RegExp, input, end);
 };
 
+// the match that starts here, or with -1 the last one of all
 export const __Porffor_regex_legacyLast = (regexp: RegExp, input: any, start: i32): void => {
   __Porffor_regex_legacyLater = 0;
   if (Porffor.IR.loadU8(regexp, 23) != 0) {
@@ -4033,7 +4084,7 @@ export const __Porffor_regex_liSet = (r: any, v: any): void => {
 export const __Porffor_regex_has = (regexp: RegExp, input: any): i32 => {
   if (Porffor.fastOr(Porffor.type(input) != Porffor.TYPES.bytestring, Porffor.IR.loadU8(regexp, 22) != Porffor.TYPES.bytestring)) return -1;
   const blob: i32 = Porffor.IR.loadI32(regexp, 12);
-  if (Porffor.comptime.flag`hasFunc.__Porffor_regex_matcherOf`) if (Porffor.IR.loadU16(blob, 42) != 0) return -1;
+  if ((Porffor.IR.loadI32(blob, 40) & ~255) != 0) return -1; // a text or a matcher
   const anchored: i32 = Porffor.fastAnd(Porffor.IR.loadU8(blob, 2) == 1, (Porffor.IR.loadU16(regexp, 4) & 0b00000100) == 0) ? 1 : 0;
   let has: i32 = 0;
   Porffor.c`${has} = porf_regex_has((u32)${blob}, (u32)${input}.val, ${anchored});`;
@@ -4144,8 +4195,9 @@ export const __Porffor_regex_scan = (regexp: RegExp, input: any, start: i32): i3
 
 // the end of the first match from start on, -1 without one. lastIndex is not looked at
 export const __Porffor_regex_seek = (regexp: RegExp, input: any, start: i32): i32 => {
+  const blob: i32 = Porffor.IR.loadI32(regexp, 12);
   if (Porffor.comptime.flag`hasFunc.__Porffor_regex_matcherOf`) {
-    const matcher: i32 = Porffor.IR.loadU16(Porffor.IR.loadI32(regexp, 12), 42);
+    const matcher: i32 = Porffor.IR.loadU16(blob, 42);
     if (matcher != 0) {
       const nCaps: i32 = Porffor.IR.loadU16(regexp, 6);
       const wide: i32 = Porffor.type(input) == Porffor.TYPES.string ? 1 : 0;
@@ -4159,6 +4211,16 @@ export const __Porffor_regex_seek = (regexp: RegExp, input: any, start: i32): i3
       }`;
       return end;
     }
+  }
+
+  const text: i32 = Porffor.IR.loadU8(blob, 41);
+  if (text != 0) {
+    const sticky: i32 = Porffor.IR.loadU16(regexp, 4) & 0b00100000;
+    let end: i32 = -1;
+    Porffor.c`const u64 s = pk_obj(${input}), t = STR_B((u32)${blob} + 44, ${text} - 1);
+    const i32 at = ${sticky} == 0 ? str_index(s, t, (u32)${start}) : (u32)${start} < SLEN(s) && str_unit(s, ${start}) == str_unit(t, 0) && str_has(s, t, (u32)${start}) ? ${start} : -1;
+    if (at >= 0) { ${__Porffor_regex_mStart} = at; ${end} = at + (i32)SLEN(t); }`;
+    return end;
   }
   return __Porffor_regex_scan(regexp, input, start);
 };
@@ -4644,16 +4706,18 @@ export const __Porffor_regex_asMadeNew = (which: i32, key: any, method: any): bo
   return __Porffor_object_slotValue(proto, at - 1) === method;
 };
 
-// whether a method of RegExp.prototype is still the built-in one
+// whether exec and this method of RegExp.prototype are still the built-in ones
 export const __Porffor_regex_asMade = (which: i32, key: any, method: any): boolean => {
   let same: i32 = -1;
-  Porffor.c`const u32 at = (u32)${__Porffor_regex_protoAt}, slot = at != 0 && *(const u16*)(MEM + at + 6) == ${__Porffor_regex_protoShape} ? *(const u32*)(MEM + (u32)${__Porffor_regex_protoSlots}.val + ${which} * 4) : 0;
-  if (slot != 0) {
+  Porffor.c`const u32 at = (u32)${__Porffor_regex_protoAt};
+  if (at != 0 && *(const u16*)(MEM + at + 6) == ${__Porffor_regex_protoShape}) {
     const u8* const values = MEM + *(const u32*)(MEM + at + 12);
-    const u32 i = slot - 1, g = i >> 3;
-    ${same} = ((const f64*)values)[i + g + 1] == ${method}.val && values[i + g * 64] == (u8)${method}.type;
+    const u32* const slots = (const u32*)(MEM + (u32)${__Porffor_regex_protoSlots}.val);
+    const u32 i = slots[0] - 1, k = slots[${which}] - 1;
+    if (slots[0] != 0 && slots[${which}] != 0) ${same} = ((const f64*)values)[i + (i >> 3) + 1] == ${__RegExp_prototype_exec}.val && values[i + (i >> 3) * 64] == (u8)${__RegExp_prototype_exec}.type &&
+      ((const f64*)values)[k + (k >> 3) + 1] == ${method}.val && values[k + (k >> 3) * 64] == (u8)${method}.type;
   }`;
-  if (same == -1) return __Porffor_regex_asMadeNew(which, key, method);
+  if (same == -1) return __Porffor_regex_asMadeNew(which, key, method) && (which == 0 || __Porffor_regex_asMadeNew(0, 'exec', __RegExp_prototype_exec));
   return same != 0;
 };
 
@@ -4909,85 +4973,72 @@ export const __Porffor_regex_getSubstitution = (matched: any, str: any, position
   return __Porffor_strcat(out, __Porffor_regex_inputSubstring(template, tType, lit, tLen));
 };
 
-// pristine regexp and a replacement string without $
-export const __Porffor_regex_replacePlain = (searchValue: any, str: any, repl: any) => {
-  const thisLen: i32 = str.length;
-  const strType: i32 = Porffor.type(str);
-  const flags: i32 = Porffor.IR.loadU16(searchValue, 4);
-  const global: boolean = (flags & 0b00000001) != 0;
+// where a regexp without own props matches a text: start and end of each match and those of its first groups, all in str_spots. how many there are
+export const __Porffor_regex_spots = (regexp: RegExp, str: any, groups: i32): i32 => {
+  const flags: i32 = Porffor.IR.loadU16(regexp, 4);
+  const global: i32 = flags & 0b00000001;
+  const blob: i32 = Porffor.IR.loadI32(regexp, 12);
+  const len: i32 = Porffor.IR.loadI32(str, 0);
   const uv: boolean = (flags & 0b10010000) != 0;
-
-  let out: any = '';
-  let matched: boolean = false;
-  let appendIndex: i32 = 0;
-  // non-global sticky starts at lastIndex, everything else at 0
-  let searchIndex: i32 = 0;
-  if (!global && (flags & 0b00100000) != 0) {
-    searchIndex = Porffor.IR.loadI32(searchValue, 8);
-    if (searchIndex < 0) searchIndex = 0;
-    if (searchIndex > thisLen) {
-      Porffor.IR.storeI32(searchValue, 8, 0);
-      return str;
-    }
+  // only a sticky one without g starts at lastIndex
+  const kept: boolean = (flags & 0b00100001) == 0b00100000;
+  let start: i32 = 0;
+  if (kept) {
+    start = Porffor.IR.loadI32(regexp, 8);
+    if (start < 0) start = 0;
+    if (Porffor.fastAnd(uv, start > 0, start < len, Porffor.type(str) == Porffor.TYPES.string)) if (__Porffor_regex_inPair(Porffor.IR.ptr(str), len, start)) start -= 1;
   }
 
-  // all-bytestring case builds one growing buffer instead of strcat chains
-  const bytes: boolean = strType == Porffor.TYPES.bytestring && Porffor.type(repl) == Porffor.TYPES.bytestring;
-  const replLen: i32 = repl.length;
-  let cap: i32 = thisLen + replLen + 16;
-  let buf: i32 = bytes ? Porffor.malloc(cap + 8) : 0;
-  let bufLen: i32 = 0;
-  while (searchIndex <= thisLen) {
-    const matchEnd: i32 = __Porffor_regex_seek(searchValue, str, searchIndex);
-    if (matchEnd == -1) break;
-    const matchIndex: i32 = __Porffor_regex_matchStart();
-    if (Porffor.comptime.flag`hasFunc.__Porffor_regex_legacyGet`) __Porffor_regex_legacyLast(searchValue, str, matchIndex);
-    matched = true;
-    if (bytes) {
-      const segLen: i32 = matchIndex - appendIndex;
-      if (bufLen + segLen + replLen > cap) {
-        while (cap < bufLen + segLen + replLen) cap *= 2;
-        const nbuf: i32 = Porffor.malloc(cap + 8);
-        Porffor.IR.copy(nbuf + 4, buf + 4, bufLen);
-        buf = nbuf;
-      }
-      Porffor.IR.copy(buf + 4 + bufLen, Porffor.IR.ptr(str) + 4 + appendIndex, segLen);
-      bufLen += segLen;
-      Porffor.IR.copy(buf + 4 + bufLen, Porffor.IR.ptr(repl) + 4, replLen);
-      bufLen += replLen;
-    } else {
-      out = __Porffor_strappend(out, __Porffor_regex_inputSubstring(str, strType, appendIndex, matchIndex));
-      out = __Porffor_strappend(out, repl);
-    }
-
-    appendIndex = matchEnd;
-    if (!global) break;
-
-    if (matchEnd == matchIndex) {
-      if (matchEnd >= thisLen) break;
-      searchIndex = __Porffor_regex_advance(str, matchEnd, uv);
-      continue;
-    }
-
-    searchIndex = matchEnd;
+  let count: i32 = 0;
+  let known: i32 = 0;
+  if (Porffor.comptime.flag`hasFunc.__Porffor_regex_matcherOf`) {
+    known = Porffor.IR.loadU16(blob, 42);
+    if (known != 0) Porffor.c`${count} = (i32)rx_spots(rx_list[${known} - 1].match, pk_obj(${str}), (u32)${start}, ${global}, (u32)${groups} + 1);`;
+  }
+  if (known == 0) while (start <= len) {
+    const end: i32 = __Porffor_regex_seek(regexp, str, start);
+    if (end == -1) break;
+    const from: i32 = __Porffor_regex_matchStart();
+    Porffor.c`const u32 each = (u32)${groups} * 2 + 2, k = (u32)${count} * each;
+    if (k + each > str_spot_room) str_spots_more(k + each);
+    const i32* const caps = (const i32*)(MEM + (u32)${__Porffor_regex_capsPtr});
+    str_spots[k] = ${from}; str_spots[k + 1] = ${end};
+    for (u32 i = 0; i + 2 < each; i++) str_spots[k + 2 + i] = (caps[i] | caps[i ^ 1]) < 0 ? -1 : caps[i];`;
+    count++;
+    if (global == 0) break;
+    start = end == from ? __Porffor_regex_advance(str, end, uv) : end;
   }
 
-  if (global) Porffor.IR.storeI32(searchValue, 8, 0);
-    else if ((flags & 0b00100000) != 0) Porffor.IR.storeI32(searchValue, 8, matched ? appendIndex : 0);
-  if (!matched) return str;
-  if (!bytes) return __Porffor_strseal(__Porffor_strappend(out, __Porffor_regex_inputSubstring(str, strType, appendIndex, thisLen)));
+  if (Porffor.comptime.flag`hasFunc.__Porffor_regex_legacyGet`) if (count != 0) __Porffor_regex_legacyLast(regexp, str, global != 0 ? -1 : start);
+  if (kept) {
+    let end: i32 = 0;
+    if (count != 0) Porffor.c`${end} = str_spots[1];`;
+    Porffor.IR.storeI32(regexp, 8, end);
+  } else if (global != 0) Porffor.IR.storeI32(regexp, 8, 0);
+  return count;
+};
 
-  const tailLen: i32 = thisLen - appendIndex;
-  if (bufLen + tailLen > cap) {
-    cap = bufLen + tailLen;
-    const nbuf: i32 = Porffor.malloc(cap + 8);
-    Porffor.IR.copy(nbuf + 4, buf + 4, bufLen);
-    buf = nbuf;
+// the same with a new text at each match. undefined when it can refer to groups by name
+export const __Porffor_regex_replaceText = (regexp: RegExp, str: any, to: any): any => {
+  let out: any = str;
+  const flags: i32 = Porffor.IR.loadU16(regexp, 4);
+  const blob: i32 = Porffor.IR.loadI32(regexp, 12);
+  const text: i32 = Porffor.IR.loadU8(blob, 41);
+  if (Porffor.fastAnd(text != 0, (flags & 0b00100000) == 0)) {
+    if ((flags & 0b00000001) != 0) Porffor.IR.storeI32(regexp, 8, 0);
+    Porffor.c`${out} = up_obj(str_replace(pk_obj(${str}), STR_B((u32)${blob} + 44, ${text} - 1), pk_obj(${to}), ${flags} & 1));`;
+    if (Porffor.comptime.flag`hasFunc.__Porffor_regex_legacyGet`) if (Porffor.IR.ptr(out) != Porffor.IR.ptr(str)) __Porffor_regex_legacyLast(regexp, str, (flags & 0b00000001) != 0 ? -1 : 0);
+    return out;
   }
-  Porffor.IR.copy(buf + 4 + bufLen, Porffor.IR.ptr(str) + 4 + appendIndex, tailLen);
-  bufLen += tailLen;
-  Porffor.IR.storeI32(buf, 0, bufLen);
-  return buf as bytestring;
+
+  let refers: i32 = 0;
+  Porffor.c`${refers} = str_has_unit(pk_obj(${to}), 36);`;
+  if (refers != 0) if (Porffor.IR.loadI32(regexp, 16) != 0) return undefined;
+
+  const groups: i32 = refers != 0 ? Porffor.IR.loadU16(regexp, 6) : 0;
+  const count: i32 = __Porffor_regex_spots(regexp, str, groups);
+  if (count != 0) Porffor.c`${out} = up_obj(str_fill(pk_obj(${str}), pk_obj(${to}), (u32)${count}, (u32)${groups} * 2 + 2, ${refers}));`;
+  return out;
 };
 
 export const __RegExp_prototype_Symbol_replace = function (this: any, string: any, replaceValue: any): string | bytestring {
@@ -4999,7 +5050,10 @@ export const __RegExp_prototype_Symbol_replace = function (this: any, string: an
   if (!functional) replaceValue = ecma262.ToString(replaceValue);
 
   const pristine: boolean = __Porffor_regex_pristine(this);
-  if (pristine && !functional && __Porffor_regex_flagIn(replaceValue, 36) == false) return __Porffor_regex_replacePlain(this, s, replaceValue);
+  if (pristine && !functional) {
+    const replaced: any = __Porffor_regex_replaceText(this, s, replaceValue);
+    if (replaced !== undefined) return replaced;
+  }
 
   let global: boolean = false;
   let fullUnicode: boolean = false;
@@ -5140,7 +5194,7 @@ export const __RegExp_prototype_Symbol_split = function (this: any, string: any,
 export const __Porffor_regex_plain = (o: any, regexp: any, which: i32, key: any, method: any): boolean => {
   if (Porffor.type(regexp) != Porffor.TYPES.regexp) return false;
   if (Porffor.fastOr(Porffor.IR.loadU8(regexp, 20) != 0, (Porffor.type(o) | 0b10000000) != Porffor.TYPES.bytestring)) return false;
-  return __Porffor_regex_asMade(which, key, method) && __Porffor_regex_asMade(0, 'exec', __RegExp_prototype_exec);
+  return __Porffor_regex_asMade(which, key, method);
 };
 
 export const __Porffor_regex_strMatch = (o: any, regexp: any) => {
