@@ -173,9 +173,7 @@ export const __ecma262_TimeClip = (time: f64): f64 => {
 // This function returns the time value designating the UTC date and time of the occurrence of the call to it.
 export const __Date_now = (): i64 => {
   let ms: number = 0;
-  Porffor.c`struct timespec now;
-clock_gettime(CLOCK_REALTIME, &now);
-${ms} = (f64)now.tv_sec * 1000.0 + (f64)(now.tv_nsec / 1000000);`;
+  Porffor.c`${ms} = porf_date_now();`;
   return ms;
 };
 
@@ -1518,7 +1516,7 @@ export const __Date_prototype_Symbol_toPrimitive = function (this: any, hint: an
 
 // 21.4.2.1 Date (...values)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-date
-export const Date = function (...values: any[]): bytestring | Date {
+export const Date = function (_argc: i32, year: any, month: any, date: any, hours: any, minutes: any, seconds: any, ms: any): bytestring | Date {
   // 1. If NewTarget is undefined, then
   if (!new.target) {
     // a. Let now be the time value (UTC) identifying the current time.
@@ -1527,18 +1525,16 @@ export const Date = function (...values: any[]): bytestring | Date {
   }
 
   // 2. Let numberOfArgs be the number of elements in values.
-  const numberOfArgs: i32 = values.length;
-
   let dv: number = 0;
 
   // 3. If numberOfArgs = 0, then
-  if (numberOfArgs == 0) {
+  if (_argc == 0) {
     // a. Let dv be the time value (UTC) identifying the current time.
     dv = __Date_now();
-  } else if (numberOfArgs == 1) {
+  } else if (_argc == 1) {
     // 4. Else if numberOfArgs = 1, then
     // a. Let value be values[0].
-    const value: any = values[0];
+    const value: any = year;
     let tv: number = 0;
 
     // b. If value is an Object and value has a [[DateValue]] internal slot, then
@@ -1571,30 +1567,30 @@ export const Date = function (...values: any[]): bytestring | Date {
     // a. Assert: numberOfArgs ≥ 2.
 
     // b. Let y be ? ToNumber(values[0]).
-    const y: number = ecma262.ToNumber(values[0]);
+    const y: number = ecma262.ToNumber(year);
 
     // c. Let m be ? ToNumber(values[1]).
-    const m: number = ecma262.ToNumber(values[1]);
+    const m: number = ecma262.ToNumber(month);
 
     // d. If numberOfArgs > 2, let dt be ? ToNumber(values[2]); else let dt be 1𝔽.
     let dt: number = 1;
-    if (numberOfArgs > 2) dt = ecma262.ToNumber(values[2]);
+    if (_argc > 2) dt = ecma262.ToNumber(date);
 
     // e. If numberOfArgs > 3, let h be ? ToNumber(values[3]); else let h be +0𝔽.
     let h: number = 0;
-    if (numberOfArgs > 3) h = ecma262.ToNumber(values[3]);
+    if (_argc > 3) h = ecma262.ToNumber(hours);
 
     // f. If numberOfArgs > 4, let min be ? ToNumber(values[4]); else let min be +0𝔽.
     let min: number = 0;
-    if (numberOfArgs > 4) min = ecma262.ToNumber(values[4]);
+    if (_argc > 4) min = ecma262.ToNumber(minutes);
 
     // g. If numberOfArgs > 5, let s be ? ToNumber(values[5]); else let s be +0𝔽.
     let s: number = 0;
-    if (numberOfArgs > 5) s = ecma262.ToNumber(values[5]);
+    if (_argc > 5) s = ecma262.ToNumber(seconds);
 
     // h. If numberOfArgs > 6, let milli be ? ToNumber(values[6]); else let milli be +0𝔽.
     let milli: number = 0;
-    if (numberOfArgs > 6) milli = ecma262.ToNumber(values[6]);
+    if (_argc > 6) milli = ecma262.ToNumber(ms);
 
     // i. Let yr be MakeFullYear(y).
     const yr: number = __ecma262_MakeFullYear(y);

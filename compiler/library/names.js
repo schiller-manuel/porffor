@@ -76,7 +76,6 @@ export const LIBRARY_LENGTHS = {
   __BigInt_prototype_toString: 0,
   DataView: 1,
   __Date_prototype_toJSON: 1,
-  Date: 7,
   Error: 1,
   AggregateError: 2,
   TypeError: 1,

@@ -1,7 +1,7 @@
 // a second version of a function that assumes the likely: integers stay integers, indexes are in bounds
 // where that fails it carries on in the general version
 import { Clone, NoClone, added, tested, isTyped } from './index.js';
-import { buffers, ELEMENTS, AV, U, S, O, T, F, I, D, NAN, NZ, NUM, BIG, NUMBER, STRING, MAX_INT, constOf, join, unsigned, without } from './value.js';
+import { buffers, ELEMENTS, AV, U, S, O, T, F, I, D, NAN, NZ, NUM, BIG, NUMBER, STRING, TIME, MAX_INT, constOf, join, unsigned, without } from './value.js';
 
 const LOADS = new Set([ 'getprop', 'getelem', 'getvar', 'param', 'call', 'callm' ]);
 const MIN32 = -(2 ** 31), MAX32 = 2 ** 31 - 1;
@@ -48,7 +48,7 @@ const assume = (c, i, av) => {
   if (c.large && !nearLoop(c.ssa, i)) return av;
   if (LOADS.has(i.op)) {
     if (wantsString(c, i, av)) return STRING;
-    if (constOf(av) || av.lo > MAX32 || av.hi < MIN32) return av;
+    if (constOf(av) || av.lo > MAX32 || av.hi < MIN32 || av.hi === TIME.hi) return av;
     // hashes and the like use all of the range
     if (i.op === 'getelem' && av.f === (I | U) && av.lo >= 0 && av.hi === 2 ** 32 - 1 && !av.o.length && !asked(i) && (l => l.length > 0 && l.every(x => x.type === 'Uint32Array'))(c.vals[i.a[0].id].o)) return without(av, U);
     if (intish(av) && !clean(av) && !(av.f & U && asked(i))) return new AV(I, Math.max(av.lo, MIN32), unsigned(av) ? av.hi : Math.min(av.hi, MAX32));

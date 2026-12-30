@@ -6966,9 +6966,11 @@ static i32 porf_tz_kind_count = 0;
 // no time zone has changed twice within 6.9 days
 typedef struct { i64 change; u32 key; u8 before; u8 after; } porf_tz_window;
 static porf_tz_window porf_tz_windows[4096];
+static i32 porf_tz_epoch = 0;
 
-static void porf_tz_changed(void) {
+static PORF_NOINLINE void porf_tz_changed(void) {
   tzset();
+  porf_tz_epoch++;
   porf_tz_ok = -1;
   porf_tz_kind_count = 0;
   memset(porf_tz_windows, 0, sizeof(porf_tz_windows));
@@ -7029,12 +7031,17 @@ static inline const porf_tz_window* porf_tz_window_of(i64 ms) {
   return w->key == key ? w : porf_tz_fill(key);
 }
 
-// local time of a time value, also in ms since PORF_DATE_MS before 1970
-static inline i64 porf_local_ms(i64 ms) {
+// the same for the same time and porf_tz_epoch, so what several getters of a date need is looked up once
+static PORF_NOINLINE __attribute__((const)) i64 porf_local_ms(i64 ms, i32 epoch) {
+  (void)epoch;
   const porf_tz_window* w = porf_tz_window_of(ms);
   return ms + porf_tz_kinds[ms < w->change ? w->before : w->after].off;
 }
-static inline f64 porf_local_time(f64 t) { return t != t ? t : (f64)(porf_local_ms((i64)t + PORF_DATE_MS) - PORF_DATE_MS); }
+
+// times of dates in ms since PORF_DATE_MS before 1970, anything for NaN
+static inline u64 porf_date_ms(f64 t) { return (u64)((t == t ? (i64)t : 0) + PORF_DATE_MS); }
+static inline u64 porf_date_local_ms(f64 t) { return (u64)porf_local_ms((i64)porf_date_ms(t), porf_tz_epoch); }
+static inline f64 porf_local_time(f64 t) { return t != t ? t : (f64)((i64)porf_date_local_ms(t) - PORF_DATE_MS); }
 
 // the time value of a local time: the earlier of two instants, the offset before a skipped hour
 static f64 porf_utc_time(f64 t) {
@@ -7045,7 +7052,6 @@ static f64 porf_utc_time(f64 t) {
   return t - (ms - before < w->change || ms - after < w->change ? before : after);
 }
 
-static inline u64 porf_date_ms(f64 t) { return (u64)((i64)t + PORF_DATE_MS); }
 static inline u32 porf_date_day(f64 t) { return (u32)(porf_date_ms(t) / 86400000u); }
 static inline u32 porf_date_weekday(u32 day) { return (day + 3) % 7; }
 
@@ -7062,6 +7068,13 @@ static inline porf_ymd porf_date_ymd(u32 day) {
   out.date = (i32)((m & 0xffff) / 2141) + 1;
   return out;
 }
+
+// the getters, for local time or utc
+${[ [ 'fullyear', 'porf_date_ymd((u32)(ms / 86400000u)).year' ], [ 'month', 'porf_date_ymd((u32)(ms / 86400000u)).month' ], [ 'date', 'porf_date_ymd((u32)(ms / 86400000u)).date' ],
+    [ 'day', 'porf_date_weekday((u32)(ms / 86400000u))' ], [ 'hours', '(u32)(ms % 86400000u) / 3600000u' ], [ 'minutes', '(u32)(ms % 3600000u) / 60000u' ], [ 'seconds', '(u32)(ms % 60000u) / 1000u' ], [ 'milliseconds', 'ms % 1000u' ] ].map(([ x, y ]) => `static inline f64 porf_get_${x}(f64 t, i32 local) {
+  const u64 ms = local ? porf_date_local_ms(t) : porf_date_ms(t);
+  return t == t ? (f64)(${y}) : t;
+}`).join('\n')}
 
 // ToIntegerOrInfinity
 static inline f64 porf_date_whole(f64 x) { return fabs(x) < 9e15 ? (f64)(i64)x : x; }
@@ -7087,6 +7100,18 @@ static f64 porf_make_date(f64 y, f64 m, f64 dt, f64 h, f64 min, f64 s, f64 ms) {
 }
 
 static inline f64 porf_time_clip(f64 t) { return fabs(t) <= 8.64e15 ? (f64)(i64)t : NAN; }
+
+static inline f64 porf_date_now(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_REALTIME, &now);
+  return (f64)now.tv_sec * 1000.0 + (f64)(now.tv_nsec / 1000000);
+}
+
+static inline jsbits porf_date_new(f64 t) {
+  const u32 p = porf_alloc(8, ${TYPES.date});
+  *(f64*)(MEM + p) = t;
+  return JV_PATTERN | ${TYPES.date}ull << 43 | p;
+}
 
 // two digits, the first one in the low byte
 static inline u32 porf_date_2(u32 n) { return (n << 8) - 2559u * (n * 103u >> 10) + 0x3030u; }

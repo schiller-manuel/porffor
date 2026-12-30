@@ -338,7 +338,8 @@ export class Linker {
           const owner = ownerOf(x);
           if (owner === 'TypedArray' || !typesOf(owner).some(used)) continue;
           this.object(x);
-          if (owner === 'Function') this.include(owner);
+          // these are made without them
+          if (owner === 'Function' || owner === 'Date') this.include(owner);
         }
       } else for (const x of [ ...this.prototypeFunctions(key), ...this.prototypeGetters(key) ]) {
         const owner = ownerOf(x);
@@ -365,6 +366,7 @@ export class Linker {
     if (!flag) FLAGS.set(text, flag = text.split('.'));
     const [ kind, name ] = flag;
     if (kind === 'hasType') return this.types.has(/^\d/.test(name) ? +name : TYPES[name]);
+    if (kind === 'plainDates') return this.emitter.a.plainDates();
     return kind === 'hasObject' ? this.hasObject(name) : this.has(name);
   }
   whenFlag(text, write) { this.waiting.push([ text, write ]); }

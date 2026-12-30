@@ -7,7 +7,7 @@ import * as V from './value.js';
 import { effects, iterator, pairs, converts, arr, CUSTOM, refuses } from './effects.js';
 import { gives, resultOf, isHost } from './returns.js';
 import { MUTATING } from '../library/names.js';
-import { AV, ARGS, BOT, U, N, S, I, D, NAN, NZ, O, BIG, SYM, NUM, ANY, OBJECT, UNDEF, NULL, STRING, NUMBER, BOOLEAN, LENGTH, join, objOf, constAV, constOf, int } from './value.js';
+import { AV, ARGS, BOT, U, N, S, I, D, NAN, NZ, O, BIG, SYM, NUM, ANY, OBJECT, UNDEF, NULL, STRING, NUMBER, BOOLEAN, LENGTH, TIME, join, objOf, constAV, constOf, int } from './value.js';
 
 // left to the general implementation
 export const GENERAL = { general: true };
@@ -32,8 +32,7 @@ const extreme = (most, none) => (a, c, i, t, args) => {
   return r;
 };
 
-// up to 8.64e15 of them
-const TIME = new AV(I | NAN, -V.MAX_INT, V.MAX_INT);
+export const isDate = v => !v.f && v.o.length > 0 && v.o.every(x => x.kind === 'host' && x.type === 'Date');
 const pure = {
   __proto__: null,
   'Math.floor': rounded(x => Math.floor(x)), 'Math.ceil': rounded(x => Math.ceil(x)), 'Math.round': rounded(x => Math.round(x)), 'Math.trunc': rounded(x => Math.trunc(x)),
@@ -51,7 +50,7 @@ const pure = {
   'Math.sin': () => new AV(I | D | NAN | NZ, -1, 1), 'Math.cos': () => new AV(I | D | NAN, -1, 1),
   'Math.sqrt': (a, c, i, t, args) => { const x = n(args, 0); return new AV(I | D | NZ | (x.f & NAN || !(x.lo >= 0) ? NAN : 0), 0, Infinity); },
   'Date.now': () => int(0, V.MAX_INT), 'performance.now': () => new AV(I | D, 0, V.MAX_INT),
-  'Date.prototype.getTime': () => TIME, 'Date.prototype.valueOf': () => TIME,
+  'Date.UTC': () => TIME, 'Date.parse': () => TIME,
   'String.prototype.charCodeAt': () => new AV(I | NAN, 0, 65535),
   'String.prototype.codePointAt': () => join(UNDEF, int(0, 0x10ffff)),
   'String.prototype.indexOf': () => int(-1, 2 ** 30), 'String.prototype.lastIndexOf': () => int(-1, 2 ** 30),
@@ -96,6 +95,14 @@ pure['Array.isArray'] = (a, c, i, t, [ x ]) => {
   return !list.length ? V.FALSE : !(x.f & ~ARGS) && list.length === x.o.length && !x.f ? V.TRUE : BOOLEAN;
 };
 pure['Array.prototype.toString'] = pure['Array.prototype.join'];
+for (const [ x, lo, hi ] of [ [ 'FullYear', -271821, 275760 ], [ 'Month', 0, 11 ], [ 'Date', 1, 31 ], [ 'Day', 0, 6 ], [ 'Hours', 0, 23 ], [ 'Minutes', 0, 59 ], [ 'Seconds', 0, 59 ], [ 'Milliseconds', 0, 999 ] ]) for (const utc of [ '', 'UTC' ]) {
+  pure[`Date.prototype.get${utc}${x}`] = () => new AV(I | NAN, lo, hi);
+  if (x !== 'Day') pure[`Date.prototype.set${utc}${x}`] = () => TIME;
+}
+for (const x of [ 'getTime', 'valueOf', 'setTime' ]) pure['Date.prototype.' + x] = () => TIME;
+pure['Date.prototype.getTimezoneOffset'] = () => new AV(I | NAN, -1440, 1440);
+for (const x of [ 'toString', 'toDateString', 'toTimeString', 'toUTCString', 'toGMTString' ]) pure['Date.prototype.' + x] = () => STRING;
+pure['Date.prototype.toISOString'] = a => { a.throws('RangeError'); return STRING; };
 for (const [ x, f ] of [ [ 'String.prototype.toString', S ], [ 'String.prototype.valueOf', S ], [ 'Number.prototype.valueOf', NUM | NZ ], [ 'Boolean.prototype.valueOf', V.BOOL ] ]) pure[x] = (a, c, i, t) => t.o.length || t.f & ~f ? bail() : t;
 
 const arrays = t => t.f & ~V.NIL || t.o.some(x => x.kind !== 'array') ? bail('array method on something else') : t.o;
@@ -273,7 +280,7 @@ export const heap = {
   'String.prototype.search': (a, c, i, t, args) => { if (!args[0]?.o.length) bail('search'); matching(a, args[0]); return int(-1, 2 ** 30); },
   'RegExp.prototype.exec': (a, c, i, t) => { matching(a, t, true); return join(NULL, matchArray(a, i, t)); },
   'RegExp.prototype.test': (a, c, i, t) => { matching(a, t, true); return BOOLEAN; },
-  'Date': (a, c, i, t, args, isNew) => { for (const y of args) a.escape(y); return isNew ? objOf(a.host('Date')) : STRING; }
+  'Date': (a, c, i, t, args, isNew) => { if (args.length !== 1 || !isDate(args[0])) for (const y of args) a.escape(y); return isNew ? objOf(a.host('Date')) : STRING; }
 };
 for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
   const map = type.endsWith('Map'), held = t => { if (t.f || t.o.some(x => x.kind !== 'host' || x.type !== type)) bail(type + ' method'); return t.o; };
@@ -301,9 +308,9 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
 }
 for (const x of ERRORS) heap[x] = (a, c, i, t, args) => effects(a, c, i, x, t, args);
 
-export const hintOf = (name, k) => /^Number\.is/.test(name) ? null : k > 0 && /^(String|Array)\.prototype\.(indexOf|lastIndexOf|includes|startsWith|endsWith|fill)$/.test(name) ? 'number' : /^Math\.|^Number|charCodeAt|charAt|substr|String.prototype.slice|isNaN|isFinite|fromCharCode/.test(name) ? 'number' :
+export const hintOf = (name, k) => /^Number\.is/.test(name) ? null : k > 0 && /^(String|Array)\.prototype\.(indexOf|lastIndexOf|includes|startsWith|endsWith|fill)$/.test(name) ? 'number' : /^Math\.|^Number|charCodeAt|charAt|substr|String.prototype.slice|isNaN|isFinite|fromCharCode|^Date\.(UTC|prototype\.set)/.test(name) ? 'number' :
   /^Array\.prototype\.(slice|splice|flat|with|at)$/.test(name) && k < (/slice?$/.test(name) ? 2 : 1) ? 'number' : name === 'Array.prototype.join' && k === 0 ||
-  name === 'String' || name === 'parseFloat' || name === 'parseInt' && k === 0 || name === 'Object.hasOwn' && k === 1 || k === 0 && /^Object\.prototype\.hasOwnProperty$|^RegExp\.prototype\.(test|exec)$|^String\.prototype\.(startsWith|endsWith|includes)$/.test(name) || /indexOf|String.prototype.concat/.test(name) && !name.startsWith('Array') ? 'string' : null;
+  name === 'String' || name === 'parseFloat' || name === 'parseInt' && k === 0 || name === 'Object.hasOwn' && k === 1 || k === 0 && /^Date\.parse$|^Object\.prototype\.hasOwnProperty$|^RegExp\.prototype\.(test|exec)$|^String\.prototype\.(startsWith|endsWith|includes)$/.test(name) || /indexOf|String.prototype.concat/.test(name) && !name.startsWith('Array') ? 'string' : null;
 
 export const SPREADS = new Set([ 'Array.prototype.push', 'Array.prototype.unshift', 'Math.max', 'Math.min', 'String.fromCharCode' ]);
 
@@ -384,7 +391,7 @@ export const generalCall = (a, c, i, name, thisv, args, isNew) => {
 export const turns = (name, k, thisv, args) => !early(name, k, thisv, args) ? null : k === (name === 'Object.hasOwn' ? 1 : 0) && KEYS.test(name) ? 'string' : heap[name] || pure[name] ? hintOf(name, k) : null;
 // not when something converted earlier can throw
 const early = (name, k, thisv, args) => {
-  if (args.slice(0, k).some(x => x.f & (O | SYM | BIG))) return false;
+  if (args.slice(0, k).some(x => x.f & (O | SYM | BIG)) || name.startsWith('Date.prototype.')) return false; // the time is read first
   if (name.startsWith('String.prototype.')) return !thisv.o.length && !(thisv.f & ~S);
   if (name.startsWith('Array.prototype.')) return !thisv.f && thisv.o.every(x => x.kind === 'array') && !(k > 0 && /(indexOf|lastIndexOf|includes)$/.test(name));
   return true;
@@ -537,7 +544,9 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
     if (a.now && !a.frozen) a.now.above = args[0].o;
     return above(a, args[0]);
   }
-  if (loose(thisv) || !heap[name] && !pure[name]) bail('native ' + name);
+  // these read or set the time and nothing else
+  const dates = name.startsWith('Date.prototype.');
+  if ((dates ? !isDate(thisv) : loose(thisv)) || !heap[name] && !pure[name]) bail('native ' + name);
   if (isNew && /^(Number|String|Boolean)$/.test(name)) bail('new ' + name);
   if ((thisv.o.length || thisv.f & V.NIL) && name.startsWith('String.prototype.')) bail();
   if (args.length && CUSTOM[name.slice(17)] && name.startsWith('String.') && a.customizes(args[0], CUSTOM[name.slice(17)])) bail();
@@ -546,7 +555,7 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
   if (args.some((x, k) => x.o.length && hintOf(name, k) && !early(name, k, thisv, args))) bail();
   if (name.startsWith('Array.prototype.') && (thisv.f & ~V.NIL || !thisv.o.length || thisv.o.some(x => x.kind !== 'array'))) bail();
   if (!STORES.test(name)) args = args.map((x, k) => {
-    if (!loose(x)) return x;
+    if (!loose(x) || isNew && name === 'Date' && args.length === 1 && isDate(x)) return x;
     const hint = hintOf(name, k);
     if (!hint || x.f & (O | V.SYM) && KEYS.test(name)) bail();
     converts(a, V.withFlags(x, -1, x.o.filter(y => !V.isTyped(y))));
