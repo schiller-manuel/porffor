@@ -345,7 +345,10 @@ export default (code, module = Prefs.module, opts = {}) => {
         // linux has no continuous mode without it, and only compiles take it
         ...(Prefs.pgoGen && process.platform !== 'darwin' ? [ '-mllvm', '-runtime-counter-relocation' ] : []),
         `-O${Prefs.O ?? 3}`,
-        ...codeArgs.flatMap(x => [ '-mllvm', x ])
+        ...codeArgs.flatMap(x => [ '-mllvm', x ]),
+        // apple's splits cold code off by default, and without a profile takes all of a function for cold (so for size)
+        // when an unlikely branch leads right to what every way passes: x = i < LEN(a) ? a[i] : undefined
+        ...(/^Apple clang/.test(ccVersion) && !Prefs.pgoUse ? [ '-Xclang', '-fno-split-cold-code' ] : [])
       ];
 
       // only changed units recompile, all when porf.h, flags, compiler or profile change
