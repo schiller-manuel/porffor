@@ -70,8 +70,9 @@ export const signedZeros = a => {
     if ((i.op === 'array' || i.op === 'object') && c.vals[i.id].o?.some(x => !isTyped(x))) from(c, i);
     if (PUTS.has(i.op) && general(c.vals[i.a[0].id])) from(c, i);
     if (CALLS.has(i.op) && general(c.vals[i.a[0].id]) && !even(c, i) || i.op === 'ret' && (c.generic || c.cls?.loose || c.fn.async || c.fn.generator) || LEAVES.has(i.op)) from(c, i);
-    if (i.op === 'rt' && i.a.some(x => general(c.vals[x.id]))) from(c, i);
-    if (c.nodes[i.id]?.general) from(c, i);
+    if (i.op === 'rt' && (general(c.vals[i.id]) || i.a.some(x => general(c.vals[x.id])))) from(c, i);
+    const n = c.nodes[i.id], r = c.vals[i.id];
+    if (n?.general || n?.assigns && general(r) || n?.lists && r.o.some(x => general(x.elem?.av))) from(c, i);
     if (i.op === 'callm') for (const [ , f ] of a.methods(c, c.vals[i.a[0].id], i.x.key)) if (f.o?.some(x => SINKS.has(x.native) || PRINTS.test(x.native))) { from(c, i); if (f.o.some(x => PRINTS.test(x.native))) for (const y of i.a.slice(1)) printed(c.vals[y.id]); }
     if (i.op === 'call' && c.vals[i.a[0].id].o?.some(x => SINKS.has(x.native))) from(c, i);
     if (i.op === 'callspread' && c.vals[i.a[0].id].o?.some(x => PRINTS.test(x.native))) printed(c.vals[i.a[2].id]);
@@ -207,12 +208,18 @@ export class Layout {
       for (const x of l) this.union(l[0].elem, x.elem);
       return l[0]?.elem;
     };
+    // every own field gets read
+    const readAll = (v, but = []) => {
+      for (const x of v.o) if (isTyped(x) && x.kind === 'object') for (const k of a.keysOf(x, [], true) ?? []) if (!but.includes(k)) readField([ x ], k, a.lookup(x, k));
+    };
     for (const o of a.classes) if (o.copied && isTyped(o)) for (const x of o.copied) if (isTyped(x)) this.union(x.elem, o.elem);
     for (const o of a.lastIndexes) { const f = a.field(o, 'lastIndex'); f.stored = true; this.group(f); }
     for (const c of new Set(a.clones.values())) for (const i of c.ssa.instrs) {
       if (!c.reach[i.b.id]) continue;
       const v = n => c.vals[i.a[n].id], r = c.vals[i.id], n = c.nodes[i.id];
       if (n?.json) this.written(n.json);
+      if (n?.lists) readAll(n.lists);
+      n?.assigns?.forEach(x => readAll(x));
       switch (i.op) {
         case 'getprop': readField(i.x === 'length' ? v(0).o : [ ...v(0).o, ...a.primitiveProto(v(0).f) ], i.x, r); break;
         case 'getelem':
@@ -242,6 +249,8 @@ export class Layout {
         case 'callspread': if (v(0).o.some(x => PRINTS.test(x.native))) this.printed(v(2)); break;
         case 'rt':
           if (i.x.name === 'superget' && constOf(v(2))) readField(v(0).o.flatMap(x => a.protosOf(x) ?? []), String(constOf(v(2)).v), r);
+          if (i.x.name === 'objspread') readAll(v(1));
+          if (i.x.name === 'objrest') readAll(v(0), i.a.slice(1).map(k => String(constOf(c.vals[k.id])?.v)));
           break;
         case 'toprim': case 'forinkeys': break;
       }

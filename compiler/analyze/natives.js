@@ -155,8 +155,33 @@ const owning = (a, o, k = UNDEF) => {
   return BOOLEAN;
 };
 const stores = t => t.f || t.o.some(x => x.type !== '__Porffor_AsyncLocalStorage') ? bail('AsyncLocalStorage method') : t.o;
+// what objects with a layout have, field by field
+const lists = (own, item) => (a, c, i, t, [ v ]) => {
+  if (!v || v.f & ~V.NIL || !v.o.length) bail();
+  const from = a.ownNames(v, own) ?? bail(), r = a.arrayAt(i.x.node, 'listed');
+  if (a.now && !a.frozen) a.now.lists = v;
+  if (v.f) a.throws('TypeError');
+  for (const [ x, names ] of from) for (const k of names) a.write(r.elem, item(a, i, constAV(k), () => a.ownValue(c, i, v, x, k)));
+  return objOf(r);
+};
+// the objects copied from have a layout, the one copied to can be any
+const assign = (a, c, i, [ to = UNDEF, ...from ]) => {
+  if (to.f & ~(V.NIL | O) || !(to.f & O) && !to.o.length || to.o.some(x => x.kind === 'array')) bail();
+  const lists = from.map(v => a.copied(v) ?? bail());
+  if (to.o.some(x => x.kind !== 'object') && lists.some(l => l.some(([ , names ]) => names.some(k => /^(length|name|prototype)$/.test(k))))) bail();
+  for (const v of [ to, ...from ]) for (const x of v.o) if (!x.realm) a.asking(x);
+  if (to.f & V.NIL) a.throws('TypeError');
+  if (a.now && !a.frozen) a.now.assigns = from;
+  const own = V.withFlags(to, ~V.NIL);
+  from.forEach((v, n) => { for (const [ x, names ] of lists[n]) for (const k of names) a.setProp(c, i, own, k, a.ownValue(c, i, v, x, k)); });
+  return own;
+};
 const heap = {
   __proto__: null,
+  'Object.keys': lists(true, (a, i, k) => k),
+  'Object.getOwnPropertyNames': lists('all', (a, i, k) => k),
+  'Object.values': lists(true, (a, i, k, value) => value()),
+  'Object.entries': lists(true, (a, i, k, value) => a.pairAt(i.x.node, k, value())),
   'Object.hasOwn': (a, c, i, t, args) => owning(a, args[0] ?? UNDEF, args[1]),
   'Object.prototype.hasOwnProperty': (a, c, i, t, args) => owning(a, t, args[0]),
   // run is in inline.js
@@ -438,6 +463,7 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
     return UNDEF;
   }
   if (name === 'JSON.stringify' && !isNew) return stringify(a, c, i, ...args);
+  if (name === 'Object.assign' && !isNew) return args.some(V.isBot) ? BOT : assign(a, c, i, args);
   if (loose(thisv) || !heap[name] && !pure[name]) bail('native ' + name);
   if (isNew && /^(Number|String|Boolean)$/.test(name)) bail('new ' + name);
   if ((thisv.o.length || thisv.f & V.NIL) && name.startsWith('String.prototype.')) bail();

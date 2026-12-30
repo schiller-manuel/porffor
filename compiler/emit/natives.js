@@ -1,4 +1,4 @@
-import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, O, SYM, BIG, UNDEF, STRING, NUMBER, BOOLEAN, LENGTH, join, constOf, isBot, isTyped, int, withFlags, objOf } from '../analyze/value.js';
+import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, LENGTH, join, constOf, isBot, isTyped, int, withFlags, objOf } from '../analyze/value.js';
 import { hintOf, turns, regexOf } from '../analyze/natives.js';
 import { valueRep, SIZE, CTYPE } from './layout.js';
 import { KIND } from './index.js';
@@ -56,9 +56,58 @@ const rounding = (fn, round) => (b, i, t, args) => {
   return dbl(`${fn}_f64(${x.code})`, out);
 };
 
+const nil = (b, v) => `if (UNLIKELY(${v.rep === 'ref' ? `${v.code} < 2` : v.rep === 'box' ? `ISNIL(${v.code})` : '1'})) ${b.throwText('TypeError', 'Cannot convert undefined or null to object')}`;
+// an array of what objects have, by class. item: what for each value, just the names without
+const listed = (own, item, held) => (b, i, t, [ v ]) => {
+  b.a.at = b.c;
+  const c = b.a.arrayAt(i.x.node, 'listed'), typed = isTyped(c), to = 'x' + b.temps++, av = objOf(c);
+  if (v.av.f) b.line(nil(b, v));
+  b.line(`${typed ? 'u32' : 'u64'} ${to};`);
+  b.split({ ...v, av: withFlags(v.av, 0) }, o => b.dispatch(o.av.o, o.code, c => {
+    if (item) return b.ownOf(c, o, own);
+    const names = b.a.keysOf(c, [], own);
+    return { text: JSON.stringify(names), v: names };
+  }, (list, classes) => {
+    let all = list;
+    if (item && list.some(([ , x ]) => x.getter)) all = list.map(([ k, x ]) => {
+      // getters run before anything is made
+      if (!x.getter) return [ k, keep(b, x) ];
+      const t = 'x' + b.temps++;
+      b.line(`u64 ${t};`);
+      b.found(i, x, classes, o, x => b.line(`${t} = ${b.em.conv(x, 'box')};`));
+      return [ k, { av: b.a.arrayAt(i.x.node, held).elem.av, rep: 'box', code: t } ];
+    });
+    all = all.map(k => item ? item(b, i, b.em.constV(k[0]), k[1]) : b.em.constV(k));
+    if (typed) b.literalArray(c, all, to); else b.line(`${to} = ${general(b, all)};`);
+  }), () => {});
+  return { av, rep: typed ? 'ref' : 'box', code: to };
+};
+const general = (b, values) => b.em.conv(b.gen({ type: 'ArrayExpression', elements: b.operands(values) }), 'box');
+const keep = (b, x) => b.layout.isConst(x.av) ? x : { ...x, code: b.temp(CTYPE[x.rep], x.code) };
 const owns = (b, o, k) => bool(`${b.em.typedHas()}(${b.em.conv(o, 'box')}, ${b.str(k)})`);
 const table = {
   __proto__: null,
+  'Object.keys': listed(true),
+  'Object.getOwnPropertyNames': listed('all'),
+  'Object.values': listed(true, (b, i, k, x) => x, 'listed'),
+  'Object.entries': listed(true, (b, i, k, x) => {
+    b.a.at = b.c;
+    const c = b.a.arrayAt(i.x.node, 'pair'), av = objOf(c);
+    if (!isTyped(c)) return { av, rep: 'box', code: b.temp('u64', general(b, [ k, x ])) };
+    const to = 'x' + b.temps++;
+    b.line(`u32 ${to};`);
+    b.literalArray(c, [ k, x ], to);
+    return { av, rep: 'ref', code: to };
+  }, 'pair'),
+  'Object.assign': (b, i, t, [ to, ...from ]) => {
+    to = keep(b, to);
+    if (to.av.f & NIL) b.line(nil(b, to));
+    const own = { ...to, av: withFlags(to.av, ~NIL) }, { strict } = b.f;
+    b.f.strict = true;
+    for (const v of from) b.eachOwn(i, v, (k, x) => b.setprop(i, k, x, own));
+    b.f.strict = strict;
+    return own;
+  },
   'Object.hasOwn': (b, i, t, args) => owns(b, args[0], arg(b, args, 1)),
   'Object.prototype.hasOwnProperty': (b, i, t, args) => owns(b, t, arg(b, args, 0)),
   'Math.floor': rounding('floor', x => Math.floor(x)), 'Math.ceil': rounding('ceil', x => Math.ceil(x)), 'Math.round': rounding('round', x => Math.round(x)), 'Math.trunc': rounding('trunc', x => Math.trunc(x)),

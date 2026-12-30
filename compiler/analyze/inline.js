@@ -21,7 +21,6 @@ const set = body => loop(`${gap} continue; ${body}`);
 const back = body => `for (let i = this.length - 1; i >= 0; i--) { const x = i < this.length ? AT(this, i) : undefined; ${body} }`;
 const setBack = body => back(`${gap} continue; ${body}`);
 const from = 'let i = s === undefined ? 0 : Math.trunc(s) || 0; if (i < 0) i = Math.max(n + i, 0);';
-const over = (own, body) => `for (const k in ${own}) ${body}`; // own keys only
 
 const callback = make => argc => `(f, t) { ${make(calls(argc))} }`;
 const ARRAY = {
@@ -78,16 +77,6 @@ const ARRAY = {
   },
   toSorted: argc => `(f) { const r = ROOM(this.length); for (let i = 0; i < this.length; i++) ADD(r, AT(this, i)); return r.sort(${argc ? 'f' : ''}); }`
 };
-const some = `if (o === null || o === undefined) throw new TypeError('Cannot convert undefined or null to object');`;
-const OBJECT = {
-  keys: () => `(o) { ${some} const r = []; ${over('o', 'ADD(r, k);')} return r; }`,
-  getOwnPropertyNames: () => `(o) { ${some} const r = []; ${over('o', 'ADD(r, k);')} return r; }`,
-  values: () => `(o) { ${some} const r = []; ${over('o', 'ADD(r, o[k]);')} return r; }`,
-  entries: () => `(o) { ${some} const r = []; ${over('o', 'ADD(r, [ k, o[k] ]);')} return r; }`,
-  assign: argc => `(o${list(argc - 1, 'x').map(x => ', ' + x).join('')}) { ${some} ${each(argc - 1, x => over(x, `o[k] = ${x}[k];`))} return o; }`,
-  spread: () => `(o, x) { ${over('x', 'o[k] = x[k];')} }`
-};
-
 const fill = (type, add) => () => `(x) { const r = new ${type}(); if (x !== undefined && x !== null) for (const v of x) ${add} return r; }`;
 const pair = `{ if ((typeof v !== 'object' || v === null) && typeof v !== 'function') throw new TypeError('Iterator contains non-object'); r.set(v[0], v[1]); }`;
 const NEW = { Set: fill('Set', 'r.add(v);'), WeakSet: fill('WeakSet', 'r.add(v);'), Map: fill('Map', pair), WeakMap: fill('WeakMap', pair) };
@@ -129,10 +118,6 @@ const callable = (a, f) => f !== undefined && !f.f && f.o.length > 0 && !a.calls
 // these only look at the array, the same for arrays of the general form
 const LOOKS = /^(map|filter|forEach|some|every|find\w*|reduce\w*|includes|indexOf|at)$/;
 const MAKES = /^(map|filter|slice|splice|concat|flat|flatMap)$/;
-// symbols are copied too, but not found by for in
-const plain = (v, kinds = [ 'object' ]) => typed(v, kinds) && !v.o.some(x => x.symbols);
-// a spread defines what is there already, where assigning would call a setter
-const sets = (a, x) => { a.asking(x); for (let p = x; p && !p.realm; p = p.proto) if (p.accessors || p.protoSlot) return true; return false; };
 
 // how to replace
 const replaces = (a, key, thisv, [ by, to ]) => {
@@ -170,9 +155,7 @@ export const covers = (a, name, thisv, args) => {
     return goneOver(args[0]) ? 'Array.from over' : !args[0].f && args[0].o.length > 0 && args[0].o.every(x => justLength(a, x)) && 'Array.from length';
   }
   if (name.startsWith(IN_CONTEXT)) return Object.hasOwn(CONTEXT, name.slice(IN_CONTEXT.length)) && !thisv.f && thisv.o.length > 0 && thisv.o.every(x => x.type === '__Porffor_AsyncLocalStorage' && !x.loose) && callable(a, args[name.endsWith('run') ? 1 : 0]);
-  if (name === 'spread') return !args[0].f && plain(args[0]) && !(args[1].f & ~(NIL | NUM)) && plain(args[1]) && !args[0].o.some(x => sets(a, x));
-  if (!name.startsWith('Object.') || !Object.hasOwn(OBJECT, name.slice(7)) || !args.length || args[0].f & ~NIL || !args[0].o.length || !plain(args[0])) return false;
-  return name !== 'Object.assign' || args.slice(1).every(x => !(x.f & ~(NIL | NUM)) && plain(x));
+  return false;
 };
 
 // on arrays nothing is known about
@@ -212,14 +195,13 @@ export const instance = (name, argc, unit) => {
   let ast = texts.get(key);
   if (ast === undefined) {
     const [ own, how, ...rest ] = name.split(' '), short = own.slice(own.lastIndexOf('.') + 1);
-    const make = Object.hasOwn(FROM, name) ? FROM[name](argc) : name.startsWith('String.') ? REPLACE[how](...rest) : (name.startsWith('Array.') ? ARRAY : COLLECTIONS.has(name) ? NEW : name.startsWith(IN_CONTEXT) ? CONTEXT : OBJECT)[short](argc);
+    const make = Object.hasOwn(FROM, name) ? FROM[name](argc) : name.startsWith('String.') ? REPLACE[how](...rest) : (name.startsWith('Array.') ? ARRAY : COLLECTIONS.has(name) ? NEW : CONTEXT)[short](argc);
     texts.set(key, ast = make === null ? null : parse(`(function ${COLLECTIONS.has(name) ? '' : short}${make});`));
   }
   if (!ast) return null;
   ast = structuredClone(ast);
   const mark = node => {
     children(node, mark);
-    if (node.type === 'ForInStatement') node._own = name === 'Object.getOwnPropertyNames' ? 'all' : true;
     // AT(a, i), PUT(a, i, x): an element that is there
     if (node.type === 'CallExpression' && (node.callee.name === 'AT' || node.callee.name === 'PUT')) {
       const [ object, property, right ] = node.arguments, element = { type: 'MemberExpression', computed: true, optional: false, object, property, _sure: true };
