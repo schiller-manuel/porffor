@@ -211,6 +211,8 @@ const PROTOCOL = new Set([ 'toString', 'valueOf', 'toJSON', 'then', 'constructor
 // of functions, others like Math aren't called
 const STATICS = new Set(Object.values(MEMBERS).filter(x => x[1].startsWith('length name')).flat().flatMap(x => x.split(' ')));
 const LANGUAGE = new Set([ ...Object.values(MEMBERS).flat().flatMap(x => x.split(' ')), ...PROTOCOL ]);
+// what a call by an instruction that isn't one makes has its own place
+const asCall = i => i.x?.node ? i : i.calls ??= { __proto__: i, x: { node: {} } };
 const isFrom = i => i.op === 'callm' && i.x.key === 'from' && i.a.length === 2;
 export const known = x => !x.leaked && !x.realm && (x.kind === 'object' || x.kind === 'array' || x.kind === 'func' || x.kind === 'regexp' || x.kind === 'error');
 const general = o => (o.f & O) !== 0 || o.o.some(x => !isTyped(x) && !x.realm);
@@ -3880,7 +3882,7 @@ export class Analysis {
     const own = f.o.filter(x => x.kind === 'func'), at = this.now;
     for (const x of own) this.expose(x);
     return f.o.reduce((r, x) => {
-      if (x.kind === 'native') return join(r, at ? generalCall(this, at.c, at.i, x.native, thisv, taken(x.native, args), false) : ANY);
+      if (x.kind === 'native') return join(r, at ? generalCall(this, at.c, asCall(at.i), x.native, thisv, taken(x.native, args), false) : ANY);
       return x.bound ? join(r, this.callBound(x, args)) : r;
     }, this.callKnown(own, thisv, args));
   }
