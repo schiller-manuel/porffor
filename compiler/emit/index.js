@@ -984,7 +984,7 @@ export class Body {
       for (const b of set) for (const i of b.ins) {
         if (i.op === 'callm' && this.bytesOf(i)) {
           const base = this.viewBase(i.a[0]);
-          if (had(base) || !this.steady(base, set) || base.op !== 'getvar' && !this.used.has(base) || this.isConst(base)) continue;
+          if (had(base) || !this.steady(base, set) || !this.isConst(base) && base.op !== 'getvar' && !this.used.has(base)) continue;
           let x = list.get(base);
           if (!x) list.set(base, x = { n: `n${h.id}_${base.id}`, p: `q${h.id}_${base.id}`, m: null, base, kind: 'DataView', bytes: true, w: null });
           if (i.x.key[0] === 's') x.w = `m${h.id}_${base.id}`;
@@ -995,8 +995,8 @@ export class Body {
         if (had(base)) continue;
         if (!hope && (!this.steady(base, set) || !(av instanceof AV) || av.f & ~NIL || !av.o.length || k.f & ~(NUM | NZ) || !(k.f & NUM) || k.o.length)) continue;
         const known = hope && av.o.filter(x => x.kind === 'host' && x.type in ELEMENTS), kinds = hope ? [ known.length === 1 ? known[0].type : 'Uint8Array' ] : buffers(av);
-        if (!this.isConst(base) && base.op !== 'getvar' && !this.used.has(base) || (kinds ? kinds.length > 1 || this.isConst(base) : this.rep(base) !== 'ref')) continue;
-        if (!list.has(base)) list.set(base, { n: `n${h.id}_${base.id}`, p: `q${h.id}_${base.id}`, m: null, base, kind: kinds?.[0] ?? null, hope, code: this.isConst(base) ? this.em.literal(av, 'ref') : null });
+        if (!this.isConst(base) && base.op !== 'getvar' && !this.used.has(base) || (kinds ? kinds.length > 1 : this.rep(base) !== 'ref')) continue;
+        if (!list.has(base)) list.set(base, { n: `n${h.id}_${base.id}`, p: `q${h.id}_${base.id}`, m: null, base, kind: kinds?.[0] ?? null, hope, code: this.isConst(base) && !kinds ? this.em.literal(av, 'ref') : null });
       }
       if (!list.size) continue;
       const ints = new Map();
@@ -1047,12 +1047,14 @@ export class Body {
   whole(av) { return av.f === I && !av.o.length && av.lo >= -(2 ** 31) && av.hi < 2 ** 31; }
   viewBase(v) {
     while (v.op === 'refine' || v.op === 'tdz') v = v.a[0];
-    if (v.op !== 'getvar') return v;
-    const key = `${v.x.id} ${v.a[0].id}`, x = (this.reads ??= new Map()).get(key);
+    const one = this.isConst(v) && (this.av(v).inst ?? this.av(v).o[0]?.single);
+    if (v.op !== 'getvar' && !one) return v;
+    const key = one || `${v.x.id} ${v.a[0].id}`, x = (this.reads ??= new Map()).get(key);
     if (!x) this.reads.set(key, v);
     return x ?? v;
   }
   steady(base, set) {
+    if (this.isConst(base)) return true;
     if (base.op !== 'getvar') return !set.has(base.b);
     return !(set.has(base.a[0].b) && this.layout.dynamic(this.a.rootEnv(this.av(base.a[0])))) && ![ ...set ].some(b => b.ins.some(i => i.op === 'setvar' && i.x === base.x));
   }
@@ -1484,6 +1486,11 @@ export class Body {
   getprop(i, key = i.x) {
     let o = this.receiver(i);
     if (isBot(o.av)) return;
+    const view = key === 'length' && this.used.has(i) && !this.known(i) ? this.viewOf(i) : null;
+    if (view && !view.bytes && (this.clean || !view.kind && !o.av.f)) {
+      if (view.kind || o.av.f) this.line(`if (UNLIKELY(!${view.n})) ${this.fall(i)}`);
+      return this.assign(i, { av: LENGTH, rep: 'i32', code: `(int)${view.n}` });
+    }
     if (key === 'length' && buffers(o.av)) {
       if (!this.used.has(i) || this.known(i)) return;
       const n = this.temp('i32', `BUFLEN((u32)${this.em.conv(o, 'box')})`);
@@ -2464,11 +2471,12 @@ export class Body {
       if (code !== 'v' + p.id) moves.push([ this.ctype(p), p, code ]);
     }
     const region = this.views.get(to), enter = region && region.header === to && !region.set.has(from) ? this.setViews(region, region.own) + ' ' : '';
-    const to_ = `${(enter ? region.twice : this.clean?.set.has(to)) ? 'La' : 'Lb'}${to.id}`;
-    if (!moves.length) return enter ? `{ ${enter}goto ${to_}; }` : `goto ${to_};`;
-    if (moves.length === 1) return `{ ${enter}v${moves[0][1].id} = ${moves[0][2]}; goto ${to_}; }`;
+    const some = enter && region.twice ? [ ...region.own.values() ].filter(x => x.m).map(x => `${x.m} == ${x.n}`).join(' && ') : '';
+    const go = `${some && `if (UNLIKELY(!(${some}))) goto Lb${to.id}; `}goto ${(enter ? region.twice : this.clean?.set.has(to)) ? 'La' : 'Lb'}${to.id};`;
+    if (!moves.length) return enter ? `{ ${enter}${go} }` : go;
+    if (moves.length === 1) return `{ ${enter}v${moves[0][1].id} = ${moves[0][2]}; ${go} }`;
     const early = new Set(moves.filter(([ , p ], n) => moves.some(([ , , c ], k) => k > n && c.includes('v' + p.id) && new RegExp(`\\bv${p.id}\\b`).test(c))));
-    return `{ ${enter}${moves.map(m => early.has(m) ? `${m[0]} p${m[1].id} = ${m[2]};` : `v${m[1].id} = ${m[2]};`).join(' ')}${[ ...early ].map(([ , p ]) => ` v${p.id} = p${p.id};`).join('')} goto ${to_}; }`;
+    return `{ ${enter}${moves.map(m => early.has(m) ? `${m[0]} p${m[1].id} = ${m[2]};` : `v${m[1].id} = ${m[2]};`).join(' ')}${[ ...early ].map(([ , p ]) => ` v${p.id} = p${p.id};`).join('')} ${go} }`;
   }
 
   label(b) {
