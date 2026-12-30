@@ -412,7 +412,7 @@ const stringify = (a, c, i, v = UNDEF, by = UNDEF, space = UNDEF) => {
   if (a.now && !a.frozen) a.now.json = v;
   if ((by.f | space.f) & O || by.o.length || space.o.length || v.f & ARGS || a.above.length) bail();
   const seen = new Map(), callable = x => x.kind === 'func' || x.kind === 'native' || !!x.bound;
-  const only = t => !(t.f & ~U) && t.o.every(x => x.kind === 'native' && x.native !== '*'), named = f => !V.isPrivate(f.name) && !V.isSymbolName(f.name);
+  const only = t => !(t.f & ~U) && t.o.every(x => x.kind === 'native' && !x.some), named = f => !V.isPrivate(f.name) && !V.isSymbolName(f.name);
   // whether it can have no text
   const look = v => {
     if (v.f & (O | BIG)) a.unknown();

@@ -59,13 +59,21 @@ export const quiet = (a, x, seen = new Set(), good = null) => {
   if (a.lookup(x, 'toString').o.some(y => y.native === 'Error.prototype.toString')) for (const k of [ 'name', 'message' ]) if (a.gotten(x, k) || a.lookup(x, k).o.some(y => !quiet(a, y, seen, good))) return false;
   return x.kind !== 'array' || a.read(x.elem).o.every(y => quiet(a, y, seen, good));
 };
+// its own methods making it a primitive run, false when there is more to it
+const runs = (a, x) => {
+  if (!known(x) || x.kind === 'error' || a.has(x, a.TAG)) return false;
+  const all = [ 'toString', 'valueOf', a.TO_PRIMITIVE ].map(m => a.gotten(x, m) ? ANY : m !== a.TO_PRIMITIVE || a.has(x, m) ? a.lookup(x, m) : UNDEF);
+  if (all.some(f => f.f & O || f.o.some(y => y.native?.startsWith('Error.')))) return false;
+  all.forEach((f, k) => a.callBack(withFlags(f, 0, f.o.filter(y => y.kind === 'func' || y.bound)), objOf(x), k > 1 ? [ STRING ] : []));
+  return true;
+};
 // good: ones already found to
 export const converts = (a, v, seen = new Set(), good = new Set()) => {
   if (v.o.length) a.unknown();
   for (const y of v.o) if (!y.realm && !seen.has(y)) {
     seen.add(y);
     const all = new Set();
-    if (!quiet(a, y, all, good)) { a.loosen(y); continue; }
+    if (!quiet(a, y, all, good)) { if (!runs(a, y)) { a.loosen(y); continue; } }
     for (const x of all) good.add(x);
     a.expose(y);
     if (y.kind === 'array' && known(y)) converts(a, a.read(y.elem), seen, good);
@@ -349,7 +357,7 @@ const OTHERS = {
   },
   Boolean: asks, String: text(STRING), Number: text(NUMBER), parseInt: text(NUMBER), parseFloat: text(NUMBER), isNaN: text(BOOLEAN), isFinite: text(BOOLEAN),
   'Function.prototype.bind': (a, c, i, t, args) => {
-    if (t.f || !t.o.length || t.o.some(x => x.kind !== 'func' && x.kind !== 'native' || x.native === '*' || x.accessors)) return null;
+    if (t.f || !t.o.length || t.o.some(x => x.kind !== 'func' && x.kind !== 'native' || x.accessors)) return null;
     const x = a.keyed(`bound ${i.id} ${c.fn.id}${a.within(c)}`, () => a.newCls('host', a.clsOf(a.realm.FunctionPrototype), 'bound'));
     x.type = 'bound';
     x.callable = x.alloc = true;
@@ -390,6 +398,30 @@ for (const [ x, parts ] of [ [ 'Error', [ 'name', 'message' ] ], [ 'RegExp', [ '
   return STRING;
 };
 for (const x of [ 'hasOwnProperty', 'propertyIsEnumerable' ]) OTHERS['Object.prototype.' + x] = (a, c, i, t, args) => { plain(a, args); expose(a, t); return BOOLEAN; };
+// any of the methods all objects have
+OTHERS['Object.prototype.*'] = (a, c, i, t, args) => {
+  const [ x, f ] = args;
+  // __defineGetter__ and __defineSetter__
+  if (t.f & O || f && (f.f & O || f.o.some(y => y.kind !== 'object' && y.kind !== 'array')) || t.o.some(y => known(y) && a.has(y, a.TAG))) return null;
+  let r = join(join(BOOLEAN, MAYBE_STRING), withFlags(t, 0));
+  // constructor
+  if (x) r = join(join(r, withFlags(x, x.f & O)), a.wrapped(x));
+  if (!x || x.f & NIL) { const made = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'empty'); a.expose(made); r = join(r, objOf(made)); }
+  r = join(r, a.wrapped(t));
+  // __lookupGetter__
+  if (x?.f & S && !x.s) r = join(r, objOf(a.someNative('*')));
+  plain(a, args.slice(0, 1));
+  expose(a, t, ...args);
+  for (const y of t.o) {
+    for (const s of a.getters(y)) { const g = withFlags(a.read(s), 0); expose(a, g); r = join(r, g); }
+    // toLocaleString
+    if (!known(y)) continue;
+    const by = a.lookup(y, 'toString');
+    r = join(r, by.f & O ? a.callUnknown([ objOf(y) ]) : a.callBack(withFlags(by, 0, by.o.filter(z => z.kind === 'func' || z.bound)), objOf(y), []));
+  }
+  a.throws('TypeError');
+  return r;
+};
 OTHERS['Object.hasOwn'] = (a, c, i, t, args) => { plain(a, args.slice(1)); expose(a, args[0]); return BOOLEAN; };
 
 export const fails = (a, args) => {

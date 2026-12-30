@@ -93,7 +93,7 @@ export class Cls {
     // all are set here so objects have one shape
     this.linked = this.symbols = this.listed = this.named = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.going = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = undefined;
-    this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = undefined;
+    this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = this.some = this.wraps = undefined;
     this.how = this.callers = this.callable = this.bound = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.pairsAt = this.more = this.live = this.maker = this.value = this.from = undefined;
   }
 }
@@ -295,6 +295,7 @@ const named = key => key !== null && !/^\d|^__proto__$/.test(key);
 // names these can have without the program giving them
 const PLAIN = { __proto__: null, host: /^length$/, array: /^(length|index|input|groups|indices|raw)$/, func: /^(length|name|prototype|arguments|caller)$/ };
 // primitives with an object for them
+const WRAPPERS = { __proto__: null, String: STRING, Number: V.NUMBER, Boolean: BOOLEAN };
 export const WRAPPED = S | NUM | NZ | BOOL | BIG | SYM;
 // what an expression of inline C gives, text after the variable
 const IN_C = [ [ /^porf_(node_(str|cstr|utf16le)|bstr_of|num_to_(str|radix|fixed|exponential|precision))\(/, STRING ], [ /^JV_UNDEFINED$/, UNDEF ] ];
@@ -2203,7 +2204,7 @@ export class Analysis {
   }
   construct(c, i, f, args, lits, many = false) {
     let r = BOT;
-    const natives = !(f.f & O) && f.o.length > 1 && f.o.every(x => x.kind === 'native' && x.native !== '*');
+    const natives = !(f.f & O) && f.o.length > 1 && f.o.every(x => x.kind === 'native' && !x.some);
     if (natives) for (const x of f.o) r = join(r, generalCall(this, c, i, x.native, UNDEF, args, true));
       else if (f.f & O || f.o.filter(x => !isTyped(x)).length > 1 || many && f.o.some(x => x.kind === 'func' && !isTyped(x))) {
         const rest = f.o.filter(x => !isTyped(x));
@@ -2559,7 +2560,7 @@ export class Analysis {
         this.unknown();
         continue;
       }
-      if (x.native === '*') { this.setNative(v, constAV(key)); continue; }
+      if (x.some) { this.setNative(v, constAV(key)); continue; }
       const own = this.field(x, key);
       this.read(own);
       if (x.closed && !own.exists) this.expose(x);
@@ -2649,6 +2650,33 @@ export class Analysis {
   }
   // [ this, function ] for each kind of receiver
   gotten(x, key) { return this.accessors(x, key).length > 0; }
+  // all getters and setters of it
+  // what a primitive is as an object, there is none of bigints and symbols
+  wrapper(name) {
+    return this.keyed('wrapper ' + name, () => {
+      const c = this.newCls('object', this.clsOf(this.realm[name + 'Prototype']), name + ' object');
+      c.alloc = true;
+      c.wraps = WRAPPERS[name];
+      this.expose(c);
+      if (name === 'String') {
+        this.setAny(c, STRING, LENGTH);
+        this.writeField(this.field(c, 'length'), LENGTH);
+      }
+      return c;
+    });
+  }
+  wrapped(v) {
+    let r = V.withFlags(v, BIG | SYM, []);
+    for (const k in WRAPPERS) if (v.f & WRAPPERS[k].f) r = join(r, objOf(this.wrapper(k)));
+    return r;
+  }
+  getters(x, out = [], seen = new Set()) {
+    if (seen.has(x) || x.realm) return out;
+    seen.add(x);
+    for (const f of [ ...x.fields.values(), x.anyAccess ]) if (f?.getter) out.push(f.getter, f.setter);
+    for (const p of this.protosOf(x) ?? EMPTY) this.getters(p, out, seen);
+    return out;
+  }
   // those a property can be
   accessors(x, key, out = [], seen = new Set()) {
     if (seen.has(x)) return out;
@@ -2682,7 +2710,7 @@ export class Analysis {
   mixedMethods(list) {
     list = list.filter(([ v ]) => !v.o.length || !isTyped(v.o[0]));
     if (list.length === 1 && list[0][0].o.length && known(list[0][0].o[0]) && !(list[0][1].f & O) && list[0][1].o.every(x => x.kind === 'func')) return false;
-    if (list.some(([ , f ]) => !isBot(f) && !V.constOf(f) && (!V.isStatic(f) || f.o.length !== 1 || f.o[0].native === '*'))) return true;
+    if (list.some(([ , f ]) => !isBot(f) && !V.constOf(f) && (!V.isStatic(f) || f.o.length !== 1 || f.o[0].some))) return true;
     return list.some(([ v ]) => v.o.length || v.f & (BIG | SYM)) && list.some(([ , f ]) => f.o[0] !== list[0][1].o[0]);
   }
 
@@ -2753,6 +2781,14 @@ export class Analysis {
       if (p.symbols) this.expose(p);
     }
   }
+  someNative(name) {
+    return this.keyed('some native ' + name, () => {
+      const c = this.newCls('native', this.clsOf(this.realm.FunctionPrototype), 'native');
+      c.native = name;
+      c.realm = c.loose = c.some = true;
+      return c;
+    });
+  }
   anyProp(x, k) {
     let r = UNDEF;
     const numbered = k !== null && (k.f & S) !== 0 && V.numberedKey(k);
@@ -2761,7 +2797,7 @@ export class Analysis {
       seen.add(p);
       if (this.now) (p.enumerated ??= new Set()).add(this.now);
       if (p.realm) {
-        if (!numbered) r = join(r, objOf(this.keyed('some native', () => { const c = this.newCls('native', this.clsOf(this.realm.FunctionPrototype), 'native'); c.native = '*'; c.realm = c.loose = true; return c; })));
+        if (!numbered) r = join(r, objOf(this.someNative(p === this.ObjectPrototype ? 'Object.prototype.*' : '*')));
         if (!numbered && p === x) for (const { v } of p.single?.props.values() ?? []) if (!(v instanceof HObj)) r = join(r, constAV(v)); else if (!v.native) r = join(r, OBJECT);
         if (!p.added) {
           p.added = new Slot(p.name + '[*]');
@@ -3276,7 +3312,7 @@ export class Analysis {
   nodeOf(i) { return i.node ??= { start: i.id }; }
 
   toPrim(c, i, o, hint) {
-    if (o.loose && !o.realm) { this.unknown(); if (!o.leaked && quiet(this, o)) { converts(this, objOf(o)); return STRING; } this.loosen(o); return PRIMITIVE; }
+    if (o.loose && !o.realm) { this.unknown(); if (!o.leaked && quiet(this, o)) { converts(this, objOf(o)); return join(o.wraps ?? BOT, STRING); } this.loosen(o); return PRIMITIVE; }
     if (o.kind === 'native') return STRING;
     this.converted.add(o);
     if (this.has(o, this.TO_PRIMITIVE)) { this.loosen(o); this.unknown(); return PRIMITIVE; }
@@ -3346,7 +3382,7 @@ export class Analysis {
     for (const x of f.o) this.asking(x);
     // objects that are no functions are only refused
     const rest = f.o.filter(x => !isTyped(x) && !(known(x) && x.kind !== 'func'));
-    return rest.length > 1 || rest.some(x => x.kind !== 'func' && x.kind !== 'native' || x.native === '*');
+    return rest.length > 1 || rest.some(x => x.kind !== 'func' && x.kind !== 'native' || x.some);
   }
   invoke(c, i, f, thisv, args, lits, newt = UNDEF) {
     if (args.some(isBot) || (isBot(thisv))) return BOT;
@@ -3355,11 +3391,12 @@ export class Analysis {
     if (any) {
       const list = f.o.filter(x => !isTyped(x) && !(known(x) && x.kind !== 'func'));
       if (list.length < f.o.length) this.throws('TypeError');
-      if (!(f.f & O) && list.every(x => x.kind === 'func' || x.bound && !x.leaked)) r = this.callKnown(list.filter(x => !x.bound), thisv, args);
+      if (!(f.f & O) && list.every(x => x.kind === 'func' || x.kind === 'native' || x.bound && !x.leaked)) r = this.callKnown(list.filter(x => x.kind === 'func'), thisv, args);
         else { this.escape(f); r = this.callUnknown([ thisv, ...args ]); }
     }
     if (f.f & ~O) this.throws('TypeError');
     for (const x of f.o) {
+      if (x.kind === 'native' && any) { r = join(r, generalCall(this, c, i, x.native, thisv, taken(x.native, args), false)); continue; }
       if (x.kind === 'native') { r = join(r, this.native(c, i, x.native, thisv, args, false, lits)); continue; }
       if (x.bound && !x.leaked) { r = join(r, this.callBound(x, args)); continue; }
       if (x.kind === 'host') { r = join(r, this.callUnknown([ thisv, ...args ])); continue; }
@@ -3391,7 +3428,7 @@ export class Analysis {
     return t.wraps && v.f & WRAPPED ? join(V.without(v, WRAPPED), OBJECT) : v;
   }
   callBack(f, thisv, args) {
-    if (f.f & O || f.o.some(x => x.kind !== 'func' && (x.kind !== 'native' || x.native === '*') && !(x.bound && !x.leaked))) { this.escape(f); return this.callUnknown([ thisv, ...args ]); }
+    if (f.f & O || f.o.some(x => x.kind !== 'func' && x.kind !== 'native' && !(x.bound && !x.leaked))) { this.escape(f); return this.callUnknown([ thisv, ...args ]); }
     const own = f.o.filter(x => x.kind === 'func'), at = this.now;
     for (const x of own) this.expose(x);
     return f.o.reduce((r, x) => {
@@ -3410,7 +3447,7 @@ export class Analysis {
     for (const y of f.o) {
       if (y.kind === 'object' || y.kind === 'array' || y.kind === 'regexp' || y.kind === 'error') { this.throws('TypeError'); continue; }
       const on = y.kind === 'native' && recv.o.length > 1 ? V.withFlags(recv, 0, recv.o.filter(x => this.lookup(x, key).o.includes(y))) : recv;
-      r = join(r, y.kind === 'func' || y.bound && !y.leaked ? this.callBack(objOf(y), recv, args) : y.kind === 'native' && y.native !== '*' ? generalCall(this, c, i, y.native, on, args, false) : this.callUnknown([ recv, objOf(y), ...args ]));
+      r = join(r, y.kind === 'func' || y.bound && !y.leaked ? this.callBack(objOf(y), recv, args) : y.kind === 'native' ? generalCall(this, c, i, y.native, on, args, false) : this.callUnknown([ recv, objOf(y), ...args ]));
     }
     return r;
   }
@@ -3748,12 +3785,14 @@ export class Analysis {
     let r = BOT;
     for (const x of list.o) this.asking(x);
     const any = this.callsAny(f) || !f.o.some(isTyped) && ((list.f & ~ARGS) !== 0 || !list.o.every(isTyped)), rest = f.o.filter(x => !isTyped(x));
-    if (any) if (!(f.f & O) && rest.every(x => x.kind === 'func')) {
+    if (any) if (!(f.f & O) && rest.every(x => x.kind === 'func' || x.native === 'Object.prototype.*')) {
       for (const x of list.o) this.expose(x);
-      r = this.callKnown(rest, thisv, this.manyArgs(f, join(e, UNDEF)));
+      const maybe = join(e, UNDEF), own = rest.filter(x => x.kind === 'func');
+      r = this.callKnown(own, thisv, this.manyArgs(f, maybe));
+      if (own.length < rest.length) r = join(r, generalCall(this, c, i, 'Object.prototype.*', thisv, [ maybe, maybe ], false));
     } else { this.escape(f); this.escape(list); r = this.callUnknown([ thisv, e ]); }
     if (f.f & ~O) this.throws('TypeError');
-    for (const x of any ? f.o.filter(x => isTyped(x) || x.kind === 'native') : f.o) {
+    for (const x of any ? f.o.filter(x => isTyped(x) || x.kind === 'native' && !x.some) : f.o) {
       const one = objOf(x, x.single);
       if (x.kind === 'native') {
         if (SPREADS.has(x.native) && !isBot(e)) r = join(r, nativeCall(this, c, i, x.native, thisv, [ e, e ], false));
