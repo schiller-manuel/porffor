@@ -611,15 +611,20 @@ OTHERS.Array = (a, c, i, t, args) => {
   const [ x ] = args;
   return list(a, i, args.length === 1 ? join(x.f & (V.NUM | O) ? UNDEF : BOT, withFlags(x, ~(V.NUM | V.NZ))) : args.reduce((r, y) => join(r, y), UNDEF), 'made');
 };
-// numbers from a list
-for (const x in V.ELEMENTS) OTHERS[x] = (a, c, i, t, [ v ], isNew) => {
-  if (!isNew || !v || v.f & ~O || !v.o.length || !v.o.every(y => y.kind === 'array' && known(y))) return null;
-  const e = elements(a, v);
-  a.sees();
-  if (v.f) a.unknown();
-  if (e.f & (V.BIG | V.SYM)) a.throws('TypeError');
-  expose(a, v);
-  converts(a, e);
+// a length, numbers from a list or from another one, the bytes of a buffer
+for (const x in V.ELEMENTS) OTHERS[x] = (a, c, i, t, args, isNew) => {
+  const [ v = UNDEF, ...more ] = args, lists = withFlags(v, 0, v.o.filter(y => y.kind === 'array'));
+  if (!isNew || !lists.o.every(known) || !v.o.every(y => y.kind === 'array' || y.kind === 'host' && (y.type in V.ELEMENTS || /^(Shared)?ArrayBuffer$/.test(y.type)))) return null;
+  if (v.f & O) a.unknown();
+  if (v.f & ~NIL || v.o.length > lists.o.length) { a.throws('RangeError'); a.throws('TypeError'); }
+  if (v.f & O || v.o.length > lists.o.length) plain(a, more);
+  if (lists.o.length) {
+    const e = elements(a, lists);
+    a.sees();
+    if (e.f & (V.BIG | V.SYM)) a.throws('TypeError');
+    expose(a, lists);
+    converts(a, e);
+  }
   return objOf(a.host(x));
 };
 // these only look at what kind of value they get
