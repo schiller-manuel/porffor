@@ -2735,14 +2735,18 @@ export const __Porffor_object_expr_init = (obj: any, key: any, value: any): void
       if (known) if (__Porffor_object_appendKnown(obj, key, value)) return;
     }
 
-  const hash: i32 = __Porffor_object_hash(key);
+  __Porffor_object_initKey(obj, key, value, __Porffor_object_hash(key), known);
+};
+
+// learn: the shape hasn't seen this key yet
+export const __Porffor_object_initKey = (obj: any, key: any, value: any, hash: i32, learn: boolean): void => {
   let slot: i32 = __Porffor_object_find(obj, key, hash);
   if (slot == 0) {
     if (__Porffor_object_isInextensible(obj)) throw new TypeError('Cannot define property, object is not extensible');
     const shape: i32 = Porffor.IR.loadU16(obj, 6);
     const size: i32 = Porffor.IR.loadU16(obj, 0);
     slot = __Porffor_object_add(obj, key, hash, 0b1110) + 1;
-    if (Porffor.fastAnd(known, hash != 212292208)) __Porffor_object_appendLearn(obj, key, hash, shape, size);
+    if (Porffor.fastAnd(learn, hash != 212292208)) __Porffor_object_appendLearn(obj, key, hash, shape, size);
   } else {
     __Porffor_object_setSlotFlags(obj, slot - 1, 0b1110);
   }
@@ -2775,6 +2779,69 @@ export const __Porffor_object_clone = (dst: any, src: any): boolean => {
   return true;
 };
 
+// all entries of a dictionary into an object without keys, false when they have to go one by one.
+// plain: only defines them, setters and constants up the prototype chain don't matter
+export const __Porffor_object_cloneEntries = (dst: any, src: any, plain: boolean): boolean => {
+  if (Porffor.fastOr(Porffor.IR.loadU16(src, 6) != 0, Porffor.IR.loadU8(dst, 4) != 0, __Porffor_object_size(dst) != 0)) return false;
+  const root: boolean = Porffor.IR.loadU8(dst, 5) == 0;
+  if (Porffor.fastAnd(!plain, !root, Porffor.IR.loadI32(dst, 8) != 0)) return false;
+
+  const size: i32 = Porffor.IR.loadI32(src, 0);
+  const from: i32 = Porffor.IR.loadI32(src, 12);
+  if (size <= 64) {
+    // few names are better off with a shape
+    let first: i32 = from;
+    const end: i32 = from + size * 20;
+    while (first < end && (Porffor.IR.loadU8(first, 16) & 0b0100) == 0) first += 20;
+    if (first == end || Porffor.IR.loadU8(first, 18) != Porffor.TYPES.bytestring) return false;
+    if (__Porffor_array_propertyKeyIndex(Porffor.as(Porffor.IR.loadI32(first, 4), Porffor.TYPES.bytestring)) == -1) return false;
+  }
+
+  // with room for one more
+  let logCapacity: i32 = 2;
+  while ((1 << logCapacity) <= size) logCapacity++;
+  const capacity: i32 = 1 << logCapacity;
+  const entries: i32 = Porffor.malloc(capacity * 20 + __Porffor_object_indexBytes(capacity));
+  const check: i32 = Porffor.fastAnd(!plain, root) ? 1 : 0;
+  const rope: i32 = Porffor.TYPES.__porffor_rope;
+  let live: i32 = 0;
+  Porffor.c`{
+    const u8* e = MEM + (u32)${from};
+    const u8* const end = e + (u32)${size} * 20ull;
+    u8* const to = MEM + (u32)${entries};
+    u8* d = to;
+    u32 other = 0;
+    for (; e < end; e += 20) {
+      const u32 w = *(const u32*)(e + 16);
+      if (!(w & 4u)) continue;
+      other |= (w & 1u) | ((w >> 8 & 255u) == (u32)${rope}) | ((u32)${check} & !porf_root_lacks(*(const u32*)e));
+      memcpy(d, e, 16);
+      *(u32*)(d + 16) = (w & 0xffff00u) | 14u;
+      d += 20;
+    }
+    ${live} = other ? -1 : (i32)((d - to) / 20);
+  }`;
+  if (live <= 0) return live == 0;
+
+  let flags: i32 = 0;
+  if (capacity >= 16) {
+    flags = 0b101000;
+    if (Porffor.fastAnd(live == size, capacity == __Porffor_object_entriesCapacity(from), (Porffor.IR.loadU8(src, 4) & 0b101000) == 0b1000)) {
+      Porffor.IR.copy(entries + capacity * 20, from + capacity * 20, __Porffor_object_indexBytes(capacity));
+      flags = 0b1000;
+    }
+  }
+  Porffor.IR.storeU8(entries, 19, 0xa0 | logCapacity);
+  const values: i32 = Porffor.IR.loadI32(dst, 12);
+  Porffor.IR.storeI32(dst, 0, live);
+  Porffor.IR.storeI32(dst, 12, entries);
+  Porffor.IR.storeU16(dst, 6, 0);
+  Porffor.IR.storeU8(dst, 4, flags);
+  Porffor.IR.gcBarrier(dst, Porffor.TYPES.object);
+  __Porffor_object_valuesMoved(dst, values);
+  return true;
+};
+
 // repeats an earlier merge of the same two shapes, false when there was none
 export const __Porffor_object_merge = (dst: any, src: any): boolean => {
   const from: i32 = Porffor.IR.loadU16(dst, 6);
@@ -2799,6 +2866,7 @@ export const __Porffor_object_merge = (dst: any, src: any): boolean => {
     u8* const d = MEM + (u32)${values};
     for (u32 i = 0; i < (u32)${count}; i++) {
       const u32 j = at[i], g = i & ~7u, h = j & ~7u;
+      if (j == 255u) continue;
       memcpy(d + 8 + h + j * 8ull, s + 8 + g + i * 8ull, 8);
       d[j + h * 8ull] = s[i + g * 8ull];
     }
@@ -2826,11 +2894,17 @@ export const __Porffor_object_mergeLearn = (dst: any, src: any, from: i32, had: 
 
   const count: i32 = Porffor.IR.loadU16(src, 0);
   const size: i32 = Porffor.IR.loadU16(dst, 0);
-  if (Porffor.fastOr(count > 52, size > 64, (__Porffor_object_shapeKind(source) & 0b010) != 0)) return;
+  if (Porffor.fastOr(count > 52, size > 64)) return;
 
   let shape: i32 = from;
   let next: i32 = had;
   for (let i: i32 = 0; i < count; i++) {
+    const flags: i32 = __Porffor_object_slotFlags(src, i);
+    if ((flags & 0b0100) == 0) {
+      Porffor.c`porf_merges[(${from} * 31 ^ ${source}) & 127].at[${i}] = 255;`;
+      continue;
+    }
+    if (flags & 0b0001) return;
     const key: any = __Porffor_object_slotKey(src, i);
     const hash: i32 = __Porffor_object_slotHash(src, i);
     const at: i32 = __Porffor_object_find(dst, key, hash);
