@@ -3950,6 +3950,32 @@ const holders = a => {
   return split.size * 10 > protos.size && [ ...split ].some(fn => places.get(fn).size > 1) ? split : null;
 };
 
+// [ a, b ] = [ b, a ]: an array only made for a pattern is not needed, its elements are there
+const takeApart = a => {
+  const byCode = new Map();
+  for (const c of new Set(a.clones.values())) if (c.ssa.ops.has('array') && c.ssa.ops.has('rt')) { const l = byCode.get(c.ssa); if (l) l.push(c); else byCode.set(c.ssa, [ c ]); }
+  // from the last on, for ones in others
+  for (const [ ssa, l ] of byCode) for (const i of ssa.instrs.toReversed()) {
+    const [ it ] = i.uses, { a: parts } = i;
+    if (i.op !== 'array' || i.uses.length !== 1 || it.op !== 'rt' || it.x.name !== 'getiter' || !it.uses.every(u => u.op === 'rt' && (u.x.name === 'iternext' || u.x.name === 'iterclose'))) continue;
+    if (parts.some(x => x.x === HOLE) || l.some(c => c.reach[i.b.id] && (c.vals[i.id].o.some(x => a.goneOver(x)) || parts.some(x => c.vals[x.id].f & (ARGS | TDZ))))) continue;
+    for (const x of parts) x.uses = x.uses.filter(u => u !== i);
+    for (const x of [ i, it, ...it.uses ]) {
+      const from = x.x?.name === 'iternext' && parts[x.x.at];
+      if (from) for (const u of x.uses) {
+        u.a = u.a.map(y => y === x ? from : y);
+        if (!from.uses.includes(u)) from.uses.push(u);
+      }
+      x.op = 'const';
+      x.a = EMPTY;
+      x.x = undefined;
+      if (from) x.uses = EMPTY;
+      for (const c of l) { c.vals[x.id] = UNDEF; c.nodes[x.id] = null; }
+    }
+    it.uses = i.uses = EMPTY;
+  }
+};
+
 export default (it, root, rest) => {
   let a = understand(new Analysis(it, root, rest, null), it, root);
   const split = holders(a);
@@ -3959,6 +3985,7 @@ export default (it, root, rest) => {
     a.release(true);
     a = understand(new Analysis(it, root, rest, split), it, root);
   }
+  takeApart(a);
   a.slots = slots;
   slots = null;
   return a;
