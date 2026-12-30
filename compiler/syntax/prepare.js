@@ -145,6 +145,7 @@ const added = (program, source, unit, keep = x => x) => {
   program.body = body.concat(program.body);
 };
 
+const shadows = x => x.type === 'FunctionDeclaration' && x.id.name.includes('_prototype_');
 export default program => {
   if (program._usesTemporal) added(program, temporalSource, 'temporal');
   if (program._usesIntl) added(program, intlSource, 'intl', body => {
@@ -153,8 +154,10 @@ export default program => {
       body = body.filter(x => x.expression?.callee?.name !== 'I$defineService' || services.has(x.expression.arguments[2].value));
       const object = body.find(x => x.expression?.left?.name === '$IntlHooks$').expression.right;
       object.properties = object.properties.filter(x => hooks.has(x.key.name));
+      // without its hook the builtin stays
+      body = body.filter(x => !shadows(x) || hooks.has(x.body.body.at(-1).argument.callee.property.name));
     }
-    for (const x of body) if (x.type === 'FunctionDeclaration' && x.id.name.includes('_prototype_')) x._builtinShadow = true;
+    for (const x of body) if (shadows(x)) x._builtinShadow = true;
     return body;
   });
   if (program._usesTemporal || program._usesIntl) added(program, tzSource, 'tz');
