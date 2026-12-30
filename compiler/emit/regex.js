@@ -362,7 +362,46 @@ const ahead = (ast, wide) => {
 const SHARES = [ 0 ]; // of the characters before each
 for (let c = 0; c < 256; c++) SHARES.push(SHARES[c] + (c === 32 ? 1200 : c >= 97 && c <= 122 ? 300 : c >= 48 && c <= 57 ? 100 : c >= 65 && c <= 90 ? 60 : c > 32 && c < 127 ? 50 : 5));
 const share = r => Math.min(1, r.reduce((p, [ a, b ]) => a > 255 ? p : p + SHARES[Math.min(b, 255) + 1] - SHARES[a], 0) / 10000);
-const anchored = n => n.t === 'bol' || (n.t === 'seq' && n.list.length > 0 && anchored(n.list[0])) || (n.t === 'alt' && n.list.every(anchored)) || (n.t === 'group' && anchored(n.b));
+// n when it doesn't begin at the start of the text, null when it has to
+const later = n => {
+  switch (n.t) {
+    case 'bol': return null;
+    case 'seq': { const list = n.list.map(later); return list.every(x => x) ? { ...n, list } : null; }
+    case 'alt': { const list = n.list.map(later).filter(x => x); return list.length ? { ...n, list } : null; }
+    case 'group': { const b = later(n.b); return b && { ...n, b }; }
+    case 'rep': { const b = later(n.b); return b ? { ...n, b } : n.min ? null : { t: 'seq', list: [] }; }
+  }
+  return n;
+};
+const opened = n => n.t === 'seq' ? n.list.flatMap(opened) : n.t === 'group' ? opened(n.b) : [ n ];
+// the ways to begin, up to four
+const openings = list => {
+  const ways = [ list ];
+  for (let k = 0; k < ways.length;) {
+    const way = ways[k], at = way.findIndex(x => ![ 'set', 'bol', 'eol', 'word', 'nword', 'look' ].includes(x.t)), n = way[at];
+    if (n?.t !== 'alt' || ways.length + n.list.length > 5) { k++; continue; }
+    ways.splice(k, 1, ...n.list.map(x => [ ...way.slice(0, at), ...opened(x), ...way.slice(at + 1) ]));
+  }
+  return ways;
+};
+// what is at the first places of a match, and as -1 what is in front of it, there is a character
+const places = (list, wide) => {
+  const sets = ahead({ t: 'seq', list }, wide), at = [ -1, ...sets.keys() ].map(k => ({ k, r: sets[k] ?? ALL }));
+  const limit = (k, r) => { if (at[k + 1]) at[k + 1].r = both(at[k + 1].r, r); };
+  let p = 0;
+  for (let k = 0; k < list.length; k++) {
+    const x = list[k], y = x.t === 'look' ? opened(x.b) : [];
+    if (x.t === 'set') { if (wide && x.full) break; p++; }
+      else if (x.t === 'bol') limit(p - 1, LINE);
+      else if (x.t === 'word') {
+        const f = first({ t: 'seq', list: list.slice(k + 1) });
+        if (!f.eps && !f.end && within(f.r, WORD)) limit(p - 1, invert(WORD));
+          else if (within(at[p]?.r ?? ALL, WORD)) limit(p, invert(WORD));
+      } else if (y.length === 2 && y[0].t === 'move' && y[0].w === 1 && y[1].t === 'set' && !y[1].full) limit(p - 1, x.neg ? invert(y[1].r) : y[1].r);
+      else if (![ 'eol', 'nword', 'look' ].includes(x.t)) break;
+  }
+  return at;
+};
 
 export class RegexCompiler {
   constructor() {
@@ -883,7 +922,8 @@ class Matcher {
 
   write(name) {
     const { ast, groups } = this.re;
-    const f = first(ast), anchor = anchored(ast) && !this.re.multiline;
+    // the start of the text is tried without a look at the character there when that says more about all other places
+    const rest = this.re.multiline ? ast : later(ast), anchor = !rest, f = first(rest ?? ast);
     if (!anchor) this.lead = this.running();
     this.gen(ast, { r: [], eps: true, done: true });
     const body = this.out.join('\n');
@@ -892,18 +932,19 @@ class Matcher {
     let s = `static ${this.wide ? 'PORF_COLD ' : ''}int ${name}(const ${CH} *s, u32 n, u32 from) {\nu32 i, start = from; int *cap = rx_cap;${vars.length ? ` u32 ${vars.join(', ')};` : ''}\n`;
     if (this.pushes) s += 'struct rx_entry *sp = rx_stack;\n';
     if (this.lead) s += 'u32 run = 0;\n';
-    const vector = !anchor && !this.sticky && !f.eps && !f.end ? this.vector(ast) : null;
-    if (vector) s += 'u32 base = 0; u64 mask = 0;\n';
-    s += `goto first;\n`;
+    const vector = !anchor && !this.sticky && !f.eps && !f.end ? this.vector(rest) : null;
+    const apart = !anchor && !this.sticky && (vector?.front || JSON.stringify(rest) !== JSON.stringify(ast));
+    if (vector) s += `u32 base = ${apart ? '-15' : 0}; u64 mask = 0;\n`;
+    s += `${apart ? 'if (!start) goto here;\n' : ''}goto first;\n`;
     s += this.pushes ? `bt:\nif (sp != rx_stack) {\nsp--; i = sp->pos; u32 x = sp->extra;\nswitch (sp->id) {\n${this.resume.map((c, k) => `case ${k}: ${c}`).join('\n')}\n${`case 1000: cap[x] = (int)i; goto bt;\n${[ ...this.restored ].map(k => `case ${1001 + k}: g${k} = i; goto bt;`).join('\n')}\n`}}\nfull: porf_throw_new(${TYPES.rangeerror}, 0);\n__builtin_unreachable();\n}\n` : 'bt:\n';
     if (this.lead) s += `if (run > start${this.lead.w ? ` + ${this.lead.w}` : ''}) { start = run + 1${this.lead.w ? ` - ${this.lead.w}` : ''}; goto first; }\n`;
     const scalar = f.eps ? '' : `while (start < n && !${this.rc.test(f.r, this.wide, 's[start]')}) start++;\n`;
     if (anchor || this.sticky) s += 'return 0;\nfirst:\n' + (anchor ? 'if (start) return 0;\n' : '');
       else if (vector) {
         // reads past the end of a string stay inside the heap
-        s += `#if RX_VECTOR\nwhile (!mask) {\nif (0) { first: base = start; } else base += 16;\nif (base >= n) return 0;\nmask = RX_MASK(${vector});\nif (n - base < 16) mask &= (1ull << (n - base) * RX_LANE) - 1;\n}\nstart = base + __builtin_ctzll(mask) / RX_LANE; mask &= mask - 1;\n#else\nstart++;\nfirst:\n${scalar}if (start >= n) return 0;\n#endif\n`;
+        s += `#if RX_VECTOR\nwhile (!mask) {\nif (0) { first: base = start; } else base += 16;\nif (base >= n) return 0;\nmask = RX_MASK(${vector.code});\nif (n - base < 16) mask &= (1ull << (n - base) * RX_LANE) - 1;\n}\nstart = base + __builtin_ctzll(mask) / RX_LANE; mask &= mask - 1;\n#else\nstart++;\nfirst:\n${scalar}if (start >= n) return 0;\n#endif\n`;
       } else s += `start++;\nfirst:\n${scalar}if (start ${f.eps || f.end ? '>' : '>='} n) return 0;\n`;
-    s += 'i = start;\n';
+    s += `${apart ? 'here:\n' : ''}i = start;\n`;
     // not in the middle of a character
     if (this.wide && this.re.unicode) s += 'if (start && start < n && (s[start] & 0xFC00) == 0xDC00 && (s[start - 1] & 0xFC00) == 0xD800) goto bt;\n';
     const unset = this.caps ? Array.from({ length: groups }, (_, k) => k + 1).filter(k => !this.always.has(k)) : [];
@@ -912,29 +953,43 @@ class Matcher {
     s += body.replace(/RX_SAVE(_VAR)?\([^)]*\);/g, x => this.pushes ? x : '') + `\ncap[0] = start; cap[1] = i; return 1;\n}`;
     return s;
   }
+  // tests 16 starts at once, null when that doesn't rule out enough. front: it looks at the character before them
   vector(ast) {
-    const list = ahead(ast, this.wide).map((r, k) => {
+    const list = opened(ast), all = [ openings(list), [ list ] ].map(ways => {
+      const x = ways.map(w => this.rare(places(w, this.wide)));
+      return { p: x.reduce((p, y) => p + y.p, 0), cost: x.reduce((n, y) => n + y.cost, 0), front: x.some(y => y.front), code: x.map(y => y.code) };
+    }).filter(x => x.p < 0.6);
+    if (!all.length) return null;
+    const best = all.reduce((x, y) => y.p + 0.004 * y.cost < x.p + 0.004 * x.cost ? y : x);
+    return { front: best.front, code: best.code.reduce((q, t) => `RX_OR(${q}, ${t})`) };
+  }
+  // up to three places where only few characters fit
+  rare(places) {
+    const list = places.map(({ k, r }) => {
       const low = r.filter(x => x[0] < 256).map(([ a, b ]) => [ a, Math.min(b, 255) ]);
       // wide characters are narrowed to 0 or 255
       if (this.wide && r.some(x => x[1] > 255)) low.push([ 0, 0 ], [ 255, 255 ]);
-      return { k, r: norm(low) };
-    }).map(x => {
-      const p = share(x.r), v = `RX_V${this.wide ? 2 : 1}(s + base + ${x.k})`, c = y => `RX_SET(${y})`;
-      let r = x.r, not = false;
-      const inv = invert(r).filter(y => y[0] < 256).map(([ a, b ]) => [ a, Math.min(b, 255) ]);
-      if (inv.length < r.length) { r = inv; not = true; }
-      let tests = r.map(([ a, b ]) => a === b ? `RX_EQ(${v}, ${c(a)})` : `RX_MOST(RX_SUB(${v}, ${c(a)}), ${c(b - a)})`);
-      if (r.length === 2 && r.every(y => y[0] === y[1]) && r[1][0] - r[0][0] === 32 && (r[0][0] & 96) === 64) tests = [ `RX_EQ(RX_OR(${v}, ${c(32)}), ${c(r[1][0])})` ];
+      r = norm(low);
+      const p = share(r), v = `RX_V${this.wide ? 2 : 1}(s + base ${k < 0 ? '-' : '+'} ${Math.abs(k)})`, c = y => `RX_SET(${y})`;
+      const inv = invert(r).filter(y => y[0] < 256).map(([ a, b ]) => [ a, Math.min(b, 255) ]), not = inv.length < r.length;
+      if (not) r = inv;
+      const tests = [];
+      for (const [ a, b ] of r) {
+        // letters in both cases are one range with this bit set
+        const twice = a >> 5 === b >> 5 && r.some(y => y[0] === (a ^ 32) && y[1] === (b ^ 32));
+        if (twice && a & 32) continue;
+        const [ x, from ] = twice ? [ `RX_OR(${v}, ${c(32)})`, a + 32 ] : [ v, a ];
+        tests.push(a === b ? `RX_EQ(${x}, ${c(from)})` : `RX_MOST(RX_SUB(${x}, ${c(from)}), ${c(b - a)})`);
+      }
       if (!tests.length) return { p: 1 };
-      let code = tests.reduce((q, t) => `RX_OR(${q}, ${t})`);
-      if (not) code = `RX_NOT(${code})`;
-      return { p, code, cost: tests.length };
+      const code = tests.reduce((q, t) => `RX_OR(${q}, ${t})`);
+      return { k, p, code: not ? `RX_NOT(${code})` : code, cost: tests.length };
     }).filter(x => x.p < 0.6 && x.cost <= 4).sort((x, y) => x.p * (8 + x.cost) - y.p * (8 + y.cost));
-    if (!list.length) return null;
+    if (!list.length) return { p: 1, cost: 0, code: null };
     const out = [ list[0] ];
     let p = list[0].p;
     for (const x of list.slice(1)) if (out.length < 3 && p * (1 - x.p) > 0.004 * x.cost) { out.push(x); p *= x.p; }
-    return out.map(x => x.code).reduce((q, t) => `RX_AND(${q}, ${t})`);
+    return { p, cost: out.reduce((n, x) => n + x.cost, 0), front: out.some(x => x.k < 0), code: out.map(x => x.code).reduce((q, t) => `RX_AND(${q}, ${t})`) };
   }
 }
 
