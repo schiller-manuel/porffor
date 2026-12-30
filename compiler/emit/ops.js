@@ -785,12 +785,29 @@ export default B => {
     return type === C.jsval ? any(`porf_pack(${l})`) : { av: new AV(NUM | NZ, -Infinity, Infinity), rep: 'f64', code: `(double)${l}` };
   };
 
-  B.callCoroutine = function (t, fv, thisv, args, done, opts) {
-    const sig = this.em.signature(t);
+  B.callCoroutine = function (i, t, fv, thisv, args, done, opts) {
+    const sig = this.em.signature(t), u = this.awaited(i);
     const list = opts?.list ? [] : args.map(v => this.arg(v)), all = opts?.list ? `(u32)${this.temp('u64', this.listFrom(null, opts.list, 0))}` : null, has = kind => sig.params.some(p => p.kind === kind);
     done(this.result(this.link.start(sig.f, {
-      env: has('env') ? piece(C.ptr, `M(Env, (u32)${fv.code}, 4)`) : null, callee: has('self') ? this.arg(fv) : null, self: has('this') ? this.arg(thisv) : null, args: list, list: all
-    }), this.a.result(t)));
+      env: has('env') ? piece(C.ptr, `M(Env, (u32)${fv.code}, 4)`) : null, callee: has('self') ? this.arg(fv) : null, self: has('this') ? this.arg(thisv) : null, args: list, list: all, direct: u ? this.direct(u) : '0'
+    }), u ? ANY : this.a.result(t)));
+  };
+  // the await right after a call of async functions, the only one who uses what they give
+  B.awaited = function (i) {
+    const u = i.uses.length === 1 && i.uses[0];
+    return u?.op === 'await' && /^callm?$/.test(i.op) && !this.em.main && i.b.ins[i.b.ins.indexOf(i) + 1] === u && this.av(i).o.some(p => p.owner?.fn.async) && this.a.plainPromises() ? u : null;
+  };
+  // what tells whether an await can go on without waiting
+  B.direct = function (u) {
+    const { fn } = this.c;
+    return fn.program || u.x === 'top' ? '&porf_always' : fn.generator ? '&porf_never' : 'direct';
+  };
+  // as: whether the await has its value, aw: else what it waits for
+  B.waitFor = function (v) {
+    this.line(`${this.variableOf('i32', 'as')} = 0; ${this.variableOf('u64', 'aw')} = ${this.builtin('__Porffor_promise_awaitValue', [ v ]).code};`);
+  };
+  B.goesOn = function (u) {
+    return this.c.fn.generator ? null : `porf_goes_on(${this.direct(u)})`;
   };
   // a generator made for the loop right after it lives in variables here: null, or how it is stepped
   B.placed = function (i) {
@@ -889,10 +906,26 @@ export default B => {
     }
     switch (i.op) {
       case 'await': {
-        const v = this.val(i.a[0]);
-        if (i.x === 'top' || fn.program) return done(this.builtin('__Porffor_promise_awaitSync', [ v ], this.full(i)));
-        const p = this.builtin('__Porffor_promise_awaitValue', [ v ]);
-        return done(any(this.leave(i, p.code, { awaiting: true }), this.full(i)));
+        const early = this.awaited(i.a[0]) === i, aw = this.variableOf('u64', 'aw'), v = early ? any(aw) : this.val(i.a[0]), goes = this.goesOn(i);
+        const wait = x => any(this.leave(i, x, { awaiting: true }), this.full(i));
+        if (early) this.line('if (!as) {');
+        if (i.x === 'top' || fn.program) done(this.builtin('__Porffor_promise_awaitSync', [ v ], this.full(i)));
+          else if (!(v.av.f & O) && !v.av.o.length) {
+            if (goes) {
+              done(v);
+              this.line(`if (!${goes}) {`);
+            }
+            done(wait(this.em.conv(v, 'box')));
+            if (goes) this.line('}');
+          } else {
+            if (!early) this.line(`${aw} = ${this.builtin('__Porffor_promise_awaitValue', [ v ]).code};`);
+            if (goes) this.line(`if (!${goes} || !porf_promise_ready(&${aw})) {`);
+            this.line(`${aw} = ${wait(aw).code};`);
+            if (goes) this.line('}');
+            done(any(aw, this.full(i)));
+          }
+        if (early) this.line('}');
+        return;
       }
       case 'yield': return done(any(this.leave(i, this.em.conv(this.val(i.a[0]), 'box'))));
       case 'genstart': {
@@ -929,7 +962,7 @@ export default B => {
   B.coroutine = function () {
     const { points } = this, vars = new Map();
     for (const p of points) for (const [ n, t ] of p.keep) vars.set(n, t);
-    for (const [ n, t ] of this.moreVars ?? []) if (n !== 'got' && !t.startsWith('struct')) vars.set(n, t);
+    for (const [ n, t ] of this.moreVars ?? []) if (!/^(got|aw|as)$/.test(n) && !t.startsWith('struct')) vars.set(n, t);
     for (const [ b, s ] of this.c.mem) if (!isBot(s.av)) {
       if (this.wideMem(s)) { vars.set(`m${b.id}_v`, 'double'); vars.set(`m${b.id}_t`, 'u64'); }
         else vars.set(`m${b.id}`, CTYPE[slotRep(s.av, !!s.nz)]);
@@ -949,7 +982,7 @@ export default B => {
     this.f.coroFrame = Math.max(words, 1) * 8;
     const put = ({ n, t, at }) => t === 'jsval' ? `*(jsval*)(_f + ${at}) = ${n};` : `_f[${at}] = ${t === 'double' ? `BD(${n})` : t === 'u64' || t === 'i64' ? `(u64)${n}` : `(u64)(u32)${n}`};`;
     const get = ({ n, t, at }) => `${n} = ${t === 'jsval' ? `*(const jsval*)(_f + ${at})` : t === 'double' ? `DB(_f[${at}])` : `(${t})_f[${at}]`};`;
-    let s = `if (porf_fr->resume) {\nconst u64 *_f = (const u64*)porf_coro_frame(porf_fr);\n${list.map(get).join(' ')}\nswitch (porf_fr->resume) {\n`;
+    let s = `${this.c.fn.async && !this.c.fn.generator ? 'const u8 *const direct = porf_direct; porf_direct = &porf_never;\n' : ''}if (porf_fr->resume) {\nconst u64 *_f = (const u64*)porf_coro_frame(porf_fr);\n${list.map(get).join(' ')}\nswitch (porf_fr->resume) {\n`;
     for (const p of points) s += `case ${p.k}: ${p.tries.map(n => `tf${n} = porf_try_depth++; if (_setjmp(porf_try_ensure()[tf${n}])) goto Lh${n};`).join(' ')} goto Lr${p.k};\n`;
     s += '}\n}\ngoto Lb0;';
     this.line('L_save:;');

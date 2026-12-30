@@ -3201,6 +3201,12 @@ export class Analysis {
     this.unknown();
     return ANY;
   }
+  // nobody can tell if a promise that is only awaited was ever made
+  plainPromises() {
+    if (!this.untouched()) return false;
+    const { f, o } = this.lookup(this.clsOf(this.realm.PromisePrototype), 'constructor');
+    return !f && o.length === 1 && o[0].native === 'Promise';
+  }
   settle(v) {
     let r = v.f & O ? ANY : V.withFlags(v, -1, []);
     for (const o of v.o) r = join(r, !o.value ? this.awaited(o) : this.follows(o) ? ANY : this.settling?.has(o) ? BOT : this.settleOnce(o));

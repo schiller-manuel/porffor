@@ -2046,7 +2046,7 @@ export class Body {
     if (!opts.isNew && !opts.isSuper && x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) { this.line(this.throwText('TypeError', `Class constructor ${x.fn.jsName} cannot be invoked without 'new'`)); return; }
     let t = opts.list && !isTyped(x) && (this.c.general ?? this.c).nodes[i.id]?.blind ? a.cloneFor(x, ANY, 0, null, true) : this.versionOf(x, thisv, args, i, opts.list ? null : args.length);
     const place = t.fn.generator ? this.placed(i) : null;
-    if (place) t = place.steps; else if (t.fn.async || t.fn.generator) return this.callCoroutine(t, fv, thisv, args, done, opts);
+    if (place) t = place.steps; else if (t.fn.async || t.fn.generator) return this.callCoroutine(i, t, fv, thisv, args, done, opts);
     if (this.often(i)) t.often = true;
     if (!t.sig) t.given = args.map(x => x.rep === 'box' && !this.wideCode(x.code));
     const sig = em.signature(t);
@@ -2116,7 +2116,7 @@ export class Body {
   }
 
   call(i) {
-    const done = v => this.assign(i, v);
+    const done = v => this.awaited(i) ? this.waitFor(v) : this.assign(i, v);
     if (i.op === 'call') {
       this.callValue(i, this.val(i.a[0]), this.val(i.a[1]), this.args(i, 2), done);
       if (this.shaky?.has(i)) this.refresh(i);
