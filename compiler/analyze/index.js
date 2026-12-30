@@ -3133,8 +3133,12 @@ export class Analysis {
   awaited(o) {
     if (o.value) return this.settle(this.read(o.value));
     if (o.leaked && !o.realm && o.kind === 'object' || o.kind === 'host') { this.unknown(); return ANY; }
-    const t = this.lookup(o, 'then');
-    if (t.f === U && !t.o.length) return objOf(o, o.single);
+    const none = t => t.f === U && !t.o.length;
+    if (none(this.lookup(o, 'then'))) {
+      // the runtime looks for it too, also where no prototype leads to it
+      if (!none(this.lookup(this.clsOf(this.realm.ObjectPrototype), 'then'))) this.expose(o);
+      return objOf(o, o.single);
+    }
     this.loosen(o);
     this.unknown();
     return ANY;
