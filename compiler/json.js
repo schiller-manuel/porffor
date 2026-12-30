@@ -65,79 +65,132 @@ static u8* json_put(u8* p, const char* s, u32 n) {
   memcpy(p, s, n);
   return p + n;
 }
-// bytes that are no plain characters, the lowest is always right
-#define JSON_ODD(x) (((((x) - 0x2020202020202020ull) & ~(x)) | ((((x) ^ 0x2222222222222222ull) - 0x0101010101010101ull) & ~((x) ^ 0x2222222222222222ull)) | ((((x) ^ 0x5C5C5C5C5C5C5C5Cull) - 0x0101010101010101ull) & ~((x) ^ 0x5C5C5C5C5C5C5C5Cull))) & 0x8080808080808080ull)
 #define JSON_SPECIAL(c) ((c) < 32 || (c) == '"' || (c) == '\\\\')
-static u8* json_escape(u8* p, u32 c) {
-  *p++ = '\\\\';
-  if (c == '"' || c == '\\\\') *p++ = (u8)c;
-    else if (c >= 8 && c <= 13 && c != 11) *p++ = (u8)"btn.fr"[c - 8];
-    else { memcpy(p, "u00", 3); p[3] = (u8)('0' + (c >> 4)); p[4] = (u8)"0123456789abcdef"[c & 15]; p += 5; }
-  return p;
+// copies 16 bytes. bits are set in those of the first n that belong to a character that has to be escaped
+static const u8 json_first[] = { 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+#ifdef __TINYC__
+#define JSON_NOT(x, c, m) (((((x) ^ (c)) & (m)) + (m)) | ((x) ^ (c)))
+static inline u64 json_odd(u64 x, int wide) {
+  const u64 m = 0x7f7f7f7f7f7f7f7full, w = 0x7fff7fff7fff7fffull;
+  return wide ? ~((((x & w) + 0x7fe07fe07fe07fe0ull) | x) & JSON_NOT(x, 0x0022002200220022ull, w) & JSON_NOT(x, 0x005c005c005c005cull, w) & JSON_NOT(x & 0xf800f800f800f800ull, 0xd800d800d800d800ull, w)) & ~w
+    : ~((((x & m) + 0x6060606060606060ull) | x) & JSON_NOT(x, 0x2222222222222222ull, m) & JSON_NOT(x, 0x5c5c5c5c5c5c5c5cull, m)) & ~m;
+}
+static inline u64 json_copy(u8* p, const u8* q, u32 n, int wide, u64* more) {
+  u64 x[2], in[2];
+  memcpy(x, q, 16);
+  memcpy(p, x, 16);
+  memcpy(in, json_first + 16 - n, 16);
+  *more = json_odd(x[1], wide) & in[1];
+  return json_odd(x[0], wide) & in[0];
+}
+#else
+typedef u8 porf_16x8 __attribute__((vector_size(16)));
+static inline u64 json_copy(u8* p, const u8* q, u32 n, int wide, u64* more) {
+  porf_2x64 all, in;
+  memcpy(&all, q, 16);
+  memcpy(p, &all, 16);
+  memcpy(&in, json_first + 16 - n, 16);
+  const porf_16x8 x = (porf_16x8)all;
+  const porf_8x16 w = (porf_8x16)all;
+  const porf_2x64 odd = in & (wide ? (porf_2x64)((w < 32) | (w == '"') | (w == '\\\\') | ((w & 0xf800) == 0xd800)) : (porf_2x64)((x < 32) | (x == '"') | (x == '\\\\')));
+  *more = odd[1];
+  return odd[0];
+}
+#endif
+static inline u8* json_escape(u8* p, u32 c) {
+  const u8 as = (u8)"\\0\\0\\0\\0\\0\\0\\0\\0btn\\0fr\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\\\\\0\\""[c > 34 ? 32 : c];
+  *p = '\\\\';
+  p[1] = as;
+  if (__builtin_expect(as != 0, 1)) return p + 2;
+  memcpy(p + 1, "u00", 3);
+  p[4] = (u8)('0' + (c >> 4));
+  p[5] = (u8)"0123456789abcdef"[c & 15];
+  return p + 6;
 }
 static PORF_NOINLINE u8* json_wide(u8* p, u64 s) {
   const u32 n = JSON_LEN(s);
   const u16* const q = (const u16*)JSON_CHARS(s);
   u32 all = 0;
   for (u32 i = 0; i < n; i++) all |= q[i];
-  if (json_end - p < (i64)n * 2 + 16) p = json_grow(p, (u64)n * 2 + 16);
+  if (json_end - p < (i64)n * 2 + 32) p = json_grow(p, (u64)n * 2 + 32);
   if (all < 256) {
     for (u32 i = 0; i < n; i++) {
       if (!JSON_SPECIAL(q[i])) { *p++ = (u8)q[i]; continue; }
-      if (json_end - p < (i64)(n - i) + 24) p = json_grow(p, (u64)(n - i) + 24);
+      if (json_end - p < (i64)(n - i) + 32) p = json_grow(p, (u64)(n - i) + 32);
       p = json_escape(p, q[i]);
     }
     return p;
   }
   const u64 head = (u64)(p - json_buf);
   *p = 2; p += 5;
-  for (u32 i = 0; i < n; i++) {
-    const u16 c = q[i];
-    if (!JSON_SPECIAL(c) && (c & 0xF800) != 0xD800) { memcpy(p, &c, 2); p += 2; continue; }
-    if ((c & 0xFC00) == 0xD800 && i + 1 < n && (q[i + 1] & 0xFC00) == 0xDC00) { memcpy(p, q + i++, 4); p += 4; continue; }
+  for (u32 i = 0; i < n;) {
+    const u32 k = n - i < 8 ? n - i : 8;
+    u64 b;
+    const u64 a = json_copy(p, (const u8*)(q + i), k * 2, 1, &b);
+    if (__builtin_expect(!(a | b), 1)) { p += k * 2; i += k; continue; }
+    const u32 at = (u32)(a ? __builtin_ctzll(a) : 64 + __builtin_ctzll(b)) >> 4;
+    p += at * 2; i += at;
+    const u16 c = q[i++];
+    if ((c & 0xFC00) == 0xD800 && i < n && (q[i] & 0xFC00) == 0xDC00) { memcpy(p, q + i++ - 1, 4); p += 4; continue; }
     u8 e[8];
-    u32 k = 6;
-    if (c < 128) k = (u32)(json_escape(e, c) - e);
+    u32 len = 6;
+    if (c < 128) len = (u32)(json_escape(e, c) - e);
       else { e[0] = '\\\\'; e[1] = 'u'; for (u32 j = 0; j < 4; j++) e[2 + j] = (u8)"0123456789abcdef"[c >> (12 - j * 4) & 15]; }
+    for (u32 j = 0; j < len; j++, p += 2) { const u16 u = e[j]; memcpy(p, &u, 2); }
     if (json_end - p < (i64)(n - i) * 2 + 32) p = json_grow(p, (u64)(n - i) * 2 + 32);
-    for (u32 j = 0; j < k; j++, p += 2) { const u16 u = e[j]; memcpy(p, &u, 2); }
   }
   const u32 count = (u32)((u64)(p - json_buf) - head - 5) / 2;
   memcpy(json_buf + head + 1, &count, 4);
   json.more += 5 + (u64)count;
   return p;
 }
+static PORF_NOINLINE u8* json_escaped(u8* p, const u8* q, u32 n) {
+  for (u32 i = 0; i < n;) {
+    // 64 characters can get 6 times as long
+    if (json_end - p < 448) p = json_grow(p, n - i);
+#ifndef __TINYC__
+    if (n - i >= 64) {
+      u64 a, b, c, d;
+      if (__builtin_expect(!(json_copy(p, q + i, 16, 0, &a) | json_copy(p + 16, q + i + 16, 16, 0, &b) | json_copy(p + 32, q + i + 32, 16, 0, &c) | json_copy(p + 48, q + i + 48, 16, 0, &d) | a | b | c | d), 1)) {
+        p += 64; i += 64;
+        continue;
+      }
+    }
+#endif
+    for (const u32 to = n - i < 64 ? n : i + 64; i < to; i += 16) {
+      const u32 k = n - i < 16 ? n - i : 16;
+      u64 odd[2];
+      odd[0] = json_copy(p, q + i, k, 0, odd + 1);
+      u32 from = 0;
+      for (u32 half = 0; half < 2; half++) for (u64 x = odd[half]; x;) {
+        const u32 at = (u32)__builtin_ctzll(x) >> 3;
+        x &= ~0xffull << at * 8;
+        p = json_escape(p + half * 8 + at - from, q[i + half * 8 + at]);
+        from = half * 8 + at + 1;
+        memcpy(p, q + i + from, 16);
+      }
+      p += k - from;
+    }
+  }
+  return p;
+}
 static PORF_NOINLINE u8* json_long(u8* p, u64 s) {
   if (JSON_WIDE(s)) return json_wide(p, s);
   const u32 n = JSON_LEN(s);
   const u8* const q = JSON_CHARS(s);
-  if (json_end - p < (i64)n + 16) p = json_grow(p, (u64)n + 16);
-  for (u32 i = 0; i < n;) {
-    const u32 left = n - i;
-    u64 x;
-    memcpy(&x, q + i, 8);
-    memcpy(p, &x, 8);
-    u64 odd = JSON_ODD(x);
-    if (left < 8) odd &= (1ull << left * 8) - 1;
-    const u32 k = odd ? (u32)__builtin_ctzll(odd) >> 3 : left < 8 ? left : 8;
-    p += k; i += k;
-    if (__builtin_expect(!odd, 1)) continue;
-    if (json_end - p < (i64)(n - i) + 24) p = json_grow(p, (u64)(n - i) + 24);
-    p = json_escape(p, q[i++]);
+  if (n >= 16 && n <= 64 && json_end - p >= 64) {
+    u64 a, b, c, d, odd = json_copy(p, q, 16, 0, &a) | json_copy(p + n - 16, q + n - 16, 16, 0, &b) | a | b;
+    if (n > 32) odd |= json_copy(p + 16, q + 16, 16, 0, &c) | json_copy(p + n - 32, q + n - 32, 16, 0, &d) | c | d;
+    if (__builtin_expect(!odd, 1)) return p + n;
   }
-  return p;
+  return json_escaped(p, q, n);
 }
 static inline u8* json_str(u8* p, u64 s) {
   const u32 n = JSON_LEN(s);
   if (__builtin_expect(n <= 16 && !JSON_WIDE(s), 1)) {
-    const u8* const q = JSON_CHARS(s);
-    u64 a, z, odd;
-    memcpy(&a, q, 8);
-    memcpy(p, &a, 8);
-    odd = JSON_ODD(a);
-    if (n < 8) odd &= (1ull << n * 8) - 1;
-      else { memcpy(&z, q + n - 8, 8); memcpy(p + n - 8, &z, 8); odd |= JSON_ODD(z); }
-    if (__builtin_expect(!odd, 1)) return p + n;
+    u64 b;
+    const u64 a = json_copy(p, JSON_CHARS(s), n, 0, &b);
+    if (__builtin_expect(!(a | b), 1)) return p + n;
   }
   return json_long(p, s);
 }
