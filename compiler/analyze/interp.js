@@ -1,6 +1,6 @@
 // evaluates top-level code at compile time, a statement that reaches anything impure is undone and left for runtime
 
-import { SHARED, makesFunctions, isFunc, isClass } from '../syntax/scope.js';
+import { SHARED, makesFunctions, isFunc, isClass, isRaw } from '../syntax/scope.js';
 import { children } from '../syntax/walk.js';
 import { Later } from './later.js';
 import { symbolName, isSymbolName, isPrivate, nameOf, fold } from './value.js';
@@ -84,7 +84,8 @@ const isCallThis = c => c.type === 'MemberExpression' && c.object.type === 'Iden
 const movable = x => x._movable ??= moves(x, false, false, []);
 const moves = (x, loop, leaves, labels) => {
   switch (x.type) {
-    case 'ReturnStatement': case 'Super': case 'AwaitExpression': case 'YieldExpression': case 'TaggedTemplateExpression': case 'EvalCode': case 'WithStatement': return false;
+    case 'ReturnStatement': case 'Super': case 'AwaitExpression': case 'YieldExpression': case 'EvalCode': case 'WithStatement': return false;
+    case 'TaggedTemplateExpression': if (isRaw(x.tag)) return false; break;
     case 'BreakStatement': return x.label ? labels.includes(x.label.name) : leaves;
     case 'ContinueStatement': return x.label ? labels.includes(x.label.name) : loop;
     case 'ThisExpression': return !!x._b;
@@ -118,6 +119,7 @@ export class Interp {
     this.later = null; // what statements left for runtime do
     this.late = new Map(); // names they add, with the old values
     this.symbols = new Map(); // made by Symbol.for
+    this.templates = new Map(); // what tags are given, one for each place
     this.watched = null; // program variables the global object is not to be asked for
     this.language = nextId; // objects from before are the language's own
     this.touched = new Map(); // given to those by the program, done again at startup
@@ -1087,13 +1089,15 @@ export class Interp {
           this.site = node;
           return this.call(g, self, args);
         }
-        if (c.type === 'MemberExpression') {
-          const r = this.ref(c, env, frame);
-          thisv = r.thisv;
-          f = r.get();
-        } else f = this.expr(c, env, frame);
+        [ f, thisv ] = this.callee(c, env, frame);
         if (node.optional && (f === undefined || f === null)) throw MISSING;
         const args = this.args(node.arguments, env, frame);
+        this.site = node;
+        return this.call(f, thisv, args);
+      }
+      case 'TaggedTemplateExpression': {
+        if (isRaw(node.tag)) stop('inline C');
+        const [ f, thisv ] = this.callee(node.tag, env, frame), args = [ this.template(node), ...this.args(node.quasi.expressions, env, frame) ];
         this.site = node;
         return this.call(f, thisv, args);
       }
@@ -1105,6 +1109,22 @@ export class Interp {
       }
     }
     stop(node.type);
+  }
+  callee(node, env, frame) {
+    if (node.type !== 'MemberExpression') return [ this.expr(node, env, frame), undefined ];
+    const r = this.ref(node, env, frame);
+    return [ r.get(), r.thisv ];
+  }
+  template(node) {
+    let o = this.templates.get(node);
+    if (o) return o;
+    const [ cooked, raw ] = [ 'cooked', 'raw' ].map(k => this.array(node.quasi.quasis.map(x => x.value[k] ?? undefined), node));
+    o = cooked;
+    o.props.set('raw', { ...prop(raw, false), ro: true, fixed: true });
+    o.closed = raw.closed = 'freeze';
+    this.templates.set(node, o);
+    this.undo.push(() => this.templates.delete(node));
+    return o;
   }
   elemKey(v) { return typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : this.key(v); }
 

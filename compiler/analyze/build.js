@@ -2,7 +2,7 @@
 import { HOLE, keyOf } from './interp.js';
 import { nameOf } from './value.js';
 import { tests } from './tests.js';
-import { makesFunctions, TRANSPARENT } from '../syntax/scope.js';
+import { makesFunctions, isIntrinsic, isRaw, TRANSPARENT } from '../syntax/scope.js';
 // run nothing of the program
 const QUIET = new Set([ 'const', 'object', 'array', 'closure', 'env', 'param', 'this', 'phi', 'refine', 'typeof', 'getvar', 'setvar', 'getmem', 'setmem' ]);
 // statements with a value even when nothing in them has one
@@ -550,11 +550,7 @@ export default (fn, body, rootScope) => {
     return self;
   };
 
-  // internals written in place, others are functions of the library
-  const isIntrinsic = c => c.type === 'MemberExpression' ? !c.computed && (c.object.type === 'Identifier' ? c.object.name === 'Porffor' && !c.object._b : c.object.type === 'MemberExpression' && isIntrinsic(c.object)) : c.type === 'Identifier' && c.name.startsWith('__Porffor_') && !c._b;
-  const isRaw = tag => tag.type === 'MemberExpression' && tag.object.type === 'Identifier' && tag.object.name === 'Porffor' && !tag.object._b ||
-    tag.type === 'MemberExpression' && tag.object.type === 'MemberExpression' && tag.object.object.type === 'Identifier' && tag.object.object.name === 'Porffor' && !tag.object.object._b;
-
+  // internals not written in place are functions of the library
   const internal = (node, c) => {
     if (!isIntrinsic(c)) return null;
     const path = c.type === 'MemberExpression' ? pathOf(c) : c.name.slice(10).replace('_', '.'), args = node.arguments;

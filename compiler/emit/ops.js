@@ -729,8 +729,13 @@ export default B => {
       }
       case 'template': {
         if (skip) return;
-        const at = this.em.image.alloc(8), { quasis } = i.x.node.quasi;
-        this.em.image.put(at, undefined, 'box');
+        // all versions of a function share it
+        const all = this.em.templates ??= new Map(), { quasis } = i.x.node.quasi;
+        let at = all.get(i.x.node);
+        if (at === undefined) {
+          all.set(i.x.node, at = this.em.image.alloc(8));
+          this.em.image.put(at, undefined, 'box');
+        }
         this.line(`if (M(Raw8, IMG + ${at}, 0) == JV_UNDEFINED_BITS) {`);
         const cooked = [], raws = [];
         for (const { value } of quasis) { cooked.push(value.cooked === undefined || value.cooked === null ? ident('undefined') : literal(value.cooked)); raws.push(literal(value.raw)); }

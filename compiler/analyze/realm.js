@@ -40,6 +40,12 @@ for (const x of [ 'indexOf', 'lastIndexOf', 'includes', 'startsWith', 'endsWith'
 for (const x of [ 'toLowerCase', 'toUpperCase', 'trim', 'trimStart', 'trimEnd', 'toString', 'valueOf' ])
   natives['String.prototype.' + x] = (it, t) => str(it, t)[x]();
 natives['String.prototype.concat'] = (it, t, a) => str(it, t).concat(...a.map(v => it.toStr(v)));
+natives['String.raw'] = (it, _, [ o, ...a ]) => {
+  const raw = it.get(o, 'raw'), n = arr(raw).elems.length;
+  let out = '';
+  for (let i = 0; i < n; i++) out += it.toStr(it.get(raw, i)) + (i + 1 < n && i < a.length ? it.toStr(a[i]) : '');
+  return out;
+};
 natives['String.prototype.split'] = (it, t, a) => { const s = str(it, t); return it.array(s.split(a[0] instanceof HObj ? host(it, a[0], s) : a[0], undef(it, a[1])), it.site); };
 for (const x of [ 'replace', 'replaceAll' ]) natives['String.prototype.' + x] = (it, t, a) => {
   const s = str(it, t), re = a[0] instanceof HObj ? host(it, a[0], s) : it.toStr(a[0]);

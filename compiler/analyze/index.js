@@ -3556,7 +3556,14 @@ export class Analysis {
         return v[0].o.length || v[0].f & O ? join(r, V.withFlags(v[0], O)) : r;
       }
       case 'privatein': return BOOLEAN;
-      case 'template': { const cls = this.arrayAt(i.x.node); this.write(cls.elem, STRING); this.loosen(cls); return objOf(cls); }
+      case 'template': {
+        const made = this.it.templates.get(i.x.node);
+        if (made) return this.avOf(made);
+        const cls = this.arrayAt(i.x.node);
+        this.write(cls.elem, STRING);
+        this.loosen(cls);
+        return objOf(cls);
+      }
       case 'toobject': this.escape(v[0]); return OBJECT;
       case 'import': case 'importmeta': this.unknown(); return ANY;
       case 'rawout': {

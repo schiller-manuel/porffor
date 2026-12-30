@@ -297,12 +297,13 @@ export class Later {
         }
         break;
       }
+      case 'TaggedTemplateExpression': this.after.push(() => this.gone(node.tag, node.quasi.expressions, env)); break;
       case 'ClassDeclaration': case 'FunctionDeclaration':
         if (node.id) { const c = this.cell(node.id, env); if (c && (node.type === 'ClassDeclaration' || c.value === undefined)) this.cellWritten(c); }
         break;
     }
     if (isFunc(node)) return this.body(node, env);
-    children(node, x => this.scan(x, env, x === node.callee || node.type === 'BinaryExpression'));
+    children(node, x => this.scan(x, env, x === node.callee || x === node.tag || node.type === 'BinaryExpression'));
   }
 
   gone(callee, args, env) {
