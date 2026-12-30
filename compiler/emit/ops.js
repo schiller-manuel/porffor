@@ -771,7 +771,7 @@ export default B => {
       const text = `static NOINLINE void arr_more(u32 a, u32 kind, u32 to, u64 cap) {
   if (cap > ${MAX_LENGTH}) porf_throw_new(${TYPES.rangeerror}, 0);
   const u32 w = kind == EL4 || kind == ELREF ? 4 : 8, n = LEN(a), old = ELS(a), e = ALLOC((8 + (u32)cap * w + 7) & ~7u);
-  M(Raw, e, 0) = M(Raw, old, 0) & ~(ASKED | MOVED); LEN(e) = (u32)cap;
+  M(Raw, e, 0) = M(Raw, old, 0) & ~(ASKED | MOVED | INSIDE); LEN(e) = (u32)cap;
   if (n) memcpy(P(e, 8), P(old, 8), (size_t)n * w);
   CAP(a) = (u32)cap; ELS(a) = e;
   WB(a, 12, e);

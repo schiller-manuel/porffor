@@ -21,7 +21,6 @@ import strings, { findAppends } from './strings.js';
 import bounds from './bounds.js';
 
 export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL4', i64: 'EL8', f64: 'EL8', ti: 'EL8' };
-const newArray = (c, kind, n) => n <= 4 ? `arr4_${kind}(${c.cid}, ${c.size}, ${n})` : `arr_new(${c.cid}, ${c.size}, ${kind}, ${n}, ${n + (n & 1)})`;
 const IRT = { __proto__: null, b: C.i32, i32: C.i32, ref: C.u32, i64: C.i64, f64: C.f64, ti: C.u64, box: C.u64 };
 const f64 = new Float64Array(1), bits64 = new BigUint64Array(f64.buffer);
 export const FUNC_B = hex(boxBits(TYPES.function)), ARRAY_B = hex(boxBits(TYPES.array));
@@ -509,13 +508,14 @@ export class Emitter {
       list = list.filter(x => x[1] === 'ref' || x[1] === 'box' || x[1] === 'jv');
       if (list.some(x => x[0] >= 256 || x[1] === 'jv')) {
         slots.push(...list.map(([ off, rep ]) => off / 4 | (rep === 'box' ? 0x8000 : rep === 'jv' ? 0x4000 : 0)));
-        return `{1,${slots.length - list.length},${list.length}}`;
+        return `{1,0,${slots.length - list.length},${list.length}}`;
       }
       for (const [ off, rep ] of list) if (rep === 'ref') refs |= 1n << BigInt(off / 4); else boxes |= 1n << BigInt(off / 4);
-      return `{0,${hex(refs)},${hex(boxes)}}`;
+      return `{0,0,${hex(refs)},${hex(boxes)}}`;
     };
     const last = library?.layout ?? layout, groups = library ? [ ...layout.groups, ...last.groups ] : layout.groups;
     for (const c of layout.types) {
+      if (c.kind === 'array' && c.size === 16) { types[c.cid] = /^(ref|box)$/.test(layout.repOf(layout.group(c.elem))) ? '{0,1}' : '{0,0,8}'; continue; }
       const l = layout.fieldsOf(c).map(f => [ layout.group(f).off, layout.repOf(layout.group(f)) ]);
       if (c.kind === 'array') l.push([ 12, 'ref' ]);
       if (c.match && c.asked) l.push([ 24, 'box' ]);
@@ -1577,11 +1577,12 @@ export class Body {
   }
 
   // made: into something just made, so no barrier is needed. 'only' when nothing at all came between
-  store(slot, obj, off, v, made = false) {
+  // array: whose elements obj are
+  store(slot, obj, off, v, made = false, array = null) {
     const g = this.layout.group(slot), rep = this.layout.repOf(g);
     const code = this.em.conv(v, rep, g.av);
     this.line(`M(G${g.id}, ${obj}, ${off}) = ${code};`);
-    if ((rep === 'ref' || rep === 'box' || rep === 'jv') && this.heapValue(v) && !/^(\(IMG \+ |LOCAL\()/.test(obj) && !(made && !(v.av.f & BIG) && (made === 'only' || /^(\w+\()?v\d+\)?$/.test(v.code)))) this.line(`WB(${obj}, ${off}, 0);`);
+    if ((rep === 'ref' || rep === 'box' || rep === 'jv') && this.heapValue(v) && !/^(\(IMG \+ |LOCAL\()/.test(obj) && !(made && !(v.av.f & BIG) && (made === 'only' || /^(\w+\()?v\d+\)?$/.test(v.code)))) this.line(array ? `WBA(${array}, ${obj}, ${off});` : `WB(${obj}, ${off}, 0);`);
   }
   unlessNumber(v, rep, code) { return rep === 'box' && v.av.f & NUM ? `if (!ISNUM(${code})) ` : ''; }
   heapValue(v) { return v.av.o.some(x => x.alloc || x.ctor || !x.insts.length) || (v.av.f & S && (!v.av.s || v.av.s.some(x => this.a.built.has(x)))) || (v.av.f & (O | BIG | SYM)) !== 0; }
@@ -1847,7 +1848,7 @@ export class Body {
     this.line(`((struct G${g.id}*)(${view.p} + ${at} * ${SIZE[rep]}))->v = ${s};`);
     const els = `(u32)(${view.p} - 8 - (char*)MEM)`;
     this.notInts(rep, v, s, els);
-    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBE(${els}, 8 + (u32)${at} * ${SIZE[rep]}, 0);`);
+    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBA(${this.val(i.a[0]).code}, ${els}, 8 + (u32)${at} * ${SIZE[rep]});`);
     if (this.clean) return;
     this.line('} else {');
     this.anysetelem(i);
@@ -1922,7 +1923,7 @@ export class Body {
     const e = this.temp('u32', `ELS(${obj})`);
     this.line(`M(${this.em.struct(slot)}, ${e}, 8 + ${at} * ${SIZE[rep]}) = ${s};`);
     this.notInts(rep, v, s, e);
-    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBE(${e}, 8 + (u32)${at} * ${SIZE[rep]}, 0);`);
+    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBA(${obj}, ${e}, 8 + (u32)${at} * ${SIZE[rep]});`);
     this.line('}');
   }
 
@@ -2431,13 +2432,13 @@ export class Body {
   literalArray(c, values, to, made = null) {
     const { em } = this, n = values.length, rep = em.rep(c.elem);
     const fixed = values.every(v => this.layout.isConst(v.av) && !v.av.sym && (constOf(v.av) || isTyped(v.av.o[0])));
-    if (n && !made && !c.stored && !c.resized && !c.rewritten && fixed) {
+    if ((n || !c.grows) && !made && !c.stored && !c.resized && !c.rewritten && fixed) {
       // elements that never change are shared
       const e = em.image.elements(values.map(v => em.image.valueOf(v.av)), rep);
       this.line(`${to} = ALLOC(${c.size}); CID(${to}) = ${c.cid}; LEN(${to}) = ${n}; CAP(${to}) = 0; ELS(${to}) = IMG + ${e};`);
       return this.initMore(c, to);
     }
-    this.line(`${to} = ${made ?? newArray(c, KIND[rep], n)};`);
+    this.line(`${to} = ${made ?? this.newArray(c, n)};`);
     this.initMore(c, to);
     if (n >= 32 && fixed) {
       const list = values.map(v => em.image.valueOf(v.av)), e = em.image.elements(list, rep);
@@ -2447,12 +2448,16 @@ export class Body {
   }
   fill(c, arr, values) {
     const g = this.layout.group(c.elem), rep = this.layout.repOf(g), e = this.temp('u32', `ELS(${arr})`);
-    values.forEach((v, k) => this.store(c.elem, e, 8 + k * SIZE[rep], v, values.length <= 64));
+    values.forEach((v, k) => this.store(c.elem, e, 8 + k * SIZE[rep], v, values.length <= 64, arr));
     if (rep === 'ti' && values.some(v => !this.whole(v.av))) this.line(`ELKIND(${e}) &= ~INTS;`);
+  }
+  newArray(c, n, grows = c.grows || c.resized) {
+    const rep = this.em.rep(c.elem), w = SIZE[rep], size = 24 + (grows ? Math.max(n + (n >> 1) + 1, 40 / w) : n) * w + 15 & ~15;
+    return c.size === 16 && size <= 160 ? `arr_few(${c.cid}, ${KIND[rep]}, ${n}, ${size})` : `arr_new(${c.cid}, ${c.size}, ${KIND[rep]}, ${n}, ${n + (n & 1) || 4})`;
   }
   initMore(c, obj) { if (c.more) this.line(`M(${this.em.struct(c.more)}, ${obj}, ${this.layout.group(c.more).off}) = JV_UNDEFINED_BITS;`); }
   typedArray(c, values, room = null) {
-    const rep = this.em.rep(c.elem), n = values.length, made = newArray(c, KIND[rep], n);
+    const rep = this.em.rep(c.elem), n = values.length, made = this.newArray(c, n, !n || c.grows);
     const a = this.temp('u32', room ? `${room} > 4 ? arr_new(${c.cid}, ${c.size}, ${KIND[rep]}, 0, ${room}) : ${made}` : made);
     this.initMore(c, a);
     if (n) this.fill(c, a, values);

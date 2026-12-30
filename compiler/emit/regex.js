@@ -1074,7 +1074,7 @@ static NOINLINE u32 rx_array(u64 s, u32 cid, u32 size, u32 kind, u32 n) {
   for (u32 k = 0; k < n; k++) {
     const u64 x = cap[k * 2] < 0 ? JV_UNDEFINED_BITS : str_sub(s, cap[k * 2], cap[k * 2 + 1]);
     const u32 e = ELS(a);
-    M(Raw8, e, 8 + k * 8) = x; WB(e, 8 + k * 8, 0);
+    M(Raw8, e, 8 + k * 8) = x; WBE(e, 8 + k * 8, 0);
   }
   return a;
 }
@@ -1105,7 +1105,7 @@ static void arr_add(u32 a, u32 kind, u64 x) {
   const u32 k = LEN(a);
   arr_grow(a, kind, k);
   const u32 e = ELS(a);
-  M(Raw8, e, 8 + k * 8) = x; WB(e, 8 + k * 8, 0);
+  M(Raw8, e, 8 + k * 8) = x; WBE(e, 8 + k * 8, 0);
 }
 static NOINLINE u32 rx_all(rx_fn f, u64 s, u32 cid, u32 size, u32 kind) {
   u32 a = 0, from = 0, n = SLEN(s);

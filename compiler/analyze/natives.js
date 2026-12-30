@@ -328,7 +328,7 @@ const RETURNS = [
 const moved = (a, name, thisv) => {
   if (name.startsWith('Array.prototype.') && MUTATING.has(name.slice(16))) for (const x of thisv.o) if (x.kind === 'array') {
     a.mix(x);
-    if (!name.endsWith('.push') && !a.frozen) x.rewritten = true;
+    if (!a.frozen) { if (!name.endsWith('.push')) x.rewritten = true; if (/(push|unshift|splice)$/.test(name)) x.grows = true; }
   }
 };
 // what maps and sets hold is known when general code calls their methods, null when it can be anything's
