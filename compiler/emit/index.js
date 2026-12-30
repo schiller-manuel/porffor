@@ -884,7 +884,7 @@ export class Body {
       const leave = after && to !== 'x' ? `{ r${i.id} = ${this.em.conv({ ...raw, code: t }, to, toAv)}; ${out} }` : out;
       if (intish(av)) {
         const wide = av.hi >= 2 ** 31 || av.lo < -(2 ** 31), known = !(raw.av.f & D) && raw.av.lo >= av.lo && raw.av.hi <= av.hi;
-        const whole = d => `${known ? `${d} != ${d}` : wide ? `!(${d} >= ${av.lo}.0 && ${d} <= ${av.hi}.0) || (double)(i64)${d} != ${d}` : `!(${d} >= -2147483648.0 && ${d} <= 2147483647.0) || (double)(int)${d} != ${d}`}${this.c.nz?.[i.id] ? ` || BD(${d}) == 1ull << 63` : ''}`;
+        const whole = d => `${known ? `${d} != ${d}` : wide ? `!(${d} >= ${cnum(av.lo)} && ${d} <= ${cnum(av.hi)}) || (double)(i64)${d} != ${d}` : `!(${d} >= -2147483648.0 && ${d} <= 2147483647.0) || (double)(int)${d} != ${d}`}${this.c.nz?.[i.id] ? ` || BD(${d}) == 1ull << 63` : ''}`;
         if (raw.rep === 'ti') this.line(`if (UNLIKELY(!${/^(M\((?!\w+, LOCAL)|\(\(struct)/.test(raw.code) ? 'ISIM' : 'ISI'}(${t}))) ${leave}`);
           else if (raw.rep === 'f64') this.line(`if (UNLIKELY(${whole(t)})) ${leave}`);
           else if (raw.rep === 'box') { const d = this.temp('double', `UD(${t})`); this.line(`if (UNLIKELY(${whole(d)})) ${leave}`); set(this.em.conv({ av, rep: wide ? 'i64' : 'i32', code: `(${wide ? 'i64' : 'int'})${d}` }, rep, av)); return; }
@@ -1163,12 +1163,12 @@ export class Body {
   }
   f64(v) { const n = this.num(v); return n.rep === 'f64' ? n.code : n.rep === 'x' ? '0.0' : constOf(n.av) ? cnum(constOf(n.av).v) : `(double)${n.code}`; }
   int32(v) {
-    const n = this.num(v);
+    const n = this.num(v), k = v.av.f & (BIG | SYM) ? null : constOf(n.av);
+    // first: where an integer equals 0.5, the constant isn't one
+    if (k) return String(k.v | 0) === '-2147483648' ? '(-2147483647-1)' : String(k.v | 0);
     if (n.rep === 'i32') return n.code;
     if (n.rep === 'i64') return `(int)${n.code}`;
     if (n.rep === 'x') return '0';
-    const k = v.av.f & (BIG | SYM) ? null : constOf(n.av);
-    if (k) return String(k.v | 0) === '-2147483648' ? '(-2147483647-1)' : String(k.v | 0);
     if (!(n.av.f & NAN) && n.av.lo >= -(2 ** 31) && n.av.hi <= 2 ** 31 - 1) return `(int)${n.code}`;
     return `d2i(${n.code})`;
   }
