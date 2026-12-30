@@ -599,6 +599,7 @@ export class Body {
     this.f = this.first = this.used = this.at = this.out = this.liveIn = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
     this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.tests = undefined;
     this.keeps = [];
+    this.partials = new Map(); // see strings.js
     this.near = false; // reads check the shape in place
     this.added = null;
     this.homes = c.fn ? em.homesOf(c) : null; // see local.js
@@ -756,7 +757,7 @@ export class Body {
   again(i) {
     if (i.op === 'br' || i.op === 'jmp' || i.op === 'toprim' && this.v.checks.has(i)) return true;
     if (i.op === 'getelem' && buffers(this.av(i.a[0]))) { const k = this.av(i.a[1]); if (!(k.f & ~(NUM | NZ)) && !k.o.length) return true; }
-    if (i.op === 'bin' && this.av(i).f & S || this.c.appends?.has(i)) return false;
+    if (i.op === 'bin' && this.av(i).f & S && !this.unmade(i) || this.c.appends?.has(i)) return false;
     return (AGAIN.has(i.op) || i.op === 'rt' && i.x.name === 'coercible') && !this.acts(i, true);
   }
   // checks share a way out when everything between them may be done again: back to where that starts

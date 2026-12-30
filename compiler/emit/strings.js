@@ -160,16 +160,27 @@ export const findAppends = em => {
 };
 
 export default (B, E) => {
+  // part of a larger sum, which is made at once
+  B.partial = function (i) {
+    const { vals } = this.v, u = i.uses[0];
+    return i.op === 'bin' && i.uses.length === 1 && this.v.reach[i.b.id] && isSum(vals, i) && !this.isConst(i) && isSum(vals, u) && !this.isConst(u) && folds(vals, i, u);
+  };
+  // all between it and where the larger one is made can be done again
+  B.unmade = function (i) {
+    let r = this.partials.get(i);
+    if (r === undefined) {
+      const [ u ] = i.uses;
+      r = this.partial(i) && (!this.slow?.folded.has(u) || this.unmade(u));
+      for (let k = i.id + 1; r && k < u.id; k++) r = this.again(this.c.ssa.instrs[k]);
+      this.partials.set(i, r);
+    }
+    return r;
+  };
   B.findFolds = function () {
     this.folded = new Set();
     if (!this.c.ssa.ops.has('bin') || this.c.fn.program && this.c.ssa.instrs.length > 4000) return;
-    const { vals } = this.v;
-    for (const i of this.c.ssa.instrs) {
-      if (i.op !== 'bin' || i.x !== '+' || i.uses.length !== 1 || !this.v.reach[i.b.id] || !this.used.has(i) || !isSum(vals, i) || this.isConst(i)) continue;
-      const u = i.uses[0];
-      // the general version goes on from where the fast one leaves
-      if (this.used.has(u) && isSum(vals, u) && !this.isConst(u) && folds(vals, i, u) && (!this.slow || this.slow.folded.has(i))) this.folded.add(i);
-    }
+    // the general version goes on from where the fast one leaves, which is before a part that can be done again
+    for (const i of this.c.ssa.instrs) if (this.used.has(i) && this.partial(i) && this.used.has(i.uses[0]) && (!this.slow || this.slow.folded.has(i) || this.again(i))) this.folded.add(i);
   };
   B.findSums = function () {
     this.extended = new Set();
