@@ -203,7 +203,9 @@ export default (B, E) => {
       if (base.op !== 'phi' && !isSum(vals, base) && !this.isMaybe(base)) continue;
       const names = [ base ];
       for (let k = 0; k < names.length; k++) for (const u of names[k].uses) if (COPIES.has(u.op) && !names.includes(u)) names.push(u);
-      const later = x => out[i.b.id].has(x) || x.uses.some(u => u !== i && this.used.has(u) && u.b === i.b && u.id > i.id && !this.folded.has(u));
+      // what goes into a larger sum is read when that is made
+      const read = u => this.folded.has(u) && u.op === 'bin' ? read(u.uses[0]) : u;
+      const later = x => out[i.b.id].has(x) || x.uses.some(u => this.used.has(u) && u.b === i.b && read(u) !== i && read(u).id > i.id);
       // parts are read as they are added
       const others = [], parts = x => x.a.forEach((y, n) => { if (this.folded.has(y)) parts(y); else if (x !== l || n) others.push(y); });
       parts(i);
