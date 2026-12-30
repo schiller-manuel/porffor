@@ -6,7 +6,7 @@ import { known, repOf } from './intrinsics.js';
 import { TYPES } from '../types.js';
 import { C, piece, num32, callValue, written } from './c.js';
 import { tries } from '../analyze/build.js';
-import { KIND, ARRAY_B, packer } from './index.js';
+import { KIND, ARRAY_B, FUNC_B, packer } from './index.js';
 
 // made here and not by syntax/walk.js: nodes of one place share a layout, and a program's have none
 export const ident = name => ({ type: 'Identifier', name });
@@ -66,8 +66,14 @@ export default B => {
         this.callTarget(i, x, f, self, args, r => this.constructed(r, self, done), { isSuper: true, newt: target, list });
       };
       this.split(parent, f => this.dispatch(f.av.o, f.code, c => ({ text: String(c.id), v: c }), c => known(c, { ...f, av: objOf(c, c.single) })), f => {
-        if (!f.av.f && f.av.o.length === 1 && f.av.o[0].kind === 'func') return known(f.av.o[0], f);
+        const own = f.av.o.filter(x => x.kind === 'func'), sure = own.length === 1 && !this.a.callsAny(f.av);
+        if (sure && !f.av.f && f.av.o.length === 1) return known(own[0], f);
         const b = any(this.temp('u64', this.em.conv(f, 'box')), f.av);
+        // as in callValue
+        if (sure) {
+          this.line(`if (UNLIKELY((${b.code} >> 43) != (${FUNC_B} >> 43))) ${this.throwText('TypeError', 'Super constructor is not a constructor')}`);
+          return known(own[0], { ...b, av: objOf(own[0], own[0].single) });
+        }
         const ok = this.builtin('__ecma262_IsConstructor', [ b ], BOOLEAN);
         this.line(`if (!${this.em.conv(ok, 'b')}) ${this.throwText('TypeError', 'Super constructor is not a constructor')}`);
         const given = args.map(x => this.arg(x)), all = list ? this.arg(this.plainList(list)) : null;
