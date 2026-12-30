@@ -4567,12 +4567,43 @@ static inline u32 porf_f64_to_u32(f64 d) {
 #define porf_f64_to_i32 porf_sat_i32
 #define porf_f64_to_u32 porf_sat_u32
 #endif
-// js %: positive int32 operands take the integer remainder, the rest (and -0) fmod
+// js %: fmod takes 20 times as long as a division. Up to 2^53 a quotient cut to an integer is right or one too high, and
+// what it leaves is exact in one step
 static inline f64 porf_mod(f64 a, f64 b) {
-  if (a > 0.0 && a <= 2147483647.0 && b >= 1.0 && b <= 2147483647.0) {
-    const i32 ia = (i32)a, ib = (i32)b;
-    if ((f64)ia == a && (f64)ib == b) return (f64)(ia % ib);
+  const f64 x = fabs(a), y = fabs(b);
+#if (defined(__aarch64__) || defined(__FMA__)) && !defined(__TINYC__)
+  const f64 q = trunc(x / y);
+  if (q <= 9007199254740992.0 && y <= 1.7976931348623157e308) {
+    const f64 r = __builtin_fma(-q, y, x);
+    return copysign(r < 0.0 ? r + y : r, a);
   }
+#else
+  if (x <= 9007199254740992.0 && y >= 1.0 && y <= 9007199254740992.0) {
+    const i64 n = (i64)x, d = (i64)y;
+    if ((f64)n == x && (f64)d == y) {
+      const i64 r = n - (i64)(x / y) * d;
+      return copysign((f64)(r < 0 ? r + d : r), a);
+    }
+  }
+#endif
+  return fmod(a, b);
+}
+
+// by an integer up to 2^31. The inverse is slightly too low, so the quotient is right or one too low
+static inline f64 porf_mod_by(f64 a, f64 b, f64 inverse) {
+  const f64 x = fabs(a);
+#if (defined(__aarch64__) || defined(__FMA__)) && !defined(__TINYC__)
+  const f64 q = trunc(x * inverse);
+  if (q <= 1125899906842624.0) {
+    const f64 r = __builtin_fma(-q, b, x);
+    return copysign(r >= b ? r - b : r, a);
+  }
+#else
+  if (x <= 1125899906842624.0) {
+    const f64 r = x - (f64)(i64)(x * inverse) * b;
+    return copysign(r >= b ? r - b : r, a);
+  }
+#endif
   return fmod(a, b);
 }
 

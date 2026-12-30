@@ -27,6 +27,12 @@ export const FUNC_B = hex(boxBits(TYPES.function)), ARRAY_B = hex(boxBits(TYPES.
 const STR_B = [ hex(boxBits(TYPES.string)), hex(boxBits(TYPES.bytestring)) ];
 
 const numBits = v => { f64[0] = v; return v !== v ? 0x7ff8000000000000n : bits64[0]; };
+// the next smaller double of a positive one
+const below = v => {
+  f64[0] = v;
+  bits64[0]--;
+  return f64[0];
+};
 const isInt32 = v => typeof v === 'number' && (v | 0) === v && !Object.is(v, -0);
 const TI = 0xFFF9n << 48n;
 
@@ -1349,7 +1355,7 @@ export class Body {
     }
     const p = this.f64(a), q = this.f64(b);
     const by = op === '%' && constOf(b.av)?.v;
-    if (Number.isInteger(by) && by >= 1 && by <= 2 ** 31 && Number.isInteger(Math.log2(by))) return this.within(i, av, `porf_mod_two(${p}, ${by}.0, ${1 / by})`);
+    if (Number.isInteger(by) && by >= 1 && by <= 2 ** 31) return this.within(i, av, Number.isInteger(Math.log2(by)) ? `porf_mod_two(${p}, ${by}.0, ${1 / by})` : `porf_mod_by(${p}, ${by}.0, ${below(below(1 / by))})`);
     if (op === '%') return this.within(i, av, `js_mod(${p}, ${q})`);
     if (op === '**') return { av, rep: 'f64', code: `js_pow(${p}, ${q})` };
     return this.within(i, av, `(${p} ${op} ${q})`);
