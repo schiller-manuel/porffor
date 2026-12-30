@@ -4032,6 +4032,8 @@ export class Analysis {
     this.replace(av => av.o.reduce((r, x) => join(r, objOf(same.get(x) ?? x)), V.withFlags(av, -1, [])), same, true);
     this.classes = this.classes.filter(c => !same.has(c));
     for (const c of same.keys()) this.converted.delete(c);
+    // merging what they hold can have found more to merge
+    this.crowds = this.crowds.map(l => l.map(x => same.get(x) ?? x));
     this.forget();
   }
   lacks(f) {
@@ -4107,6 +4109,7 @@ export class Analysis {
     this.replace(av => V.withFlags(av, -1, av.o.filter(x => !dead.has(x))), dead, true);
     for (const [ k, c ] of this.byKey) if (dead.has(c)) this.byKey.delete(k);
     this.classes = this.classes.filter(c => !dead.has(c));
+    this.crowds = this.crowds.map(l => l.filter(x => !dead.has(x)));
     for (const c of dead) this.converted.delete(c);
   }
   result(t) {
