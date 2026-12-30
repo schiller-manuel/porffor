@@ -17,16 +17,9 @@ const cpuCount = () => {
 export { nav as navigator };
 Object.defineProperty(nav, 'hardwareConcurrency', { value: cpuCount(), enumerable: true });
 
-const resolved = Promise.resolve();
 export const queueMicrotask = callback => {
   validateFunction(callback, 'callback');
-  resolved.then(() => {
-    try {
-      callback();
-    } catch (err) {
-      reportUncaught(err);
-    }
-  });
+  __Porffor_promise_microtask(callback, reportUncaught);
 };
 
 const uncloneable = value => new DOMException(`${typeof value === 'function' || typeof value === 'symbol' ? String(value) : Object.prototype.toString.call(value)} could not be cloned.`, 'DataCloneError');

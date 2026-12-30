@@ -266,8 +266,7 @@ export const __Porffor_iterator_awaitValue = (rec: any[], value: any, mode: i32)
     throw e;
   }
 
-  const after: Promise = __Porffor_promise_create();
-  __Porffor_then(promise, __Porffor_promise_newReaction(undefined, after, 0), __Porffor_promise_newReaction(close, after, 1));
+  if (Porffor.type(promise) == Porffor.TYPES.promise) __Porffor_then(promise, undefined, close);
   return promise;
 };
 
@@ -387,7 +386,7 @@ export const __Porffor_AsyncGenerator_run = (gen: __Porffor_AsyncGenerator, valu
     const done: boolean = Porffor.coroutine.resume(gen, value, mode);
     const yielded: any = Porffor.coroutine.value(gen);
     if (Porffor.coroutine.awaiting(gen)) {
-      Porffor.callThis(__Promise_prototype_then, yielded,
+      __Porffor_then(yielded,
         (v: any): void => __Porffor_AsyncGenerator_run(gen, v, 0, promise),
         (e: any): void => __Porffor_AsyncGenerator_run(gen, e, 1, promise));
     } else if (Porffor.type(yielded) == Porffor.TYPES.promise) {
@@ -441,7 +440,7 @@ export const __Porffor_AsyncIterator_prototype_Symbol_asyncDispose = function (t
       if (Porffor.type(ret) != Porffor.TYPES.function) throw new TypeError('Iterator return is not a function');
       const wrapper: Promise = __Porffor_promise_create();
       __Porffor_promise_resolve(ret.call(this, undefined), wrapper);
-      Porffor.callThis(__Promise_prototype_then, wrapper,
+      __Porffor_then(wrapper,
         (): void => __Porffor_promise_resolve(undefined, promise),
         (e: any): void => __Porffor_promise_reject(e, promise));
     }
