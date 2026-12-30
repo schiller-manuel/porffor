@@ -469,51 +469,10 @@ export const __String_prototype_endsWith = function (this: string, searchString:
 export const __ByteString_prototype_endsWith = function (this: bytestring, searchString: any, endPosition: any = undefined): boolean { return __Porffor_string_endsWith(this, searchString, endPosition); };
 
 // index of the first match from pos, else -1
-export const __Porffor_string_search = (str: string, search: any, pos: i32): i32 => {
-  const strPtr: i32 = Porffor.IR.ptr(str);
-  const searchPtr: i32 = Porffor.IR.ptr(search);
-  const searchLenX2: i32 = search.length * 2;
-
-  const last: i32 = strPtr + str.length * 2 - searchLenX2;
-  for (let ptr: i32 = strPtr + pos * 2; ptr <= last; ptr += 2) {
-    let match: boolean = true;
-    for (let i: i32 = 0; i < searchLenX2; i += 2) {
-      if (Porffor.IR.loadU16(ptr + i, 4) != Porffor.IR.loadU16(searchPtr + i, 4)) {
-        match = false;
-        break;
-      }
-    }
-
-    if (match) return (ptr - strPtr) / 2;
-  }
-  return -1;
-};
-
-
-export const __Porffor_bytestring_search = (str: any, search: any, pos: i32): i32 => {
-  const len: i32 = str.length;
-  const searchLen: i32 = search.length;
-  if (searchLen > len - pos) return -1;
-  if (searchLen == 0) return pos;
-
-  let out: i32 = -1;
-  Porffor.c`
-    const u8* start = MEM + (u32)${str}.val + 4;
-    const u8* find = MEM + (u32)${search}.val + 4;
-    const u8* last = start + ${len} - ${searchLen};
-    for (const u8* p = start + ${pos}; p <= last && (p = memchr(p, *find, (size_t)(last - p) + 1)) != NULL; p++) {
-      if (memcmp(p, find, (size_t)${searchLen}) == 0) {
-        ${out} = (i32)(p - start);
-        break;
-      }
-    }`;
-  return out;
-};
-
 export const __Porffor_string_find = (str: any, search: any, pos: i32): i32 => {
-  search = __Porffor_string_like(str, search);
-  if (search === undefined) return -1;
-  return Porffor.type(str) == Porffor.TYPES.bytestring ? __Porffor_bytestring_search(str, search, pos) : __Porffor_string_search(str, search, pos);
+  let at: i32 = 0;
+  Porffor.c`${at} = str_index(pk_obj(${str}), pk_obj(${search}), ${pos});`;
+  return at;
 };
 
 export const __Porffor_string_indexOf = (str: any, search: any, position: any): i32 => {
@@ -921,8 +880,7 @@ export const __Porffor_string_split = (str: any, separator: any, limit: any): an
     for (let i: i32 = 0; i < len && i < limit; i++) outLen = Porffor.array.fastPush(out, __Porffor_string_cut(str, i, i + 1));
   } else {
     let start: i32 = 0;
-    separator = __Porffor_string_like(str, separator);
-    while (separator !== undefined && outLen < limit) {
+    while (outLen < limit) {
       const at: i32 = __Porffor_string_find(str, separator, start);
       if (at == -1) break;
       outLen = Porffor.array.fastPush(out, __Porffor_string_cut(str, start, at));

@@ -365,26 +365,66 @@ static u64 str_substr(u64 s, double a, double l) {
   if (a < 0) a = a + n < 0 ? 0 : a + n;
   return str_sub(s, clampi(a, (u32)n), clampi(a + (l > 0 ? l : 0), (u32)n));
 }
-static int str_index(u64 s, u64 t, u32 from) {
-  const u32 n = SLEN(s), m = SLEN(t);
-  if (m == 0) return from < n ? from : n;
-  if (m > n) return -1;
-  if (!SWIDE(s) && !SWIDE(t)) {
-    const u8 *a = SCHARS(s), *b = SCHARS(t);
-    for (u32 i = from; i <= n - m; i++) {
-      const u8 *q = memchr(a + i, b[0], n - m + 1 - i);
-      if (!q) return -1;
-      i = q - a;
-      if (!memcmp(q, b, m)) return i;
-    }
-    return -1;
+// which units in the 8 bytes at x are the unit c: the top bit of each
+static inline __attribute__((always_inline)) u64 unit_marks(const u8 *x, u32 c, int wide) {
+  const u64 each = wide ? 0x0001000100010001ull : 0x0101010101010101ull, low = each * (wide ? 0x7FFF : 0x7F);
+  u64 v;
+  memcpy(&v, x, 8);
+  v ^= each * c;
+  return ~(((v & low) + low) | v | low);
+}
+static inline __attribute__((always_inline)) u64 str_marks(u64 s, u32 i, u32 c) {
+  const u32 left = (SLEN(s) - i) << SWIDE(s);
+  const u64 x = unit_marks(SCHARS(s) + ((size_t)i << SWIDE(s)), c, SWIDE(s));
+  return left < 8 ? x & ((1ull << left * 8) - 1) : x;
+}
+// goes on to the unit c, or at most 32 bytes before it
+static NOINLINE u32 str_skip(u64 s, u32 i, u32 c) {
+  const u32 n = SLEN(s);
+  const u8 *x = SWIDE(s) ? 0 : memchr(SCHARS(s) + i, c, n - i);
+  if (!SWIDE(s)) return x ? x - SCHARS(s) : n;
+  for (u16 any = 0; i < n; i += 16) {
+    for (u32 k = 0; k < 16; k++) any |= ((const u16*)SCHARS(s))[i + k] == (u16)c;
+    if (any) break;
   }
-  for (u32 i = from; i <= n - m; i++) {
-    u32 k = 0;
-    while (k < m && str_unit(s, i + k) == str_unit(t, k)) k++;
-    if (k == m) return i;
+  return i;
+}
+static inline __attribute__((always_inline)) int str_has(u64 s, u64 t, u32 at) {
+  const u32 m = SLEN(t), wide = SWIDE(s), l = m << wide;
+  if (m > SLEN(s) - at) return 0;
+  if (wide != (u32)SWIDE(t)) {
+    for (u32 k = 1; k < m; k++) if (str_unit(s, at + k) != str_unit(t, k)) return 0;
+    return 1;
+  }
+  const u8 *x = SCHARS(s) + ((size_t)at << wide);
+  if (l > 8) return !memcmp(x, SCHARS(t), l);
+  u64 a, b;
+  memcpy(&a, x, 8);
+  memcpy(&b, SCHARS(t), 8);
+  return !((a ^ b) << (64 - l * 8));
+}
+static inline __attribute__((always_inline)) int str_look(u64 s, u64 t, u32 i, int wide) {
+  const u32 last = SLEN(s) - SLEN(t), c = str_unit(t, 0), d = str_unit(t, 1);
+  for (u32 none = 0; i <= last; i += 8 >> wide) {
+    const u8 *p = SCHARS(s) + ((size_t)i << wide);
+    u64 x = unit_marks(p, c, wide) & unit_marks(p + (1 << wide), d, wide);
+    if (x) none = 0; else if (++none == 4) i = str_skip(s, i, c) - (8 >> wide);
+    for (; x; x &= x - 1) {
+      const u32 at = i + ((u32)__builtin_ctzll(x) >> (3 + wide));
+      if (at > last) return -1;
+      if (str_has(s, t, at)) return at;
+    }
   }
   return -1;
+}
+static int str_index(u64 s, u64 t, u32 from) {
+  const u32 n = SLEN(s), m = SLEN(t), c = m ? str_unit(t, 0) : 0, wide = SWIDE(s);
+  if (m == 0) return from < n ? from : n;
+  if (m > n || from > n - m || (!wide && c > 255)) return -1;
+  if (m > 1) return wide ? str_look(s, t, from, 1) : str_look(s, t, from, 0);
+  from = str_skip(s, from, c);
+  while (wide && from < n && ((const u16*)SCHARS(s))[from] != c) from++;
+  return from < n ? (int)from : -1;
 }
 
 static u64 num_str(double d) { return porf_pack(porf_num_to_str(d)); }
@@ -599,33 +639,6 @@ static int arr_back(u32 a, u32 kind, i64 at) {
 ` : ''}static u64 str_replace1(u64 s, u64 from, u64 to) {
   const int at = str_index(s, from, 0);
   return at < 0 ? s : str_cat(str_cat(str_sub(s, 0, at), to), str_sub(s, at + SLEN(from), SLEN(s)));
-}
-// which of the 8 bytes from unit i on are the unit c: the top bit of each
-static inline __attribute__((always_inline)) u64 str_marks(u64 s, u32 i, u32 c) {
-  const u32 wide = SWIDE(s), left = (SLEN(s) - i) << wide;
-  const u64 each = wide ? 0x0001000100010001ull : 0x0101010101010101ull, low = each * (wide ? 0x7FFF : 0x7F);
-  u64 x;
-  memcpy(&x, SCHARS(s) + ((size_t)i << wide), 8);
-  x ^= each * c;
-  x = ~(((x & low) + low) | x | low);
-  return left < 8 ? x & ((1ull << left * 8) - 1) : x;
-}
-// goes on to the unit c, or at most 32 bytes before it
-static NOINLINE u32 str_skip(u64 s, u32 i, u32 c) {
-  const u32 n = SLEN(s);
-  const u8 *x = SWIDE(s) ? 0 : memchr(SCHARS(s) + i, c, n - i);
-  if (!SWIDE(s)) return x ? x - SCHARS(s) : n;
-  for (u16 any = 0; i < n; i += 16) {
-    for (u32 k = 0; k < 16; k++) any |= ((const u16*)SCHARS(s))[i + k] == (u16)c;
-    if (any) break;
-  }
-  return i;
-}
-static inline __attribute__((always_inline)) int str_has(u64 s, u64 t, u32 at) {
-  const u32 m = SLEN(t);
-  if (m > SLEN(s) - at) return 0;
-  for (u32 k = 1; k < m; k++) if (str_unit(s, at + k) != str_unit(t, k)) return 0;
-  return 1;
 }
 static u32 str_split(u64 s, u64 sep, u32 cid, u32 size) {
   const u32 n = SLEN(s), m = SLEN(sep), wide = SWIDE(s), c = m ? str_unit(sep, 0) : 0;
