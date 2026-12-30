@@ -2044,14 +2044,14 @@ export class Analysis {
           for (const y of [ x, p ]) if (y.leaked) this.looseSlot(y.protoSlot, true); else if (y.loose) this.exposeSlot(y.protoSlot, true);
           let unknown = again || (sup.f & O) !== 0;
           if (!again) {
-            if (sup.f & N) this.write(x.protoSlot, this.avOf(this.realm.FunctionPrototype));
+            if (sup.f & N) { this.write(x.protoSlot, this.avOf(this.realm.FunctionPrototype)); this.write(p.protoSlot, NULL); }
             if (sup.f & ~(O | N)) this.throws('TypeError');
             for (const s of sup.o) {
               const q = this.lookup(s, 'prototype');
               // one class can be many made by the same code, what it extends can be another of those
               if (this.loops(x, [ s ]) || this.loops(p, q.o)) { unknown = true; continue; }
               this.write(x.protoSlot, objOf(s, s.single));
-              this.write(p.protoSlot, q.f & (ANY.f & ~(O | N)) && !q.o.length ? OBJECT : V.withFlags(q, O));
+              this.write(p.protoSlot, q.f & (ANY.f & ~(O | N)) && !q.o.length ? OBJECT : V.withFlags(q, O | N));
             }
           }
           if (unknown && !(x.protoSlot.av.f & O)) {
