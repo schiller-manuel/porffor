@@ -84,6 +84,12 @@ export const __JSON_isRawJSON = (O: any): boolean => {
 };
 
 export const __JSON_stringify = (value: any, replacer: any, space: any): string | bytestring | undefined => {
+  let out: any = undefined;
+  if (Porffor.fastAnd(Porffor.fastOr(Porffor.type(replacer) == Porffor.TYPES.undefined, replacer === null), Porffor.type(space) == Porffor.TYPES.undefined)) {
+    Porffor.c`${out} = porf_json_plain(${value});`;
+    return out;
+  }
+
   let keys: any = undefined;
   if (Porffor.type(replacer) != Porffor.TYPES.function) {
     if (Array.isArray(replacer)) {
@@ -116,7 +122,6 @@ export const __JSON_stringify = (value: any, replacer: any, space: any): string 
     ready = 1;
   }
 
-  let out: any = undefined;
   Porffor.c`${out} = porf_json_stringify(${value}, ${ready}, ${replacer}, ${keys}, ${space});`;
   return out;
 };
