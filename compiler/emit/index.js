@@ -2074,8 +2074,8 @@ export class Body {
     const { a, em } = this;
     if (x.kind === 'native') {
       if (!opts.own && (x.native === 'Object.prototype.hasOwnProperty' || x.native === 'Object.hasOwn') && !opts.isNew && !opts.list) {
-        let own = null;
-        for (const o of i.a) for (const k of i.a) if (o !== k) own ??= this.loopKey(o, k);
+        const [ o, k ] = x.native === 'Object.hasOwn' ? args : [ thisv, args[0] ], own = this.loopKey(o?.i, k?.i);
+        if (this.ownsLoopKey(o, k)) return done({ av: BOOLEAN, rep: 'b', code: '1' });
         if (own) {
           this.line(`if (${own.test}) {`);
           done({ av: BOOLEAN, rep: 'b', code: '1' });

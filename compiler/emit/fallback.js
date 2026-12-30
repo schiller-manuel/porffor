@@ -232,7 +232,16 @@ export default (Body, Emitter) => {
     this.genVoid({ type: 'AssignmentExpression', operator: '=', left: memberAt(this.operand(o), this.operand(k)), right: this.operand(v) });
   };
   B.methodOf = function (o, key, av) { return this.gen(member(this.operand(o), key), av); };
-  B.genericMethod = function (i, o, key, args, done) { this.finishCall(i, callOf(member(this.operand(o), key), this.operands(args)), done); };
+  B.genericMethod = function (i, o, key, args, done) {
+    const own = key === 'hasOwnProperty' && args.length === 1 ? this.loopKey(o.i, args[0].i) : null;
+    if (!own) return this.finishCall(i, callOf(member(this.operand(o), key), this.operands(args)), done);
+    const f = { av: ANY, rep: 'box', code: this.temp('u64', this.em.conv(this.methodOf(o, key, ANY), 'box')) };
+    this.line(`if (${own.test} && ${f.code} == ${this.em.conv({ av: ANY, rep: 'jv', code: this.link.functionValue('__Object_prototype_hasOwnProperty').text }, 'box')}) {`);
+    done({ av: BOOLEAN, rep: 'b', code: '1' });
+    this.line('} else {');
+    this.finishCall(i, callOf(this.operand(f), this.operands(args), this.operand(o)), done);
+    this.line('}');
+  };
   B.finishCall = function (i, node, done) {
     if (this.used.has(i) && !this.known(i)) done(this.gen(node, this.full(i))); else this.genVoid(node);
   };
@@ -542,17 +551,26 @@ export default (Body, Emitter) => {
       b.line('return memo[at].key == key && memo[at].count == porf_gc_count ? (u64)memo[at].shape << 32 | memo[at].list : 0;');
     });
   };
+  // the same variable or property, maybe written in between
+  const alike = (x, y) => (x = origin(x)) === (y = origin(y)) || x.op === y.op && x.x === y.x && /^(getvar|getprop|env|this)$/.test(x.op) && x.a.every((v, n) => alike(v, y.a[n]));
+  // the for in k is a key of
+  const loopOf = k => k && (k = origin(k)).op === 'getelem' && k.a[0].op === 'forinkeys' ? k.a[0] : null;
   // o[k] with k from for in over o: the property is where the key is
   B.loopKey = function (o, k) {
-    k = origin(k);
-    if (k.op !== 'getelem' || k.a[0].op !== 'forinkeys' || origin(k.a[0].a[0]) !== origin(o)) return null;
-    const shape = `fs${k.a[0].id}`, at = `fi${k.a[0].id}`;
-    if (!this.moreVars?.has(at)) return null;
-    const p = `(u32)${this.em.conv(this.val(o), 'box')}`;
-    return { test: `${shape} > 0xffffu && *(u16*)(MEM + ${p} + 6) == (u16)${shape}`, get: () => {
+    const loop = loopOf(k), shape = `fs${loop?.id}`, at = `fi${loop?.id}`;
+    if (!o || !this.moreVars?.has(at) || !alike(loop.a[0], o)) return null;
+    const box = this.em.conv(this.val(o), 'box'), p = `(u32)${box}`, plain = origin(loop.a[0]) === origin(o) ? '' : `(${box} >> 43) == (NULL_B >> 43) && ${p} && `;
+    return { test: `${shape} > 0xffffu && ${plain}*(u16*)(MEM + ${p} + 6) == (u16)${shape}`, get: () => {
       const v = this.temp('u32', `*(u32*)(MEM + ${p} + 12)`), n = `(${at} >> 3)`;
       return { av: ANY, rep: 'box', code: `porf_pack(porf_box(*(f64*)(MEM + ${v} + 8 + ${at} * 8ull + ${n} * 8ull), MEM[${v} + ${at} + ${n} * 64ull]))` };
     } };
+  };
+  // every object of the class has all of them
+  B.ownsLoopKey = function (o, k) {
+    const loop = loopOf(k?.i), c = o?.av.o[0], only = v => !v.f && v.o.length === 1 && v.o[0] === c;
+    if (!loop || !only(o.av) || !only(this.av(loop.a[0])) || !isTyped(c) || c.kind !== 'object') return false;
+    const all = this.a.keysOf(c), own = this.a.keysOf(c, [], true);
+    return all !== null && own?.length === all.length;
   };
   B.keysOf = function (v, shape = null) {
     const code = `${this.em.forInList()}(${this.em.conv(v, 'box')}, ${shape ? `(u64)(uintptr_t)&${shape}` : '0'})`;
