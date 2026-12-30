@@ -47,7 +47,7 @@ export class TextEncoder {
   }
 
   encode(input = '') {
-    return encodeUtf8(`${input}`);
+    return encodeUtf8(typeof input === 'string' ? input : `${input}`);
   }
 
   // whole characters that fit, as utf-8

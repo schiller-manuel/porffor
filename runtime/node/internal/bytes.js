@@ -20,11 +20,15 @@ export const adoptString = (p, n) => {
   return out;
 };
 
-export const encodeUtf8 = s => {
+export const utf8Length = s => {
   let n = 0;
   Porffor.c`${n} = porf_node_utf8_len(${s});`;
-  const out = new Uint8Array(n);
-  Porffor.c`porf_node_utf8_into(${s}, (u8*)porf_node_u8(${out}), (size_t)${n}, NULL);`;
+  return n;
+};
+
+export const encodeUtf8 = s => {
+  const n = utf8Length(s), out = new Uint8Array(n);
+  Porffor.c`porf_node_utf8_write(${s}, (u8*)porf_node_u8(${out}), (size_t)porf_jv_val(${n}));`;
   return out;
 };
 
@@ -115,12 +119,6 @@ export const decodeBase64 = s => {
   return n === out.length ? out : out.slice(0, n);
 };
 
-export const utf8Length = s => {
-  let n = 0;
-  Porffor.c`${n} = porf_node_utf8_len(${s});`;
-  return n;
-};
-
 export const decodeUtf8 = (view, start, end) => {
   let out;
   Porffor.c`${out} = porf_node_str(porf_node_u8(${view}) + (size_t)porf_jv_val(${start}), (size_t)(porf_jv_val(${end}) - porf_jv_val(${start})));`;
@@ -132,10 +130,7 @@ export const utf8DecodedLength = (view, start, end) => {
   let out = 0;
   Porffor.c`{
   const u8 *s = (const u8*)porf_node_u8(${view}) + (size_t)porf_jv_val(${start});
-  const size_t n = (size_t)(porf_jv_val(${end}) - porf_jv_val(${start}));
-  f64 units = 0;
-  for (size_t i = 0; i < n;) units += porf_node_utf8_next(s, n, &i) > 0xffff ? 2 : 1;
-  ${out} = units;
+  ${out} = porf_node_utf8_units(s, (size_t)(porf_jv_val(${end}) - porf_jv_val(${start})), 0);
 }`;
   return out;
 };
@@ -185,12 +180,7 @@ export const isUtf8Bytes = (view, length) => {
   Porffor.c`{
   const u8 *s = (const u8*)porf_node_u8(${view});
   const size_t n = (size_t)porf_jv_val(${length});
-  for (size_t i = 0; i < n;) {
-    const u8 b = s[i];
-    if (b < 0x80) {
-      i++;
-      continue;
-    }
+  for (size_t i = porf_node_ascii(s, n); i < n; i += porf_node_ascii(s + i, n - i)) {
     if (porf_node_utf8_next(s, n, &i) == 0xfffd && !(i >= 3 && s[i - 3] == 0xef && s[i - 2] == 0xbf && s[i - 1] == 0xbd)) {
       ${out} = 0;
       break;

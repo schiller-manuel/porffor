@@ -10,7 +10,44 @@ Porffor.c`
 #define PORF_NODE_BYTESTRING 195
 #define PORF_NODE_ARRAY 72
 
+// the top bit of every byte, and what is set in units that are not ascii
+#define PORF_NODE_HIGH 0x8080808080808080ull
+#define PORF_NODE_WIDE_HIGH 0xff80ff80ff80ff80ull
+
 extern char **environ;
+
+// how many bytes are ascii before the first that is not
+static size_t porf_node_ascii(const u8 *s, size_t len) {
+  size_t i = 0;
+  if (len < 8) {
+    while (i < len && s[i] < 0x80) i++;
+    return i;
+  }
+  for (u64 x[8]; i + 64 <= len; i += 64) {
+    memcpy(x, s + i, 64);
+    if ((x[0] | x[1] | x[2] | x[3] | x[4] | x[5] | x[6] | x[7]) & PORF_NODE_HIGH) break;
+  }
+  u64 x;
+  for (; i + 8 <= len; i += 8) {
+    memcpy(&x, s + i, 8);
+    x &= PORF_NODE_HIGH;
+    if (x) return i + (__builtin_ctzll(x) >> 3);
+  }
+  // the last word overlaps with what is known to be ascii
+  memcpy(&x, s + len - 8, 8);
+  x &= PORF_NODE_HIGH;
+  return x ? len - 8 + (__builtin_ctzll(x) >> 3) : len;
+}
+
+// the same for the text of a js string. its length is read as well if it is shorter than a word, that is ascii too
+static size_t porf_node_text_ascii(const u8 *b, u32 n) {
+  if (n >= 8) return porf_node_ascii(b, n);
+  u64 x = 0;
+  if (n >= 4) memcpy(&x, b + n - 8, 8);
+    else memcpy((u8*)&x + 4, b + n - 4, 4);
+  x &= PORF_NODE_HIGH;
+  return x == 0 ? n : n - 8 + (__builtin_ctzll(x) >> 3);
+}
 
 // utf-8 length of a js string
 static size_t porf_node_utf8_len(jsval v) {
@@ -18,36 +55,115 @@ static size_t porf_node_utf8_len(jsval v) {
   const u8 *b = (const u8*)(MEM + ptr + 4);
   size_t len = n;
   if (porf_jv_type(v) == PORF_NODE_BYTESTRING) {
-    u32 i = 0;
-    while (i + 8 <= n) {
-      // runs of ascii, 32 at a time
-      for (u64 x[4]; i + 32 <= n && (memcpy(x, b + i, 32), ((x[0] | x[1] | x[2] | x[3]) & 0x8080808080808080ull) == 0);) i += 32;
-      if (i + 8 > n) break;
-      u64 x;
+    u32 i = (u32)porf_node_text_ascii(b, n);
+    for (u64 x; i + 8 <= n; i += 8) {
       memcpy(&x, b + i, 8);
-      if ((x &= 0x8080808080808080ull) != 0) len += (size_t)((x >> 7) * 0x0101010101010101ull >> 56);
-      i += 8;
+      len += (size_t)(((x & PORF_NODE_HIGH) >> 7) * 0x0101010101010101ull >> 56);
     }
     for (; i < n; i++) len += b[i] >> 7;
     return len;
   }
+  if (n == 0) return 0;
+  // one byte more from 0x80 and from 0x800 on, but a surrogate pair only takes four
   const u16 *w = (const u16*)b;
-  for (u32 i = 0; i < n; i++) {
-    // runs of ascii, four units at a time
-    for (u64 x; i + 4 <= n && (memcpy(&x, w + i, 8), (x & 0xff80ff80ff80ff80ull) == 0);) i += 4;
-    if (i >= n) break;
-    const u32 c = w[i];
-    if (c < 0x80) continue;
-    if (c < 0x800) len += 1;
-      else if (c < 0xdc00 && c >= 0xd800 && i + 1 < n && (w[i + 1] & 0xfc00) == 0xdc00) { len += 2; i++; }
-      else len += 2;
+  len += (w[0] > 0x7f) + (w[0] > 0x7ff);
+  for (u32 i = 1; i < n;) {
+    const u32 end = n - i > 8192 ? i + 8192 : n;
+    int16_t more = 0;
+    for (; i < end; i++) more += (w[i] > 0x7f) + (w[i] > 0x7ff) - (((w[i - 1] & 0xfc00) == 0xd800) & ((w[i] & 0xfc00) == 0xdc00)) * 2;
+    len += more;
   }
   return len;
+}
+
+// all of a js string as utf-8 into out, where it fits into room, returns the length
+static size_t porf_node_utf8_write(jsval v, u8 *out, size_t room) {
+  const u32 ptr = porf_jv_ptr(v), n = *(u32*)(MEM + ptr);
+  const u8 *b = (const u8*)(MEM + ptr + 4);
+  u8 *o = out;
+  // one byte for every unit, so all of it is ascii
+  if (room == n) {
+    if (porf_jv_type(v) == PORF_NODE_BYTESTRING) porf_copy(out, b, n);
+      else for (u32 i = 0; i < n; i++) out[i] = (u8)((const u16*)b)[i];
+    return n;
+  }
+  // eight units take eight bytes or more, so what comes before the first other one can be written as eight
+  if (porf_jv_type(v) == PORF_NODE_BYTESTRING) {
+    size_t i = porf_node_text_ascii(b, n);
+    porf_copy(o, b, i);
+    o += i;
+    while (i < n) {
+      if (n - i >= 8) {
+        u64 x;
+        memcpy(&x, b + i, 8);
+        memcpy(o, &x, 8);
+        x &= PORF_NODE_HIGH;
+        const u32 run = x == 0 ? 8 : __builtin_ctzll(x) >> 3;
+        i += run;
+        o += run;
+        if (x == 0) continue;
+      } else if (b[i] < 0x80) {
+        *o++ = b[i++];
+        continue;
+      }
+      *o++ = 0xc0 | b[i] >> 6;
+      *o++ = 0x80 | (b[i++] & 0x3f);
+    }
+    return o - out;
+  }
+
+  const u16 *w = (const u16*)b;
+  for (u32 i = 0; i < n;) {
+    if (n - i >= 8) {
+      u64 x[2];
+      memcpy(x, w + i, 16);
+      if (((x[0] | x[1]) & PORF_NODE_WIDE_HIGH) == 0) {
+        u8 bytes[8];
+        for (i32 k = 0; k < 8; k++) bytes[k] = (u8)w[i + k];
+        memcpy(o, bytes, 8);
+        i += 8;
+        o += 8;
+        continue;
+      }
+    }
+    for (const u32 stop = n - i >= 8 ? i + 8 : n; i < stop;) {
+      u32 c = w[i++];
+      if (c < 0x80) {
+        *o++ = c;
+        continue;
+      }
+      if (c < 0x800) {
+        *o++ = 0xc0 | c >> 6;
+        *o++ = 0x80 | (c & 0x3f);
+        continue;
+      }
+      if ((c & 0xf800) == 0xd800) {
+        if (c < 0xdc00 && i < n && (w[i] & 0xfc00) == 0xdc00) {
+          c = 0x10000 + ((c - 0xd800) << 10) + (w[i++] - 0xdc00);
+          *o++ = 0xf0 | c >> 18;
+          *o++ = 0x80 | (c >> 12 & 0x3f);
+          *o++ = 0x80 | (c >> 6 & 0x3f);
+          *o++ = 0x80 | (c & 0x3f);
+          continue;
+        }
+        c = 0xfffd;
+      }
+      *o++ = 0xe0 | c >> 12;
+      *o++ = 0x80 | (c >> 6 & 0x3f);
+      *o++ = 0x80 | (c & 0x3f);
+    }
+  }
+  return o - out;
 }
 
 // js string as utf-8 into out, whole characters while they fit, *read gets the code units used
 static size_t porf_node_utf8_into(jsval v, u8 *out, size_t cap, u32 *read) {
   const u32 ptr = porf_jv_ptr(v), n = *(u32*)(MEM + ptr);
+  if ((size_t)n * 3 <= cap || (n <= cap && porf_node_utf8_len(v) <= cap)) {
+    if (read) *read = n;
+    return porf_node_utf8_write(v, out, cap);
+  }
+
   const u8 *b = (const u8*)(MEM + ptr + 4);
   const u16 *w = porf_jv_type(v) == PORF_NODE_BYTESTRING ? NULL : (const u16*)b;
   size_t p = 0;
@@ -55,12 +171,11 @@ static size_t porf_node_utf8_into(jsval v, u8 *out, size_t cap, u32 *read) {
   for (; i < n; i++) {
     // runs of ascii copy straight across, a word at a time
     if (w) {
-      for (u64 x; i + 4 <= n && p + 4 <= cap && (memcpy(&x, w + i, 8), (x & 0xff80ff80ff80ff80ull) == 0); i += 4, p += 4) {
+      for (u64 x; i + 4 <= n && p + 4 <= cap && (memcpy(&x, w + i, 8), (x & PORF_NODE_WIDE_HIGH) == 0); i += 4, p += 4) {
         out[p] = (u8)x; out[p + 1] = (u8)(x >> 16); out[p + 2] = (u8)(x >> 32); out[p + 3] = (u8)(x >> 48);
       }
     } else {
-      for (u64 x[4]; i + 32 <= n && p + 32 <= cap && (memcpy(x, b + i, 32), ((x[0] | x[1] | x[2] | x[3]) & 0x8080808080808080ull) == 0); i += 32, p += 32) memcpy(out + p, x, 32);
-      for (u64 x; i + 8 <= n && p + 8 <= cap && (memcpy(&x, b + i, 8), (x & 0x8080808080808080ull) == 0); i += 8, p += 8) memcpy(out + p, &x, 8);
+      for (u64 x; i + 8 <= n && p + 8 <= cap && (memcpy(&x, b + i, 8), (x & PORF_NODE_HIGH) == 0); i += 8, p += 8) memcpy(out + p, &x, 8);
     }
     if (i >= n) break;
     u32 c = w ? w[i] : b[i];
@@ -87,10 +202,10 @@ static size_t porf_node_utf8_into(jsval v, u8 *out, size_t cap, u32 *read) {
 
 // js string -> malloc'd nul-terminated utf-8
 static char *porf_node_bytes(jsval v, size_t *len) {
-  const size_t cap = porf_node_utf8_len(v);
-  char *out = malloc(cap + 1);
-  out[porf_node_utf8_into(v, (u8*)out, cap, NULL)] = 0;
-  if (len) *len = cap;
+  const size_t n = porf_node_utf8_len(v);
+  char *out = malloc(n + 1);
+  out[porf_node_utf8_write(v, (u8*)out, n)] = 0;
+  if (len) *len = n;
   return out;
 }
 
@@ -133,28 +248,99 @@ static jsval porf_node_wide(u32 units, u16 **data) {
   return porf_box((f64)out, PORF_NODE_STRING);
 }
 
-// utf-8 bytes -> js string, a bytestring when ascii
-static jsval porf_node_str(const char *buf, size_t len) {
-  const u8 *s = (const u8*)buf;
+// the utf-16 length of utf-8 from its byte i on
+static size_t porf_node_utf8_units(const u8 *s, size_t len, size_t i) {
   size_t units = 0;
-  i32 ascii = 1;
-  for (size_t i = 0; i < len;) {
-    if (s[i] >= 0x80) ascii = 0;
-    units += porf_node_utf8_next(s, len, &i) > 0xffff ? 2 : 1;
+  while (i < len) {
+    if (s[i] < 0x80) {
+      const size_t run = porf_node_ascii(s + i, len - i);
+      units += run;
+      i += run;
+    } else units += porf_node_utf8_next(s, len, &i) > 0xffff ? 2 : 1;
   }
-  if (ascii) return porf_bstr_of(buf, (u32)len);
+  return units;
+}
 
-  u16 *d;
-  const jsval out = porf_node_wide((u32)units, &d);
-  for (size_t i = 0; i < len;) {
-    u32 c = porf_node_utf8_next(s, len, &i);
-    if (c > 0xffff) {
-      c -= 0x10000;
-      *d++ = 0xd800 | c >> 10;
-      *d++ = 0xdc00 | (c & 0x3ff);
-    } else *d++ = c;
+// utf-8 that is ascii up to i -> js string
+static jsval porf_node_str_wide(const u8 *s, size_t len, size_t i) {
+  // if all of it is valid, every byte that starts a character is one unit and those of four bytes are two
+  size_t units = i, at = i;
+  for (u64 x; at + 8 <= len; at += 8) {
+    memcpy(&x, s + at, 8);
+    const u64 starts = (~x | x << 1) & PORF_NODE_HIGH, four = x & x << 1 & x << 2 & x << 3 & PORF_NODE_HIGH;
+    units += ((starts >> 7) + (four >> 7)) * 0x0101010101010101ull >> 56;
+  }
+  for (; at < len; at++) units += ((s[at] & 0xc0) != 0x80) + (s[at] >= 0xf0);
+
+  u16 *start;
+  jsval out = porf_node_wide((u32)units, &start);
+  u16 *d = start + i;
+  for (size_t k = 0; k < i; k++) start[k] = s[k];
+
+  i32 counted = 0;
+  while (i < len) {
+    if (len - i >= 8) {
+      u64 x;
+      memcpy(&x, s + i, 8);
+      if ((x & PORF_NODE_HIGH) == 0) {
+        u16 wide[8];
+        for (i32 k = 0; k < 8; k++) wide[k] = s[i + k];
+        memcpy(d, wide, 16);
+        i += 8;
+        d += 8;
+        continue;
+      }
+    }
+    for (const size_t stop = len - i >= 8 ? i + 8 : len; i < stop;) {
+      const u32 b = s[i];
+      if (b < 0x80) {
+        *d++ = b;
+        i++;
+        continue;
+      }
+      if (b >= 0xc2 && b < 0xe0 && i + 1 < len && (s[i + 1] & 0xc0) == 0x80) {
+        *d++ = (b & 0x1f) << 6 | (s[i + 1] & 0x3f);
+        i += 2;
+        continue;
+      }
+      if ((b & 0xf0) == 0xe0 && i + 2 < len && (s[i + 1] & 0xc0) == 0x80 && (s[i + 2] & 0xc0) == 0x80) {
+        const u32 c = (b & 0xf) << 12 | (s[i + 1] & 0x3f) << 6 | (s[i + 2] & 0x3f);
+        if (c >= 0x800 && (c & 0xf800) != 0xd800) {
+          *d++ = c;
+          i += 3;
+          continue;
+        }
+      }
+
+      const size_t from = i;
+      u32 c = porf_node_utf8_next(s, len, &i);
+      if (c > 0xffff) {
+        c -= 0x10000;
+        *d++ = 0xd800 | c >> 10;
+        *d++ = 0xdc00 | (c & 0x3ff);
+        continue;
+      }
+      // invalid, so the units have to be counted
+      if (!counted) {
+        const size_t done = d - start, all = done + porf_node_utf8_units(s, len, from);
+        if (all != units) {
+          const u16 *old = start;
+          out = porf_node_wide((u32)all, &start);
+          memcpy(start, old, done * 2);
+          d = start + done;
+        }
+        counted = 1;
+      }
+      *d++ = c;
+    }
   }
   return out;
+}
+
+// utf-8 bytes -> js string, a bytestring when ascii
+static jsval porf_node_str(const char *buf, size_t len) {
+  const size_t ascii = porf_node_ascii((const u8*)buf, len);
+  return ascii == len ? porf_bstr_of(buf, (u32)len) : porf_node_str_wide((const u8*)buf, len, ascii);
 }
 
 // nul-terminated utf-8 -> js string
