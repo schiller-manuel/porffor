@@ -609,7 +609,7 @@ export class Body {
     this.fast = slow !== null;
     // all are set here so objects have one shape
     this.f = this.first = this.used = this.at = this.out = this.liveIn = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
-    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.tests = this.places = undefined;
+    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.small = this.tests = this.places = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
     this.walked = new Map(); // see ops.js
@@ -631,7 +631,7 @@ export class Body {
     b.growing = this.growing; b.spares = this.spares; b.tried = this.tried; b.tabled = this.tabled; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
     b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
     b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on; b.handed = this.handed; b.starts = this.starts;
-    b.safe = this.safe; b.tests = this.tests; b.keeps = this.keeps; b.places = this.places;
+    b.safe = this.safe; b.small = this.small; b.tests = this.tests; b.keeps = this.keeps; b.places = this.places;
     b.shown = null;
     return b;
   }
@@ -1372,7 +1372,7 @@ export class Body {
     const x = this.num(a), y = this.num(b);
     const ints = x.rep !== 'f64' && y.rep !== 'f64' && x.rep !== 'x' && y.rep !== 'x';
     if (ints && (rep === 'i32' || rep === 'i64')) {
-      const check = this.fast && this.v.checks.has(i) && !(this.clean && this.safe.has(i));
+      const check = this.fast && this.v.checks.has(i) && !this.small?.has(i) && !(this.clean && this.safe.has(i));
       if (op === '%') {
         if (check) this.line(`if (UNLIKELY(${y.code} == 0)) ${this.exit(i)}`);
         const wide = x.rep === 'i64' || y.rep === 'i64' ? '(i64)' : '';
