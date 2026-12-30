@@ -232,7 +232,7 @@ static void porf_gc_mark_typed_roots(void) {
 static inline __attribute__((always_inline)) int SWIDE(u64 s) { return !(s >> 50 & 1); }
 static inline __attribute__((always_inline)) u32 str_unit(u64 s, u32 i) { return SWIDE(s) ? ((const u16*)SCHARS(s))[i] : SCHARS(s)[i]; }
 static NOINLINE u64 str_cat(u64 a, u64 b) { return pk_obj(porf_str_concat(up_obj(a), up_obj(b))); }
-static u32 str_new(u32 n, int wide) { const u32 p = porf_alloc(4 + (wide ? n * 2 : n), 0); *(u32*)(MEM + p) = n; return p; }
+static u32 str_new(u32 n, int wide) { const u32 p = porf_alloc(4 + (wide ? n * 2 : n), wide ? ${TYPES.string} : ${TYPES.bytestring}); *(u32*)(MEM + p) = n; return p; }
 #define STR_B(p, wide) (${hex(tag(TYPES.string))} | (u64)!(wide) << 50 | (p))
 static NOINLINE u64 str_append(u64 a, u64 b) { return pk_obj(porf_str_append(up_obj(a), up_obj(b))); }
 static inline __attribute__((always_inline)) u64 str_seal(u64 s) { if (ISSTR(s)) porf_str_seal_call((u32)s); return s; }
