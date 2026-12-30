@@ -318,7 +318,7 @@ export default (Body, Emitter) => {
       back.push(`memcpy(${p.code}, c${p.code}, ${size});`);
     });
     for (const h of madeIn(this, e)) slots.push(copy(h.code, h.size));
-    const list = `u64 L[] = {${slots.join(', ') || '0'}};`;
+    const inside = this.triesAt(e.i), list = `u64 L[] = {${slots.join(', ') || '0'}};${inside.map(n => ` porf_try_depth = tf${n};`).reverse().join('')}`;
     if (!back.length) return this.line(`Lx${n}: { ${s}${list} ${sig.ret ? 'return ' : ''}${call} ${sig.ret ? '' : 'return;'} }`);
     this.line(`Lx${n}: { ${s}${list} ${sig.ret ? `const ${sig.wide ? 'jsval' : CTYPE[sig.ret]} r = ` : ''}${call} ${back.join(' ')} return${sig.ret ? ' r' : ''}; }`);
   };

@@ -3,6 +3,7 @@
 import { ARRAY_B } from './index.js';
 import { AV, STRING, S, I, O, BIG, SYM, NUM, NZ, ARGS, constOf, isTyped } from '../analyze/value.js';
 import { addsTo, COPIES } from '../analyze/index.js';
+import { tries } from '../analyze/build.js';
 import { C, num32, piece } from './c.js';
 import { hashOf } from './general.js';
 import { valueRep } from './layout.js';
@@ -23,7 +24,7 @@ const leftmost = (vals, i) => {
   while (folds(vals, l.a[0], l)) l = l.a[0];
   return l.a[0];
 };
-const uncopied = x => { while (COPIES.has(x.op) && x.uses.length === 1) x = x.a[0]; return x; };
+const uncopied = (x, any = false) => { while (COPIES.has(x.op) && (any || x.uses.length === 1)) x = x.a[0]; return x; };
 // what starts as a number hardly becomes a text, even when what's added is unknown
 const startsAsText = (vals, x, seen = new Set()) => {
   while (COPIES.has(x.op)) x = x.a[0];
@@ -114,14 +115,12 @@ static NOINLINE u64 chr_more(u64 s, u64 room, int c) {
   return str_more(s, room, 1, (u64[]){ box_str(chr_text(c)) });
 }`;
 
-// nothing else is written to a variable between reading it and adding to that
-const untouched = (get, sum) => {
-  const work = [ sum.b ];
-  for (const b of work) {
-    if (b.ins.some(x => x.op === 'setmem' && x.x === get.x && (b !== get.b || x.id > get.id) && (b !== sum.b || x.id < sum.id))) return false;
-    if (b !== get.b) for (const p of b.preds) if (!work.includes(p)) work.push(p);
+// a sum is what handlers read from then on
+const storedTo = (sum, v) => {
+  for (const i of sum.b.ins.slice(sum.b.ins.indexOf(sum) + 1)) {
+    if (i.op === 'setmem' ? i.x === v : !COPIES.has(i.op)) return i.op === 'setmem' && uncopied(i.a[0], true) === sum;
   }
-  return true;
+  return false;
 };
 
 // a sum made in place has to be stored at once, reading the old text again would show it with what was added
@@ -198,7 +197,7 @@ export default (B, E) => {
     this.extended = new Set();
     this.growing = new Set();
     this.spares = new Set();
-    this.tried = new Set(); // variables of a try block with room, what is read of them to add to, and the sums
+    this.tried = { rooms: new Set(), same: new Map(), shared: new Set() }; // see findTried
     this.tabled = new Set();
     if (!this.c.ssa.ops.has('bin') || this.c.fn.program && this.c.ssa.instrs.length > 4000) return;
     const { vals } = this.v, sums = this.c.ssa.instrs.filter(i => this.v.reach[i.b.id] && this.used.has(i) && !this.isConst(i) && (isSum(vals, i) || this.isMaybe(i)));
@@ -213,22 +212,12 @@ export default (B, E) => {
       if (this.isConst(a) || !(vals[a.id] instanceof AV) || !(vals[a.id].f & (S | O))) continue;
       let base = a;
       while (COPIES.has(base.op)) base = base.a[0];
-      if (base.op === 'getmem') {
-        const to = i.uses[0];
-        let x = i.uses.length === 1 && to.op === 'setmem' && to.x === base.x && a;
-        while (x && x.uses.length === 1 && x !== base) x = x.a[0];
-        if (!x || x.uses.length !== 1 || !this.repeats(i) || this.wideMem(this.c.mem.get(base.x)) || !storedNext(i, to) || !untouched(base, i)) continue;
-        this.extended.add(i);
-        this.spares.add(i);
-        for (const y of [ base.x, base, i ]) this.tried.add(y);
-        continue;
-      }
-      if (base.op !== 'phi' && !isSum(vals, base) && !this.isMaybe(base)) continue;
+      if (base.op !== 'phi' && base.op !== 'getmem' && !isSum(vals, base) && !this.isMaybe(base)) continue;
       const names = [ base ];
       for (let k = 0; k < names.length; k++) for (const u of names[k].uses) if (COPIES.has(u.op) && !names.includes(u)) names.push(u);
       // what goes into a larger sum is read when that is made
       const read = u => this.folded.has(u) && u.op === 'bin' ? read(u.uses[0]) : u;
-      const later = x => out[i.b.id].has(x) || x.uses.some(u => this.used.has(u) && u.b === i.b && read(u) !== i && read(u).id > i.id);
+      const held = this.caught(i), later = x => out[i.b.id].has(x) || held.has(x) || x.uses.some(u => this.used.has(u) && u.b === i.b && read(u) !== i && read(u).id > i.id);
       // parts are read as they are added
       const others = [], parts = x => x.a.forEach((y, n) => { if (this.folded.has(y)) parts(y); else if (x !== l || n) others.push(y); });
       parts(i);
@@ -237,19 +226,41 @@ export default (B, E) => {
       this.extended.add(i);
       chain.set(i, base);
     }
+    const reads = new Map(); // which reads see what is stored
+    for (const [ g, l ] of this.c.ssa.sees ?? []) if (this.used.has(g)) for (const s of l) { if (reads.has(s)) reads.get(s).push(g); else reads.set(s, [ g ]); }
+    // what can be the same string as x, `on` tells whether it still is after something was added
+    const same = (x, on) => {
+      const all = new Set(), work = [ this.ropeOf(x) ];
+      while (work.length) {
+        const y = work.pop();
+        if (all.has(y)) continue;
+        all.add(y);
+        const names = [ y ];
+        for (const z of names) for (const u of z.uses) if (COPIES.has(u.op)) names.push(u); else if (u.op === 'phi') work.push(u); else if (u.op === 'setmem') work.push(...reads.get(u) ?? []);
+        for (const [ i, base ] of chain) if (base === y && on(i)) work.push(i);
+      }
+      return all;
+    };
+    // a handler must not find more in a variable than was stored
+    for (const [ s, l ] of reads) same(s.a[0], i => {
+      if (storedTo(i, s.x)) return false;
+      if (!tries(this.c.ssa).get(i).some(t => l.some(g => g.b === this.catches.get(t)))) return true;
+      this.extended.delete(i);
+      return chain.delete(i) && false;
+    });
     // room to grow only pays off when repeated
     const before = x => chain.has(x) ? [ chain.get(x), ...chain.get(x).op === 'phi' ? chain.get(x).a : [] ].map(y => { while (COPIES.has(y.op)) y = y.a[0]; return y; }).filter(y => y !== x && chain.has(y)) : [];
     const once = [ ...chain.keys() ].filter(x => !this.repeats(x) && !before(x).some(y => before(y).length || this.repeats(y)) && ![ ...chain.keys() ].some(y => before(y).includes(x) && (before(x).length || this.repeats(y) || [ ...chain.keys() ].some(z => before(z).includes(y)))));
-    for (const x of once) this.extended.delete(x);
+    for (const x of once) { this.extended.delete(x); chain.delete(x); }
     const work = [ ...this.extended ];
     while (work.length) {
       const x = work.pop();
       if (this.growing.has(x)) continue;
       this.growing.add(x);
-      for (const u of x.uses) if (u.op === 'phi' || COPIES.has(u.op)) work.push(u);
+      for (const u of x.uses) if (u.op === 'phi' || COPIES.has(u.op)) work.push(u); else if (u.op === 'setmem') work.push(...reads.get(u) ?? []);
     }
     // one that is a value and its type is found by the table, and so is all it comes from and gets to
-    const from = x => x.op === 'phi' ? x.a.map(this.ropeOf) : chain.has(x) && this.extended.has(x) ? [ this.ropeOf(chain.get(x)) ] : [];
+    const from = x => x.op === 'phi' ? x.a.map(this.ropeOf) : x.op === 'getmem' ? this.c.ssa.sees.get(x).map(s => this.ropeOf(s.a[0])) : chain.has(x) && this.extended.has(x) ? [ this.ropeOf(chain.get(x)) ] : [];
     for (const x of this.growing) if (this.wide(x)) this.tabled.add(this.ropeOf(x));
     for (let n = 0; n !== this.tabled.size;) {
       n = this.tabled.size;
@@ -261,11 +272,25 @@ export default (B, E) => {
       const x = bases.pop();
       if (!this.growing.has(x) || this.spares.has(x) || this.tabled.has(x)) continue;
       this.spares.add(x);
-      if (x.op === 'phi') bases.push(...from(x));
+      if (x.op === 'phi' || x.op === 'getmem') bases.push(...from(x));
     }
+    // variables handlers read and add to have their room next to them in memory, except when something else there is the same string
+    const { rooms, shared, same: names } = this.tried, lists = [];
+    for (const [ s, l ] of reads) {
+      const all = same(s.a[0], i => !storedTo(i, s.x));
+      lists.push([ s.x, all ]);
+      for (const g of l) if ([ ...this.liveIn[g.b.id] ].some(x => all.has(this.ropeOf(x))) || [ ...all ].some(x => x !== g && x.op === 'getmem' && x.b === g.b)) shared.add(g);
+    }
+    for (const x of this.spares) if (x.op === 'getmem' && !shared.has(x) && !this.wideMem(this.c.mem.get(x.x))) rooms.add(x.x);
+    for (const [ v, all ] of lists) if (rooms.has(v)) for (const x of all) { if (names.has(x)) names.get(x).add(v); else names.set(x, new Set([ v ])); }
   };
   // a copy that is known to be something else than a string isn't kept as one, one that is a known text is that constant
-  B.spareOf = function (x) { return this.rep(x) !== 'box' || this.isConst(x) ? null : this.tried.has(x = this.ropeOf(x)) && x.op === 'getmem' ? `m${x.x.id}_r` : this.spares.has(x) ? `spare${x.id}` : null; };
+  B.spareOf = function (x) { return this.rep(x) === 'box' && !this.isConst(x) && this.spares.has(x = this.ropeOf(x)) ? `spare${x.id}` : null; };
+  // and all other places for it
+  B.roomsOf = function (x) {
+    const spare = this.spareOf(x);
+    return [ ...spare ? [ spare ] : [], ...this.rep(x) === 'box' ? [ ...this.tried.same.get(this.ropeOf(x)) ?? [] ].map(v => `m${v.id}_r`) : [] ];
+  };
   B.inTable = function (x) { return this.rep(x) === 'box' && this.tabled.has(this.ropeOf(x)); };
   B.isMaybe = function (i) { return maybeSum(this.v.vals, i) && this.rep(i) === 'box'; };
   B.ropeOf = i => { while (COPIES.has(i.op)) i = i.a[0]; return i; };
@@ -287,7 +312,7 @@ export default (B, E) => {
       case 'bin': return i.x !== '+' || this.extended.has(i) || !this.c.appends?.has(i) && isSum(this.v.vals, i) && !i.a.some(x => this.av(x).o.length || this.av(x).f & (O | ARGS));
       case 'getprop': return i.x === 'length';
       case 'rt': return i.x.name === 'coercible';
-      case 'setmem': return this.tried.has(i.a[0]);
+      case 'setmem': return true; // see findSums
       case 'callm': return METHODS.has(i.x.key) && this.ofText(i, this.av(i.a[0]));
       case 'getelem': return !(this.av(i.a[1]).f & ~(NUM | NZ)) && !this.av(i.a[1]).o.length;
     }
@@ -308,9 +333,8 @@ export default (B, E) => {
     return !f.f && f.o.length === 1 && /^(Number|String|parseInt|parseFloat)$/.test(f.o[0].native);
   };
   B.sealed = function (x, code) {
-    const spare = this.at && this.spareOf(x);
-    if (!spare && !(this.at && this.inTable(x)) || this.looks(this.at)) return code;
-    return spare ? `str_shared(${code}, &${spare})` : this.seal(code);
+    if (!this.at || this.looks(this.at)) return code;
+    return this.inTable(x) ? this.seal(code) : this.roomsOf(x).reduce((code, room) => `str_shared(${code}, &${room})`, code);
   };
   B.seal = function (code) { const v = this.wideCode(code); return v ? `porf_pack(porf_str_seal(${v}))` : `str_seal(${code})`; };
   B.startsAsText = function (i) { return startsAsText(this.v.vals, i); };
@@ -376,8 +400,8 @@ export default (B, E) => {
     if (!this.extended.has(i)) {
       const empty = p => p.av.s?.length === 1 && p.av.s[0] === '' && p.av.f === S;
       const some = list.filter(p => !empty(p)), shared = p => {
-        const x = from[list.indexOf(p)], spare = this.spareOf(x);
-        if (spare) this.line(`${spare} = 0;`);
+        const x = from[list.indexOf(p)];
+        for (const room of this.roomsOf(x)) this.line(`${room} = 0;`);
         return this.inTable(x) ? { ...p, code: this.seal(p.code) } : p;
       };
       if (some.length === 1) {

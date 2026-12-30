@@ -48,7 +48,7 @@ export class Slot {
     this.deep = this.open = false; // what is in it is general too, and what is in that
     // all are set here so objects have one shape
     this.given = this.nz = false;
-    this.writers = this.env = this.binding = this.group = this.off = this.cls = this.of = this.part = this.starts = undefined;
+    this.writers = this.env = this.binding = this.group = this.off = this.cls = this.of = this.part = undefined;
     if (new.target === Slot) slots?.push(this);
   }
 }
@@ -1836,12 +1836,9 @@ export class Analysis {
       case 'getvar': return val(0) === BOT ? BOT : this.read(this.varSlot(val(0), i.x));
       case 'setvar': if (val(0) !== BOT) this.write(this.varSlot(val(0), i.x), val(1)); return;
       case 'getmem': {
-        const s = this.memSlot(c, i.x);
-        this.read(s);
-        // the fast version starts from what is known of the other one
-        if (this.assume) return (c.general ?? c).vals[i.id];
+        this.read(this.memSlot(c, i.x));
         c.ssa.sees ??= reaching(c.ssa);
-        return c.ssa.sees.get(i).reduce((r, w) => join(r, w ? c.reach[w.b.id] ? c.vals[w.a[0].id] : BOT : s.starts), BOT);
+        return c.ssa.sees.get(i).reduce((r, w) => c.reach[w.b.id] ? join(r, c.vals[w.a[0].id]) : r, BOT);
       }
       case 'setmem':
         this.write(this.memSlot(c, i.x), val(0));
@@ -2296,11 +2293,7 @@ export class Analysis {
 
   memSlot(c, b) {
     let s = c.mem.get(b);
-    if (!s) {
-      c.mem.set(b, s = new Slot(b.name));
-      if (b.kind !== 'param' && b.kind !== 'catch') s.av = UNDEF;
-      s.starts = s.av;
-    }
+    if (!s) c.mem.set(b, s = new Slot(b.name));
     return s;
   }
 

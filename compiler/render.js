@@ -45,7 +45,7 @@ const CALLS = [ 'porf_call_dynamic', 'porf_call_dynamic_arr', 'porf_invoke', 'po
 const MATCHER_BYTES = 48 * 1024;
 
 // what C calls without anything being thrown
-const CALM = /^(if|for|while|switch|return|sizeof|[MP]|(UN)?LIKELY|J?IS[A-Z]+|[BUT]D|JUD|DB|B[ILN]|BNU|LOCAL|CID|S?LEN|CAP(_ALONE)?|ELS|ELKIND|WB[AES]?|PORF_IN_MEMORY|[pu][kp]_\w+|new\d+_\w+|ALLOC|arr_few|str_new|put_int|int_len|STR_B|js_pow|porf_(box|box_num|pack|unpack)|__builtin_\w+|fabs|floor|ceil|trunc|sqrt)$/;
+const CALM = /^(if|for|while|switch|return|sizeof|[MP]|(UN)?LIKELY|J?IS[A-Z]+|[BUT]D|JUD|DB|B[ILN]|BNU|LOCAL|CID|S?LEN|CAP(_ALONE)?|ELS|ELKIND|WB[AES]?|PORF_IN_MEMORY|porf_try_(save|ensure)|[pu][kp]_\w+|new\d+_\w+|ALLOC|arr_few|str_new|put_int|int_len|STR_B|js_pow|porf_(box|box_num|pack|unpack)|__builtin_\w+|fabs|floor|ceil|trunc|sqrt)$/;
 
 const UNIT_HEAD = '#define PORF_SET_ONCE const\n#include "porf.h"\n';
 
@@ -682,14 +682,21 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
     const known = f.calm ??= [];
     if (known[n + 1] !== undefined) return known[n + 1];
     known[n + 1] = false;
-    return known[n + 1] = (n !== -1 || !closing.has(f.index) && !f.guard) && f.body.every(x => (x.within ?? -1) !== n || x.behind?.some(k => calm(f, k)) || quiet(x.of === n && n !== -1 ? x.bare : x.text));
+    return known[n + 1] = (n !== -1 || !closing.has(f.index) && !f.guard) && f.body.every(x => (x.within ?? -1) !== n || x.behind?.some(k => unused(f, k)) || quiet(x.of === n && n !== -1 ? x.bare : x.text));
   };
+  // the handler of try block n
+  const unused = (f, n) => !f.handled?.has(n) && calm(f, n);
   // try blocks nothing is thrown in need no handler
   for (const f of linkFuncs) if (f.tries) {
-    const none = Array.from({ length: f.tries }, (_, n) => calm(f, n));
+    const none = Array.from({ length: f.tries }, (_, n) => unused(f, n));
     if (!none.includes(true)) continue;
     if (!none.includes(false)) for (const x of f.body) if (x.text.includes('i32 tf0;')) { x.text = x.text.replace(/ ?PORF_IN_MEMORY\(\w+\);|i32 tf\d+; ?/g, ''); break; }
-    for (const x of f.body) if (x.behind?.some(k => none[k])) x.text = ''; else if (none[x.of]) x.text = x.bare;
+    for (const x of f.body) {
+      if (x.behind?.some(k => none[k])) x.text = '';
+        else if (none[x.of]) x.text = x.bare;
+        // nor do the ways from the fast version into them
+        else if (x.within === undefined) x.text = x.text.replace(/tf(\d+) = porf_try_depth\+\+; if \(porf_try_save\(porf_try_ensure\(\)\[tf\d+\]\)\) goto Lh\d+;|porf_try_depth = tf(\d+);/g, (all, to, from) => none[to ?? from] ? '' : all);
+    }
     f.body = f.body.filter(x => x.text);
   }
   for (const f of linkFuncs) if (f.tried) calm(f);
