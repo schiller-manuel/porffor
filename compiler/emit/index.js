@@ -1799,6 +1799,7 @@ export class Body {
   callTarget(i, x, fv, thisv, args, done, opts = {}) {
     const { a, em } = this;
     if (x.kind === 'native') {
+      if (opts.list && !opts.isNew) return this.callList(i, fv, thisv, opts.list, done);
       if (!opts.own && (x.native === 'Object.prototype.hasOwnProperty' || x.native === 'Object.hasOwn') && !opts.isNew && !opts.list) {
         let own = null;
         for (const o of i.a) for (const k of i.a) if (o !== k) own ??= this.loopKey(o, k);

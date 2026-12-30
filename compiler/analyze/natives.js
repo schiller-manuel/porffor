@@ -1,5 +1,6 @@
 // what builtins return and do to the abstract heap
 import { SHARED } from '../syntax/scope.js';
+import { COLLECTIONS } from './inline.js';
 import { ERRORS } from './realm.js';
 import { hasNames } from '../emit/regex.js';
 import * as V from './value.js';
@@ -361,9 +362,11 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
     const seen = new Set(), look = v => {
       for (const y of v.o) if (!y.realm && !seen.has(y)) {
         seen.add(y);
+        if (COLLECTIONS.has(y.type) && !y.leaked) { y.shown = true; look(a.read(y.held)); look(a.read(y.kept)); continue; }
         if (!V.isTyped(y)) { a.open(y); continue; }
         if (y.match) y.asked = true;
         if (y.accessors) { a.loosen(y); continue; }
+        y.shown = true;
         if (a.now && !a.frozen) (y.enumerated ??= new Set()).add(a.now);
         a.ownFields(y);
         for (const f of y.fields.values()) look(a.read(f));

@@ -1,6 +1,7 @@
 // operations the analysis knows too little about, as syntax over values that exist
 import { HObj, HOLE } from '../analyze/interp.js';
 import { LENGTH, AV, ARGS, U, S, I, NZ, O, BIG, SYM, BOOL, NUM, NIL, ANY, OBJECT, STRING, NUMBER, BOOLEAN, PRIMITIVE, SYMBOL, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolOf, symbolName, withFlags, objOf, isStatic, TDZ } from '../analyze/value.js';
+import { PRINTS } from '../analyze/natives.js';
 import { valueRep, SIZE, CTYPE } from './layout.js';
 import { TYPES } from '../types.js';
 import { C, piece, num32 } from './c.js';
@@ -291,7 +292,7 @@ export default (Body, Emitter) => {
       if (native && f.av.o.length === 1) {
         const to = thisv?.av, push = native.native === 'Array.prototype.push';
         if (/^(Math\.(max|min)|String\.fromCharCode)$/.test(native.native) || push && to && !(to.f & ~NIL) && to.o.length && to.o.every(x => x.kind === 'array' && isTyped(x))) return this.nativeList(native.native, thisv, list, done);
-        return this.finishCall(i, callOf(value(), this.spreadOf(list), this.operand(thisv ?? this.em.constV(undefined))), done);
+        return this.finishCall(i, callOf(value(), this.spreadOf(PRINTS.test(native.native) ? this.copied(list) : list), this.operand(thisv ?? this.em.constV(undefined))), done);
       }
       return this.callValue(i, f, thisv ?? this.em.constV(undefined), [], done, { ...opts, list });
     }
@@ -537,7 +538,7 @@ export default (Body, Emitter) => {
   };
 
   B.copied = function (v) {
-    if (!v.av.o.some(isTyped)) return v;
+    if (!v.av.o.some(x => isTyped(x) || x.printed)) return v;
     return { av: ANY, rep: 'box', code: `${this.em.copier()}(${this.em.conv(v, 'box')})`, effect: true };
   };
 
@@ -750,16 +751,29 @@ export default (Body, Emitter) => {
     b.end('');
     return f;
   };
-  // for printing
+  // for printing, which shows three levels and what is below only by kind. a list of arguments is one more
   E.copier = function () {
     return this.helper('#typed_copy', [ { name: '#o', type: C.u64 } ], C.u64, b => {
       const { layout } = this;
       const self = `\x01F${this.helpers.get('#typed_copy').index}\x01`;
-      this.extra.push({ text: 'static u64 copy_from[64], copy_to[64]; static u32 copy_depth;' });
-      b.line('if (!ISTYPED(to)) return to;');
+      this.extra.push({ text: 'static u64 copy_from[5], copy_to[5]; static u32 copy_depth;' });
+      const held = [ ...new Set(layout.a.classes.filter(c => c.held && c.printed).map(c => c.type)) ], is = type => `(to >> 43) == (JV_PATTERN >> 43 | ${hostType(type)})`;
+      b.line(`if (!ISTYPED(to)${held.map(x => ` && !(${is(x)})`).join('')}) return to;`);
       b.line('for (u32 i = 0; i < copy_depth; i++) if (copy_from[i] == to) return copy_to[i];');
-      b.line('if (copy_depth == 64) return JV_UNDEFINED_BITS;');
+      b.line('if (copy_depth == 5) return JV_UNDEFINED_BITS;');
       b.line('const u32 o = (u32)to; u64 r = JV_UNDEFINED_BITS; copy_from[copy_depth] = to;');
+      const boxed = code => ({ av: ANY, rep: 'box', code });
+      for (const type of held) {
+        const list = at => `*(u32*)(MEM + o + ${at})`, entry = at => `*(u64*)(MEM + *(u32*)(MEM + ${list(at)} + 4) + i * 8)`;
+        b.line(`if (${is(type)}) {`);
+        b.line(`r = copy_to[copy_depth++] = ${b.gen({ type: 'NewExpression', callee: ident(type), arguments: [] }).code};`);
+        b.line(`for (u32 i = 0; i < *(u32*)(MEM + ${list(0)}); i++) {`);
+        b.line(`if (${entry(0)} == (u64)-1) continue;`); // deleted
+        b.line(`const u64 k = ${self}(${entry(0)}), v = ${type.endsWith('Map') ? `${self}(${entry(4)})` : 'JV_UNDEFINED_BITS'};`);
+        b.builtinVoid('__Porffor_hashtableSet', [ boxed('r'), boxed('k'), boxed('v') ]);
+        b.line('}');
+        b.line('copy_depth--; return r; }');
+      }
       b.line('switch (CID(o)) {');
       const r = { av: OBJECT, rep: 'box', code: 'r' };
       for (const c of layout.types) if (c.printed) {
@@ -768,7 +782,8 @@ export default (Body, Emitter) => {
         const made = b.gen(c.kind === 'array' ? { type: 'ArrayExpression', elements: [] } : c.kind === 'regexp' ? { type: 'NewExpression', callee: ident('RegExp'), arguments: [ literal(c.source), literal(c.flags) ] } : { type: 'ObjectExpression', properties: [] });
         if (c.kind === 'regexp') { b.line(`return ${made.code}; }`); continue; }
         b.line(`r = copy_to[copy_depth++] = ${made.code};`);
-        const maker = c.kind === 'object' && c.ctor ? layout.a.byProto?.get(c.proto) ?? c.proto?.fields.get('constructor')?.av.o[0] : null;
+        let maker;
+        if (c.kind === 'object') for (let p = c.proto; p && !p.realm && !maker; p = p.proto) maker = p.maker ?? layout.a.field(p, 'constructor').av.o[0] ?? (p.single?.protoOf ? layout.a.clsOf(p.single.protoOf) : null);
         if (maker?.fn?.name) {
           const f = { av: ANY, rep: 'box', code: `(${FUNC_B} | \x01R${this.stand(maker.fn).index}\x01)` };
           b.builtinVoid('__Porffor_object_setPrototype', [ r, b.gen(member(b.operand(f), 'prototype')) ]);
@@ -781,10 +796,11 @@ export default (Body, Emitter) => {
           b.line('}');
           if (c.match) for (const [ key, v ] of [ [ 'index', b.source(c, 'index', 'o').v ], [ 'input', b.source(c, 'input', 'o').v ], [ 'groups', this.constV(undefined) ] ])
             b.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(b.operand(r), key), right: b.operand(v) });
-        } else for (const f of new Set([ ...[ ...c.insts ].sort((x, y) => y.props.size - x.props.size).flatMap(x => [ ...x.props.keys() ].map(k => c.fields.get(k)).filter(Boolean)), ...c.fields.values() ])) if (f.exists && f.e && f.stored) {
+        } else for (const f of new Set([ ...[ ...c.insts ].sort((x, y) => y.props.size - x.props.size).flatMap(x => [ ...x.props.keys() ].map(k => c.fields.get(k)).filter(Boolean)), ...c.fields.values() ])) if (f.exists && f.e && f.stored && !isPrivate(f.name)) {
           b.line('{');
-          b.line(`const u64 x = ${self}(${this.conv(b.source(c, f.name, 'o').v, 'box')});`);
+          b.line(`u64 x = ${this.conv(b.source(c, f.name, 'o').v, 'box')};`);
           if (f.absent) b.line('if (x != JV_UNDEFINED_BITS) {'); // may never have been set
+          b.line(`x = ${self}(x);`);
           b.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(b.operand(r), f.name), right: b.operand({ av: ANY, rep: 'box', code: 'x' }) });
           b.line(f.absent ? '} }' : '}');
         }
