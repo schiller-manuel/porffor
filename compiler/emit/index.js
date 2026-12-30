@@ -2445,7 +2445,7 @@ export class Body {
         return this.assign(i, { av, rep: 'f64', code: `-${this.f64(v)}` });
       }
       case 'typeof': return this.typeOf(i);
-      case 'toprim': return this.ropeCopy(i) ? undefined : this.toprim(i);
+      case 'toprim': return this.ropeCopy(i) ? this.ropePrimitive(i) : this.toprim(i);
       case 'bin': {
         if (this.folded.has(i)) return;
         const rope = this.appendOf(i);

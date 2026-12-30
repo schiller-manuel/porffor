@@ -455,6 +455,15 @@ export default (B, E) => {
     return this.result(this.link.call('__Porffor_object_getAppend', [ this.arg(o), ...this.ropeKey(key), typeof key === 'string' && !this.once() && this.link.site(this.f) || num32(0) ]), av);
   };
   B.ropeWrite = function (o, key, v) { this.line(`${this.link.call('__Porffor_object_setAppend', [ this.arg(o), ...this.ropeKey(key), this.arg(v), num32(this.f.strict ? 1 : 0) ]).text};`); };
+  // what is there stays as it is when it's a text; else it becomes a primitive, before what is added does
+  B.ropePrimitive = function (i) {
+    const get = this.ropeOf(i), av = this.av(get), v = 'v' + get.id, other = this.appendOf(get).sum.a[1];
+    if (!av.o.length && !(av.f & O && other.op === 'toprim' && this.acts(other))) return;
+    if (this.fast && this.v.checks.has(i)) return this.line(`if (UNLIKELY(ISOBJECT(${v}) && !ISROPE(${v}))) ${this.exit(i)}`);
+    this.line(`if (ISOBJECT(${v}) && !ISROPE(${v})) {`);
+    this.line(`${v} = ${this.em.conv(this.primitive(i, { av, rep: 'box', code: v }, i.x), 'box')};`);
+    this.line('}');
+  };
   B.ropeAdd = function (i, info) {
     const b = this.folded.has(i.a[1]) ? this.sumOf(i.a[1]) : this.val(i.a[1]), r = 'v' + i.id, a = 'v' + info.get.id;
     this.line(`if (ISSTR(${a}) || ISROPE(${a})) {`);
