@@ -2332,7 +2332,7 @@ export class Analysis {
     if (o.bound && !o.leaked && (key === 'name' || key === 'length') && !this.field(o, key).exists) return key === 'name' ? STRING : V.NUMBER;
     return this.find(o, o, key, c, i, recv);
   }
-  find(o, p, key, c, i, recv) {
+  find(o, p, key, c, i, recv = o) {
     if (key === 'length' && p === o && p.kind === 'host' && p.type in V.ELEMENTS) return LENGTH;
     if (key === 'size' && p === o && p.kind === 'host' && (p.type === 'Map' || p.type === 'Set')) return LENGTH;
     const f = this.field(p, key);
@@ -3741,6 +3741,11 @@ const checkInit = a => {
     return a.settersFor(cls, key, sets) === null ? named().has(key) : sets.size > 0;
   };
 
+  const calls = (x, key) => {
+    const f = a.field(x, key);
+    return f.exists && !f.absent ? f.accessor && isBot(f.av) : a.settersFor(x, key, new Set()) === true;
+  };
+
   const construct = (list, cls, before) => {
     if (list.some(t => t.custom !== cls && (t.fn.usesThis || t.fn.kind === 'derived') || t.fn.thisBinding?.inTry || t.fn.kind === 'derived' && t.fn['%newtarget']?.captured)) { escape(cls, before); return before; }
     return list.map(t => t.custom === cls ? analyze(t, cls, before) : before).reduce(meet);
@@ -3890,7 +3895,13 @@ const checkInit = a => {
               const list = x.op === 'defprop' ? [] : o.o.flatMap(y => a.accessors(y, key)), called = list.flatMap(f => (get ? f.getter : f.setter).av.o);
               if (list.length) {
                 if (made || !own || called.some(t => t.kind !== 'func' || t.fn.arrow || s !== all && !s.get(ALONE) && inside(t.fn, cls))) break;
-                s = through(called.map(t => a.versionFor(t, o, get ? 0 : 1, undefined, false, get ? [] : [ c.vals[x.a[1].id] ])), cls, s);
+                const after = through(called.map(t => a.versionFor(t, o, get ? 0 : 1, undefined, false, get ? [] : [ c.vals[x.a[1].id] ])), cls, s);
+                // there can be none yet
+                if (o.o.every(y => calls(y, key))) s = after;
+                  else {
+                    if (unset && !(get && a.isUnset(c, x))) absent(cls, key);
+                    s = meet(after, get ? s : add(cls, s, key));
+                  }
               } else {
                 // what the prototypes have is used before it is set
                 if (unset && (get ? !a.isUnset(c, x) : x.op === 'setprop' && setters(cls, key))) absent(cls, key);
