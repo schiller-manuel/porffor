@@ -60,20 +60,25 @@ export const quiet = (a, x, seen = new Set(), good = null) => {
   return x.kind !== 'array' || a.read(x.elem).o.every(y => quiet(a, y, seen, good));
 };
 // its own methods making it a primitive run, false when there is more to it
-const runs = (a, x) => {
-  if (!known(x) || x.kind === 'error' || a.has(x, a.TAG)) return false;
+const runs = (a, x, seen, good) => {
+  if (!known(x) || a.has(x, a.TAG)) return false;
   const all = [ 'toString', 'valueOf', a.TO_PRIMITIVE ].map(m => a.gotten(x, m) ? ANY : m !== a.TO_PRIMITIVE || a.has(x, m) ? a.lookup(x, m) : UNDEF);
-  if (all.some(f => f.f & O || f.o.some(y => y.native?.startsWith('Error.')))) return false;
+  if (all.some(f => f.f & O)) return false;
   all.forEach((f, k) => a.callBack(withFlags(f, 0, f.o.filter(y => y.kind === 'func' || y.bound)), objOf(x), k > 1 ? [ STRING ] : []));
+  // errors are made text from what these give
+  if (all[0].o.some(y => y.native === 'Error.prototype.toString')) for (const k of [ 'name', 'message' ]) {
+    const by = a.accessors(x, k);
+    converts(a, by.length ? by.reduce((r, f) => join(r, a.callBack(a.read(f.getter), objOf(x), [])), a.read(by[0])) : a.lookup(x, k), seen, good);
+  }
   return true;
 };
 // good: ones already found to
 export const converts = (a, v, seen = new Set(), good = new Set()) => {
-  if (v.o.length) a.unknown();
+  if (v.o.length || v.f & O) a.unknown();
   for (const y of v.o) if (!y.realm && !seen.has(y)) {
     seen.add(y);
     const all = new Set();
-    if (!quiet(a, y, all, good)) { if (!runs(a, y)) { a.loosen(y); continue; } }
+    if (!quiet(a, y, all, good)) { if (!runs(a, y, seen, good)) { a.loosen(y); continue; } }
     for (const x of all) good.add(x);
     a.expose(y);
     if (y.kind === 'array' && known(y)) converts(a, a.read(y.elem), seen, good);
