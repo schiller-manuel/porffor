@@ -124,24 +124,30 @@ const adaIdna = (domain, which) => {
 
 // application/x-www-form-urlencoded as a [ name, value, ... ] list and back
 const parseParams = query => {
-  let list;
+  const list = [];
+  let params = 0, entries = 0, more = 0, key = '', value = '';
   Porffor.c`{
   size_t ql;
   char *qo;
   const char *q = porf_ada_in(${query}, &ql, &qo);
   ada_url_search_params p = ada_parse_search_params(q, ql);
   ada_url_search_params_entries_iter it = ada_search_params_get_entries(p);
-  const u32 a = porf_arr_new(0, 2 * (i32)ada_search_params_size(p));
-  while (ada_search_params_entries_iter_has_next(it)) {
-    const ada_string_pair e = ada_search_params_entries_iter_next(it);
-    porf_arr_push(a, porf_node_str(e.key.data, e.key.length));
-    porf_arr_push(a, porf_node_str(e.value.data, e.value.length));
-  }
-  ada_free_search_params_entries_iter(it);
-  ada_free_search_params(p);
   free(qo);
-  ${list} = porf_box(a, PORF_NODE_ARRAY);
+  ${params} = (f64)(u64)p;
+  ${entries} = (f64)(u64)it;
+  ${more} = ada_search_params_entries_iter_has_next(it);
 }`;
+  while (more) {
+    Porffor.c`{
+  ada_url_search_params_entries_iter it = (ada_url_search_params_entries_iter)(u64)${entries};
+  const ada_string_pair e = ada_search_params_entries_iter_next(it);
+  ${key} = porf_node_str(e.key.data, e.key.length);
+  ${value} = porf_node_str(e.value.data, e.value.length);
+  ${more} = ada_search_params_entries_iter_has_next(it);
+}`;
+    list.push(key, value);
+  }
+  Porffor.c`ada_free_search_params_entries_iter((ada_url_search_params_entries_iter)(u64)${entries}); ada_free_search_params((ada_url_search_params)(u64)${params});`;
   return list;
 };
 

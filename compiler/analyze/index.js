@@ -291,6 +291,19 @@ const isDigit = c => c >= 48 && c <= 57;
 const named = key => key !== null && !/^\d|^__proto__$/.test(key);
 // primitives with an object for them
 export const WRAPPED = S | NUM | NZ | BOOL | BIG | SYM;
+// what an expression of inline C gives, text after the variable
+const IN_C = [ [ /^porf_(node_(str|cstr|utf16le)|bstr_of|num_to_(str|radix|fixed|exponential|precision))\(/, STRING ], [ /^JV_UNDEFINED$/, UNDEF ] ];
+const madeInC = text => {
+  const parts = [ '' ];
+  let depth = 0;
+  for (const [ t ] of text.replace(/^\s*=/, '').matchAll(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^]/g)) {
+    if (!depth && t === ';') break;
+    depth += /^[([{]$/.test(t) - /^[)\]}]$/.test(t);
+    if (!depth && /^[?:]$/.test(t)) parts.push(''); else parts[parts.length - 1] += t;
+  }
+  // after conditions
+  return parts.filter((_, n) => n % 2 || n === parts.length - 1).reduce((r, x) => join(r, IN_C.find(([ p ]) => p.test(x.trim()))?.[1] ?? ANY), BOT);
+};
 export const SOME = 'some';
 const CHECKED = new Set([ 'delete', 'bin', 'getprop', 'callm', 'getelem', 'setelem', 'setprop', 'new', 'instanceof', 'toprim', 'call', 'object', 'array' ]);
 export class Analysis {
@@ -3213,12 +3226,13 @@ export class Analysis {
       case 'rawout': {
         const raw = i.a[0], { quasis, expressions } = raw.x.quasi, b = expressions[i.x.n]._b;
         if (this.realm.numeric(b)) return V.NUMBER;
-        let r = STRING;
+        let r = BOT;
         for (let n = 0; n < expressions.length; n++) {
           if (expressions[n]._b !== b) continue;
           const next = quasis[n + 1].value.raw;
           r = join(r, c.vals[raw.a[n].id]);
-          if (/^\s*=[^=]/.test(next) ? !/^\s*=\s*porf_(node_(str|cstr|utf16le)|bstr_of)\(/.test(next) : /^(\.\w+)?\s*([-+*/%|&^]|<<|>>)?=[^=]|^(\.\w+)?\s*(\+\+|--)/.test(next) || /(&|\+\+|--)\s*$/.test(quasis[n].value.raw)) r = ANY;
+          if (/^\s*=[^=]/.test(next)) { r = join(r, madeInC(quasis.slice(n + 1).map(x => x.value.raw).join('0'))); continue; }
+          if (/^(\.\w+)?\s*([-+*/%|&^]|<<|>>)?=[^=]|^(\.\w+)?\s*(\+\+|--)/.test(next) || /(&|\+\+|--)\s*$/.test(quasis[n].value.raw)) r = ANY;
         }
         return r;
       }
