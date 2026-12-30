@@ -1819,7 +1819,7 @@ export class Body {
     this.line(`((struct G${g.id}*)(${view.p} + ${at} * ${SIZE[rep]}))->v = ${s};`);
     const els = `(u32)(${view.p} - 8 - (char*)MEM)`;
     this.notInts(rep, v, s, els);
-    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WB(${els}, 8 + (u32)${at} * ${SIZE[rep]}, 0);`);
+    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBE(${els}, 8 + (u32)${at} * ${SIZE[rep]}, 0);`);
     if (this.clean) return;
     this.line('} else {');
     this.anysetelem(i);
@@ -1892,7 +1892,7 @@ export class Body {
     const e = this.temp('u32', `ELS(${obj})`);
     this.line(`M(${this.em.struct(slot)}, ${e}, 8 + ${at} * ${SIZE[rep]}) = ${s};`);
     this.notInts(rep, v, s, e);
-    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WB(${e}, 8 + (u32)${at} * ${SIZE[rep]}, 0);`);
+    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBE(${e}, 8 + (u32)${at} * ${SIZE[rep]}, 0);`);
     this.line('}');
   }
 

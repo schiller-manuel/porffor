@@ -339,7 +339,7 @@ export default B => {
       }
       b.line(`${g ? 'LEN' : 'PORF_ARR_LEN'}(ta) = n + ${dense ? 'k' : 'm'};`);
       if (tell) b.line('if (!ints) ELKIND(to) &= ~INTS;');
-      if (refs) b.line(`${g ? '' : 'if (to == ta + 16) WB(ta, 0, 0); else '}for (u32 c = at & ~511u; c < at + m * ${w}; c += 512) WB(c, 0, 0);`);
+      if (refs) b.line(g ? `WBS(to, at - to, m * ${w});` : `if (to == ta + 16) WB(ta, 0, 0); else WBS(to, at - to, m * ${w});`);
       if (dense) each('; k < SLEN(ts); k++', () => b.line(`u64 x = arr_bits(p, k); if (x == JV_UNDEFINED_BITS) x = ${em.iterHole()}(ts, (i32)k);`));
     });
   };
@@ -747,7 +747,7 @@ export default B => {
       const text = `static NOINLINE void arr_more(u32 a, u32 kind, u32 to, u64 cap) {
   if (cap > ${MAX_LENGTH}) porf_throw_new(${TYPES.rangeerror}, 0);
   const u32 w = kind == EL4 || kind == ELREF ? 4 : 8, n = LEN(a), old = ELS(a), e = ALLOC((8 + (u32)cap * w + 7) & ~7u);
-  M(Raw, e, 0) = M(Raw, old, 0) & ~ASKED; LEN(e) = (u32)cap;
+  M(Raw, e, 0) = M(Raw, old, 0) & ~(ASKED | MOVED); LEN(e) = (u32)cap;
   if (n) memcpy(P(e, 8), P(old, 8), (size_t)n * w);
   CAP(a) = (u32)cap; ELS(a) = e;
   WB(a, 12, e);

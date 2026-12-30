@@ -69,8 +69,9 @@ enum { EL4 = 1, ELREF = 2, EL8 = 3, ELBOX = 4 };
 #define INTS ${INTS}u // all are tagged integers
 #define GAPS ${GAPS}u // undefined ones were never set. dropped once undefined is stored
 #define ASKED 0x3FFC0000u // how often that was asked
-${shifts ? `#define MOVED 0x40000000u // by shift: [kind][block] in front of the first one, at the block's start [kind][distance]
-` : ''}#define UNDEF 1u
+// by shift: [kind][block] in front of the first one, at the block's start [kind][distance]
+#define MOVED ${shifts ? '0x40000000u' : '0u'}
+#define UNDEF 1u
 
 // numbers as they are, anything else a tagged payload (see porf_pack)
 #define TYPED_B ${hex(tag(TYPES.__porffor_typed))}
@@ -164,11 +165,18 @@ static inline __attribute__((always_inline)) u32 clampi(double x, u32 n) { retur
 #if !PORF_GC_ENABLED
 #define ALLOC(size) porf_alloc(size, ${TYPES.__porffor_typed})
 #define WB(o, off, x) ((void)0)
+#define WBS(e, off, n) ((void)0)
+#define WBE WB
 #else
 static NOINLINE u32 alloc_large(u32 size) { return porf_alloc_slow(size, ${TYPES.__porffor_typed}); }
 static inline __attribute__((always_inline)) u32 ALLOC(u32 size) { return size > PORF_GC_MAX_SMALL ? alloc_large(size) : porf_alloc_window(porf_gc_cls_lut[(size + 7u) >> 3], ${TYPES.__porffor_typed}); }
 // a new block's card would only rescan its old neighbours
 #define WB(o, off, x) do { const u32 _o = (u32)(o); if (porf_gc_old_block(_o)) porf_gc_cards[(_o + (u32)(off)) >> 9] = 1; } while (0)
+// elements moved by shift don't start with their block
+#define OLDELS(e) ${shifts ? '(porf_gc_old_block(e) || M(Raw, e, 0) >> 30 == 3)' : 'porf_gc_old_block(e)'}
+#define WBE(e, off, x) do { const u32 _e = (u32)(e); if (OLDELS(_e)) porf_gc_cards[(_e + (u32)(off)) >> 9] = 1; } while (0)
+// n bytes of them
+#define WBS(e, off, n) do { const u32 _e = (u32)(e), _to = _e + (u32)(off) + (u32)(n); if (OLDELS(_e)) for (u32 _c = (_e + (u32)(off)) >> 9; _c << 9 < _to; _c++) porf_gc_cards[_c] = 1; } while (0)
 #endif
 
 struct type { u32 slots; u64 refs, boxes; }; // of slots: from where in typed_slots, how many
@@ -451,7 +459,7 @@ static inline __attribute__((always_inline)) void arr_append(u32 a, u64 b) {
   const u32 e = PORF_ARR_ENT(a);
   *(u64*)(MEM + e + ((u64)n << 3)) = b ? b : JV_ZERO_BITS;
   PORF_ARR_LEN(a) = n + 1;
-  if (b >= JV_PATTERN) WB(e == a + 16 ? a : e + (n << 3), 0, b);
+  if (b >= JV_PATTERN) { if (e == a + 16) WB(a, 0, b); else WB(e, n << 3, b); }
 }
 static NOINLINE int iter_done(u64 r) { return box_true(arr_bits((u32)r, 2)); }
 static NOINLINE u64 box_add_slow(u64 a, u64 b) { return porf_pack(porf_add(porf_unpack(a), porf_unpack(b))); }
@@ -485,7 +493,7 @@ ${shifts ? 'static int arr_back(u32 a, u32 kind, i64 at);\n' : ''}static NOINLIN
   const u32 n = LEN(a), cap = CAP(a);
   if (at >= cap${shifts ? ' && !arr_back(a, kind, at)' : ''}) {
     const u32 c = ((u32)at + 1 + ((u32)at >> 1) + (at < 32 ? 4 : 16) + 1) & ~1u, old = ELS(a), e = els_new(kind, c);
-    M(Raw, e, 0) = M(Raw, old, 0) & ~${shifts ? '(ASKED | MOVED)' : 'ASKED'};
+    M(Raw, e, 0) = M(Raw, old, 0) & ~(ASKED | MOVED);
     memcpy(P(e, 8), P(old, 8), (size_t)n * (kind == EL4 || kind == ELREF ? 4 : 8));
     CAP(a) = c;
     ELS(a) = e;
@@ -535,7 +543,7 @@ static u32 arr_slice(u32 a, u32 cid, u32 size, u32 kind, double from, double to)
   const u32 m = to > from ? (u32)(to - from) : 0, w = kind == EL4 || kind == ELREF ? 4 : 8;
   const u32 r = arr_new(cid, size, kind, m, m), e = ELS(r);
   memcpy(P(e, 8), P(ELS(a), 8 + (u32)from * w), (size_t)m * w);
-  if (m) M(Raw, e, 0) = M(Raw, ELS(a), 0) & ~${shifts ? '(ASKED | MOVED)' : 'ASKED'};
+  if (m) M(Raw, e, 0) = M(Raw, ELS(a), 0) & ~(ASKED | MOVED);
   return r;
 }
 ${shifts ? `static NOINLINE void arr_front(u32 a, u32 kind) {
@@ -577,8 +585,7 @@ static int arr_back(u32 a, u32 kind, i64 at) {
   M(Raw, b, 0) = h & ~MOVED; LEN(b) = cap;
   CAP(a) = cap; ELS(a) = b;
   arr_clear(a, kind, n, cap);
-  if (kind == ELREF || kind == ELBOX) for (u32 i = 0; i < 8 + n * w; i += 512) WB(b, i, 0);
-  WB(b, 8 + n * w, 0);
+  if (kind == ELREF || kind == ELBOX) WBS(b, 0, 8 + n * w);
   return 1;
 }
 ` : ''}static u64 str_replace1(u64 s, u64 from, u64 to) {
