@@ -1013,7 +1013,7 @@ export class Analysis {
     const { deleted } = f.cls;
     if (!deleted || f.absent || !deleted.has(null) && !deleted.has(f.name) && !(deleted.has(NUMBERS) && NUMBERED_NAME.test(f.name))) return;
     f.absent = true;
-    for (const r of f.readers) this.push(r);
+    for (const r of [ ...f.readers, ...f.cls.enumerated ?? [] ]) this.push(r);
   }
   defines(name) {
     if (this.defined.has(name)) return;
@@ -1553,7 +1553,7 @@ export class Analysis {
   addAbsent(keys) {
     for (const c of this.classes) if (c.key) for (const f of c.fields.values()) if (!f.absent && keys.has(c.key + '.' + f.name)) {
       f.absent = true;
-      for (const n of f.readers) this.push(n);
+      for (const n of [ ...f.readers, ...c.enumerated ?? [] ]) this.push(n);
     }
     for (const e of this.envs.values()) for (const [ b, slot ] of e.vars) if (keys.has('var ' + b.id)) this.write(slot, UNDEF);
   }
