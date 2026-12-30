@@ -1,6 +1,7 @@
 // a linked program to C, with the runtime below
 import { TYPES, TYPE_NAMES, ITERATOR_TYPES, TYPED_ARRAY_TYPES } from './types.js';
 import { C, REGISTERS, written } from './emit/c.js';
+import JSON_RUNTIME, { JSON_CALLS } from './json.js';
 
 // ieee 754 binary64
 const ieee754Buffer = new Float64Array(1);
@@ -27,8 +28,7 @@ const NEVER_INLINE = new Set([
 const ALWAYS_INLINE = new Set([
   '__Porffor_object_lookup', '__Porffor_object_lookupEntry', '__Porffor_object_hash', '__Porffor_object_hashAvalanche', '__Porffor_object_underlyingPtr',
   '__Porffor_object_find', '__Porffor_object_shapeFind', '__Porffor_object_shapeDescriptors', '__Porffor_object_valueAt', '__Porffor_object_typeAt',
-  '__Porffor_object_slotFlags', '__Porffor_object_slotValue', '__Porffor_object_slotWrite', '__Porffor_object_slotRead', '__Porffor_object_entryIs', '__Porffor_strcmp', '__Porffor_object_getWith', '__Porffor_object_get_ic', '__Porffor_object_deleteWith',
-  '__Porffor_json_serializeThen'
+  '__Porffor_object_slotFlags', '__Porffor_object_slotValue', '__Porffor_object_slotWrite', '__Porffor_object_slotRead', '__Porffor_object_entryIs', '__Porffor_strcmp', '__Porffor_object_getWith', '__Porffor_object_get_ic', '__Porffor_object_deleteWith'
 ]);
 
 // ryu power of 5 tables: 5^i scaled to 125 bits, and 2^(bits + 124) / 5^i rounded up
@@ -722,7 +722,8 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
   };
 
   // runtime prelude: porf.h + porf_runtime.c in split mode
-  const runtimeRefs = [ ...promiseResolveFunc ? PROMISE_CALLS : [], ...combining ? COMBINE_CALLS : [] ].map(x => funcByName.get(x));
+  const jsonCalls = funcByName.has(JSON_CALLS[1]) ? JSON_CALLS : funcByName.has(JSON_CALLS[0]) ? JSON_CALLS.slice(0, 1) : [];
+  const runtimeRefs = [ ...promiseResolveFunc ? PROMISE_CALLS : [], ...combining ? COMBINE_CALLS : [], ...jsonCalls ].map(x => funcByName.get(x));
   const runtimeSyms = {};
   for (const [ key, name ] of Object.entries(RUNTIME_BUILTINS)) {
     const f = funcByName.get(name);
@@ -739,6 +740,7 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
     if (runtimeSyms.promises) prelude.push(PROMISE_RUNTIME(combining));
     if (usesCoro) prelude.push(CORO_RUNTIME(runtimeSyms.promises));
     if (runtimeSyms.dates) prelude.push(DATE_RUNTIME);
+    if (jsonCalls.length) prelude.push(JSON_RUNTIME(x => fnSym(funcByName.get(x)), jsonCalls.length > 1));
     return prelude;
   };
 
@@ -1233,7 +1235,7 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
     for (const g of variables) {
       const name = g.c;
       if (g.type === C.jsval) roots.push(name);
-      else if (g.type === C.ptr || (g.type === C.i32 && /(?:underlyingStore|underlyingBuckets|shapeTable|shapeHash|icMega|keyCacheHit|__Porffor_json_buf|__Porffor_json_next|__Porffor_regex_cache)$/.test(g.name))) {
+      else if (g.type === C.ptr || (g.type === C.i32 && /(?:underlyingStore|underlyingBuckets|shapeTable|shapeHash|icMega|keyCacheHit|__Porffor_json_next|__Porffor_regex_cache)$/.test(g.name))) {
         if (g.name.endsWith('underlyingStore')) {
           const buckets = variableNamed(g.name.replace(/underlyingStore$/, 'underlyingBuckets'));
           const bucketsCap = variableNamed(g.name.replace(/underlyingStore$/, 'underlyingBucketsCap'));
@@ -5314,43 +5316,6 @@ ${st}i32 porf_regex_has(u32 blob, u32 input, i32 anchored) {
     row = to;
   }
   return 0;
-}
-// keys of a shape as JSON. state 1 seen, 2 not possible, 3 there
-typedef struct { u16 shape; u8 state; u8* text; u16 ends[65]; } porf_json_keys;
-static porf_json_keys porf_json_shapes[64];
-${st}const porf_json_keys* porf_json_keys_of(u32 shape, u32 desc, u32 n) {
-  porf_json_keys* const e = &porf_json_shapes[shape & 63u];
-  if (e->shape != shape) { e->shape = (u16)shape; e->state = 1; return NULL; }
-  if (e->state == 3) return e;
-  if (e->state == 2) return NULL;
-  e->state = 2;
-  if (n > 64) return NULL;
-  u32 total = 0;
-  for (u32 i = 0; i < n; i++) {
-    const u8* const d = MEM + desc + i * 12u;
-    if (d[9] != ${TYPES.bytestring}) return NULL;
-    const u8* const k = MEM + *(const u32*)(d + 4);
-    const u32 len = *(const u32*)k;
-    if (len > 8192) return NULL;
-    for (u32 j = 0; j < len; j++) if (k[4 + j] < 32 || k[4 + j] == 34 || k[4 + j] == 92) return NULL;
-    total += len + 3u;
-    if (total > 16384) return NULL;
-    e->ends[i + 1] = (u16)total;
-  }
-  // copied in pieces of 16
-  u8* p = (u8*)realloc(e->text, total + 16u);
-  if (!p) return NULL;
-  e->text = p;
-  for (u32 i = 0; i < n; i++) {
-    const u32 k = *(const u32*)(MEM + desc + i * 12u + 4), len = *(const u32*)(MEM + k);
-    *p++ = 34;
-    memcpy(p, MEM + k + 4, len);
-    p += len;
-    *p++ = 34; *p++ = 58;
-  }
-  memset(p, 0, 16);
-  e->state = 3;
-  return e;
 }
 ${sti}i32 porf_arr_plain(u32 a) { return PORF_ARR_UNDERLYING(a) == 0 && !porf_index_keys && PORF_ARR_LEN(a) >= 0 && PORF_ARR_LEN(a) < 2147483392; }
 // whether all elements are where porf_arr_find looks, unless there are holes

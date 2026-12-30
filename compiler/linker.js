@@ -6,6 +6,7 @@ import { library } from './compile.js';
 import { TYPES, TYPE_NAMES, TYPED_ARRAY_TYPES, ITERATOR_TYPES } from './types.js';
 import { hashOf, ownerOf, oneByte } from './emit/general.js';
 import { PROMISE_CALLS, COMBINE_CALLS } from './render.js';
+import { JSON_CALLS } from './json.js';
 import { declared } from './library/annotations.js';
 import './prefs.js';
 
@@ -394,6 +395,7 @@ export class Linker {
         if (this.included.has('__Porffor_promise_combinator')) for (const x of COMBINE_CALLS) this.include(x);
         this.jobs.text = `(void)${this.call('__Porffor_promise_runJobs', []).text};`;
       }
+      if (this.included.has('__JSON_stringify')) for (const x of JSON_CALLS) this.include(x);
       this.writeLibrary();
       if (this.funcs.length + this.types.size === before) break;
     }
