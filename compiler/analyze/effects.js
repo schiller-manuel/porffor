@@ -53,23 +53,22 @@ export const quiet = (a, x, seen = new Set(), good = null) => {
   if (x.realm || seen.has(x) || good?.has(x)) return true;
   seen.add(x);
   if (x.leaked) return true; // nothing new sees it
-  if (!known(x) || a.has(x, a.TO_PRIMITIVE) || a.has(x, a.TAG)) return false;
-  for (const m of [ 'toString', 'valueOf' ]) { const f = a.lookup(x, m); if (f.f & O || f.o.some(y => y.kind === 'func' || y.bound)) return false; }
+  if (!known(x) || a.has(x, a.TO_PRIMITIVE) || a.gotten(x, a.TAG)) return false;
+  for (const m of [ 'toString', 'valueOf' ]) { if (a.gotten(x, m)) return false; const f = a.lookup(x, m); if (f.f & O || f.o.some(y => y.kind === 'func' || y.bound)) return false; }
   // errors are made text from what these give
   if (a.lookup(x, 'toString').o.some(y => y.native === 'Error.prototype.toString')) for (const k of [ 'name', 'message' ]) if (a.gotten(x, k) || a.lookup(x, k).o.some(y => !quiet(a, y, seen, good))) return false;
   return x.kind !== 'array' || a.read(x.elem).o.every(y => quiet(a, y, seen, good));
 };
 // its own methods making it a primitive run, false when there is more to it
 const runs = (a, x, seen, good) => {
-  if (!known(x) || a.has(x, a.TAG)) return false;
-  const all = [ 'toString', 'valueOf', a.TO_PRIMITIVE ].map(m => a.gotten(x, m) ? ANY : m !== a.TO_PRIMITIVE || a.has(x, m) ? a.lookup(x, m) : UNDEF);
+  a.expose(x);
+  if (!known(x)) return false;
+  if (a.gotten(x, a.TAG)) a.lookup(x, a.TAG);
+  const all = [ 'toString', 'valueOf', a.TO_PRIMITIVE ].map(m => m !== a.TO_PRIMITIVE || a.has(x, m) ? a.lookup(x, m) : UNDEF);
   if (all.some(f => f.f & O)) return false;
   all.forEach((f, k) => a.callBack(withFlags(f, 0, f.o.filter(y => y.kind === 'func' || y.bound)), objOf(x), k > 1 ? [ STRING ] : []));
   // errors are made text from what these give
-  if (all[0].o.some(y => y.native === 'Error.prototype.toString')) for (const k of [ 'name', 'message' ]) {
-    const by = a.accessors(x, k);
-    converts(a, by.length ? by.reduce((r, f) => join(r, a.gives(f, x)), BOT) : a.lookup(x, k), seen, good);
-  }
+  if (all[0].o.some(y => y.native === 'Error.prototype.toString')) for (const k of [ 'name', 'message' ]) converts(a, a.lookup(x, k), seen, good);
   return true;
 };
 // good: ones already found to
@@ -429,11 +428,12 @@ const OTHERS = {
 OTHERS['Reflect.getOwnPropertyDescriptor'] = OTHERS['Object.getOwnPropertyDescriptor'];
 OTHERS['Object.prototype.valueOf'] = (a, c, i, t) => { if (t.f) return null; expose(a, t); return t; };
 // a tag can be found by running something
-OTHERS['Object.prototype.toString'] = (a, c, i, t) => { if (t.o.some(x => known(x) && a.has(x, a.TAG))) return null; expose(a, t); return STRING; };
+OTHERS['Object.prototype.toString'] = (a, c, i, t) => { if (t.f & O) a.unknown(); expose(a, t); for (const x of t.o) if (known(x) && a.has(x, a.TAG)) a.lookup(x, a.TAG, c, i); return STRING; };
 for (const [ x, parts ] of [ [ 'Error', [ 'name', 'message' ] ], [ 'RegExp', [ 'source', 'flags' ] ], [ 'Function', [] ] ]) OTHERS[x + '.prototype.toString'] = (a, c, i, t) => {
-  if (parts.length && t.o.some(y => known(y) && y.accessors)) return null;
-  converts(a, t);
-  for (const y of t.o) if (y.kind === 'object') for (const k of parts) converts(a, a.lookup(y, k));
+  if (t.f & O) a.unknown();
+  if (t.f & ~O || !parts.length) a.throws('TypeError');
+  expose(a, t);
+  for (const y of t.o) for (const k of parts) if (y.kind !== x.toLowerCase() || known(y)) converts(a, a.lookup(y, k));
   return STRING;
 };
 for (const x of [ 'hasOwnProperty', 'propertyIsEnumerable' ]) OTHERS['Object.prototype.' + x] = (a, c, i, t, args) => { plain(a, args); expose(a, t); return BOOLEAN; };
@@ -441,7 +441,7 @@ for (const x of [ 'hasOwnProperty', 'propertyIsEnumerable' ]) OTHERS['Object.pro
 OTHERS['Object.prototype.*'] = (a, c, i, t, args) => {
   const [ x, f ] = args;
   // __defineGetter__ and __defineSetter__
-  if (t.f & O || f && (f.f & O || f.o.some(y => y.kind !== 'object' && y.kind !== 'array')) || t.o.some(y => known(y) && a.has(y, a.TAG))) return null;
+  if (t.f & O || f && (f.f & O || f.o.some(y => y.kind !== 'object' && y.kind !== 'array'))) return null;
   let r = join(join(BOOLEAN, MAYBE_STRING), withFlags(t, 0));
   // constructor
   if (x) r = join(join(r, withFlags(x, x.f & O)), a.wrapped(x));
@@ -451,6 +451,8 @@ OTHERS['Object.prototype.*'] = (a, c, i, t, args) => {
   if (x?.f & S && !x.s) r = join(r, objOf(a.someNative('*')));
   plain(a, args.slice(0, 1));
   expose(a, t, ...args);
+  // a getter can give the tag
+  for (const y of t.o) if (known(y) && a.has(y, a.TAG)) a.lookup(y, a.TAG, c, i);
   for (const y of t.o) {
     for (const s of a.getters(y)) { const g = withFlags(a.read(s), 0); expose(a, g); r = join(r, g); }
     // toLocaleString

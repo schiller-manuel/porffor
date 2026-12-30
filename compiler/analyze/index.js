@@ -2444,8 +2444,9 @@ export class Analysis {
     if (f.exists) {
       if (f.accessor) {
         const g = this.read(f.getter);
-        if (!c) r = ANY;
-          else r = join(r, isBot(g) ? UNDEF : recv.loose && known(recv) ? this.callBack(g, objOf(recv, recv.single), []) : this.invoke(c, i, g, objOf(recv, recv.single), []));
+        const all = recv.loose && known(recv);
+        if (!c && !all) r = ANY;
+          else r = join(r, isBot(g) ? UNDEF : all ? this.callBack(g, objOf(recv, recv.single), []) : this.invoke(c, i, g, objOf(recv, recv.single), []));
       }
     } else r = p.loose && p.realm ? r : this.wild(p, key) ? this.read(p.extra) : BOT;
     if (p.anyAccess && this.wild(p, key)) { const g = this.read(p.anyAccess.getter); if (!isBot(g)) r = join(r, this.callBack(g, objOf(recv, recv.single), [])); }
@@ -3338,10 +3339,10 @@ export class Analysis {
   nodeOf(i) { return i.node ??= { start: i.id }; }
 
   toPrim(c, i, o, hint) {
-    if (o.loose && !o.realm) { this.unknown(); if (!o.leaked && quiet(this, o)) { converts(this, objOf(o)); return join(o.wraps ?? BOT, STRING); } this.loosen(o); return PRIMITIVE; }
+    if (o.loose && !o.realm) return this.primOf(o);
     if (o.kind === 'native') return STRING;
     this.converted.add(o);
-    if (this.has(o, this.TO_PRIMITIVE)) { this.loosen(o); this.unknown(); return PRIMITIVE; }
+    if (this.has(o, this.TO_PRIMITIVE)) return this.primOf(o);
     const order = hint === 'string' ? [ 'toString', 'valueOf' ] : [ 'valueOf', 'toString' ];
     let r = BOT;
     for (const m of order) {
@@ -3356,12 +3357,17 @@ export class Analysis {
         }
         if (!object) return r;
       }
-      this.loosen(o);
-      this.unknown();
-      return PRIMITIVE;
+      return this.primOf(o);
     }
     this.throws('TypeError');
     return r;
+  }
+  // general code does it
+  primOf(o) {
+    this.unknown();
+    const text = known(o) && quiet(this, o);
+    converts(this, objOf(o));
+    return text ? join(o.wraps ?? BOT, STRING) : PRIMITIVE;
   }
 
   binary(op, a, b) {
