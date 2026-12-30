@@ -634,10 +634,10 @@ export class Analysis {
       if (c.elem) { this.mix(c); this.looseSlot(c.elem); this.looseSlot(c.extra); }
       if (c.value) this.looseSlot(c.value, true);
       if (c.anyAccess) for (const s of [ c.anyAccess.getter, c.anyAccess.setter ]) this.looseSlot(s, true);
-      if (c.kept) this.looseSlot(c.kept, true);
+      if (c.kept) this.looseSlot(c.kept);
       if (c.gives) this.looseSlot(c.gives, true);
       if (c.bound) for (const s of [ c.bound.f, c.bound.self, ...c.bound.args ]) this.looseSlot(s, true);
-      if (c.kind === 'host' && c.held) this.looseSlot(c.held, true);
+      if (c.kind === 'host' && c.held) this.looseSlot(c.held);
       if (c.enumerated) for (const n of c.enumerated) this.push(n);
       if (c.askers) for (const n of c.askers) this.push(n);
       if (c.numbered) for (const n of c.numbered) this.push(n);
@@ -3091,6 +3091,7 @@ export class Analysis {
         else if (V.isWalked(o)) r = join(r, this.stepped(o));
         else if (o.gives && !o.leaked) { this.asking(o); if (!this.plainIterators()) this.unknown(); r = join(r, this.read(o.gives)); }
         else if (known(o) && !this.has(o, this.ITERATOR) && !this.finds(o, this.ITERATOR)) { this.expose(o); this.throws('TypeError'); }
+        else if (o.kind === 'native' && !this.field(o, this.ITERATOR).exists && isBot(this.wildAt(this.ITERATOR)) && V.constOf(this.lookup(this.clsOf(this.realm.FunctionPrototype), this.ITERATOR))) this.throws('TypeError');
         else { this.loosen(o); this.unknown(); r = join(r, ANY); }
     }
     return r;
