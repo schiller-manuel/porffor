@@ -1918,11 +1918,11 @@ export class Body {
   isUndefined(av, rep, code) { return av.f === U && !av.o.length ? '' : `${code} == ${{ ref: '1u', box: 'JV_UNDEFINED_BITS' }[rep] ?? 'UNDEF_N'} && `; }
   hasIndex(o, k, done) {
     const at = this.temp('i64', this.index(k));
-    this.dispatch(o.av.o, o.code, c => { const rep = this.em.rep(c.elem), { id } = this.layout.group(c.elem); return { text: rep + id, v: { rep, id, av: c.elem.av } }; }, ({ rep, id, av }) => {
-      const x = `M(G${id}, ELS(${o.code}), 8 + ${at} * ${SIZE[rep]})`;
+    this.dispatch(o.av.o, o.code, ({ elem }) => {
+      const { av } = elem, rep = this.em.rep(elem), x = `M(G${this.layout.group(elem).id}, ELS(${o.code}), 8 + ${at} * ${SIZE[rep]})`;
       const gap = av.f & U && rep !== 'b' && rep !== 'i32' && rep !== 'x' ? ` && !(${this.isUndefined(av, rep, rep === 'f64' ? `BD(${x})` : x)}ELKIND(ELS(${o.code})) & GAPS)` : '';
-      done({ av: BOOLEAN, rep: 'b', code: `((u64)${at} < LEN(${o.code})${gap})` });
-    });
+      return { text: gap, v: gap };
+    }, gap => done({ av: BOOLEAN, rep: 'b', code: `((u64)${at} < LEN(${o.code})${gap})` }));
   }
   notInts(rep, v, code, els) {
     if (v.av.f & U && rep !== 'b' && rep !== 'i32') this.line(`if (${this.isUndefined(v.av, rep, rep === 'f64' ? `BD(${code})` : code)}ELKIND(${els}) & GAPS) ELKIND(${els}) &= ~GAPS;`);
