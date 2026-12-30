@@ -5979,7 +5979,7 @@ ${st}jsval porf_num_to_radix(f64 d, i32 radix) {
   if (negative) d = -d;
 
   f64 integer = floor(d), fraction = d - integer;
-  f64 delta = fmax(0.5 * (nextafter(d, INFINITY) - d), nextafter(0.0, 1.0));
+  f64 delta = fraction > 0 ? fmax(0.5 * (nextafter(d, INFINITY) - d), nextafter(0.0, 1.0)) : 1;
   if (fraction >= delta) {
     buf[hi++] = '.';
     do {
@@ -6010,11 +6010,17 @@ ${st}jsval porf_num_to_radix(f64 d, i32 radix) {
     integer /= radix;
     buf[--lo] = '0';
   }
-  do {
+  if (integer >= 9007199254740992.0) {
     const f64 r = fmod(integer, radix);
     buf[--lo] = chars[(i32)r];
     integer = (integer - r) / radix;
-  } while (integer > 0);
+  }
+  const i32 shift = radix & (radix - 1) ? 0 : __builtin_ctz(radix);
+  u64 n = (u64)integer;
+  do {
+    buf[--lo] = chars[shift ? n & (radix - 1) : n % radix];
+    n = shift ? n >> shift : n / radix;
+  } while (n > 0);
 
   if (negative) buf[--lo] = '-';
   return porf_bstr_of(buf + lo, (u32)(hi - lo));
