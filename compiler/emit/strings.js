@@ -54,12 +54,11 @@ static inline u8 *put_int(u8 *o, i64 v, u32 n) {
   if (v < 0) *o = '-';
   return o + n;
 }
-static NOINLINE u32 put_num(u8 *o, double d) {
-  if (d > -1e15 && d < 1e15 && (double)(i64)d == d) { const u32 n = int_len((i64)d); put_int(o, (i64)d, n); return n; }
-  if (isfinite(d)) return porf_num_write((char*)o, d);
+static NOINLINE u8 *put_num(u8 *o, double d) {
+  if (isfinite(d)) return porf_num_write(o, d);
   const u32 n = d != d ? 3 : d < 0 ? 9 : 8;
   memcpy(o, d != d ? "NaN" : d < 0 ? "-Infinity" : "Infinity", n);
-  return n;
+  return o + n;
 }`;
 // a string that grows in a variable has its room next to it: how many characters fit << 32 | its length,
 // or how many fit in all if they are two bytes wide. 16 more bytes are free after them.
@@ -340,7 +339,7 @@ export default (B, E) => {
         else if (n) this.line(`memcpy(o, ${n <= 8 ? bytesOf(p.text) : `SCHARS(${this.em.str(p.text)})`}, ${n});${end && `${end} ${n};`}`);
         else if (p.str) this.line(spare ? `o = put_short(o, ${p.str});` : `porf_copy(o, SCHARS(${p.str}), SLEN(${p.str}));${end && `${end} SLEN(${p.str});`}`);
         else if (p.int) this.line(`${end ? 'o = ' : ''}put_int(o, ${p.int}, ${p.len ?? `int_len(${p.int})`});`);
-        else this.line(spare ? `o += put_num(o, ${p.num});` : `porf_copy(o, ${p.chars}, ${p.len});${end && `${end} ${p.len};`}`);
+        else this.line(spare ? `o = put_num(o, ${p.num});` : `porf_copy(o, ${p.chars}, ${p.len});${end && `${end} ${p.len};`}`);
     });
   };
   // room is found by the most it can be, a new string is as long as it has to be
@@ -349,7 +348,7 @@ export default (B, E) => {
     if (!spare) for (const p of parts) if (p.num) {
       p.chars = 'c' + this.temps++;
       this.line(`u8 ${p.chars}[32];`);
-      p.len = this.temp('const u32', `put_num(${p.chars}, ${p.num})`);
+      p.len = this.temp('const u32', `(u32)(put_num(${p.chars}, ${p.num}) - ${p.chars})`);
     } else if (p.int) p.len = this.temp('const u32', `int_len(${p.int})`);
     return (spare && parts.filter(p => p.str).length > 1 ? '(u64)' : '') + [ ...known ? [ known ] : [], ...parts.filter(p => !p.text && !p.chr && !(spare && p.most)).map(p => p.str ? `SLEN(${p.str})` : p.len) ].join(' + ');
   };

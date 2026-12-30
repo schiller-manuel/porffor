@@ -152,22 +152,22 @@ static inline u8* json_bool(u8* p, int x) { memcpy(p, x ? "true\\0\\0\\0" : "fal
 static inline u8* json_int(u8* p, int x) {
   const u32 v = x < 0 ? -(u32)x : (u32)x;
   *p = '-'; p += x < 0;
-  if (__builtin_expect(v >= 100000000, 0)) return porf_write_u32(p, v);
-  // halves, pairs, then digits, the first one lowest
-  u64 a = v / 10000 | (u64)(v % 10000) << 32, q = a * 5243 >> 19 & 0x7F0000007Full;
-  a = q | (a - q * 100) << 16;
-  q = a * 103 >> 10 & 0xF000F000F000Full;
-  a = q | (a - q * 10) << 8;
-  const u32 zeros = (u32)__builtin_ctzll(a | 1ull << 56) >> 3;
-  a = (a | 0x3030303030303030ull) >> zeros * 8;
-  memcpy(p, &a, 8);
-  return p + 8 - zeros;
+  return __builtin_expect(v < 100000000, 1) ? porf_write_8(p, v) : porf_num_write(p, v);
 }
-static PORF_NOINLINE u8* json_double(u8* p, f64 d) { return d - d != 0 ? json_null(p) : p + porf_num_write((char*)p, d); }
-static inline u8* json_num(u8* p, f64 d) {
-  const int x = d > -2e9 && d < 2e9 ? (int)d : 0;
-  return __builtin_expect((f64)x == d, 1) ? json_int(p, x) : json_double(p, d);
+// not whole or from 10^8 on
+static PORF_NOINLINE u8* json_double(u8* p, f64 d) {
+  if (d - d != 0) return json_null(p);
+  *p = '-'; p += d < 0;
+  d = fabs(d);
+  return d < 1e8 ? porf_num_write_short(p, d) : porf_num_write(p, d);
 }
+static inline PORF_ALWAYS_INLINE u8* json_number(u8* p, f64 d) {
+  const int x = fabs(d) < 1e8 ? (int)d : 0;
+  if (__builtin_expect((f64)x != d, 0)) return json_double(p, d);
+  *p = '-'; p += x < 0;
+  return porf_write_8(p, x < 0 ? -(u32)x : (u32)x);
+}
+static inline u8* json_num(u8* p, f64 d) { return json_number(p, d); }
 // 0 when it is something else
 static PORF_NOINLINE u8* json_box(u8* p, jsbits x) {
   const jsval v = porf_unpack(x);
@@ -377,7 +377,7 @@ static PORF_NOINLINE u8* json_object(u8* p, u32 obj, const json_shape* s, u32 le
     if (__builtin_expect(p >= json_end, 0)) p = json_grow(p, 0);
     const u64 at = (u64)(p - json_buf), more = json.more;
     p = json_key_name(p, k, level + 1);
-    if (type == ${TYPES.number}) p = json_num(p, v);
+    if (type == ${TYPES.number}) p = json_number(p, v);
     else if (type == ${TYPES.bytestring}) p = json_text(p, JSON_TEXT(v, type));
     else if (type == ${TYPES.boolean}) p = json_bool(p, v != 0);
     else if (type == ${TYPES.object} && v == 0) p = json_null(p);
@@ -402,7 +402,7 @@ static PORF_NOINLINE u8* json_array(u8* p, u32 arr, u32 level) {
     if (__builtin_expect(p >= json_end, 0)) p = json_grow(p, 0);
     if (json.gap_n) p = json_line(p, level + 1);
     const jsbits b = i < (u32)PORF_ARR_LEN(arr) && i < (u32)PORF_ARR_CAP(arr) ? *(const jsbits*)(MEM + PORF_ARR_ENT(arr) + (u64)i * 8) : 0;
-    if ((b & JV_PATTERN) != JV_PATTERN && b) p = json_num(p, porf_bits_to_f64(b));
+    if ((b & JV_PATTERN) != JV_PATTERN && b) p = json_number(p, porf_bits_to_f64(b));
     else if (b >> 32 == (JV_PATTERN | ${TYPES.bytestring}ull << 43) >> 32) p = json_text(p, b);
     else {
       const u64 at = (u64)(p - json_buf);
