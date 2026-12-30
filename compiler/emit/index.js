@@ -575,7 +575,7 @@ export class Body {
     this.temps = 0;
     this.fast = slow !== null;
     // all are set here so objects have one shape
-    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = undefined;
+    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = undefined;
     this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = undefined;
     this.near = false; // reads check the shape in place
     this.added = null;
@@ -591,8 +591,8 @@ export class Body {
     b.reps = this.reps; b.lows = this.lows; b.wides = this.wides; b.exits = this.exits; b.temps = this.temps; b.fast = this.fast;
     b.f = this.f; b.first = this.first; b.used = this.used; b.at = this.at; b.out = this.out; b.liveIn = this.liveIn;
     b.tracked = this.tracked; b.folded = this.folded; b.loops = this.loops; b.depths = this.depths; b.views = this.views; b.extended = this.extended;
-    b.growing = this.growing; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
-    b.tries = this.tries; b.tryStacks; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
+    b.growing = this.growing; b.spares = this.spares; b.tried = this.tried; b.tabled = this.tabled; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
+    b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
     b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on; b.handed = this.handed; b.starts = this.starts;
     b.shown = null;
     return b;
@@ -691,7 +691,7 @@ export class Body {
   ctype(i) { return this.wide(i) ? 'jsval' : CTYPE[this.rep(i)]; }
   val(i) {
     const av = this.av(i), rep = this.rep(i);
-    return { av, rep, i, t: i.t, code: rep === 'x' ? '0' : this.isConst(i) ? this.em.literal(av, rep) : this.wide(i) ? `${packer(av)}(${this.sealed(i, 'v' + i.id)})` : this.sealed(i, 'v' + i.id) };
+    return { av, rep, i, t: i.t, code: rep === 'x' ? '0' : this.isConst(i) ? this.em.literal(av, rep) : this.sealed(i, this.wide(i) ? `${packer(av)}(v${i.id})` : 'v' + i.id) };
   }
   set(i, code) {
     if (code.startsWith('porf_pack(') && wrapped(code.slice(9))) code = packer(this.av(i)) + code.slice(9);
@@ -2304,12 +2304,14 @@ export class Body {
       case 'getmem': {
         const s = this.c.mem.get(i.x);
         if (this.wideMem(s)) return this.assign(i, { av: s.av, rep: 'jv', code: `((jsval){ m${i.x.id}_v, m${i.x.id}_t })` });
-        return this.assign(i, { av: s.av, rep: slotRep(s.av, !!s.nz), code: 'm' + i.x.id });
+        const m = 'm' + i.x.id;
+        return this.assign(i, { av: s.av, rep: slotRep(s.av, !!s.nz), code: this.tried.has(i.x) && !this.tried.has(i) && !this.glanced(i) ? `(${m}_r = 0, ${m})` : m });
       }
       case 'setmem': {
         const s = this.c.mem.get(i.x);
         if (this.wideMem(s)) { const t = this.temp('jsval', this.as(i.a[0], 'jv', s.av)); this.line(`m${i.x.id}_v = ${t}.val; m${i.x.id}_t = ${t}.type;`); return; }
         this.line(`m${i.x.id} = ${this.as(i.a[0], slotRep(s.av, !!s.nz), s.av)};`);
+        if (this.tried.has(i.x)) this.line(`m${i.x.id}_r = ${this.tried.has(i.a[0]) ? this.spareOf(i.a[0]) : 0};`);
         return;
       }
       case 'closure': return this.closure(i);
@@ -2454,29 +2456,31 @@ export class Body {
     const { preds } = to;
     const k = preds.findIndex((p, n) => p === from && this.v.edges[to.first + n]);
     const moves = [];
+    let first = '';
     for (const p of to.phis) {
       if (!this.used.has(p) || this.isConst(p) || this.rep(p) === 'x') continue;
       const src = p.a[k];
       if (this.rep(p) === 'env') {
         if (!this.layout.dynamic(this.av(p))) continue;
         const code = this.envCode(src);
-        if (code !== 'v' + p.id) moves.push([ 'u32', p, code ]);
+        if (code !== 'v' + p.id) moves.push([ 'u32', 'v' + p.id, code ]);
         continue;
       }
       this.at = null;
       let code = this.as(src, this.rep(p), this.av(p));
-      const same = x => this.ropeOf(x) === this.ropeOf(src);
-      if (this.growing.has(src) && ([ ...this.liveIn[to.id] ].some(same) || to.phis.some(x => x !== p && this.used.has(x) && same(x.a[k])))) code = this.seal(code);
+      const same = x => this.ropeOf(x) === this.ropeOf(src), spare = this.spareOf(src);
+      if ((spare || this.inTable(src)) && ([ ...this.liveIn[to.id] ].some(same) || to.phis.some(x => x !== p && this.used.has(x) && same(x.a[k])))) if (spare) first += `${spare} = 0; `; else code = this.seal(code);
+      if (this.spares.has(p) && spare !== 'spare' + p.id) moves.push([ 'u64', 'spare' + p.id, spare ?? '0' ]);
       if (this.wide(p)) code = unpacked(code, this.av(p));
-      if (code !== 'v' + p.id) moves.push([ this.ctype(p), p, code ]);
+      if (code !== 'v' + p.id) moves.push([ this.ctype(p), 'v' + p.id, code ]);
     }
-    const region = this.views.get(to), enter = region && region.header === to && !region.set.has(from) ? this.setViews(region, region.own) + ' ' : '';
-    const some = enter && region.twice ? [ ...region.own.values() ].filter(x => x.m).map(x => `${x.m} == ${x.n}`).join(' && ') : '';
-    const go = `${some && `if (UNLIKELY(!(${some}))) goto Lb${to.id}; `}goto ${(enter ? region.twice : this.clean?.set.has(to)) ? 'La' : 'Lb'}${to.id};`;
+    const region = this.views.get(to), enters = region && region.header === to && !region.set.has(from), enter = first + (enters ? this.setViews(region, region.own) + ' ' : '');
+    const some = enters && region.twice ? [ ...region.own.values() ].filter(x => x.m).map(x => `${x.m} == ${x.n}`).join(' && ') : '';
+    const go = `${some && `if (UNLIKELY(!(${some}))) goto Lb${to.id}; `}goto ${(enters ? region.twice : this.clean?.set.has(to)) ? 'La' : 'Lb'}${to.id};`;
     if (!moves.length) return enter ? `{ ${enter}${go} }` : go;
-    if (moves.length === 1) return `{ ${enter}v${moves[0][1].id} = ${moves[0][2]}; ${go} }`;
-    const early = new Set(moves.filter(([ , p ], n) => moves.some(([ , , c ], k) => k > n && c.includes('v' + p.id) && new RegExp(`\\bv${p.id}\\b`).test(c))));
-    return `{ ${enter}${moves.map(m => early.has(m) ? `${m[0]} p${m[1].id} = ${m[2]};` : `v${m[1].id} = ${m[2]};`).join(' ')}${[ ...early ].map(([ , p ]) => ` v${p.id} = p${p.id};`).join('')} ${go} }`;
+    if (moves.length === 1) return `{ ${enter}${moves[0][1]} = ${moves[0][2]}; ${go} }`;
+    const early = new Set(moves.filter(([ , name ], n) => moves.some(([ , , c ], k) => k > n && c.includes(name) && new RegExp(`\\b${name}\\b`).test(c))));
+    return `{ ${enter}${moves.map(m => early.has(m) ? `${m[0]} p${m[1].replace(/^v/, '')} = ${m[2]};` : `${m[1]} = ${m[2]};`).join(' ')}${[ ...early ].map(([ , name ]) => ` ${name} = p${name.replace(/^v/, '')};`).join('')} ${go} }`;
   }
 
   label(b) {
@@ -2530,6 +2534,8 @@ export class Body {
           this.line(`if (_setjmp(porf_try_ensure()[tf${n}]) == 0) ${this.jump(b, b.succs[0])}`);
           this.line(`Lh${n}:;`);
           this.line(`porf_try_depth = tf${n};`);
+          // what has been changed since is unknown
+          if (this.spares.size) for (const spare of new Set([ ...this.liveOut()[b.id] ].map(x => this.spareOf(x)))) if (spare) this.line(`${spare} = 0;`);
           // returning passes by handlers
           if (this.c.fn.generator && !i.x.finalizer) this.line('if (porf_jv_eq(porf_exception, PORF_CORO_RETURN)) porf_throw(porf_exception);');
           this.line(this.jump(b, b.succs[1]));
@@ -2594,11 +2600,12 @@ export class Body {
       if (rep === 'env') { if (this.layout.dynamic(this.av(i))) add('u32', `v${i.id}`); continue; }
       if (CTYPE[rep]) add(this.ctype(i), `v${i.id}`);
     }
+    for (const x of this.spares ?? []) if (x.id >= from && x.id < to) add('u64', `spare${x.id} = 0`);
     for (const [ type, names ] of vars) out.push(`${type} ${names.join(', ')};`);
     for (const { n, p, m, w } of new Set([ ...new Set(this.views.values()) ].flatMap(x => [ ...x.list.values() ]))) out.push(`u32 ${n}; char *${p};${m ?? w ? ` u32 ${m ?? w};` : ''}`);
     for (const [ b, s ] of this.c.mem) if (!isBot(s.av)) {
       const rep = slotRep(s.av, !!s.nz), start = s.av.f & U ? ` = ${this.em.conv(this.em.constV(undefined), rep, s.av)}` : '';
-      out.push(this.wideMem(s) ? `volatile f64 m${b.id}_v = 0; volatile u64 m${b.id}_t = 0;` : `volatile ${CTYPE[rep]} m${b.id}${start};`);
+      out.push(this.wideMem(s) ? `volatile f64 m${b.id}_v = 0; volatile u64 m${b.id}_t = 0;` : `volatile ${CTYPE[rep]} m${b.id}${start};${this.tried.has(b) ? ` volatile u64 m${b.id}_r = 0;` : ''}`);
     }
     for (let n = 0; n < this.tries; n++) out.push(`i32 tf${n};`);
     for (const [ i, rep ] of this.results ?? []) out.push(`${CTYPE[rep]} r${i.id};`);
