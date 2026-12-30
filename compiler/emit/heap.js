@@ -139,7 +139,15 @@ static inline __attribute__((always_inline)) int ISI(u64 x) { return (u32)(x >> 
 // from memory, where C keeps a comparison with a 32 bit constant
 static inline __attribute__((always_inline)) int ISIM(u64 x) { u32 h = x >> 32; __asm__("" : "+r"(h)); return h == ${INT_TAG}u << 16; }
 #endif
-static inline __attribute__((always_inline)) u64 BN(double d) { int i = d >= -2147483648.0 && d <= 2147483647.0 ? (int)d : 0; return (double)i == d && !(i == 0 && (BD(d) >> 63)) ? BI(i) : BDC(d); }
+// the integer where it is one, any other where not
+static inline __attribute__((always_inline)) int d2x(double x) {
+#if defined(__SSE2__) && !defined(__TINYC__)
+  return _mm_cvttsd_si32(_mm_set_sd(x));
+#else
+  return porf_f64_to_i32(x);
+#endif
+}
+static inline __attribute__((always_inline)) u64 BN(double d) { int i = d2x(d); return (double)i == d && !(i == 0 && (BD(d) >> 63)) ? BI(i) : BDC(d); }
 static inline __attribute__((always_inline)) u64 BNU(double d) { return BD(d) == UNDEF_N ? UNDEF_N : BN(d); }
 // a branch here too, or a sum would wait for its conversion to a double each time
 static inline __attribute__((always_inline)) u64 BL(i64 x) { if (LIKELY(x == (int)x)) return BI((int)x); __asm__ volatile(""); return BD((double)x); }
@@ -152,6 +160,8 @@ static inline __attribute__((always_inline)) int d2i(double x) {
   i64 t = _mm_cvttsd_si64(_mm_set_sd(x));
   if (UNLIKELY(t == INT64_MIN)) return (int)porf_to_uint32_call(x);
   return (int)t;
+#elif defined(__ARM_FEATURE_JCVT)
+  return __builtin_arm_jcvt(x);
 #else
   if (LIKELY(x > -9e18 && x < 9e18)) return (int)(i64)x;
   return (int)porf_to_uint32_call(x);
@@ -159,7 +169,7 @@ static inline __attribute__((always_inline)) int d2i(double x) {
 }
 // -1 when not one
 static inline __attribute__((always_inline)) u32 d2at(double x) { const u32 t = porf_f64_to_u32(x); return (double)t == x ? t : 4294967295u; }
-static inline __attribute__((always_inline)) i64 d2idx(double x) { i64 t = x >= 0 && x < 4294967295.0 ? (i64)x : -1; return (double)t == x ? t : -1; }
+static inline __attribute__((always_inline)) i64 d2idx(double x) { const u32 t = porf_f64_to_u32(x); return (double)t == x && t != 4294967295u ? (i64)t : -1; }
 static inline i64 d2pos(double x) { return x != x ? 0 : x > -2e9 && x < 2e9 ? (i64)x : -1; }
 static inline __attribute__((always_inline)) u32 clampi(double x, u32 n) { return x > 0 ? x < n ? (u32)x : n : 0; }
 
@@ -831,16 +841,25 @@ static inline __attribute__((always_inline)) double js_sqrt(double x) {
   return sqrt(x);
 #endif
 }
+static inline __attribute__((always_inline)) double floor_f64(double x) { return floor(x); }
+static inline __attribute__((always_inline)) double ceil_f64(double x) { return ceil(x); }
+static inline __attribute__((always_inline)) double trunc_f64(double x) { return trunc(x); }
+static inline __attribute__((always_inline)) double round_f64(double x) { const double t = floor(x); return copysign(x - t >= 0.5 ? t + 1 : t, x); }
+// for what fits
+#if (defined(__aarch64__) || defined(__SSE4_1__)) && !defined(__TINYC__)
+#define ROUNDERS(N, T) \\
+static inline __attribute__((always_inline)) T floor_##N(double x) { return (T)floor(x); } \\
+static inline __attribute__((always_inline)) T ceil_##N(double x) { return (T)ceil(x); } \\
+static inline __attribute__((always_inline)) T trunc_##N(double x) { return (T)x; } \\
+static inline __attribute__((always_inline)) T round_##N(double x) { return (T)round_f64(x); }
+#else
 #define ROUNDERS(N, T) \\
 static inline __attribute__((always_inline)) T floor_##N(double x) { T t = (T)x; return t - ((double)t > x); } \\
 static inline __attribute__((always_inline)) T ceil_##N(double x) { T t = (T)x; return t + ((double)t < x); } \\
 static inline __attribute__((always_inline)) T trunc_##N(double x) { return (T)x; } \\
 static inline __attribute__((always_inline)) T round_##N(double x) { return floor_##N(x + 0.5) - ((double)floor_##N(x + 0.5) - 0.5 > x); }
+#endif
 ROUNDERS(i32, int)
 ROUNDERS(i64, i64)
-#define BIG(x) (!(fabs(x) < 4503599627370496.0))
-static inline __attribute__((always_inline)) double floor_f64(double x) { return BIG(x) ? x : copysign((double)floor_i64(x), x); }
-static inline __attribute__((always_inline)) double ceil_f64(double x) { return BIG(x) ? x : copysign((double)ceil_i64(x), x); }
-static inline __attribute__((always_inline)) double trunc_f64(double x) { return BIG(x) ? x : copysign((double)(i64)x, x); }
-static inline __attribute__((always_inline)) double round_f64(double x) { return BIG(x) ? x : copysign((double)round_i64(x), x); }
+#undef ROUNDERS
 `;
