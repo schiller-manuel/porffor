@@ -2702,7 +2702,7 @@ export class Analysis {
     let recv = BOT, f = BOT;
     for (const x of o.o) {
       let m = x.gives && key === 'next' ? ANY : this.heldBy(x, o.inst, key) ?? this.lookup(x, key, i && c, i);
-      if (x.loose && known(x) && !(m.f & O) && this.gotten(x, key)) m = join(m, OBJECT);
+      if (x.loose && known(x) && this.gotten(x, key)) out.gets = true;
       if (x.loose && known(x)) { recv = join(recv, objOf(x, o.inst)); f = join(f, m); } else out.push([ objOf(x, o.inst), m ]);
     }
     if (recv.o.length) out.push([ recv, f ]);
@@ -2711,8 +2711,9 @@ export class Analysis {
 
   // whether the version this is the fast one of leaves a method of these to general code
   leaves(c, i, o) { return !!c.general && (c.general.nodes[i.id]?.outside || (c.general.vals[i.a[0].id].f & O) !== 0 && !o.o.every(isTyped)); }
-  // more than one function for a kind of value is left to general code
+  // more than one function for a kind of value is left to general code, and what a getter gives
   mixedMethods(list) {
+    if (list.gets) return true;
     list = list.filter(([ v ]) => !v.o.length || !isTyped(v.o[0]));
     if (list.length === 1 && list[0][0].o.length && known(list[0][0].o[0]) && !(list[0][1].f & O) && list[0][1].o.every(x => x.kind === 'func')) return false;
     if (list.some(([ , f ]) => !isBot(f) && !V.constOf(f) && (!V.isStatic(f) || f.o.length !== 1 || f.o[0].some))) return true;
