@@ -701,7 +701,7 @@ export const __Porffor_promise_awaitSync = (value: any): any => {
     if (settled) return promise;
     __Porffor_promise_setHandled(promise);
   }
-  if (Porffor.fastOr(queued != 0, __Porffor_promise_state(promise) == 0)) {
+  if (queued != 0 || __Porffor_promise_state(promise) == 0) {
     Porffor.c`${promise} = porf_promise_then(${promise}, JV_UNDEFINED, JV_UNDEFINED, PORF_JOB_SETTLE);`;
     __Porffor_promise_setHandled(promise);
     while (__Porffor_promise_state(promise) == 0) {
