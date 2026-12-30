@@ -2894,7 +2894,7 @@ export class Body {
   end(text) {
     this.flush();
     const { first } = this;
-    first.text = `${this.locals()}\n${this.f.sloppyThis ? `tthis = ${this.f.sloppyThis}(tthis);\n` : ''}${text}`;
+    first.text = `${this.locals()}\n${this.f.sloppyThis ? `${this.points && !this.c.steps ? 'if (!porf_fr->resume) ' : ''}tthis = ${this.f.sloppyThis}(tthis);\n` : ''}${text}`;
     if (this.part) this.f.tries = this.tries;
   }
   write(f) {
