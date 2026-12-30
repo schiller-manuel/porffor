@@ -1,3 +1,5 @@
+import { MEMBERS } from '../library/names.js';
+
 export const U = 1, N = 2, T = 4, F = 8, S = 16, I = 32, D = 64, NAN = 128, NZ = 256, ARGS = 512, O = 1024, BIG = 2048, SYM = 4096, TDZ = 8192;
 export const BOOL = T | F, NUM = I | D | NAN, NIL = U | N;
 export const MAX_INT = 2 ** 53;
@@ -10,14 +12,14 @@ const MAX_MIXED = 40;
 export const hooks = { lost: null, room: null };
 
 export class AV {
-  constructor(f, lo = 0, hi = 0, s = null, o = NO_OBJS, inst = null, numbered = false) {
+  constructor(f, lo = 0, hi = 0, s = null, o = NO_OBJS, inst = null, text = 0) {
     this.f = f;
     this.lo = lo === 0 ? 0 : lo; // with I or D. never -0, NZ says that
     this.hi = hi === 0 ? 0 : hi;
     this.s = s; // the possible strings, null for any
     this.o = o; // classes, by id
     this.inst = inst; // the one static object, with a single class
-    this.numbered = numbered; // strings all end in a number: x + 1
+    this.text = text; // what is true of all the unknown strings, see factsOf
     this.sym = null; // the one symbol it is
   }
 }
@@ -32,14 +34,52 @@ export const ANY = new AV(PRIMITIVE.f | O, -Infinity, Infinity);
 export const NUMBER = new AV(I | D | NAN | NZ, -Infinity, Infinity);
 export const int = (lo, hi) => new AV(I, lo, hi);
 export const INT32 = int(-(2 ** 31), 2 ** 31 - 1), UINT32 = int(0, 2 ** 32 - 1), LENGTH = int(0, 2 ** 30);
-export const strings = list => new AV(S, 0, 0, list.length > 32 ? null : [ ...new Set(list) ].sort());
+export const strings = list => list.length > 32 ? textOf(list.reduce((r, x) => r & textFacts(x), ALL_FACTS)) : new AV(S, 0, 0, [ ...new Set(list) ].sort());
 // made with >>> 0
 export const unsigned = av => av.hi > 2 ** 31 - 1 && av.hi <= 2 ** 32 - 1 && av.lo >= -(2 ** 31);
-export const NUMBERED = new AV(S, 0, 0, null, NO_OBJS, null, true);
-const NUMBER_END = /(\d|NaN|Infinity)$/;
-export const endInNumber = a => a.s ? a.s.every(x => NUMBER_END.test(x)) : a.numbered;
-export const numberedKey = k => !k.o.length && !(k.f & (O | SYM | BIG)) && (!(k.f & S) || endInNumber(k));
-export const concat = b => !b.o.length && !(b.f & ~(NUM | NZ | S)) && (!(b.f & S) || endInNumber(b)) ? NUMBERED : STRING;
+
+// what can be told about texts without knowing them: they end in a number, are what a number, boolean, null or undefined becomes,
+// have a character that no name of the language has, or are not the name of anything one of its objects has
+export const ENDS = 1, SIMPLE = 2, ODD = 4;
+const NUMBER_END = /(\d|NaN|Infinity)$/, SIMPLE_NAME = /(\d|NaN|Infinity)$|^(undefined|null|true|false)$/;
+const homes = new Map(), named = new Map(), facts = new Map();
+for (const path in MEMBERS) {
+  const at = !path.endsWith('.prototype') ? 'statics' : /^(Object|Function|Array|String|Number|Boolean|Symbol|BigInt|RegExp|Date|(Weak)?(Map|Set)|Promise|Error)\./.test(path) ? path : 'others';
+  if (!homes.has(at)) homes.set(at, 8 << homes.size);
+  for (const x of MEMBERS[path].flatMap(x => x.split(' ')).concat(at === 'Function.prototype' ? [ 'name', 'length', 'prototype', 'caller', 'arguments' ] : [ 'length', 'constructor' ])) if (x) named.set(x, named.get(x) | homes.get(at));
+}
+const HOMES = [ ...homes.values() ].reduce((r, x) => r | x, 0), CHARS = new Set([ ...named.keys() ].join(''));
+export const ALL_FACTS = ENDS | SIMPLE | ODD | HOMES;
+// of those whose names all pass
+const homesWithout = is => { let r = HOMES; for (const [ x, at ] of named) if (is(x)) r &= ~at; return r; };
+const ENDING = homesWithout(x => NUMBER_END.test(x));
+// whole numbers, and what else arrays can have that isn't in the list
+export const DIGITS = ENDS | SIMPLE | HOMES, NUMBERS = SIMPLE | ENDING;
+export const homeOf = path => path === undefined || path === '' ? 0 : homes.get(!path.endsWith('.prototype') ? 'statics' : homes.has(path) ? path : 'others');
+export const textFacts = x => {
+  let r = facts.get(x);
+  if (r === undefined) facts.set(x, r = (NUMBER_END.test(x) ? ENDS : 0) | (SIMPLE_NAME.test(x) ? SIMPLE : 0) | ([ ...x ].some(c => !CHARS.has(c)) ? ODD : 0) | HOMES & ~(named.get(x) ?? 0));
+  return r;
+};
+// of the strings in there
+export const factsOf = a => !(a.f & S) ? ALL_FACTS : a.s ? a.s.reduce((r, x) => r & textFacts(x), ALL_FACTS) : a.text;
+// of what it is as a key
+export const keyFacts = k => k.o.length || k.f & (O | ARGS) ? 0 : factsOf(k) & (k.f & (NIL | BOOL) ? SIMPLE | HOMES : ALL_FACTS) & (k.f & (NUM | NZ | BIG) ? ENDS | SIMPLE | ENDING : ALL_FACTS) & (k.f & SYM ? 0 : ALL_FACTS);
+// can one of them be key
+export const canBe = (facts, key) => (facts & ~(typeof key === 'string' ? textFacts(key) : 0)) === 0;
+export const textOf = facts => facts ? new AV(S, 0, 0, null, NO_OBJS, null, facts) : STRING;
+export const numberedKey = k => !k.o.length && !(k.f & (O | SYM | BIG)) && (!(k.f & S) || (factsOf(k) & SIMPLE) !== 0);
+const starts = new Map(), ends = new Map();
+const cached = (map, x, make) => { let r = map.get(x); if (r === undefined) map.set(x, r = make()); return r; };
+// a + b as text
+export const concat = (a, b) => {
+  const only = x => !x.o.length && !(x.f & ~(NUM | NZ | S)), fa = keyFacts(a), fb = keyFacts(b);
+  let r = only(b) && fb & ENDS ? ENDS | SIMPLE | ENDING : 0;
+  if ((a.f === S && fa & ODD) || (b.f === S && fb & ODD)) r |= ODD | HOMES;
+  if (a.f === S && a.s) r |= a.s.reduce((r, x) => r & (x ? cached(starts, x, () => homesWithout(y => y.startsWith(x))) : fb & HOMES), HOMES);
+  if (b.f === S && b.s) r |= b.s.reduce((r, x) => r & (x ? cached(ends, x, () => homesWithout(y => y.endsWith(x))) : fa & HOMES), HOMES);
+  return textOf(r);
+};
 export const objOf = (cls, inst = null) => new AV(0, 0, 0, null, [ cls ], inst);
 export const isBot = a => a.f === 0 && a.o.length === 0;
 
@@ -140,7 +180,7 @@ export const join = (a, b) => {
       }
     }
   } else s = a.f & S ? a.s : b.s;
-  const numbered = s === null && (f & S) !== 0 && (!(a.f & S) || endInNumber(a)) && (!(b.f & S) || endInNumber(b));
+  const text = s === null && f & S ? factsOf(a) & factsOf(b) : 0;
   let o = f & O ? joinObjs(apart(a.o), apart(b.o)) : joinObjs(a.o, b.o);
   const most = f & O ? MAX_MIXED : MAX_CLASSES;
   if (o.length > most && !tableOf(o, most) && !hooks.room(o, most)) {
@@ -156,8 +196,8 @@ export const join = (a, b) => {
     f |= O;
   }
   const inst = o.length !== 1 ? null : a.o.length === 0 ? b.inst : b.o.length === 0 ? a.inst : a.inst === b.inst ? a.inst : null;
-  if (f === a.f && lo === a.lo && hi === a.hi && s === a.s && o === a.o && inst === a.inst && numbered === a.numbered) return a;
-  return new AV(f, lo, hi, s, o, inst, numbered);
+  if (f === a.f && lo === a.lo && hi === a.hi && s === a.s && o === a.o && inst === a.inst && text === a.text) return a;
+  return new AV(f, lo, hi, s, o, inst, text);
 };
 
 const HIGH = [ 0, 1, 2 ** 8, 2 ** 16, 2 ** 28, 2 ** 30, 2 ** 31 - 1, 2 ** 32 - 1, MAX_INT, Infinity ];
@@ -167,7 +207,7 @@ export const widen = (old, a) => {
   if (!(old.f & a.f & (I | D))) return a;
   const lo = a.lo < old.lo ? LOW.find(x => x <= a.lo) : a.lo;
   const hi = a.hi > old.hi ? HIGH.find(x => x >= a.hi) : a.hi;
-  return lo === a.lo && hi === a.hi ? a : new AV(a.f, lo, hi, a.s, a.o, a.inst, a.numbered);
+  return lo === a.lo && hi === a.hi ? a : new AV(a.f, lo, hi, a.s, a.o, a.inst, a.text);
 };
 
 export const withFlags = (a, keep, objs = a.o) => {
@@ -175,7 +215,7 @@ export const withFlags = (a, keep, objs = a.o) => {
   if (f === a.f && objs === a.o) return a;
   if (f === 0 && objs.length === 0) return BOT;
   const n = f & (I | D);
-  return new AV(f, n ? a.lo : 0, n ? a.hi : 0, f & S ? a.s : null, objs, objs.length === 1 ? a.inst : null, (f & S) !== 0 && a.numbered);
+  return new AV(f, n ? a.lo : 0, n ? a.hi : 0, f & S ? a.s : null, objs, objs.length === 1 ? a.inst : null, f & S ? a.text : 0);
 };
 const ALL = -1;
 export const without = (a, flags) => withFlags(a, ALL & ~flags);

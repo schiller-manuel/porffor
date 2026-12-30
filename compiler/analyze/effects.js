@@ -7,7 +7,7 @@ import * as V from './value.js';
 import { isBot, isPrivate, OBJECT, symbolName, constAV, SYMBOL, AV, BOT, U, S, I, NAN, O, TDZ, NIL, N, ANY, UNDEF, NULL, STRING, NUMBER, BOOLEAN, LENGTH, join, objOf, constOf, int, withFlags } from './value.js';
 
 const MAYBE_STRING = join(STRING, UNDEF), INDEX = int(-1, 2 ** 30);
-const expose = (a, ...list) => { for (const v of list) if (v) for (const x of v.o) if (!x.realm) a.expose(x); };
+export const expose = (a, ...list) => { for (const v of list) if (v) for (const x of v.o) if (!x.realm) a.expose(x); };
 const all = (v, kind) => !(v.f & ~NIL) && v.o.length > 0 && v.o.every(x => known(x) && x.kind === kind);
 
 export const list = (a, i, e, name = 'made') => {
@@ -27,7 +27,7 @@ export const pairs = (a, node, key, value) => {
   if (c.at) { a.write(c.at[0], key); a.write(c.at[1], value); }
   return objOf(c);
 };
-const matched = (a, i, by) => {
+export const matched = (a, i, by) => {
   const r = list(a, i, MAYBE_STRING, 'match'), [ c ] = r.o, groups = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'groups');
   c.match = true;
   if (!c.named) { c.named = true; for (const n of c.unnamed ?? []) a.push(n); }
@@ -36,7 +36,7 @@ const matched = (a, i, by) => {
   for (const [ k, v ] of [ [ 'index', LENGTH ], [ 'input', STRING ], [ 'groups', join(objOf(groups), UNDEF) ], [ 'indices', by && !(by.f & O) && by.o.every(x => x.kind === 'regexp' && x.single?.flags !== undefined && !x.single.flags.includes('d')) ? UNDEF : ANY ] ]) a.writeField(a.field(c, k), v, true);
   return join(r, NULL);
 };
-const moves = (a, x) => { a.expose(x); if (x.single?.source === undefined || /[gy]/.test(x.single.flags)) a.writeField(a.field(x, 'lastIndex'), LENGTH); };
+export const moves = (a, x) => { a.expose(x); if (x.single?.source === undefined || /[gy]/.test(x.single.flags)) a.writeField(a.field(x, 'lastIndex'), LENGTH); };
 export const iterator = (a, i, e) => {
   const x = a.keyed(`iterator ${i.x.node._site ??= a.site()}${a.within()}`, () => a.newCls('host', null, 'iterator'));
   x.type = 'iterator';
@@ -83,12 +83,12 @@ export const converts = (a, v, seen = new Set(), good = new Set()) => {
     if (y.kind === 'array' && known(y)) converts(a, a.read(y.elem), seen, good);
   }
 };
-const plain = (a, args, but = -1) => args.forEach((x, k) => {
+export const plain = (a, args, but = -1) => args.forEach((x, k) => {
   if (k === but) return;
   for (const y of x.o) if (y.kind === 'regexp' && known(y) && quiet(a, y)) moves(a, y); else converts(a, objOf(y));
 });
 const text = r => (a, c, i, t, args) => { plain(a, args); return r; }, texts = make => (a, c, i, t, args) => { plain(a, args); return make(a, i); };
-const replace = (a, c, i, t, args) => {
+export const replace = (a, c, i, t, args) => {
   const f = args[1], calls = f?.o.some(x => x.kind === 'func');
   plain(a, args, calls ? 1 : -1);
   const named = args[0].f & O || args[0].o.some(x => x.kind !== 'regexp' || hasNames((x.single ?? x).source ?? '(?<'));
@@ -208,7 +208,7 @@ const through = (a, f, v, args) => {
 };
 const same = (a, c, i, t, [ x ]) => { expose(a, x); return x; };
 const asks = (a, c, i, t, args) => { expose(a, t.f === undefined ? null : t, ...args); return BOOLEAN; };
-const OTHERS = {
+export const OTHERS = {
   __proto__: null,
   // callbacks run later
   'Promise.prototype.then': (a, c, i, t, args) => {
@@ -263,9 +263,9 @@ const OTHERS = {
     }
     return to;
   },
-  'Object.keys': (a, c, i, t, args) => { if (!args.length) return null; expose(a, args[0]); return list(a, i, STRING); },
+  'Object.keys': (a, c, i, t, args) => { if (!args.length) return null; expose(a, args[0]); return list(a, i, V.textOf(a.namesIn(args[0]))); },
   'Object.values': (a, c, i, t, args) => { const e = args.length ? own(a, args[0]) : null; return e && list(a, i, e); },
-  'Object.entries': (a, c, i, t, args) => { const e = args.length ? own(a, args[0]) : null; return e && list(a, i, pairs(a, i.x.node, STRING, e)); },
+  'Object.entries': (a, c, i, t, args) => { const e = args.length ? own(a, args[0]) : null; return e && list(a, i, pairs(a, i.x.node, V.textOf(a.namesIn(args[0])), e)); },
   'Object.freeze': same, 'Object.seal': same, 'Object.preventExtensions': same,
   'Object.isFrozen': asks, 'Object.isSealed': asks, 'Object.isExtensible': asks, 'Object.is': asks, 'Array.isArray': asks, 'Object.prototype.isPrototypeOf': asks,
   'Object.create': (a, c, i, t, args) => {
@@ -448,7 +448,7 @@ OTHERS['Object.prototype.*'] = (a, c, i, t, args) => {
   if (!x || x.f & NIL) { const made = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'empty'); a.expose(made); r = join(r, objOf(made)); }
   r = join(r, a.wrapped(t));
   // __lookupGetter__
-  if (x?.f & S && !x.s) r = join(r, objOf(a.someNative('*')));
+  if (x?.f & S && !x.s) r = join(r, objOf(a.someNative('')));
   plain(a, args.slice(0, 1));
   expose(a, t, ...args);
   // a getter can give the tag

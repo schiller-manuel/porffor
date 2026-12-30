@@ -626,6 +626,8 @@ export const createRealm = (knows = null, builtins = []) => {
   }
   for (const x in owners) for (const [ o, path ] of [ [ owners[x], x ], [ r[x + 'Prototype'], x + '.prototype' ] ])
     if (o && path in NAMED) o.ownSymbols = new Set(NAMED[path].split(' ').filter(y => y).map(y => symbolName(owners.Symbol.props.get(y).v)));
+  r.paths = new Map([ [ r.global, '' ] ]);
+  for (const x in owners) for (const [ o, path ] of [ [ owners[x], x ], [ x === 'Function' ? r.FunctionPrototype : r[x + 'Prototype'], x + '.prototype' ] ]) if (o) r.paths.set(o, path);
   const tag = symbolName(owners.Symbol.props.get('toStringTag').v);
   r.symbols = new Map(); // values of those
   for (const path in NAMED) if (NAMED[path].includes('toStringTag')) { const x = path.replace('.prototype', ''); r.symbols.set(x === path ? owners[x] : r[x + 'Prototype'], new Map([ [ tag, { ...prop(x, false), ro: true } ] ])); }
