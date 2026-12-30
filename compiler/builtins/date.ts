@@ -94,6 +94,27 @@ export const __Porffor_date_zoneId = (): bytestring => {
   return out;
 };
 
+// another number after every change of the local time zone
+export const __Porffor_date_zoneEpoch = (): i32 => {
+  let out: i32 = 0;
+  Porffor.c`${out} = porf_tz_epoch;`;
+  return out;
+};
+
+// what local time is ahead of utc at t, in seconds
+export const __Porffor_date_zoneOffset = (t: f64): f64 => {
+  let out: f64 = 0;
+  Porffor.c`${out} = (porf_local_time(${t}) - ${t}) / 1000.0;`;
+  return out;
+};
+
+// a date by a plan (see intl.js), offset in seconds
+export const __Porffor_date_format = (plan: bytestring, t: f64, offset: f64): bytestring => {
+  let out: bytestring = '';
+  Porffor.c`${out} = porf_date_format((u32)${plan}.val, ${t}, ${offset} * 1000.0);`;
+  return out;
+};
+
 // 21.4.1.25 LocalTime (t), for finite t
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-localtime
 export const __ecma262_LocalTime = (t: f64): f64 => {

@@ -7,6 +7,7 @@ import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NU
 import { nativeCall, generalCall, SPREADS, PRINTS } from './natives.js';
 import { COLLECTIONS, covers, looks, instance, binds, binder } from './inline.js';
 import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, taken } from './effects.js';
+import { gives, resultOf } from './returns.js';
 import { ERRORS } from '../library/names.js';
 import { canMatch } from '../emit/regex.js';
 import { SHARED, strings } from '../syntax/scope.js';
@@ -3293,7 +3294,7 @@ export class Analysis {
         this.unknown();
         return objOf(x);
       }
-      for (const x of v) this.escape(x); this.unknown(); return ANY;
+      for (const x of v) this.escape(x); this.unknown(); return gives(this, i, resultOf(this, i.x.callee.name ?? '') ?? null, UNDEF, v);
       case 'tokey': {
         const k = constOf(v[0]);
         if (v[0].sym) return v[0];

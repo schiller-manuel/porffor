@@ -7218,6 +7218,67 @@ static inline jsval porf_date_iso_text(f64 t) {
   return porf_bstr_of(buf, (u32)(porf_date_put_iso(buf, t) - buf));
 }
 
+static const char porf_month_names[12][10] = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
+static const char porf_day_names[7][10] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+
+// a date in the years 1 to 9999 by a plan of up to 60 bytes (see intl.js): below 32 a field, all others are text
+static jsval porf_date_format(u32 plan, f64 t, f64 offset) {
+  const u64 ms = porf_date_ms(t + offset);
+  const u32 day = (u32)(ms / 86400000u), rest = (u32)(ms % 86400000u), s = rest / 1000, h = s / 3600;
+  const porf_ymd d = porf_date_ymd(day);
+  // each once as it is and once with two digits
+  const u32 fields[9] = { (u32)d.year, (u32)d.month + 1, (u32)d.date, h, h % 12 == 0 ? 12 : h % 12, h % 12, h == 0 ? 24 : h, s / 60 % 60, s % 60 };
+  char buf[640];
+  char* p = buf;
+  const u8* at = MEM + plan + 4;
+  for (const u8* end = at + *(u32*)(MEM + plan); at < end; at++) {
+    const u32 c = *at;
+    if (c >= 32) {
+      *p++ = (char)c;
+    } else if (c < 19) {
+      u32 n = fields[(c - 1) >> 1];
+      if (c <= 2) {
+        if (c == 1 && n > 99) {
+          if (n > 999) *p++ = (char)('0' + n / 1000);
+          *p++ = (char)('0' + n / 100 % 10);
+          p[0] = (char)('0' + n / 10 % 10);
+          p[1] = (char)('0' + n % 10);
+          p += 2;
+          continue;
+        }
+        n %= 100;
+      }
+      const u32 w = porf_date_2(n);
+      if ((c & 1) && n < 10) {
+        *p++ = (char)(w >> 8);
+      } else {
+        p[0] = (char)w;
+        p[1] = (char)(w >> 8);
+        p += 2;
+      }
+    } else if (c < 22) {
+      const u32 sss = rest % 1000, w = porf_date_2(sss % 100);
+      p[0] = (char)('0' + sss / 100);
+      p[1] = (char)w;
+      p[2] = (char)(w >> 8);
+      p += c - 18;
+    } else if (c < 28) {
+      const char* name = c < 25 ? porf_month_names[d.month] : porf_day_names[porf_date_weekday(day)];
+      const u32 kind = (c - 22) % 3;
+      if (kind == 0) while (*name) *p++ = *name++;
+      else {
+        memcpy(p, name, 3);
+        p += kind == 1 ? 3 : 1;
+      }
+    } else {
+      // am and pm
+      memcpy(p, &"AM  PM  am  pm  a.m.p.m."[(c - 28) * 8 + (h < 12 ? 0 : 4)], 4);
+      p += c == 30 ? 4 : 2;
+    }
+  }
+  return porf_bstr_of(buf, (u32)(p - buf));
+}
+
 // n digits, -1 when there are fewer
 static i32 porf_date_digits(const u8** at, const u8* end, i32 n) {
   const u8* p = *at;
