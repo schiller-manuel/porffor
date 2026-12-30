@@ -1124,7 +1124,7 @@ export default (Body, Emitter) => {
           this.dispatch(o.av.o, o.code, c => {
             const f = this.a.field(c, key);
             return !f.exists || !f.stored || this.layout.isConst(this.a.lookup(c, key)) ? { text: '', v: null } : { text: 'g' + this.layout.group(f).id, v: f };
-          }, f => { if (f) this.store(f, o.code, this.layout.group(f).off, this.em.constV(undefined)); });
+          }, f => { if (f) this.store(f, o.code, this.layout.group(f).off, this.constSource(this.layout.defaultOf(f)).v); });
           done(this.em.constV(true));
         }, o => done(this.gen({ type: 'UnaryExpression', operator: 'delete', prefix: true, argument: memberAt(this.operand(o), this.operand(v(1))) })));
         return;
