@@ -286,6 +286,11 @@ export const heap = {
 };
 for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
   const map = type.endsWith('Map'), held = t => { if (t.f || t.o.some(x => x.kind !== 'host' || x.type !== type)) bail(type + ' method'); return t.o; };
+  const get = (a, t) => held(t).reduce((r, x) => join(r, a.read(x.kept)), UNDEF);
+  const put = (a, t, k = UNDEF, v = UNDEF) => {
+    if (type.startsWith('Weak')) for (const x of k.o) a.expose(x); // checked to be objects
+    for (const x of held(t)) { a.write(x.held, k); a.write(x.kept, v); }
+  };
   const all = [
     [ type, (a, c, i, t, args, isNew) => {
       if (!isNew || args.length && args[0].f !== U || args[0]?.o.length) bail('from something');
@@ -293,13 +298,16 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
     } ],
     [ type + '.prototype.has', (a, c, i, t) => { held(t); return BOOLEAN; } ],
     [ type + '.prototype.delete', (a, c, i, t) => { held(t); return BOOLEAN; } ],
-    [ type + (map ? '.prototype.set' : '.prototype.add'), (a, c, i, t, args) => {
-      if (type.startsWith('Weak') && args[0]) for (const x of args[0].o) a.expose(x); // checked to be objects
-      for (const x of held(t)) { a.write(x.held, args[0] ?? UNDEF); a.write(x.kept, args[map ? 1 : 0] ?? UNDEF); }
-      return t;
-    } ]
+    [ type + (map ? '.prototype.set' : '.prototype.add'), (a, c, i, t, args) => { put(a, t, args[0], args[map ? 1 : 0]); return t; } ]
   ];
-  if (map) all.push([ type + '.prototype.get', (a, c, i, t) => held(t).reduce((r, x) => join(r, a.read(x.kept)), UNDEF) ]);
+  if (map) all.push([ type + '.prototype.get', (a, c, i, t) => get(a, t) ],
+    [ type + '.prototype.getOrInsert', (a, c, i, t, args) => { put(a, t, args[0], args[1]); return get(a, t); } ],
+    [ type + '.prototype.getOrInsertComputed', (a, c, i, t, args) => {
+      if (args.length < 2) bail();
+      put(a, t, args[0], a.callBack(args[1], UNDEF, [ args[0] ]));
+      a.unknown();
+      return get(a, t);
+    } ]);
   if (!type.startsWith('Weak')) {
     const keys = (a, t) => held(t).reduce((r, x) => join(r, a.read(x.held)), BOT), values = (a, t) => held(t).reduce((r, x) => join(r, a.read(x.kept)), BOT);
     all.push([ type + '.prototype.clear', (a, c, i, t) => { held(t); return UNDEF; } ],
@@ -349,8 +357,10 @@ const holding = (a, c, i, name, t, args) => {
   if (!m || !heap[name] || t.f & O) return null;
   const its = t.o.filter(x => x.kind === 'host' && x.type === m[1]);
   if (t.o.some(x => its.includes(x) ? !x.held : x.kind !== 'host' && !known(x))) return null;
-  if (t.f || its.length < t.o.length || m[2] === 'forEach' && !args.length) a.throws('TypeError');
-  return its.length && (m[2] !== 'forEach' || args.length) ? heap[name](a, c, i, V.withFlags(t, 0, its), args, false) : BOT;
+  // without the function they call
+  const lacks = args.length < (m[2] === 'forEach' ? 1 : m[2] === 'getOrInsertComputed' ? 2 : 0);
+  if (t.f || its.length < t.o.length || lacks) a.throws('TypeError');
+  return its.length && !lacks ? heap[name](a, c, i, V.withFlags(t, 0, its), args, false) : BOT;
 };
 // objects can get another prototype by setting __proto__, or from who has its setter
 const reparents = (a, name, args) => {
