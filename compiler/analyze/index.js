@@ -58,6 +58,9 @@ export class Field extends Slot {
   }
 }
 
+// every function's prototype has one, nothing copies it
+const implicit = f => f.name === 'constructor' && f.e === false;
+
 // objects made by one constructor or at one place, or one static object
 export class Cls {
   constructor(id, kind, proto, name) {
@@ -623,7 +626,7 @@ export class Analysis {
       const c = this.loosened.pop();
       if (c.kind === 'func' && c.fn.prototyped) this.field(c, 'prototype');
       if (!c.realm) for (const o of c.insts) for (const k of o.props.keys()) this.field(c, k);
-      if (!c.realm) for (const f of c.fields.values()) if (f.exists) this.defines(f.name);
+      if (!c.realm) for (const f of c.fields.values()) if (f.exists && !implicit(f)) this.defines(f.name);
       if (!c.realm) for (const f of c.fields.values()) this.looseSlot(f, c.fn?.cls && f.name === 'prototype');
       if (c.elem) { this.mix(c); this.looseSlot(c.elem); this.looseSlot(c.extra); }
       if (c.value) this.looseSlot(c.value, true);
@@ -928,7 +931,7 @@ export class Analysis {
     f.exists = true;
     this.indexed(f);
     this.maybeGone(f);
-    if (f.cls.realm ? this.now : f.cls.leaked) this.defines(f.name);
+    if (f.cls.realm ? this.now : f.cls.leaked && !implicit(f)) this.defines(f.name);
   }
   gone(c, key) {
     (c.deleted ??= new Set()).add(key);
