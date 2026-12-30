@@ -678,15 +678,33 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
       }
     }
   }
+  // small enough to have what it calls of itself in place once
+  const inItself = f => {
+    if (!closing.has(f.index) || f.internal || f.cold) return false;
+    let size = 0, calls = 0;
+    for (const { text } of f.body) {
+      size += text.length;
+      if (size > 2400 || text.includes('_setjmp(')) return false;
+      calls += text.split(`\x01F${f.index}\x01`).length - 1;
+    }
+    return calls > 0 && size * calls < 2400;
+  };
   // split: output per function
   const fnParts = [];
   const renderFunc = f => {
     if (split) cur = fnParts[f.index] = newParts(true);
     if (needsCoro(f)) return renderCoroutine(f);
     const params = f.params.map(p => `${written(p.type)} ${paramName(p)}`).join(', ');
+    const inner = inItself(f) ? `inner_${fnSym(f)}` : null;
+    if (inner) {
+      cur.twice = true;
+      emit(`static inline __attribute__((always_inline)) PORF_CC ${written(f.retType)} ${inner}(${params || 'void'}) {\n`);
+      for (const x of f.body) emit(resolve(x.text) + '\n');
+      emit('}\n\n');
+    }
     emit(`${closing.has(f.index) ? 'PORF_ROUND ' : ''}${f.huge ? 'PORF_HUGE ' : f.once ? 'PORF_STARTUP ' : f.cold ? 'PORF_COLD ' : NEVER_INLINE.has(f.name) ? 'PORF_NOINLINE ' : ALWAYS_INLINE.has(f.name) ? '__attribute__((always_inline)) ' : ''}PORF_CC ${written(f.retType)} ${fnSym(f)}(${params || 'void'}) {\n`);
     if (closing.has(f.index)) emit('  PORF_STACK();\n');
-    for (const x of f.body) emit(resolve(x.text) + '\n');
+    for (const x of f.body) emit(resolve(inner ? x.text.replaceAll(`\x01F${f.index}\x01`, inner) : x.text) + '\n');
     emit(`}\n\n`);
   };
 
@@ -840,7 +858,7 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
   };
 
   const fnSize = f => fnParts[f.index].chunks[0].length;
-  const inlinable = f => fnParts[f.index] && !needsCoro(f) && !NEVER_INLINE.has(f.name) && !runtimeRefs.includes(f) &&
+  const inlinable = f => fnParts[f.index] && !fnParts[f.index].twice && !needsCoro(f) && !NEVER_INLINE.has(f.name) && !runtimeRefs.includes(f) &&
     (ALWAYS_INLINE.has(f.name) || fnSize(f) <= INLINE_BYTES);
 
   // the header of a library takes long to compile, so only its own unit has it
