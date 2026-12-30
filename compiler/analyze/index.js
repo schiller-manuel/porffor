@@ -3750,7 +3750,11 @@ export class Analysis {
   callBound(x, args) {
     this.asking(x);
     if (x.bound.takes) { this.write(x.bound.takes, args[0] ?? UNDEF); if (x.bound.settles) this.settle(args[0] ?? UNDEF); return UNDEF; }
-    return this.callBack(this.read(x.bound.f), this.read(x.bound.self), [ ...x.bound.args.map(s => this.read(s)), ...args ]);
+    // when it can be bound to itself, there is no telling how many arguments that adds
+    if (x.calling) this.loosen(x);
+    if (x.leaked) return this.callUnknown(args);
+    x.calling = true;
+    try { return this.callBack(this.read(x.bound.f), this.read(x.bound.self), [ ...x.bound.args.map(s => this.read(s)), ...args ]); } finally { x.calling = false; }
   }
   methodOf(c, i, f, recv, args, key) {
     if (f.f & O) return this.callUnknown([ recv, f, ...args ]);
