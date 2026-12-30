@@ -884,7 +884,7 @@ export class Body {
       const leave = after && to !== 'x' ? `{ r${i.id} = ${this.em.conv({ ...raw, code: t }, to, toAv)}; ${out} }` : out;
       if (intish(av)) {
         const wide = av.hi >= 2 ** 31 || av.lo < -(2 ** 31), known = !(raw.av.f & D) && raw.av.lo >= av.lo && raw.av.hi <= av.hi;
-        const whole = d => `${known ? `${d} != ${d}` : wide ? `!(${d} >= ${cnum(av.lo)} && ${d} <= ${cnum(av.hi)}) || (double)(i64)${d} != ${d}` : `!(${d} >= -2147483648.0 && ${d} <= 2147483647.0) || (double)(int)${d} != ${d}`}${this.c.nz?.[i.id] ? ` || BD(${d}) == 1ull << 63` : ''}`;
+        const whole = d => `${known ? `${d} != ${d}` : wide ? `!(${d} >= ${cnum(Math.max(av.lo, -(2 ** 53)))} && ${d} <= ${cnum(Math.min(av.hi, 2 ** 53))}) || (double)(i64)${d} != ${d}` : `!(${d} >= -2147483648.0 && ${d} <= 2147483647.0) || (double)(int)${d} != ${d}`}${this.c.nz?.[i.id] ? ` || BD(${d}) == 1ull << 63` : ''}`;
         if (raw.rep === 'ti') this.line(`if (UNLIKELY(!${/^(M\((?!\w+, LOCAL)|\(\(struct)/.test(raw.code) ? 'ISIM' : 'ISI'}(${t}))) ${leave}`);
           else if (raw.rep === 'f64') this.line(`if (UNLIKELY(${whole(t)})) ${leave}`);
           else if (raw.rep === 'box') { const d = this.temp('double', `UD(${t})`); this.line(`if (UNLIKELY(${whole(d)})) ${leave}`); set(this.em.conv({ av, rep: wide ? 'i64' : 'i32', code: `(${wide ? 'i64' : 'int'})${d}` }, rep, av)); return; }
