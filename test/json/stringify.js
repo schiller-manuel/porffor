@@ -341,6 +341,16 @@ let deep = [ wide ];
 for (let i = 0; i < 1500; i++) deep = i % 2 ? [ deep ] : { deep };
 same('deep', () => deep);
 
+// numbers in a row, until something else comes
+const others = [ 0, -0, null, undefined, true, 'text', wide, [], [ 1, [ 2 ] ], {}, new Late(1), new Number(5), new (class extends Array {})(3) ];
+for (let n = 0; n < 6; n++) for (let at = 0; at <= n; at++) for (let k = 0; k < others.length; k++) same(n + ' numbers and at ' + at + ' other ' + k, () => {
+  const a = [];
+  for (let i = 0; i < n; i++) a.push(i * 1.25 - at);
+  a.splice(at, 0, others[k]);
+  if (k % 3 === 0) a.length += at;
+  return [ a, { a } ];
+}, undefined, k % 4 ? undefined : gaps[n]);
+
 // circles are found before user code sees them, at any depth
 for (let n = 1; n < 80; n += n % 9 + 1) for (let to = 0; to < n; to += n % 7 + 3) for (let calls = 0; calls < 3; calls++) same('circle of ' + (n - to) + ' at ' + n, () => {
   const all = [];
@@ -381,8 +391,8 @@ for (let i = 0; i < 30; i++) check('kept', JSON.stringify([ fresh(20) ]), '[' + 
 check('callable proxies', JSON.stringify([ new Proxy(() => {}, {}), { f: new Proxy(() => {}, {}) } ]), '[null,{}]');
 check('arguments', JSON.stringify.length, 3);
 check('no arguments', JSON.stringify(), undefined);
-check('number of texts', texts, 3048);
-check('all text', sum, -1386855705);
+check('number of texts', texts, 3321);
+check('all text', sum, 1310961729);
 // the object around the outermost value is made without running setters
 Object.defineProperty(Object.prototype, '', { set() { throw new Error('setter ran'); }, configurable: true });
 let around;

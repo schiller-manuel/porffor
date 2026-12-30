@@ -187,7 +187,7 @@ static inline void json_open(u32 o) {
   const u32 n = json.depth;
   if (__builtin_expect(n >= json_room, 0)) json_deeper();
   if (json.distinct > n) json.distinct = n;
-  if (n - json.base < 16 || !(n & (n - 1))) for (u32 i = json.base; i < n; i++) if (json_stack[i] == o) ${call('__Porffor_json_fail')}(1);
+  if (!(n & (n - 1))) for (u32 i = json.base; i < n; i++) if (json_stack[i] == o) ${call('__Porffor_json_fail')}(1);
   json_stack[n] = o;
   json.depth = n + 1;
 }
@@ -249,6 +249,7 @@ static u32 json_ran = 0; // how often user code did
 #define JSON_READ ((jsval){ 0, 255 }) // still to get from the object, as accessors are
 static u8* json_member(u8* p, jsval of, jsval key, jsval v, u32 level);
 static u8* json_slow(u8* p, jsval of, jsval key, jsval v, u32 level);
+static u8* json_array(u8* p, u32 arr, u32 level);
 static inline void json_look(void) {
   const u32 e = (u32)${call('__Porffor_object_icEpoch')}();
   if (e != json_epoch) { json_epoch = e; json_now++; }
@@ -328,7 +329,7 @@ static inline u8* json_close(u8* p, u32 bracket, u32 level) {
 // around user code, which would notice when an object is written that is inside itself. what it writes comes after the
 // text so far
 static PORF_NOINLINE u64 json_leave(u8* p) {
-  for (u32 n = json.distinct > json.base + 16 ? json.distinct : json.base + 16; n < json.depth; n++) {
+  for (u32 n = json.distinct; n < json.depth; n++) {
     for (u32 i = json.base; i < n; i++) if (json_stack[i] == json_stack[n]) ${call('__Porffor_json_fail')}(1);
     json.distinct = n + 1;
   }
@@ -392,27 +393,51 @@ static PORF_NOINLINE u8* json_object(u8* p, u32 obj, const json_shape* s, u32 le
   }
   return json_close(p, '}', level);
 }
-// an array, elements are read as they come
-static PORF_NOINLINE u8* json_array(u8* p, u32 arr, u32 level) {
+// an array from its element i on. they are read as they come
+static PORF_NOINLINE u8* json_rest(u8* p, u32 arr, u32 i, u32 level) {
   volatile u32 keep = arr;
   json_open(arr);
-  const u32 n = (u32)PORF_ARR_LEN(arr);
-  *p++ = '[';
-  for (u32 i = 0; i < n; i++) {
-    if (__builtin_expect(p >= json_end, 0)) p = json_grow(p, 0);
-    if (json.gap_n) p = json_line(p, level + 1);
-    const jsbits b = i < (u32)PORF_ARR_LEN(arr) && i < (u32)PORF_ARR_CAP(arr) ? *(const jsbits*)(MEM + PORF_ARR_ENT(arr) + (u64)i * 8) : 0;
-    if ((b & JV_PATTERN) != JV_PATTERN && b) p = json_number(p, porf_bits_to_f64(b));
-    else if (b >> 32 == (JV_PATTERN | ${TYPES.bytestring}ull << 43) >> 32) p = json_text(p, b);
-    else {
-      const u64 at = (u64)(p - json_buf);
-      const jsval v = !b ? porf_arr_plain(arr) ? JV_UNDEFINED : JSON_READ : porf_unpack(b);
-      p = json_member(p, (jsval){ arr, ${TYPES.array} }, porf_box_num(i), v, level + 1);
-      if (!p) p = json_null(json_buf + at);
-    }
-    *p++ = ',';
+  const u32 n = (u32)PORF_ARR_LEN(arr), lined = json.gap_n;
+  while (i < n) {
+    // only user code can change it
+    const u32 ran = json_ran, has = (u32)(PORF_ARR_LEN(arr) < PORF_ARR_CAP(arr) ? PORF_ARR_LEN(arr) : PORF_ARR_CAP(arr));
+    const jsbits* const x = (const jsbits*)(MEM + PORF_ARR_ENT(arr));
+    do {
+      if (__builtin_expect(p >= json_end, 0)) p = json_grow(p, 0);
+      if (lined) p = json_line(p, level + 1);
+      const jsbits b = i < has ? x[i] : 0;
+      if (b - 1 < JV_PATTERN - 1) p = json_number(p, porf_bits_to_f64(b));
+      else if (b >> 32 == (JV_PATTERN | ${TYPES.bytestring}ull << 43) >> 32) p = json_text(p, b);
+      else if (b >> 32 == (JV_PATTERN | ${TYPES.array}ull << 43) >> 32 && json_arrays == json_now && !PORF_ARR_UNDERLYING((u32)b)) p = json_array(p, (u32)b, level + 1);
+      else if (b == JV_ZERO_BITS) *p++ = '0';
+      else {
+        const u64 at = (u64)(p - json_buf);
+        const jsval v = !b ? porf_arr_plain(arr) ? JV_UNDEFINED : JSON_READ : porf_unpack(b);
+        p = json_member(p, (jsval){ arr, ${TYPES.array} }, porf_box_num(i), v, level + 1);
+        if (!p) p = json_null(json_buf + at);
+      }
+      *p++ = ',';
+    } while (++i < n && json_ran == ran);
   }
   return json_close(p, ']', level);
+}
+// numbers in a row need less
+static PORF_NOINLINE u8* json_array(u8* p, u32 arr, u32 level) {
+  PORF_STACK();
+  const u32 n = (u32)PORF_ARR_LEN(arr);
+  const u32 has = json.gap_n ? 0 : (u32)(PORF_ARR_LEN(arr) < PORF_ARR_CAP(arr) ? PORF_ARR_LEN(arr) : PORF_ARR_CAP(arr));
+  const jsbits* const x = (const jsbits*)(MEM + PORF_ARR_ENT(arr));
+  *p++ = '[';
+  u32 i = 0;
+  for (; i < has && x[i] - 1 < JV_PATTERN - 1; i++) {
+    if (__builtin_expect(p >= json_end, 0)) p = json_grow(p, 0);
+    p = json_number(p, porf_bits_to_f64(x[i]));
+    *p++ = ',';
+  }
+  if (i < n) return json_rest(p, arr, i, level);
+  p -= n != 0;
+  *p = ']';
+  return p + 1;
 }
 // one with a replacer or a proxy of one. it is open already, as in json_list
 static PORF_NOINLINE u8* json_elements(u8* p, jsval of, f64 n, u32 level) {
