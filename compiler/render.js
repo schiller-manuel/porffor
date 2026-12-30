@@ -22,7 +22,7 @@ const ieee754_binary64 = value => {
 
 // inlining these has little perf benefit and significantly increases binary size
 const NEVER_INLINE = new Set([
-  '__Porffor_object_get_icSlow', '__Porffor_object_get_icMiss', '__Porffor_object_set_icMiss', '__Porffor_object_get_withHash', '__Porffor_object_keyIndexNew', '__Porffor_array_holeGet', '__Porffor_array_undefinedGet',
+  '__Porffor_object_get_icDictionary', '__Porffor_object_set_icDictionary', '__Porffor_object_get_icSlow', '__Porffor_object_get_icMiss', '__Porffor_object_set_icMiss', '__Porffor_object_get_withHash', '__Porffor_object_keyIndexNew', '__Porffor_array_holeGet', '__Porffor_array_undefinedGet',
   '__ecma262_ToNumeric', '__RegExp_prototype_exec', '__Porffor_object_set_icRest'
 ]);
 
@@ -6411,6 +6411,12 @@ ${st}PORF_NOINLINE u32 porf_hash_wide(u32 text) {
 ${sti}i32 porf_short_eq(const u8* p, const u8* q, u32 n) {
   return ((porf_load8(p) ^ porf_load8(q)) | (porf_load8(p + PORF_TEXT_LAST(n)) ^ porf_load8(q + PORF_TEXT_LAST(n)))) << PORF_TEXT_SHIFT(n) == 0;
 }
+// the same for longer ones
+${sti}i32 porf_long_eq(const u8* p, const u8* q, u32 n) {
+  if (*(const u32*)p != n) return 0;
+  for (u32 i = 4; i < n - 4u; i += 8) if (porf_load8(p + i) != porf_load8(q + i)) return 0;
+  return porf_load8(p + n - 4u) == porf_load8(q + n - 4u);
+}
 
 // ordered hash tables of maps and sets, laid out as _internal_hashtable.ts says
 typedef struct { u32 keys, vals, slots, mask, gone, first, key, val; } porf_table;
@@ -6762,10 +6768,11 @@ ${sti}i32 porf_text_is(u32 a, u32 b) {
   const u32 n = *(const u32*)(MEM + b);
   return n <= 12u ? porf_short_eq(MEM + a, MEM + b, n) : *(const u32*)(MEM + a) == n && memcmp(MEM + a + 4, MEM + b + 4, n) == 0;
 }
-// has an entry with this hash this key: an index is its hash
+// has an entry with this hash this key: an index is its hash. k is odd for symbols, which are equal by address
 ${sti}i32 porf_entry_is(const u8* e, u32 k, u32 h) {
   const u32 own = *(const u32*)(e + 4);
   if ((i32)h < 0) return 1;
+  if (k & 1u) return own == k - 1u && e[18] == ${TYPES.symbol};
   if (e[18] == ${TYPES.bytestring}) return own == k || porf_text_is(own, k);
   return e[18] == ${TYPES.string} && porf_str_eq((jsval){own, ${TYPES.string}}, (jsval){k, ${TYPES.bytestring}});
 }
@@ -6776,7 +6783,15 @@ ${sti}u32 porf_dict_slot(const u8* index, u32 capacity, u32 s) {
 }
 // where a dictionary has a key. n: index + 1, 0 when absent, -1 when the library has to look. at: where its index would have it
 typedef struct { i32 n; u32 at; u64 hash; } porf_place;
-// quick: it's one of up to 12 bytes, -2 when it takes more than comparing them
+// the same without a call, -2 when it takes one. quick is 1 for texts of up to 12 bytes and 2 for what sites have: any text, often at the same address
+${sti}i32 porf_entry_quick(const u8* e, u32 k, i32 quick) {
+  const u32 own = *(const u32*)(e + 4);
+  if (quick == 2 && k & 1u) return own == k - 1u && e[18] == ${TYPES.symbol};
+  if (e[18] != ${TYPES.bytestring}) return -2;
+  if (quick == 2 && own == k) return 1;
+  const u32 n = *(const u32*)(MEM + k);
+  return quick == 2 && n > 12u ? porf_long_eq(MEM + own, MEM + k, n) : porf_short_eq(MEM + own, MEM + k, n);
+}
 ${sti}PORF_ALWAYS_INLINE porf_place porf_dict_search(const u8* p, u32 k, u32 h, i32 quick) {
   const u8* const entries = MEM + *(const u32*)(p + 12);
   if (p[4] & 8u) {
@@ -6793,16 +6808,16 @@ ${sti}PORF_ALWAYS_INLINE porf_place porf_dict_search(const u8* p, u32 k, u32 h, 
         if (*(const u32*)e == 0u && dead == ~0u && porf_entry_dead(e)) dead = s;
         continue;
       }
-      if (quick && e[18] != ${TYPES.bytestring}) return (porf_place){ -2, 0u, h };
-      if (quick ? porf_short_eq(MEM + *(const u32*)(e + 4), MEM + k, *(const u32*)(MEM + k)) : porf_entry_is(e, k, h)) return (porf_place){ (i32)i, s, h };
+      const i32 is = quick ? porf_entry_quick(e, k, quick) : porf_entry_is(e, k, h);
+      if (is != 0) return (porf_place){ is < 0 ? is : (i32)i, s, h };
     }
   }
   const u32 size = *(const u32*)p;
   for (u32 i = 0; i < size; i++) {
     const u8* const e = entries + i * 20ull;
     if (*(const u32*)e != h) continue;
-    if (quick && e[18] != ${TYPES.bytestring}) return (porf_place){ -2, 0u, h };
-    if (quick ? porf_short_eq(MEM + *(const u32*)(e + 4), MEM + k, *(const u32*)(MEM + k)) : porf_entry_is(e, k, h)) return (porf_place){ (i32)i + 1, 0u, h };
+    const i32 is = quick ? porf_entry_quick(e, k, quick) : porf_entry_is(e, k, h);
+    if (is != 0) return (porf_place){ is < 0 ? is : (i32)i + 1, 0u, h };
   }
   return (porf_place){ 0, 0u, h };
 }
