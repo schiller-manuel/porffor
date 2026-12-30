@@ -52,7 +52,7 @@ const assume = (c, i, av) => {
     // hashes and the like use all of the range
     if (i.op === 'getelem' && av.f === (I | U) && av.lo >= 0 && av.hi === 2 ** 32 - 1 && !av.o.length && !asked(i) && (l => l.length > 0 && l.every(x => x.type === 'Uint32Array'))(c.vals[i.a[0].id].o)) return without(av, U);
     if (intish(av) && !clean(av) && !(av.f & U && asked(i))) return new AV(I, Math.max(av.lo, MIN32), unsigned(av) ? av.hi : Math.min(av.hi, MAX32));
-    if (av.f & I && (av.f & ~I || av.o.length) && !(av.f & (T | F)) && !(av.f & U && asked(i)) && c.general && wantsInt(c.general, i, av)) return new AV(I, MIN32, MAX32);
+    if (av.f & I && (av.f & ~I || av.o.length) && !(av.f & (T | F)) && !(av.f & U && asked(i)) && c.general && wantsInt(c.general, i, av)) return new AV(I, Math.max(av.lo, MIN32), Math.min(av.hi, MAX32));
     if (c.general && wantsNumber(c.general, i, av)) {
       const kinds = i.op === 'getelem' ? c.vals[i.a[0].id].o.filter(x => x.kind === 'host' && x.type in ELEMENTS) : [];
       return kinds.length && kinds.every(x => intish(ELEMENTS[x.type].av) && ELEMENTS[x.type].av.hi <= MAX32) ? new AV(I, MIN32, MAX32) : NUMBER;
