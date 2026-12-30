@@ -1,6 +1,6 @@
 // what builtins done by the runtime give and do with general objects, others can do anything
 import { hasNames } from '../emit/regex.js';
-import { Slot, known } from './index.js';
+import { Slot, known, LISTED } from './index.js';
 import { ERRORS } from '../library/names.js';
 import { CALLING } from '../library/names.js';
 import * as V from './value.js';
@@ -156,18 +156,11 @@ const ARRAY = {
   toSorted: (a, c, i, t, args) => { if (!args.length) return null; const e = elements(a, t); calls(a, args[0], UNDEF, [ e, e ]); return list(a, i, e); }
 };
 
-// null when getting them can run code
+// all it has, null when that is not known
 const own = (a, v) => {
-  if (v.f & S) return null;
+  if (v.f & S || !v.o.every(x => known(x) && LISTED.has(x.kind))) return null;
   let r = v.f & O ? ANY : BOT;
-  for (const x of v.o) {
-    if (!known(x) || x.kind !== 'object' && x.kind !== 'array' || x.accessors) return null;
-    a.expose(x);
-    if (a.now) (x.enumerated ??= new Set()).add(a.now);
-    for (const o of x.insts) for (const k of o.props.keys()) a.field(x, k);
-    for (const f of x.fields.values()) if (f.exists) r = join(r, a.read(f));
-    for (const s of [ x.elem, x.extra ]) if (s) r = join(r, a.read(s));
-  }
+  for (const x of v.o) a.listed(x, (k, v) => { r = join(r, v); });
   return r;
 };
 const promise = (a, i, v) => {
@@ -232,13 +225,10 @@ const OTHERS = {
     for (const x of own.o) if (!x.realm) a.expose(x);
     for (const from of args.slice(1)) {
       if (own.o.length) {
-        if (from.f & (S | O) || !from.o.every(x => x.kind === 'object' && known(x) && !x.accessors && !x.extra)) return null;
-        for (const y of from.o) {
-          if (a.now) (y.enumerated ??= new Set()).add(a.now);
-          for (const o of y.insts) for (const k of o.props.keys()) a.field(y, k);
-          for (const f of [ ...y.fields.values() ]) if (f.exists && f.e !== false) a.setProp(c, i, own, f.name, a.read(f));
-        }
-        expose(a, from);
+        if (from.f & (S | O) || !from.o.every(x => LISTED.has(x.kind) && known(x))) return null;
+        let some = false;
+        for (const y of from.o) a.listed(y, (k, v) => { if (k !== null) a.setProp(c, i, own, k, v); else if (own.o.every(x => known(x))) for (const x of own.o) a.setAny(x, v, STRING); else some = true; });
+        if (some) return null;
       }
       if (rest.o.length && !a.copyAll(rest, from)) return null;
     }
