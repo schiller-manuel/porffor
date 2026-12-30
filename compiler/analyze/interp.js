@@ -318,6 +318,10 @@ export class Interp {
       if (l) l.add(key); else this.touched.set(o, new Set([ key ]));
     }
   }
+  protoOf(o) {
+    if (this.later?.reparents(o)) stop('prototype changed later');
+    return o.proto;
+  }
   setProto(o, p) {
     if (this.later && (this.later.objects.has(o) || this.later.exact.has(o))) stop('prototype seen later');
     if (o.id < this.language) stop('prototype of the language');
@@ -597,7 +601,7 @@ export class Interp {
   }
   superCall(node, env, frame) {
     const { _cls: cls, _class, _this, _b: nt } = node.callee;
-    const parent = this.cellOf(_class, env).value.proto;
+    const parent = this.protoOf(this.cellOf(_class, env).value);
     // hands on all arguments without iterating them
     const args = node._whole ? this.expr(node.arguments[0].argument, env, frame).elems.slice() : this.args(node.arguments, env, frame);
     const self = this.construct(parent, args, nt ? this.cellOf(nt, env).value : frame.newTarget), c = this.cellOf(_this, env);
@@ -1120,7 +1124,7 @@ export class Interp {
       const home = this.cellOf(node._home, env).value, thisv = this.thisOf(node.object, env, frame);
       const key = node.computed ? this.key(this.expr(node.property, env, frame)) : node.property.name;
       return { thisv, get: () => {
-        const p = home.proto && this.findProp(home.proto, key);
+        const above = this.protoOf(home), p = above && this.findProp(above, key);
         return !p ? undefined : p.get || p.set ? p.get ? this.call(p.get, thisv, []) : undefined : p.v;
       }, set: () => stop('super write') };
     }
@@ -1177,7 +1181,7 @@ export class Interp {
         if (!(r instanceof HObj) || r.kind !== 'function') this.throwError('TypeError', "Right-hand side of 'instanceof' is not callable");
         if (!(l instanceof HObj)) return false;
         const proto = this.get(r, 'prototype');
-        for (let p = l.proto; p; p = p.proto) if (p === proto) return true;
+        for (let p = this.protoOf(l); p; p = this.protoOf(p)) if (p === proto) return true;
         return false;
       }
       case 'in': {
