@@ -133,6 +133,13 @@ const matching = (a, v, reads) => {
   }
 };
 
+export const searches = (a, v) => {
+  try { matching(a, v, false); return true; } catch (e) {
+    if (e !== GENERAL) throw e;
+    return false;
+  }
+};
+
 const owning = (a, o, k = UNDEF) => {
   // the program's variables are not on the global object yet
   if (a.watched && o.o.includes(a.watched)) { const n = constOf(k); if (!n || a.it.watched.has(String(n.v))) throw SHARED; }

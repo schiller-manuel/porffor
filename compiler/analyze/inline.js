@@ -4,7 +4,10 @@ import resolve from '../syntax/scope.js';
 import { known } from './index.js';
 import { children } from '../syntax/walk.js';
 import { CALLING } from '../library/names.js';
-import { O, NUM, NZ, NIL, U, isTyped, withFlags } from './value.js';
+import { canMatch } from '../emit/regex.js';
+import { O, NUM, NZ, NIL, U, S, SYM, isTyped, withFlags } from './value.js';
+import { CUSTOM } from './effects.js';
+import { regexOf, searches } from './natives.js';
 
 const list = (n, name) => Array.from({ length: n }, (_, i) => name + i);
 const each = (n, body) => list(n, 'x').map(body).join(' ');
@@ -95,6 +98,21 @@ const FROM = {
   'Array.from length': argc => argc < 1 ? null : `(x, f, t) { const n = Math.trunc(x.length), r = ROOM(n); for (let i = 0; i < n; i++) ADD(r, ${from_(argc, 'undefined', 'i')}); return r; }`
 };
 const within = (argc, store) => { const args = list(argc, 'x').join(', '); return `(${store}f${args && ', ' + args}) { const outer = __Porffor_promise_getContext(); this.enterWith(${store ? 's' : 'undefined'}); try { return f(${args}); } finally { __Porffor_promise_setContext(outer); } }`; };
+// replace with a function, a: where something was found, o: the new text up to there
+const turned = args => `const v = \`\${f(${args.join(', ')})}\`;`;
+const put = 'o = Porffor.text.add(o, s, s, last, a); o = Porffor.text.add(o, s, v, 0, v.length);';
+const done = 'return at === 0 ? s : Porffor.text.add(o, s, s, last, s.length);';
+// read before the function runs, it can use expressions too
+const found = (n, names) => `const a = Porffor.regex.capture(0), b = Porffor.regex.capture(1), x0 = Porffor.text.sub(s, a, b)${list(+n, 'x').map((_, k) => `, x${k + 1} = Porffor.regex.group(s, ${k + 1})`).join('')};
+  ${turned([ ...list(+n + 1, 'x'), 'a', 's', ...names.length ? [ `{ __proto__: null, ${names.map(x => x.replace(/(\d+):(.*)/, '$2: x$1')).join(', ')} }` ] : [] ])}`;
+const REPLACE = {
+  text: () => `(p, f) { const s = this, m = \`\${p}\`, a = Porffor.text.index(s, m, 0); if (a < 0) return s; ${turned([ 'm', 'a', 's' ])} return Porffor.text.put(s, a, a + m.length, v); }`,
+  texts: () => `(p, f) { const s = this, m = \`\${p}\`, n = m.length; let o = '', last = 0, at = 0;
+    while (at <= s.length) { const a = Porffor.text.index(s, m, at); if (a < 0) break; ${turned([ 'm', 'a', 's' ])} ${put} last = a + n; at = n === 0 ? last + 1 : last; } ${done} }`,
+  first: (n, ...names) => `(r, f) { const s = this; if (!Porffor.regex.find(r, s, 0)) return s; ${found(n, names)} return Porffor.text.put(s, a, b, v); }`,
+  all: (n, ...names) => `(r, f) { const s = this; let o = '', last = 0, at = 0; r.lastIndex = 0;
+    while (at <= s.length && Porffor.regex.find(r, s, at)) { ${found(n, names)} ${put} last = b; at = a === b ? b + 1 : b; } ${done} }`
+};
 const CONTEXT = { run: argc => argc < 2 ? null : within(argc - 2, 's, '), exit: argc => argc < 1 ? null : within(argc - 1, '') };
 const IN_CONTEXT = '__Porffor_AsyncLocalStorage.prototype.';
 export const COLLECTIONS = new Set(Object.keys(NEW));
@@ -113,7 +131,23 @@ const plain = (v, kinds = [ 'object' ]) => typed(v, kinds) && !v.o.some(x => x.s
 // a spread defines what is there already, where assigning would call a setter
 const sets = (a, x) => { a.asking(x); for (let p = x; p && !p.realm; p = p.proto) if (p.accessors || p.protoSlot) return true; return false; };
 
+// how to replace
+const replaces = (a, key, thisv, [ by, to ]) => {
+  if (thisv.f !== S || thisv.o.length || !callable(a, to) || a.customizes(by, CUSTOM[key])) return false;
+  if (!by.o.length) return !(by.f & (O | SYM)) && (key === 'replace' ? 'text' : 'texts');
+  if (by.f || !by.o.every(isTyped) || !searches(a, by)) return false;
+  const how = by.o.map(o => {
+    const { source, flags } = regexOf(o), re = canMatch(source, flags);
+    return re && !flags.includes('y') && (key === 'replace' || flags.includes('g')) && !re.names.has('__proto__') && [ flags.includes('g') ? 'all' : 'first', re.count, ...[ ...re.names ].map(([ x, k ]) => `${k}:${x}`) ].join(' ');
+  });
+  return how.every(x => x === how[0]) && how[0];
+};
+
 export const covers = (a, name, thisv, args) => {
+  if (name === 'String.prototype.replace' || name === 'String.prototype.replaceAll') {
+    const how = args.length > 1 && replaces(a, name.slice(17), thisv, args);
+    return how && `${name} ${how}`;
+  }
   if (name.startsWith('Array.prototype.')) {
     const key = name.slice(16);
     if (!Object.hasOwn(ARRAY, key) || thisv.f || !thisv.o.length || !typed(thisv, [ 'array' ]) && !(LOOKS.test(key) && a.above.length === 0 && thisv.o.every(x => x.kind === 'array' && known(x)))) return false;
@@ -173,7 +207,8 @@ export const instance = (name, argc, unit) => {
   const key = `${name} ${argc}`;
   let ast = texts.get(key);
   if (ast === undefined) {
-    const short = name.slice(name.lastIndexOf('.') + 1).split(' ')[0], make = Object.hasOwn(FROM, name) ? FROM[name](argc) : (name.startsWith('Array.') ? ARRAY : COLLECTIONS.has(name) ? NEW : name.startsWith(IN_CONTEXT) ? CONTEXT : OBJECT)[short](argc);
+    const [ own, how, ...rest ] = name.split(' '), short = own.slice(own.lastIndexOf('.') + 1);
+    const make = Object.hasOwn(FROM, name) ? FROM[name](argc) : name.startsWith('String.') ? REPLACE[how](...rest) : (name.startsWith('Array.') ? ARRAY : COLLECTIONS.has(name) ? NEW : name.startsWith(IN_CONTEXT) ? CONTEXT : OBJECT)[short](argc);
     texts.set(key, ast = make === null ? null : parse(`(function ${COLLECTIONS.has(name) ? '' : short}${make});`));
   }
   if (!ast) return null;

@@ -11,7 +11,7 @@ import { ERRORS } from '../library/names.js';
 import { canMatch } from '../emit/regex.js';
 import { SHARED, strings } from '../syntax/scope.js';
 import { MEMBERS } from '../library/names.js';
-import { known as knownAs } from '../emit/intrinsics.js';
+import { known as knownAs, found } from '../emit/intrinsics.js';
 
 let nextSlot = 0, nextSite = 0;
 const EMPTY = [];
@@ -1841,6 +1841,8 @@ export class Analysis {
       case 'intrinsic': {
         const list = i.a.map((_, n) => val(n));
         if (list.some(isBot)) return BOT;
+        const own = found(i.x.path);
+        if (own) return own;
         if (!/^fast/.test(i.x.path)) for (const v of list) this.escape(v);
         const r = i.t ? knownAs(i.t) : this.libraryOp(c, i);
         if (r.f & O) this.unknown();

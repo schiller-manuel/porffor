@@ -9,7 +9,7 @@ import { TYPES } from '../types.js';
 import { C } from './c.js';
 import { single } from '../library/annotations.js';
 import typedHeap, { boxBits, hex, UNDEF_NUM, EL, ELS_TAG, INTS, GAPS } from './heap.js';
-import { emitNative } from './natives.js';
+import { emitNative, finding } from './natives.js';
 import intrinsics, { repOf } from './intrinsics.js';
 import library from '../library/index.js';
 import { takes } from '../analyze/effects.js';
@@ -706,7 +706,7 @@ export class Body {
   acts(i, passed = false) {
     if (i.op === 'rt' && i.x.name === 'coercible') return !passed && (this.av(i.a[0]).f & NIL) !== 0;
     if (i.op === 'rt' && i.x.name === 'ctorret') return (this.av(i.a[1]).f & TDZ) !== 0 || (this.av(i.a[0]).f & ~(U | O)) !== 0;
-    if (i.op === 'intrinsic') return !/^(IR\.(load|ptr|f32|bits)|argc$|type$|fast|as$|array\.has$)/.test(i.x.path);
+    if (i.op === 'intrinsic') return !/^(IR\.(load|ptr|f32|bits)|argc$|type$|fast|as$|array\.has$|regex\.[cg]|text\.(index|sub)$)/.test(i.x.path);
     if (EFFECTS.has(i.op) || i.op === 'rt' && !QUIET.has(i.x.name)) return true;
     const loose = x => { const v = this.av(x); return !(v instanceof AV) || (v.f & (O | BIG | SYM)) !== 0 || v.o.some(o => !isTyped(o)); };
     if (i.op === 'getprop' && this.accessible(this.av(i.a[0]), i.x)) return true;
@@ -2257,7 +2257,7 @@ export class Body {
     switch (i.op) {
       case 'phi': case 'env': return;
       case 'cast': case 'rawbin': case 'rawlen': case 'setrawlen': case 'rawelem': case 'anyelem': case 'setrawelem': case 'rawdyn': return this.rawOp(i);
-      case 'intrinsic': return this.intrinsic(i);
+      case 'intrinsic': return finding[i.x.path] ? this.assign(i, { av: this.av(i), ...finding[i.x.path](this, this.args(i, 0)) }) : this.intrinsic(i);
       case 'flag': return; // its branch asks
       case 'libget': case 'libset': case 'libcall': return this.libraryOp(i);
       case 'const':
