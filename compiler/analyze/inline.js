@@ -22,7 +22,7 @@ const over = (own, body) => `for (const k in ${own}) ${body}`; // own keys only
 
 const callback = make => argc => `(f, t) { ${make(calls(argc))} }`;
 const ARRAY = {
-  map: callback(f => `const r = ROOM(this.length); ${loop(`${gap} { r.length = i + 1; continue; } ADD(r, ${f('x', 'i')});`)} if (r.length < n) r.length = n; return r;`),
+  map: callback(f => `const r = ROOM(this.length); ${loop(`${gap} { GAP(r, this); r.length = i + 1; continue; } ADD(r, ${f('x', 'i')});`)} if (r.length < n) r.length = n; return r;`),
   filter: callback(f => `const r = []; ${set(`if (${f('x', 'i')}) ADD(r, x);`)} return r;`),
   forEach: callback(f => set(`${f('x', 'i')};`)),
   some: callback(f => `${set(`if (${f('x', 'i')}) return true;`)} return false;`),
@@ -49,7 +49,7 @@ const ARRAY = {
     const k = Math.max(argc - 2, 0);
     return `(s, d${list(k, 'x').map(x => ', ' + x).join('')}) { const n = this.length; s = Math.trunc(s) || 0; s = s < 0 ? Math.max(n + s, 0) : Math.min(s, n);
       d = ${argc === 0 ? '0' : argc === 1 ? 'n - s' : 'Math.min(Math.max(Math.trunc(d) || 0, 0), n - s)'};
-      const r = []; for (let i = 0; i < d; i++) { const x = AT(this, s + i); if (x === undefined && !(s + i in this)) r.length++; else ADD(r, x); }
+      const r = []; for (let i = 0; i < d; i++) { const x = AT(this, s + i); if (x === undefined && !(s + i in this)) { GAP(r, this); r.length++; } else ADD(r, x); }
       if (d > ${k}) { for (let i = s + d; i < n; i++) PUT(this, i - d + ${k}, AT(this, i)); for (let i = d - ${k}; i > 0; i--) this.pop(); }
       ${k ? `else if (d < ${k}) { for (let i = ${k} - d; i > 0; i--) this.push(x0); for (let i = n - 1; i >= s + d; i--) PUT(this, i - d + ${k}, AT(this, i)); }
       ${list(k, 'x').map((x, i) => `PUT(this, s + ${i}, ${x});`).join(' ')}` : ''} return r; }`;
@@ -167,6 +167,7 @@ export const caller = (takes, unit) => {
   return f;
 };
 
+const MAKING = { __proto__: null, ROOM: 'room', ADD: 'push', GAP: 'gap' };
 const texts = new Map();
 export const instance = (name, argc, unit) => {
   const key = `${name} ${argc}`;
@@ -187,12 +188,12 @@ export const instance = (name, argc, unit) => {
       delete node.arguments;
       Object.assign(node, right ? { type: 'AssignmentExpression', operator: '=', left: element, right } : element);
     }
-    // ROOM(n), ADD(r, x): an array with room for n, one more for an array only this has
-    if (node.type === 'CallExpression' && (node.callee.name === 'ROOM' || node.callee.name === 'ADD')) {
+    // ROOM(n), ADD(r, x): an array with room for n, one more for an array only this has. GAP(r, a): r lacks what a lacks
+    if (node.type === 'CallExpression' && Object.hasOwn(MAKING, node.callee.name)) {
       const { callee, arguments: expressions } = node;
       delete node.callee;
       delete node.arguments;
-      Object.assign(node, { type: 'SequenceExpression', expressions, _rt: callee.name === 'ROOM' ? 'room' : 'push' });
+      Object.assign(node, { type: 'SequenceExpression', expressions, _rt: MAKING[callee.name] });
     }
   };
   mark(ast);

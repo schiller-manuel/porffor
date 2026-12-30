@@ -456,6 +456,7 @@ export default B => {
         return done(isTyped(av.o[0]) ? { av, rep: 'ref', code: this.typedArray(av.o[0], [], n) } : any(`(${ARRAY_B} | (u64)porf_arr_new(0, ${n}))`, av));
       }
       case 'push': this.near = this.often(i); this.append(v(0), v(1)); this.near = false; return;
+      case 'gap': return;
       case 'pushhole': return this.split(v(0), o => this.append(o, em.constV(undefined)), o => {
         this.append(o, em.constV(undefined));
         this.line(`*(u64*)(MEM + *(u32*)(MEM + (u32)${o.code} + 4) + (SLEN(${o.code}) - 1) * 8) = 0;`);

@@ -72,6 +72,7 @@ export class Cls {
     this.elem = null;
     this.at = null; // what each element can be, for small arrays never changed
     this.changed = false;
+    this.holed = false; // from a literal with holes
     this.anyName = false; // not only names that end in a number
     this.anyText = false;
     this.extra = null; // written under names only known at runtime
@@ -441,7 +442,7 @@ export class Analysis {
       c.env = this.envOf(o.env);
     } else if (kind === 'native') c.native = o.native;
       // only general arrays tell holes from undefined
-      else if (kind === 'array' && o.elems.includes(HOLE) && (o.holed || o.elems.includes(undefined))) { this.expose(c); for (const x of o.elems) this.write(c.elem, x === HOLE ? UNDEF : this.avOf(x)); }
+      else if (kind === 'array' && o.elems.includes(HOLE) && (o.holed || o.elems.includes(undefined))) { c.holed = true; this.expose(c); for (const x of o.elems) this.write(c.elem, x === HOLE ? UNDEF : this.avOf(x)); }
       else if (kind === 'array') for (const x of o.elems) this.start(c.elem, x === HOLE ? UNDEF : this.avOf(x));
     if (this.ownLibrary && !c.realm && kind !== 'func') this.loosen(c);
     if (o.closed) { this.expose(c); this.throws('TypeError'); } // the general form knows what can't be written
@@ -1802,7 +1803,7 @@ export class Analysis {
           if (cls.at) this.write(cls.at[n], val(n));
         }
         // only general arrays know a hole from undefined
-        if (i.a.some(x => x.x === HOLE)) this.loosen(cls);
+        if (i.a.some(x => x.x === HOLE)) { cls.holed = true; this.loosen(cls); }
         return objOf(cls);
       }
       case 'regexp': {
@@ -2990,6 +2991,7 @@ export class Analysis {
       case 'setname': return v[0];
       case 'room': { const cls = this.arrayAt(i.x.node); cls.elem.of = cls; this.mix(cls); return objOf(cls); }
       case 'push': for (const x of v[0].o) this.write(x.elem, v[1]); return;
+      case 'gap': if (v[1].o.some(x => x.holed)) for (const x of v[0].o) { x.holed = true; this.expose(x); } return;
       case 'pushhole': for (const x of v[0].o) this.loosen(x); return; // elements written as missing stay missing
       case 'pushall': { const e = this.iterated(v[1]); for (const x of v[0].o) this.write(x.elem, e); return; }
       case 'restargs': {
