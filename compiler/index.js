@@ -332,6 +332,8 @@ export default (code, module = Prefs.module, opts = {}) => {
         '-fno-exceptions',
         '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
         '-fno-ident', '-ffunction-sections', '-fdata-sections',
+        // some compilers guard every function with an array, one that only leaves its fast version among them
+        '-fno-stack-protector',
         // c99 inline copies in split units inline as they would in one unit, gcc warns about each
         ...(isClang ? [ '-mllvm', '-inlinehint-threshold=225' ] : [ '-w' ]),
         // js arithmetic rounds every op, no fused multiply-add
