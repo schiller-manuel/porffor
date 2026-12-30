@@ -33,9 +33,9 @@ const upTo = (b, v, end) => {
   return `(${x} == JV_UNDEFINED_BITS ? ${end} : ${b.f64({ ...v, rep: 'box', code: x })})`;
 };
 const whole = v => v.rep === 'i32' || v.rep === 'i64' ? `(i64)${v.code}` : null;
-const wholes = (b, args, s) => {
+const wholes = (b, args, end) => {
   if (missing(args[0])) return null;
-  const from = whole(args[0]), to = missing(args[1]) ? `(i64)SLEN(${s})` : whole(args[1]);
+  const from = whole(args[0]), to = missing(args[1]) ? `(i64)${end}` : whole(args[1]);
   return from !== null && to !== null ? `${from}, ${to}` : null;
 };
 const arr = (b, t) => {
@@ -94,6 +94,21 @@ const owns = (b, o, k) => {
   b.dispatch(o.av.o, b.em.conv(o, 'ref'), own, v => { if (v) b.line(`${out} = 1;`); });
   return bool(out);
 };
+const extra = (b, text) => { if (!b.em.extra.some(x => x.text === text)) b.em.extra.push({ text }); };
+// 1 for the start, 2 for the end
+const TRIM = `
+static u64 str_trim(u64 s, int ends) {
+  u32 a = 0, b = SLEN(s);
+  if (ends & 1) while (a < b && is_space(str_unit(s, a))) a++;
+  if (ends & 2) while (b > a && is_space(str_unit(s, b - 1))) b--;
+  return str_sub(s, a, b);
+}`;
+const trimmed = ends => (b, i, t) => {
+  if (t.slice || b.sliced(i)) return string(b.withSlices(`slice_text(slice_trim(${t.slice ?? b.sliceOf(b.str(t))}, ${ends}))`));
+  extra(b, TRIM);
+  return string(`str_trim(${b.str(t)}, ${ends})`);
+};
+
 const table = {
   __proto__: null,
   'Object.keys': listed(true),
@@ -144,7 +159,7 @@ const table = {
 
   'String.prototype.charCodeAt': (b, i, t, args) => {
     const first = missing(args[0]) || constOf(args[0].av)?.v === 0;
-    const c = t.char && first && !t.pairs ? t.char : b.temp('int', t.char && first ? `chr_unit(${t.char})` : `str_code(${b.str(t)}, ${position(b, args[0])})`);
+    const c = t.char && first && !t.pairs ? t.char : b.temp('int', t.char && first ? `chr_unit(${t.char})` : t.slice ? `slice_unit(${t.slice}, ${position(b, args[0])}, -1)` : `str_code(${b.str(t)}, ${position(b, args[0])})`);
     if (b.fast && b.v.checks.has(i)) {
       b.line(`if (UNLIKELY(${c} < 0)) ${b.exit(i, dbl('NAN', new AV(NAN)))}`);
       return i32(c, int(0, 65535));
@@ -152,20 +167,17 @@ const table = {
     return dbl(`(${c} < 0 ? NAN : (double)${c})`, new AV(I | NAN, 0, 65535));
   },
   'String.prototype.codePointAt': (b, i, t, args) => {
-    const c = t.char && (missing(args[0]) || constOf(args[0].av)?.v === 0) ? t.char : b.temp('int', b.withChars(`chr_code(${b.str(t)}, ${position(b, args[0])})`));
+    const c = t.char && (missing(args[0]) || constOf(args[0].av)?.v === 0) ? t.char : b.temp('int', t.slice ? `slice_point(${t.slice}, ${position(b, args[0])})` : b.withChars(`chr_code(${b.str(t)}, ${position(b, args[0])})`));
     if (b.fast && b.v.checks.has(i)) {
       b.line(`if (UNLIKELY(${c} < 0)) ${b.exit(i, dbl('UNDEF_D', UNDEF))}`);
       return i32(c, int(0, 0x10ffff));
     }
     return dbl(`(${c} < 0 ? UNDEF_D : (double)${c})`, join(UNDEF, int(0, 0x10ffff)));
   },
-  'String.prototype.charAt': (b, i, t, args) => string(b.char(i) ? b.charAt(b.str(t), position(b, args[0]), -2) : `str_charAt(${b.str(t)}, ${position(b, args[0])})`),
-  'String.prototype.slice': (b, i, t, args) => {
-    const s = b.temp('u64', b.str(t));
-    const at = wholes(b, args, s);
-    if (at) return string(`str_slice_at(${s}, ${at})`);
-    return string(`str_slice(${s}, ${missing(args[0]) ? '0' : b.f64(args[0])}, ${upTo(b, args[1], `SLEN(${s})`)})`);
-  },
+  'String.prototype.charAt': (b, i, t, args) => string(b.char(i) || t.slice ? b.charAt(t, position(b, args[0]), -2) : `str_charAt(${b.str(t)}, ${position(b, args[0])})`),
+  'String.prototype.trim': trimmed(3),
+  'String.prototype.trimStart': trimmed(1),
+  'String.prototype.trimEnd': trimmed(2),
   'String.prototype.indexOf': (b, i, t, args) => {
     const s = b.temp('u64', b.str(t)), k = args[0] && constOf(args[0].av)?.v, at = missing(args[1]) ? '0' : whole(args[1]);
     const one = typeof k === 'string' && k.length === 1;
@@ -345,10 +357,11 @@ const table = {
     return ref(b.av(i), `rx_split(${re.fn}, ${s}, ${c.cid}, ${c.size}, ${kind}, ${re.groups})`);
   }
 };
-for (const x of [ 'substring', 'substr' ]) table['String.prototype.' + x] = (b, i, t, args) => {
-  const s = b.temp('u64', b.str(t)), at = x === 'substring' && wholes(b, args, s);
-  if (at) return string(`str_substring_at(${s}, ${at})`);
-  return string(`str_${x}(${s}, ${b.f64(arg(b, args, 0))}, ${upTo(b, args[1], `SLEN(${s})`)})`);
+for (const x of [ 'slice', 'substring', 'substr' ]) table['String.prototype.' + x] = (b, i, t, args) => {
+  const part = t.slice || b.sliced(i), s = t.slice ?? (part ? b.temp('slice', b.withSlices(b.sliceOf(b.str(t)))) : b.temp('u64', b.str(t)));
+  const n = part ? s + '.n' : `SLEN(${s})`, at = x !== 'substr' && wholes(b, args, n), name = `${part ? 'slice' : 'str'}_${x}`;
+  const code = at ? `${name}_at(${s}, ${at})` : `${name}(${s}, ${missing(args[0]) ? '0' : b.f64(args[0])}, ${upTo(b, args[1], n)})`;
+  return string(part ? `slice_text(${code})` : code);
 };
 table['Array.prototype.toString'] = (b, i, t) => table['Array.prototype.join'](b, i, t, []);
 

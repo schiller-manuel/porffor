@@ -45,7 +45,7 @@ const numberOf = av => {
 const TURNED = { __proto__: null, '<': '>', '<=': '>=', '>': '<', '>=': '<=' };
 
 // one pair of parentheses around everything
-const whole = code => { let n = 0; for (let i = 0; i < code.length; i++) if (code[i] === '(') n++; else if (code[i] === ')' && !--n) return i === code.length - 1; return false; };
+export const whole = code => { let n = 0; for (let i = 0; i < code.length; i++) if (code[i] === '(') n++; else if (code[i] === ')' && !--n) return i === code.length - 1; return false; };
 
 export default B => {
   const inputs = (b, i) => i.op === 'phi' ? i.a.filter((x, n) => b.v.edges[i.b.first + n]) : [ i.a[0] ];
@@ -118,7 +118,9 @@ export default B => {
     if (this.folded.has(i)) return;
     const need = x => {
       if (this.folded.has(x)) return x.a.forEach(need);
-      if (!this.made.has(x) && this.char(x) && !this.looksAt(i, x) && !(passes(i) && this.char(i))) this.made.set(x, this.temp('const u64', this.textOf(x)));
+      if (this.made.has(x)) return;
+      if (this.char(x) && !this.looksAt(i, x) && !(passes(i) && this.char(i))) this.made.set(x, this.temp('const u64', this.textOf(x)));
+      if (this.sliced(x) && !this.looksIn(i, x) && !(passes(i) && this.sliced(i))) this.made.set(x, this.ownText(x));
     };
     for (const x of this.operandsOf(i)) if (reads(i, x)) need(x);
   };
@@ -127,7 +129,7 @@ export default B => {
     return code;
   };
   B.textOf = function (x, code = 'v' + x.id) { return this.withChars(`chr_${this.char(x) === 'pairs' ? 'text' : 'box'}(${code})`); };
-  B.charAt = function (s, at, none) { return this.withChars(`chr_box(chr_at(${s}, ${at}, ${none}))`); };
+  B.charAt = function (v, at, none) { return this.withChars(`chr_box(${v.slice ? `slice_unit(${v.slice}` : `chr_at(${this.str(v)}`}, ${at}, ${none}))`); };
   // the number of a text there is C for
   B.charOf = function (code) {
     const at = /^chr_(box|text)\(/.exec(code)?.[0].length;
