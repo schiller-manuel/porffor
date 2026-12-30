@@ -84,7 +84,15 @@ const listed = (own, item, held) => (b, i, t, [ v ]) => {
 };
 const general = (b, values) => b.em.conv(b.gen({ type: 'ArrayExpression', elements: b.operands(values) }), 'box');
 const keep = (b, x) => b.layout.isConst(x.av) ? x : { ...x, code: b.temp(CTYPE[x.rep], x.code) };
-const owns = (b, o, k) => bool(`${b.em.typedHas()}(${b.em.conv(o, 'box')}, ${b.str(k)})`);
+const owns = (b, o, k) => {
+  if (o.av.f) b.line(nil(b, o));
+  o = { ...o, av: withFlags(o.av, 0) };
+  const name = constOf(k.av), own = c => { const v = name ? b.a.ownsAlways(c, String(name.v)) : null; return { text: String(v), v }; };
+  if (o.av.o.some(c => own(c).v === null)) return bool(`${b.em.typedHas()}(${b.em.conv(o, 'box')}, ${b.str(k)})`);
+  const out = b.temp('int', 0);
+  b.dispatch(o.av.o, b.em.conv(o, 'ref'), own, v => { if (v) b.line(`${out} = 1;`); });
+  return bool(out);
+};
 const table = {
   __proto__: null,
   'Object.keys': listed(true),

@@ -143,16 +143,22 @@ export const searches = (a, v) => {
 const owning = (a, o, k = UNDEF) => {
   // the program's variables are not on the global object yet
   if (a.watched && o.o.includes(a.watched)) { const n = constOf(k); if (!n || a.it.watched.has(String(n.v))) throw SHARED; }
-  if (!o.o.length || o.f || k.o.length || k.f & (O | SYM | BIG) || o.o.some(x => x.realm || x.kind !== 'object' && x.kind !== 'array')) bail('hasOwnProperty');
+  if (!o.o.length || o.f & ~V.NIL || k.o.length || k.f & (O | SYM | BIG) || o.o.some(x => x.realm || x.kind !== 'object' && x.kind !== 'array')) bail('hasOwnProperty');
+  if (o.f) a.throws('TypeError');
   const name = constOf(k);
+  let yes = false, no = false;
   for (const x of o.o) {
+    const r = name ? a.ownsAlways(x, String(name.v)) : null;
+    if (r !== false) yes = true;
+    if (r !== true) no = true;
+    if (r !== null) continue;
     if (a.now && !a.frozen) (x.enumerated ??= new Set()).add(a.now);
     a.anyKey(x);
     for (const p of x.insts) for (const n of p.props.keys()) a.field(x, n);
     // a layout can't tell what was never set
     for (const f of x.fields.values()) if (f.exists && f.absent && (!name || String(name.v) === f.name)) { a.expose(x); bail(); }
   }
-  return BOOLEAN;
+  return yes && no ? BOOLEAN : yes ? V.TRUE : V.FALSE;
 };
 const stores = t => t.f || t.o.some(x => x.type !== '__Porffor_AsyncLocalStorage') ? bail('AsyncLocalStorage method') : t.o;
 // what objects with a layout have, field by field

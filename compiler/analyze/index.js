@@ -2466,6 +2466,13 @@ export class Analysis {
     this.read(f);
     return f.exists || x.leaked;
   }
+  // null when not every object of the class has it
+  ownsAlways(x, key) {
+    if (x.kind === 'array' || x.leaked || /^\d|^__proto__$/.test(key)) return null;
+    const f = this.field(x, key);
+    this.read(f);
+    return f.exists ? f.absent ? null : true : this.wild(x, key) ? null : false;
+  }
   setProp(c, i, o, key, v) {
     if (isBot(v)) return;
     if (isPrivate(key)) {
