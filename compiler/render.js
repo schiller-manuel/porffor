@@ -4155,15 +4155,6 @@ ${st}u8* PORF_SET_ONCE porf_mem;
 #define PORF_HUGE
 #define PORF_COLD
 #endif
-// a return that jumps there, so the function before it needs no frame. both have to be of the same type
-#if defined(__clang__) && defined(__has_attribute) && (defined(__x86_64__) || defined(__aarch64__))
-#if __has_attribute(musttail)
-#define PORF_TAIL __attribute__((musttail))
-#endif
-#endif
-#ifndef PORF_TAIL
-#define PORF_TAIL
-#endif
 #define PORF_NORETURN __attribute__((cold, noinline, noreturn))
 #if defined(__x86_64__) && !defined(__SSE4_1__) && !defined(__cplusplus)
 // baseline x86-64 rounds by calling libm
@@ -6694,16 +6685,23 @@ ${st}u32 porf_table_new(u32 type) {
 ` : ''}// own data hit: words direct mapped by shape & 7, each (shape << 16) | slot index
 ${getIc ? `PORF_CC jsval ${getIc}(jsval, i32, i32);
 PORF_CC jsval ${getIcOther}(jsval, i32, i32);
+// the only call of porf_ic_get, so just this one needs a frame
+${st}PORF_NOINLINE PORF_CC jsval porf_ic_miss(jsval o, i32 key, i32 slot) {
+  return o.type == ${TYPES.object} ? ${getIc}(o, key, slot) : ${getIcOther}(o, key, slot);
+}
 ${st}PORF_NOINLINE PORF_CC jsval porf_ic_get(jsval o, i32 key, i32 slot) {
-  if (o.type != ${TYPES.object}) PORF_TAIL return ${getIcOther}(o, key, slot);
-  // null has no shape
-  const u8* const m = MEM + (u32)o.val;
-  const u32 shape = *(const u16*)(m + 6u);
-  const u32 own = *(const u32*)(MEM + (u32)slot + (shape & 7u) * 4u);
-  if (shape == 0u || own >> 16u != shape) PORF_TAIL return ${getIc}(o, key, slot);
-  const u32 i = own & 65535u;
-  const u8* const v = MEM + *(const u32*)(m + 12u);
-  return porf_box(*(const f64*)(v + (i * 8u + (i >> 3u) * 8u) + 8u), v[i + (i >> 3u) * 64u]);
+  if (o.type == ${TYPES.object}) {
+    // null has no shape
+    const u8* const m = MEM + (u32)o.val;
+    const u32 shape = *(const u16*)(m + 6u);
+    const u32 own = *(const u32*)(MEM + (u32)slot + (shape & 7u) * 4u);
+    if (shape != 0u && own >> 16u == shape) {
+      const u32 i = own & 65535u;
+      const u8* const v = MEM + *(const u32*)(m + 12u);
+      return porf_box(*(const f64*)(v + (i * 8u + (i >> 3u) * 8u) + 8u), v[i + (i >> 3u) * 64u]);
+    }
+  }
+  return porf_ic_miss(o, key, slot);
 }
 
 // checked in place where code repeats: word 19 has the shape seen last, inverted so none is zero, and where its value and type are
@@ -6862,7 +6860,14 @@ ${st}PORF_NOINLINE i32 porf_key_delete(jsbits o, jsbits k) {
   return 1;
 }
 ${getAt ? `PORF_CC jsval ${getAt}(jsval, jsval);
-${st}PORF_NOINLINE PORF_CC jsval porf_key_find(jsbits o, jsbits k) {
+// asked: the hint knows an entry with the same hash, see whether its text is the same
+${st}PORF_NOINLINE PORF_CC jsval porf_key_find(jsbits o, jsbits k, i32 asked) {
+  if (asked) {
+    const u8* const p = MEM + (u32)o;
+    const u32 i = porf_key_hint(k, (u32)o);
+    const u8* const e = MEM + *(const u32*)(p + 12) + i * 20ull;
+    if (porf_entry_same(p, e, i, k) && !(e[16] & 1u) && e[17] != ${TYPES.__porffor_rope}) return porf_box(porf_load_un_f64(e + 8), e[17]);
+  }
   if (porf_is_dict(o)) {
     const u8* const p = MEM + (u32)o;
     u32 h, at;
@@ -6878,13 +6883,8 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_key_find(jsbits o, jsbits k) {
   }
   return ${getAt}(porf_unpack(o), porf_unpack(k));
 }
-${st}PORF_NOINLINE PORF_CC jsval porf_key_get_text(jsbits o, jsbits k) {
-  const u8* const p = MEM + (u32)o;
-  const u32 i = porf_key_hint(k, (u32)o);
-  const u8* const e = MEM + *(const u32*)(p + 12) + i * 20ull;
-  return porf_entry_same(p, e, i, k) && !(e[16] & 1u) && e[17] != ${TYPES.__porffor_rope} ? porf_box(porf_load_un_f64(e + 8), e[17]) : porf_key_find(o, k);
-}
 ${st}PORF_NOINLINE PORF_CC jsval porf_key_get(jsbits o, jsbits k) {
+  i32 asked = 0;
   if (PORF_IS_OBJECT(o)) {
     const u8* const p = MEM + (u32)o;
     const u8* const values = MEM + *(const u32*)(p + 12);
@@ -6894,7 +6894,7 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_key_get(jsbits o, jsbits k) {
       const u8* const e = values + i * 20ull;
       const u32 w = porf_entry_known(p, e, i, k), type = w >> 8 & 255u;
       if (!(w & 1u) && type != ${TYPES.__porffor_rope}) return porf_box(porf_load_un_f64(e + 8), type);
-      if (porf_key_asked(k, (u32)o)) PORF_TAIL return porf_key_get_text(o, k);
+      asked = porf_key_asked(k, (u32)o);
     } else {
       const porf_key_slot* const s = porf_key_known(k, shape);
       if (s != NULL) {
@@ -6904,7 +6904,7 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_key_get(jsbits o, jsbits k) {
       }
     }
   }
-  PORF_TAIL return porf_key_find(o, k);
+  return porf_key_find(o, k, asked);
 }
 ` : ''}
 ${setAt || setAtStrict ? `// has to be there and writable, or be what an object like this got before
