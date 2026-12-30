@@ -55,6 +55,9 @@ const CALLS = [ 'porf_call_dynamic', 'porf_call_dynamic_arr', 'porf_invoke', 'po
 // matchers of regular expressions take four times as long to compile as other C
 const MATCHER_BYTES = 48 * 1024;
 
+// what C calls without anything being thrown
+const CALM = /^(if|for|while|switch|return|sizeof|[MP]|(UN)?LIKELY|J?IS[A-Z]+|[BUT]D|JUD|DB|B[ILN]|BNU|LOCAL|CID|S?LEN|CAP(_ALONE)?|ELS|ELKIND|WB[AES]?|[pu][kp]_\w+|new\d+_\w+|ALLOC|arr_few|str_new|put_int|int_len|STR_B|js_pow|porf_(box|box_num|pack|unpack)|__builtin_\w+|fabs|floor|ceil|trunc|sqrt)$/;
+
 const UNIT_HEAD = '#define PORF_SET_ONCE const\n#include "porf.h"\n';
 
 const cleanIdentRe = /\W/;
@@ -598,6 +601,7 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
         return (guarded(f) ? 'guard_' : '') + fnSym(f);
       }
       case 'S': return needsCoro(funcs[n]) ? `porf_coro_start(${coroFlags(funcs[n])}u, ${fnIdxExpr(funcs[n])}, ` : `porf_async_call_sync(${fnIdxExpr(funcs[n])}, `;
+      case 'T': return 'try_' + resolved('F', n);
       case 'I': return fnIdxExpr(funcs[n]);
       case 'R': return `${fnrecOff[linkIdx[n]]}u`;
       case 'D': return `${dataOffsets[n]}u`;
@@ -662,7 +666,7 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
       for (const { text } of f.body) {
         // a read can call a getter
         if (/porf_call|porf_ic_(get|miss\w*)\(|porf_key_[gs]et/.test(text)) calling.add(f.index);
-        if (text.includes('\x01F')) for (const [ , n ] of text.matchAll(/\x01F(\d+)\x01/g)) out.push(+n);
+        if (text.includes('\x01F') || text.includes('\x01T')) for (const [ , n ] of text.matchAll(/\x01[FT](\d+)\x01/g)) out.push(+n);
       }
       if (out.length) calling.add(f.index);
       return out;
@@ -683,6 +687,10 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
       }
     }
   }
+  // whether nothing is thrown in a function
+  const quiet = text => !/\x01[A-EG-Z]\d|\]\(|\(\*/.test(text) && [ ...text.matchAll(/([A-Za-z_]\w*)\s*\(|\x01F(\d+)\x01/g) ].every(([ , name, n ]) => n ? calm(funcs[n]) : CALM.test(name));
+  const calm = f => f.calm ??= !closing.has(f.index) && !f.guard && f.body.every(x => quiet(x.text));
+  for (const f of linkFuncs) if (f.tried) calm(f);
   // small enough to have what it calls of itself in place once
   const inItself = f => {
     if (!closing.has(f.index) || f.internal || f.cold) return false;
@@ -735,6 +743,13 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
   };
 
   const proto = f => `${closing.has(f.index) && !needsCoro(f) ? 'PORF_ROUND ' : ''}${needsCoro(f) ? '' : 'PORF_CC '}${written(f.retType)} ${fnSym(f)}(${needsCoro(f) ? 'porf_coro_call*' : f.params.map(p => written(p.type)).join(', ') || 'void'});\n`;
+  // calls it and tells whether it returned
+  const attempt = f => {
+    if (!f.tried) return '';
+    const names = f.params.map(paramName), out = f.retType !== C.none, call = `${out ? '*out = ' : ''}${resolved('F', f.index)}(${names.join(', ')});`;
+    const head = `i32 try_${resolved('F', f.index)}(${[ ...out ? [ written(f.retType) + '* out' ] : [], ...f.params.map((p, i) => `${written(p.type)} ${names[i]}`) ].join(', ') || 'void'}) {\n`;
+    return calm(f) ? `static inline __attribute__((always_inline)) ${head}  ${call}\n  return 1;\n}\n` : `static ${head}  const i32 depth = porf_try_depth++;\n  if (_setjmp(porf_try_ensure()[depth]) == 0) {\n    ${call}\n    porf_try_depth = depth;\n    return 1;\n  }\n  porf_try_depth = depth;\n  return 0;\n}\n`;
+  };
   const guard = f => {
     if (!guarded(f)) return '';
     const names = f.params.map(paramName);
@@ -850,7 +865,7 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
     // rendered first: their tests add to what the unit references
     const protos = [ ...parts.refs ].sort((a, b) => linkIdx[a.index] - linkIdx[b.index]);
     cur = parts;
-    const tests = protos.map(guard);
+    const tests = protos.map(f => guard(f) + attempt(f));
     for (const x of Object.keys(parts.fnbases).sort()) text.push(`PORF_HIDDEN extern const u32 porf_fnbase_${x};\n`);
     for (const g of Object.keys(parts.variables).map(n => variables[n]).sort((a, b) => a.c < b.c ? -1 : 1)) text.push(`PORF_HIDDEN extern ${written(g.type)} ${g.c};\n`);
     for (const f of protos) text.push(parts.copies?.[f.index] ? 'inline ' + proto(f) : proto(f));
@@ -1272,7 +1287,7 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
     write(kindStructs([ ...typed.kinds.keys() ]));
     write(rawHead);
     write(resolve([ ...typed.makers.values() ].join('')));
-    for (const f of linkFuncs) write(guard(f));
+    for (const f of linkFuncs) write(guard(f) + attempt(f));
     streamEmit = write;
     renderFuncs();
   }

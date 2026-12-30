@@ -285,6 +285,8 @@ const callsOf = ssa => {
   }
   return out;
 };
+// whether it runs as a coroutine: generators, and async functions that wait or that anybody can call
+export const suspends = c => !!c.fn.generator || !!c.fn.async && (c.generic || c.ssa.ops.has('await') && c.ssa.instrs.some(i => i.op === 'await' && c.reach[i.b.id]));
 // what an instruction iterates
 export const goesOver = i => i.op === 'yieldstar' || i.op === 'rt' && i.x.name === 'getiter' ? i.a[0] : i.op === 'rt' && i.x.name === 'pushall' ? i.a[1] : null;
 // what is the object of the function
@@ -3200,6 +3202,14 @@ export class Analysis {
     this.loosen(o);
     this.unknown();
     return ANY;
+  }
+  // whether awaiting gives it back as it is
+  thenless(v) {
+    return !(v.f & O) && v.o.every(o => {
+      if (o.value || o.kind === 'host' || o.leaked && !o.realm && o.kind === 'object') return false;
+      const t = this.lookup(o, 'then');
+      return t.f === U && !t.o.length;
+    });
   }
   // nobody can tell if a promise that is only awaited was ever made
   plainPromises() {

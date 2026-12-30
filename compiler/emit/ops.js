@@ -6,7 +6,7 @@ import { known, repOf } from './intrinsics.js';
 import { TYPES } from '../types.js';
 import { C, piece, num32, callValue, written } from './c.js';
 import { tries } from '../analyze/build.js';
-import { KIND, ARRAY_B } from './index.js';
+import { KIND, ARRAY_B, packer } from './index.js';
 
 // made here and not by syntax/walk.js: nodes of one place share a layout, and a program's have none
 export const ident = name => ({ type: 'Identifier', name });
@@ -805,6 +805,24 @@ export default B => {
   // as: whether the await has its value, aw: else what it waits for
   B.waitFor = function (v) {
     this.line(`${this.variableOf('i32', 'as')} = 0; ${this.variableOf('u64', 'aw')} = ${this.builtin('__Porffor_promise_awaitValue', [ v ]).code};`);
+  };
+  B.runs = function (i, t, args, done) {
+    const { sig } = t, { av } = t.ret, u = this.awaited(i), out = sig.ret && this.temp(written(sig.f.retType), sig.wide ? 'JV_UNDEFINED' : '0');
+    const ok = this.temp('i32', `\x01T${sig.f.index}\x01(${[ ...out ? [ '&' + out ] : [], ...args ].join(', ')})`);
+    const v = out ? { av, rep: sig.ret, code: sig.wide ? `${packer(av)}(${out})` : out } : isBot(av) ? null : { av, rep: valueRep(av), code: this.em.literal(av, valueRep(av)) };
+    const box = v && this.em.conv(v, 'box'), failed = 'porf_promise_of_error(porf_exception)', promise = v ? `${ok} ? porf_promise_of(porf_unpack(${box})) : ${failed}` : failed;
+    sig.f.tried = true;
+    this.link.types.add(TYPES.promise);
+    if (!u) return done(this.result(piece(C.jsval, `(${promise})`), this.a.result(t)));
+    const as = this.variableOf('i32', 'as'), aw = this.variableOf('u64', 'aw'), goes = this.goesOn(u);
+    if (!v || !this.a.thenless(av)) return this.line(`${as} = 0; ${aw} = porf_pack(${promise});`);
+    this.line(`${as} = ${goes ? `${ok} && ${goes}` : '0'};`);
+    if (goes) {
+      this.line(`if (LIKELY(${as})) {`);
+      this.assign(u, v);
+      this.line('} else');
+    }
+    this.line(`${aw} = ${ok} ? ${box} : porf_pack(${failed});`);
   };
   B.goesOn = function (u) {
     return this.c.fn.generator ? null : `porf_goes_on(${this.direct(u)})`;

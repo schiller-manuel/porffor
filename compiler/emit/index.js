@@ -1,5 +1,5 @@
 // writes analyzed functions as C, one per version
-import { litOf, NoClone, WRAPPED, SOME } from '../analyze/index.js';
+import { litOf, NoClone, suspends, WRAPPED, SOME } from '../analyze/index.js';
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst } from './ops.js';
 import { ELEMENTS, C_TYPES, buffers, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolName, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, isStatic, mayTrue, mayFalse } from '../analyze/value.js';
@@ -374,7 +374,7 @@ export class Emitter {
     if (c.sig) return c.sig;
     const { layout, link } = this, { fn } = c;
     const has = op => c.ssa.ops.has(op) && c.ssa.instrs.some(i => i.op === op && c.reach[i.b.id]);
-    const p = [], sig = c.sig = { params: p, ret: null, generic: c.generic || (fn.async || fn.generator) && !c.steps };
+    const p = [], sig = c.sig = { params: p, ret: null, generic: c.generic || suspends(c) && !c.steps };
     const dynamic = c.env && layout.dynamic(c.env);
     const name = (fn.name || fn.label || (fn.program ? 'main' : 'anonymous')).replace(/[^\w$]/g, '_');
     if (sig.generic) {
@@ -415,7 +415,7 @@ export class Emitter {
     for (const x of p) x.code = x.name[0] === '#' ? 't' + x.name.slice(1) : 'v_' + x.name;
     const f = sig.f = link.newFunc({
       name: fn.program ? null : `${name}${c.id}${c.lent ? `_${c.lent.join('_')}` : ''}${c.steps ? '_step' : ''}${c.suffix ?? ''}`, params: c.steps ? [ { name: '#at', type: 'void*' } ] : p.map(x => ({ name: x.name, type: x.type })), retType: c.steps ? C.i32 : sig.generic || sig.wide ? C.jsval : sig.ret ? IRT[sig.ret] : C.none,
-      jsName: fn.jsName, jsLength: fn.length, strict: fn.strict, internal: !!this.main, async: !!fn.async, generator: !!fn.generator && !c.steps, arrow: !!fn.arrow || fn.kind === 'method',
+      jsName: fn.jsName, jsLength: fn.length, strict: fn.strict, internal: !!this.main, async: !!fn.async && suspends(c), generator: !!fn.generator && !c.steps, arrow: !!fn.arrow || fn.kind === 'method',
       constr: !!sig.constructs, method: !!sig.method, program: !!fn.program, unit: fn.unit ?? null, onlyConstr: !!fn.cls && sig.constructs, bound: !!fn.bound
     });
     sig.call = `\x01F${f.index}\x01`;
@@ -2046,7 +2046,7 @@ export class Body {
     if (!opts.isNew && !opts.isSuper && x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) { this.line(this.throwText('TypeError', `Class constructor ${x.fn.jsName} cannot be invoked without 'new'`)); return; }
     let t = opts.list && !isTyped(x) && (this.c.general ?? this.c).nodes[i.id]?.blind ? a.cloneFor(x, ANY, 0, null, true) : this.versionOf(x, thisv, args, i, opts.list ? null : args.length);
     const place = t.fn.generator ? this.placed(i) : null;
-    if (place) t = place.steps; else if (t.fn.async || t.fn.generator) return this.callCoroutine(i, t, fv, thisv, args, done, opts);
+    if (place) t = place.steps; else if (suspends(t)) return this.callCoroutine(i, t, fv, thisv, args, done, opts);
     if (this.often(i)) t.often = true;
     if (!t.sig) t.given = args.map(x => x.rep === 'box' && !this.wideCode(x.code));
     const sig = em.signature(t);
@@ -2081,8 +2081,10 @@ export class Body {
       }
       return em.conv(args[p.n] ?? em.constV(undefined), p.rep, p.slot?.av ?? null);
     });
-    if (place) return this.begins(place, list.map((x, n) => sig.params[n].jsval ? unpacked(x, sig.params[n].slot?.av) : x));
-    const code = `${sig.call}(${list.map((x, n) => sig.params[n].jsval ? unpacked(x, sig.params[n].slot?.av) : x).join(', ')})`;
+    const given = list.map((x, n) => sig.params[n].jsval ? unpacked(x, sig.params[n].slot?.av) : x);
+    if (place) return this.begins(place, given);
+    if (t.fn.async) return this.runs(i, t, given, done);
+    const code = `${sig.call}(${given.join(', ')})`;
     if (sig.ret) { done({ av: t.ret.av, rep: sig.ret, code: sig.wide ? `${packer(t.ret.av)}(${code})` : code, effect: true }); return; }
     this.line(code + ';');
     if (t.filled) return done(em.constV(undefined));

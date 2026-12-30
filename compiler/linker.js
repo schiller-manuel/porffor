@@ -147,7 +147,7 @@ export class Linker {
     // one shape
     const f = {
       jsName: undefined, strict: undefined, async: undefined, generator: undefined, arrow: undefined, constr: undefined, onlyConstr: undefined, method: undefined, unit: undefined, part: undefined, keepsThis: undefined,
-      indirect: undefined, loops: undefined, once: undefined, cold: undefined, huge: undefined, hasAwait: undefined, coroFrame: undefined, coroInit: undefined, guard: undefined,
+      indirect: undefined, loops: undefined, once: undefined, cold: undefined, huge: undefined, hasAwait: undefined, coroFrame: undefined, coroInit: undefined, guard: undefined, tried: undefined, calm: undefined,
       ...rest, name: program ? this.entryName : name, topLevel: !!program || !!rest.part, index: this.funcs.length, params, retType, internal: !!rest.internal, body: [],
       jsLength: rest.jsLength ?? 0, returnType: program ? TYPES.undefined : undefined
     };
@@ -403,7 +403,7 @@ export class Linker {
     this.entry.body.unshift({ text: this.setup.flat().join('\n') });
   }
 
-  hasPromises() { return this.funcs.some(f => f.async) || [ 'Promise', '__Porffor_promise_create', '__Porffor_promise_microtask', '__Promise_resolve', '__Promise_reject' ].some(x => this.included.has(x)); }
+  hasPromises() { return this.funcs.some(f => f.async || f.tried) || [ 'Promise', '__Porffor_promise_create', '__Porffor_promise_microtask', '__Promise_resolve', '__Promise_reject' ].some(x => this.included.has(x)); }
   errorType(name) { const t = TYPES[name.toLowerCase()]; this.uses(t); return t; }
   bigints() { return this.mentions.bigints; }
   ownArrayIterator() { return this.mentions.arrayIterator; }
