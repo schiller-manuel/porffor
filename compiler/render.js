@@ -6712,17 +6712,19 @@ ${sti}jsval porf_ic_own(u32 o, u32 at) {
   const u8* const v = MEM + *(const u32*)(MEM + o + 12u);
   return porf_box(((const f64*)v)[at & 127u], v[at >> 7u & 511u]);
 }
+// the time after the site got to know the shape, so nothing has to be kept over a call
 ${st}PORF_NOINLINE PORF_CC jsval porf_ic_learn(jsval o, i32 key, i32 slot) {
-  const u32 shape = o.type == ${TYPES.object} ? *(const u16*)(MEM + (u32)o.val + 6u) : 0u;
-  const u32* const own = (const u32*)(MEM + (u32)slot + (shape & 7u) * 4u);
-  if (shape == 0u) return porf_ic_get(o, key, slot);
-  const i32 known = *own >> 16u == shape;
-  const jsval r = known ? JV_UNDEFINED : porf_ic_get(o, key, slot);
-  if (*own >> 16u != shape) return r;
-  const u32 i = *own & 65535u, g = i >> 3u;
-  const u32 at = (shape ^ 65535u) << 16u | (i + g * 64u) << 7u | (i + g + 1u);
-  if (i < 64u) *(u32*)(MEM + (u32)slot + 76u) = at;
-  return !known ? r : i < 64u ? porf_ic_own((u32)o.val, at) : porf_ic_get(o, key, slot);
+  if (o.type == ${TYPES.object}) {
+    const u32 shape = *(const u16*)(MEM + (u32)o.val + 6u);
+    const u32 own = *(const u32*)(MEM + (u32)slot + (shape & 7u) * 4u), i = own & 65535u, g = i >> 3u;
+    if (shape != 0u && own >> 16u == shape && i < 64u) {
+      const u32 at = (shape ^ 65535u) << 16u | (i + g * 64u) << 7u | (i + g + 1u);
+      *(u32*)(MEM + (u32)slot + 76u) = at;
+      return porf_ic_own((u32)o.val, at);
+    }
+  }
+  // no tail call: when nothing wants the types, clang drops them from what this one gives
+  return porf_ic_get(o, key, slot);
 }
 ` : ''}
 // o[k] by the key's address. null has shape 0 and no entries
