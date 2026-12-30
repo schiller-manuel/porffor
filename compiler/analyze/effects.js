@@ -327,7 +327,7 @@ const OTHERS = {
         plain(a, [ k ]);
         for (const x of o.o) {
           a.anyAccessor(x, has('get') ? withFlags(at('get'), 0) : BOT, has('set') ? withFlags(at('set'), 0) : BOT);
-          if (has('value')) a.setAny(x, v, k);
+          if (has('value')) a.setAny(x, v, k, true);
         }
         expose(a, d);
         a.throws('TypeError');
@@ -335,7 +335,7 @@ const OTHERS = {
       }
       a.renamed(k, v);
       plain(a, [ k ]);
-      for (const x of o.o) { a.expose(x); a.setAny(x, v, k); }
+      for (const x of o.o) { a.expose(x); a.setAny(x, v, k, true); }
     } else for (const x of o.o) {
       if (element && x.kind === 'array') { a.expose(x); a.stretch(x, constAV(Number(key))); a.setAny(x, v, k); continue; }
       const f = a.field(x, key);

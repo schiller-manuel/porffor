@@ -939,6 +939,8 @@ export class Analysis {
     for (const x of new Set(this.clones.values())) for (const i of x.ssa.instrs) if (i.op === 'getelem' || i.op === 'callm' || i.op === 'call') this.push(this.node(x, i));
   }
   there(f) {
+    // what was written under names only known at runtime can be there already
+    if (!f.exists && this.wild(f.cls, f.name)) { f.absent = true; this.write(f, this.read(f.cls.extra)); }
     f.exists = true;
     this.indexed(f);
     this.maybeGone(f);
@@ -2583,7 +2585,7 @@ export class Analysis {
         if (sure === null) { this.loosen(x); this.escape(v); continue; }
         if (sets.size) {
           for (const s of sets) this.callSetter(c, i, s, x, v);
-          if (sure && !own.exists) continue;
+          if (sure && !own.exists && !this.wild(x, key)) continue;
           // only known when it runs, some then don't have it themselves
           this.expose(x);
           this.lacks(own);
@@ -2884,7 +2886,8 @@ export class Analysis {
     this.write(x.anyAccess.getter, get);
     this.write(x.anyAccess.setter, set);
   }
-  setAny(x, v, k) {
+  // `defined`: takes the place of accessors as well
+  setAny(x, v, k, defined = false) {
     if (x.closed) this.expose(x);
     if (x.loose) this.throws('TypeError'); else this.asking(x);
     if (x.kind === 'array') {
@@ -2914,7 +2917,7 @@ export class Analysis {
     }
     this.write(x.extra, v);
     // prototype of functions stays as it is
-    for (const f of x.fields.values()) if (f.exists && !(f.accessor && isBot(f.av)) && this.wild(x, f.name)) this.write(f, v);
+    for (const f of x.fields.values()) if (f.exists && (defined || !(f.accessor && isBot(f.av))) && this.wild(x, f.name)) this.write(f, v);
   }
   namesOf(x, k) {
     if (!constOf(k) && this.chain(x).some(p => p.extra)) return null;
