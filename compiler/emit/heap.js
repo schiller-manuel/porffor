@@ -252,6 +252,7 @@ static u8 *put_text(u8 *out, u64 x, int wide) {
   if (SWIDE(x)) memcpy(out, SCHARS(x), l * 2); else for (u32 k = 0; k < l; k++) ((u16*)out)[k] = SCHARS(x)[k];
   return out + l * 2;
 }
+static inline __attribute__((always_inline)) u8 *put_16(u8 *out, u64 s) { memcpy(out, SCHARS(s), 16); return out + SLEN(s); }
 static u64 str_join(u32 n, u64 *parts) {
   u32 len = 0;
   int wide = 0;
@@ -284,9 +285,12 @@ static u64 arr_join(u32 a, u64 sep) {
   if (!len) return EMPTY_B;
   const u32 p = str_new((u32)len, wide);
   u8 *out = MEM + p + 4;
+  // up to here 16 bytes can be written at once: a block is a multiple of 16 bytes
+  const u8 *last = MEM + p + ((4 + len + 15) & ~15ull) - 16;
   for (u32 i = 0; i < n; i++) {
-    if (i && SLEN(sep)) out = put_text(out, sep, wide);
-    if (!ISNIL(x[i])) out = put_text(out, x[i], wide);
+    if (i && SLEN(sep)) out = !wide && SLEN(sep) <= 16 && out <= last ? put_16(out, sep) : put_text(out, sep, wide);
+    if (ISNIL(x[i])) continue;
+    out = !wide && ISSTR(x[i]) && SLEN(x[i]) <= 16 && out <= last ? put_16(out, x[i]) : put_text(out, x[i], wide);
   }
   return STR_B(p, wide);
 }
@@ -318,17 +322,21 @@ static u64 str_char(u32 c) {
   *(u16*)(MEM + p + 4) = c;
   return STR_B(p, 1);
 }
+// a block is a multiple of 16 bytes, and strings can be read past their end
 static u64 str_sub(u64 s, u32 from, u32 to) {
   if (from >= to) return EMPTY_B;
-  if (from == 0 && to == SLEN(s)) return s;
-  const u32 n = to - from;
+  const u32 n = to - from, wide = SWIDE(s), l = n << wide;
+  if (n == SLEN(s)) return s;
   if (n == 1) return str_char(str_unit(s, from));
-  const u32 p = str_new(n, SWIDE(s));
-  if (SWIDE(s)) memcpy(MEM + p + 4, SCHARS(s) + from * 2, n * 2); else memcpy(MEM + p + 4, SCHARS(s) + from, n);
-  return STR_B(p, SWIDE(s));
+  const u32 p = str_new(n, wide);
+  const u8 *x = SCHARS(s) + ((size_t)from << wide);
+  memcpy(MEM + p + 4, x, 12);
+  if (l > 76) memcpy(MEM + p + 16, x + 12, l - 12);
+    else for (u32 k = 12; k < l; k += 16) memcpy(MEM + p + 4 + k, x + k, 16);
+  return STR_B(p, wide);
 }
 static u32 str_points(u64 s, u32 i) { return SWIDE(s) && i + 1 < SLEN(s) && (str_unit(s, i) & 0xFC00) == 0xD800 && (str_unit(s, i + 1) & 0xFC00) == 0xDC00 ? 2 : 1; }
-static NOINLINE u64 str_point_at(u64 s, u32 i) { return str_sub(s, i, i + str_points(s, i)); }
+static NOINLINE u64 str_point_at(u64 s, u32 i) { return str_points(s, i) == 1 ? str_char(str_unit(s, i)) : str_sub(s, i, i + 2); }
 static u64 str_at(u64 s, i64 i) { return (u64)i >= SLEN(s) ? JV_UNDEFINED_BITS : str_char(str_unit(s, i)); }
 static u64 str_charAt(u64 s, i64 i) { return (u64)i >= SLEN(s) ? EMPTY_B : str_char(str_unit(s, i)); }
 static inline __attribute__((always_inline)) u32 clampw(i64 x, u32 n) { return x > 0 ? x < n ? (u32)x : n : 0; }
@@ -592,17 +600,60 @@ static int arr_back(u32 a, u32 kind, i64 at) {
   const int at = str_index(s, from, 0);
   return at < 0 ? s : str_cat(str_cat(str_sub(s, 0, at), to), str_sub(s, at + SLEN(from), SLEN(s)));
 }
+// which of the 8 bytes from unit i on are the unit c: the top bit of each
+static inline __attribute__((always_inline)) u64 str_marks(u64 s, u32 i, u32 c) {
+  const u32 wide = SWIDE(s), left = (SLEN(s) - i) << wide;
+  const u64 each = wide ? 0x0001000100010001ull : 0x0101010101010101ull, low = each * (wide ? 0x7FFF : 0x7F);
+  u64 x;
+  memcpy(&x, SCHARS(s) + ((size_t)i << wide), 8);
+  x ^= each * c;
+  x = ~(((x & low) + low) | x | low);
+  return left < 8 ? x & ((1ull << left * 8) - 1) : x;
+}
+// goes on to the unit c, or at most 32 bytes before it
+static NOINLINE u32 str_skip(u64 s, u32 i, u32 c) {
+  const u32 n = SLEN(s);
+  const u8 *x = SWIDE(s) ? 0 : memchr(SCHARS(s) + i, c, n - i);
+  if (!SWIDE(s)) return x ? x - SCHARS(s) : n;
+  for (u16 any = 0; i < n; i += 16) {
+    for (u32 k = 0; k < 16; k++) any |= ((const u16*)SCHARS(s))[i + k] == (u16)c;
+    if (any) break;
+  }
+  return i;
+}
+static inline __attribute__((always_inline)) int str_has(u64 s, u64 t, u32 at) {
+  const u32 m = SLEN(t);
+  if (m > SLEN(s) - at) return 0;
+  for (u32 k = 1; k < m; k++) if (str_unit(s, at + k) != str_unit(t, k)) return 0;
+  return 1;
+}
 static u32 str_split(u64 s, u64 sep, u32 cid, u32 size) {
-  const u32 n = SLEN(s), m = SLEN(sep), a = arr_new(cid, size, ELBOX, 0, 8);
-#define ADD(x) do { const u64 _x = (x); const u32 _k = LEN(a); arr_grow(a, ELBOX, _k); M(Raw8, ELS(a), 8 + _k * 8) = _x; WB(ELS(a), 8 + _k * 8, 0); } while (0)
-  if (m == 0) { for (u32 i = 0; i < n; i++) ADD(str_char(str_unit(s, i))); return a; }
-  for (u32 at = 0;;) {
-    const int i = str_index(s, sep, at);
-    if (i < 0) { ADD(str_sub(s, at, n)); return a; }
-    ADD(str_sub(s, at, i));
-    at = i + m;
+  const u32 n = SLEN(s), m = SLEN(sep), wide = SWIDE(s), c = m ? str_unit(sep, 0) : 0;
+  const u32 a = arr_new(cid, size, ELBOX, 0, m ? 9 : n | 1);
+  u32 e = ELS(a), k = 0, at = 0;
+#define ADD(x) do { \\
+    const u64 part = (x); \\
+    if (k == CAP(a)) { LEN(a) = k; arr_grow(a, ELBOX, k); e = ELS(a); } \\
+    M(Raw8, e, 8 + k * 8) = part; WB(e, 8 + k * 8, 0); k++; \\
+  } while (0)
+  if (m == 0) while (k < n) ADD(str_char(str_unit(s, k)));
+  else {
+    if (wide || c < 256) for (u32 i = 0, none = 0; i < n; i += 8 >> wide) {
+      u64 x = str_marks(s, i, c);
+      if (x) none = 0; else if (++none == 4) i = str_skip(s, i, c) - (8 >> wide);
+      for (; x; x &= x - 1) {
+        const u32 to = i + ((u32)__builtin_ctzll(x) >> (3 + wide));
+        if (m > 1 && (to < at || !str_has(s, sep, to))) continue;
+        ADD(str_sub(s, at, to));
+        if (to - at > 32) none = 3; // the next one is probably long as well
+        at = to + m;
+      }
+    }
+    ADD(str_sub(s, at, n));
   }
 #undef ADD
+  LEN(a) = k;
+  return a;
 }
 
 static inline __attribute__((always_inline)) double js_max(double a, double b) { return a != a || b != b ? NAN : a > b || (a == b && !signbit(a)) ? a : b; }
