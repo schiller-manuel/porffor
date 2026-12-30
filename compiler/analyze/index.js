@@ -428,7 +428,7 @@ export class Analysis {
     this.holding = new Set([ ...this.given.values() ].flat().map(x => x.o));
     this.elsewhere = new Set([ ...this.holding ].filter(x => x !== this.realm.global));
     for (const k of [ ...this.given.keys() ]) if (LANGUAGE.has(k) || isSymbolName(k)) this.giveOut(k, null, PROTOCOL.has(k) || isSymbolName(k) ? null : this.realm.global);
-    if (this.given.size) for (const k of strings(root.node)) if (this.given.has(k)) this.ask(k);
+    for (const k of this.given.keys()) if (this.texts.has(k)) this.ask(k);
     this.enter(this.main);
   }
 
@@ -758,10 +758,13 @@ export class Analysis {
   // null when unknown
   holders(v) {
     if (v.f & O) return null;
-    const out = new Set(), up = c => { for (; c; c = c.proto) if (c.single) out.add(c.single); };
-    for (const x of v.o) up(x);
-    for (const [ f, p ] of [ [ S, 'String' ], [ NUM, 'Number' ], [ BOOL, 'Boolean' ] ]) if (v.f & f) up(this.clsOf(this.realm[p + 'Prototype']));
-    return out;
+    const out = new Set(), seen = new Set(), up = c => {
+      if (seen.has(c)) return true;
+      seen.add(c);
+      if (c.single) out.add(c.single);
+      return this.protosOf(c)?.every(up) === true;
+    };
+    return v.o.every(up) && this.primitiveProto(v.f).every(up) ? out : null;
   }
   // with all it inherits from, itself first
   chain(x) {
@@ -2778,9 +2781,10 @@ export class Analysis {
     if (!constOf(k)) for (const x of o.o) if (x.kind !== 'array') this.anyKey(x);
     let r = BOT;
     if (o.f & O) { this.escape(k); this.unknown(); r = this.anything(); }
-    if (this.given.size && (k.f & (S | O) || k.o.length) && (o.f & (O | S) || o.o.some(x => !isTyped(x)))) {
+    if (this.given.size && (k.f & (S | O) || k.o.length)) {
       const names = this.keyStrings(k), from = this.holders(o);
-      if (!names) r = join(r, this.askedFrom(c, from)); else for (const s of names) r = join(r, this.givenAs(s, from ?? this.elsewhere));
+      if (!names) r = join(r, this.askedFrom(c, from));
+        else if (o.f & (O | WRAPPED) || !o.o.every(isTyped)) for (const s of names) r = join(r, this.givenAs(s, from ?? this.elsewhere));
     }
     if (o.f & NIL) this.throws('TypeError');
     const numeric = k.f & (NUM | U), other = k.f & (O | SYM | BIG) || k.o.length, named = k.f & ~(NUM | NZ) || k.o.length;
