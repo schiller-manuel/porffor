@@ -1870,14 +1870,15 @@ static const u16 porf_gc_word_mask_at[PORF_GC_NCLASSES] = { ${wordMaskAt.join(',
 #define PORF_GC_PF_TOUCHED 1u
 #define PORF_GC_PF_PARTIAL 4u
 #define PORF_GC_PF_TAIL 8u
+#define PORF_GC_PF_SCATTERED 16u
 
 struct porf_gc_page {
   u16 cls;
   u8 flags;
   u8 cidx;
   u16 cursor;
-  u16 pad;
   u32 aux; // span page count, tail head index or next partial chunk plus 1
+  u32 before; // the partial chunk before it plus 1
 };
 
 static u8* porf_gc_kinds = NULL;
@@ -1893,6 +1894,8 @@ static struct porf_gc_page* porf_gc_pages = NULL;
 static u64 porf_gc_free_pages[PORF_GC_NPAGES / 64];
 static u32 porf_gc_free_page_cursor = 0;
 static u32 porf_gc_free_page_count = 0;
+// no as many free ones lie side by side
+static u32 porf_gc_no_run = ~0u;
 
 #define porf_gc_gran(p) ((u32)(p) >> 4)
 #define porf_gc_bit(plane, g) ((porf_gc_meta[porf_gc_widx(g) + (plane)] >> ((g) & 63u)) & 1ull)
@@ -1902,7 +1905,8 @@ static u32 porf_gc_free_page_count = 0;
 // cur and end apart: loaded as a pair they would have to wait for the store to cur before
 struct porf_gc_window { u32 cur, lo, end; };
 static struct porf_gc_window porf_gc_active[PORF_GC_NCLASSES];
-static u32 porf_gc_partial[PORF_GC_NCLASSES];
+// chunks with free slots, second those where they are scattered
+static u32 porf_gc_partial[2][PORF_GC_NCLASSES];
 
 static u64 porf_gc_last_live_bytes = 0;
 static u64 porf_gc_live_bytes = 0;
@@ -2120,6 +2124,7 @@ static inline void porf_gc_free_page_release(u32 pg) {
   porf_gc_page_kind[pg] = 0;
   porf_gc_free_pages[pg >> 6] |= 1ull << (pg & 63u);
   porf_gc_free_page_count++;
+  porf_gc_no_run = ~0u;
   if (pg < porf_gc_free_page_cursor) porf_gc_free_page_cursor = pg;
 }
 
@@ -2243,7 +2248,7 @@ static u32 porf_gc_pool_run(u32 npg) {
   if (npg == 1u) return porf_gc_free_page_pop();
   if (npg <= PORF_GC_RUN_CACHE_MAX && porf_gc_run_cache_len[npg] > 0)
     return porf_gc_run_cache[npg][--porf_gc_run_cache_len[npg]];
-  if (porf_gc_free_page_count < npg) return 0;
+  if (porf_gc_free_page_count < npg || npg >= porf_gc_no_run) return 0;
   u32 lo = 0;
   const u32 base = porf_heap_base >> PORF_GC_SPAGE_SHIFT;
   const u32 top = porf_heap_top >> PORF_GC_SPAGE_SHIFT;
@@ -2251,7 +2256,7 @@ static u32 porf_gc_pool_run(u32 npg) {
   if (resume < base || resume >= top) resume = base;
   for (int pass = 0; pass < 2 && lo == 0; pass++) {
     const u32 from = pass == 0 ? resume : base;
-    const u32 until = pass == 0 ? top : resume;
+    const u32 until = pass == 0 || resume + npg > top ? top : resume + npg - 1u;
     u32 run = 0, start = 0;
     for (u32 pg = from; pg < until; pg++) {
       if (run == 0 && (pg & 63u) == 0u && porf_gc_free_pages[pg >> 6] == 0ull) {
@@ -2271,7 +2276,7 @@ static u32 porf_gc_pool_run(u32 npg) {
       porf_gc_free_page_count--;
     }
     porf_gc_run_cursor = lo + npg;
-  }
+  } else porf_gc_no_run = npg;
   return lo;
 }
 
@@ -2374,6 +2379,33 @@ static void porf_gc_publish_window(i32 ci) {
   w->lo = w->cur;
 }
 
+static void porf_gc_partial_push(u32 pg, int scattered) {
+  struct porf_gc_page* m = &porf_gc_pages[pg];
+  u32* const first = &porf_gc_partial[scattered][m->cidx];
+  m->flags |= scattered ? PORF_GC_PF_PARTIAL | PORF_GC_PF_SCATTERED : PORF_GC_PF_PARTIAL;
+  m->aux = *first;
+  m->before = 0;
+  if (*first != 0) porf_gc_pages[*first - 1u].before = pg + 1u;
+  *first = pg + 1u;
+}
+
+static void porf_gc_partial_remove(u32 pg) {
+  struct porf_gc_page* m = &porf_gc_pages[pg];
+  if (m->aux != 0) porf_gc_pages[m->aux - 1u].before = m->before;
+  if (m->before != 0) porf_gc_pages[m->before - 1u].aux = m->aux;
+    else porf_gc_partial[(m->flags & PORF_GC_PF_SCATTERED) != 0u][m->cidx] = m->aux;
+  m->aux = 0;
+  m->flags &= (u8)~(PORF_GC_PF_PARTIAL | PORF_GC_PF_SCATTERED);
+}
+
+static int porf_gc_refill_partial(i32 ci, int scattered) {
+  for (u32 at; (at = porf_gc_partial[scattered][ci]) != 0;) {
+    porf_gc_partial_remove(at - 1u);
+    if (porf_gc_install_run(ci, at - 1u)) return 1;
+  }
+  return 0;
+}
+
 static int porf_gc_refill_window(i32 ci) {
   struct porf_gc_window* w = &porf_gc_active[ci];
   if (w->end != 0) {
@@ -2382,19 +2414,15 @@ static int porf_gc_refill_window(i32 ci) {
     w->cur = w->end = w->lo = 0;
     if (porf_gc_install_run(ci, pg)) return 1;
   }
-  while (porf_gc_partial[ci] != 0) {
-    const u32 pg = porf_gc_partial[ci] - 1u;
-    struct porf_gc_page* m = &porf_gc_pages[pg];
-    porf_gc_partial[ci] = m->aux;
-    m->aux = 0;
-    if (porf_gc_page_kind[pg] != PORF_GC_PK_SMALL || m->cidx != (u8)ci ||
-      (m->flags & PORF_GC_PF_PARTIAL) == 0u) continue;
-    m->flags &= (u8)~PORF_GC_PF_PARTIAL;
-    if (porf_gc_install_run(ci, pg)) return 1;
-  }
   const u32 npg = porf_gc_cls_pages[ci];
-  const u32 pg = porf_gc_claim_pages(npg);
-  if (pg == 0) return 0;
+  if (porf_gc_refill_partial(ci, 0)) return 1;
+  // a run of a slot or two costs more to install than to fill, and what scatters them mostly dies soon
+  u32 pg = porf_gc_pool_run(npg);
+  if (pg == 0) {
+    if (porf_gc_refill_partial(ci, 1)) return 1;
+    pg = porf_gc_claim_pages(npg);
+    if (pg == 0) return 0;
+  }
   struct porf_gc_page* m = &porf_gc_pages[pg];
   m->cls = porf_gc_cls_size[ci];
   m->flags = 0;
@@ -3779,39 +3807,16 @@ static void porf_gc_scan_cards(void) {
   }
 }
 
-static void porf_gc_partial_push(u32 pg) {
-  struct porf_gc_page* m = &porf_gc_pages[pg];
-  if ((m->flags & PORF_GC_PF_PARTIAL) != 0u) return;
-  m->flags |= PORF_GC_PF_PARTIAL;
-  m->aux = porf_gc_partial[m->cidx];
-  porf_gc_partial[m->cidx] = pg + 1u;
-}
-
-static void porf_gc_partial_remove(u32 pg) {
-  struct porf_gc_page* m = &porf_gc_pages[pg];
-  u32* link = &porf_gc_partial[m->cidx];
-  while (*link != 0) {
-    const u32 cur = *link - 1u;
-    if (cur == pg) {
-      *link = porf_gc_pages[cur].aux;
-      m->aux = 0;
-      m->flags &= (u8)~PORF_GC_PF_PARTIAL;
-      return;
-    }
-    link = &porf_gc_pages[cur].aux;
-  }
-}
-
 // a minor gc promotes all survivors or none, so promoted blocks need no card
 // gives whether the page has young blocks left
 static int porf_gc_sweep_page_small(u32 pg, int minor, u64* young_bytes, u64* live_bytes) {
   struct porf_gc_page* m = &porf_gc_pages[pg];
-  const u32 cls = m->cls;
+  const u32 cls = m->cls, stride = cls >> 4;
   const u32 npg = porf_gc_cls_pages[m->cidx];
   u64* blk = porf_gc_meta + ((size_t)pg << 5);
   const u64 keep = porf_gc_promote ? 0ull : ~0ull;
-  u32 live = 0;
-  u64 left = 0;
+  u32 live = 0, runs = 0; // of live ones
+  u64 left = 0, before = 0;
   for (u32 w = 0; w < npg * 8u; w++) {
     u64* grp = blk + ((size_t)w << 2);
     const u64 mk = grp[1], y = grp[2];
@@ -3821,9 +3826,11 @@ static int porf_gc_sweep_page_small(u32 pg, int minor, u64* young_bytes, u64* li
     grp[1] = 0;
     left |= grp[2] = y & mk & keep;
     live += (u32)__builtin_popcountll(a);
+    if (stride < 64u) runs += (u32)__builtin_popcountll(a & ~(a << stride | before >> (64u - stride)));
+    before = a;
   }
+  if ((m->flags & PORF_GC_PF_PARTIAL) != 0u) porf_gc_partial_remove(pg);
   if (live == 0) {
-    if ((m->flags & PORF_GC_PF_PARTIAL) != 0u) porf_gc_partial_remove(pg);
     m->flags = 0;
     m->cursor = 0;
     porf_gc_release_run(pg, npg);
@@ -3831,7 +3838,8 @@ static int porf_gc_sweep_page_small(u32 pg, int minor, u64* young_bytes, u64* li
   }
   *live_bytes += (u64)live * cls;
   m->cursor = 0;
-  if (live < (u32)porf_gc_cls_slots[m->cidx]) porf_gc_partial_push(pg);
+  const u32 room = (u32)porf_gc_cls_slots[m->cidx] - live;
+  if (room != 0) porf_gc_partial_push(pg, room < 8u * runs);
   return left != 0;
 }
 
@@ -4140,15 +4148,6 @@ static void porf_gc_collect_now(i64 minor) {
     for (i32 i = 0; i < porf_gc_touched.len; i++)
       porf_gc_pages[porf_gc_touched.items[i]].flags &= (u8)~PORF_GC_PF_TOUCHED;
     porf_gc_touched.len = 0;
-    for (i32 ci = 0; ci < PORF_GC_NCLASSES; ci++) {
-      u32 pg1 = porf_gc_partial[ci];
-      while (pg1 != 0) {
-        const u32 next = porf_gc_pages[pg1 - 1u].aux;
-        porf_gc_pages[pg1 - 1u].flags &= (u8)~PORF_GC_PF_PARTIAL;
-        pg1 = next;
-      }
-      porf_gc_partial[ci] = 0;
-    }
     const u32 top = porf_heap_top >> PORF_GC_SPAGE_SHIFT;
     for (u32 pg = porf_heap_base >> PORF_GC_SPAGE_SHIFT; pg < top; pg++) {
       const u8 k = porf_gc_page_kind[pg];
