@@ -274,15 +274,16 @@ export default (B, E) => {
       case 'getprop': return i.x === 'length';
       case 'rt': return i.x.name === 'coercible';
       case 'setmem': return this.tried.has(i.a[0]);
-      case 'callm': {
-        const o = this.av(i.a[0]);
-        if (!METHODS.has(i.x.key) || o.f !== S || i.a.some(x => this.av(x).o.length || this.av(x).f & (O | ARGS)) || (this.c.general ?? this.c).nodes[i.id]?.outside) return false;
-        const f = this.a.methods(this.v, o, i.x.key)[0][1];
-        return !f.f && f.o.length === 1 && f.o[0].native === `String.prototype.${i.x.key}`;
-      }
+      case 'callm': return METHODS.has(i.x.key) && this.ofText(i, this.av(i.a[0]));
       case 'getelem': return !(this.av(i.a[1]).f & ~(NUM | NZ)) && !this.av(i.a[1]).o.length;
     }
     return LOOKS.has(i.op);
+  };
+  // surely calls the method of texts, on one
+  B.ofText = function (i, o) {
+    if (o.f !== S || i.a.some(x => this.av(x).o.length || this.av(x).f & (O | ARGS)) || (this.c.general ?? this.c).nodes[i.id]?.outside) return false;
+    const f = this.a.methods(this.v, o, i.x.key)[0][1];
+    return !f.f && f.o.length === 1 && f.o[0].native === `String.prototype.${i.x.key}`;
   };
   B.sealed = function (x, code) {
     const spare = this.at && this.spareOf(x);

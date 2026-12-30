@@ -18,6 +18,7 @@ import fallback from './fallback.js';
 import json from './json.js';
 import local, { localOf } from './local.js';
 import strings, { findAppends } from './strings.js';
+import chars from './chars.js';
 import bounds from './bounds.js';
 
 export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL4', i64: 'EL8', f64: 'EL8', ti: 'EL8' };
@@ -592,6 +593,8 @@ export class Body {
     this.reps = new Array(c.ssa.instrs.length).fill(undefined);
     this.lows = new Map();
     this.wides = new Map();
+    this.chars = new Map();
+    this.made = new Map(); // texts for the instruction being written
     this.exits = [];
     this.temps = 0;
     this.fast = slow !== null;
@@ -612,7 +615,7 @@ export class Body {
   // one to write some of the same code elsewhere with
   apart() {
     const b = new Body(this.em, this.c, this.v, this.slow);
-    b.reps = this.reps; b.lows = this.lows; b.wides = this.wides; b.exits = this.exits; b.temps = this.temps; b.fast = this.fast;
+    b.reps = this.reps; b.lows = this.lows; b.wides = this.wides; b.chars = this.chars; b.made = this.made; b.exits = this.exits; b.temps = this.temps; b.fast = this.fast;
     b.f = this.f; b.first = this.first; b.used = this.used; b.at = this.at; b.out = this.out; b.liveIn = this.liveIn;
     b.tracked = this.tracked; b.folded = this.folded; b.loops = this.loops; b.depths = this.depths; b.views = this.views; b.extended = this.extended;
     b.growing = this.growing; b.spares = this.spares; b.tried = this.tried; b.tabled = this.tabled; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
@@ -713,15 +716,16 @@ export class Body {
   }
   // as two of C's
   wideMem(s) { return slotRep(s.av, !!s.nz) === 'box' && (s.av.f & (O | BIG | SYM)) !== 0; }
-  ctype(i) { return this.wide(i) ? 'jsval' : CTYPE[this.rep(i)]; }
+  ctype(i) { return this.wide(i) ? 'jsval' : this.char(i) ? 'int' : CTYPE[this.rep(i)]; }
   val(i) {
     const av = this.av(i), rep = this.rep(i), home = this.homes?.get(i);
     if (home && av.o.length) return { av: withFlags(av, 0), rep: 'ref', i, code: `LOCAL(${home.code})` };
+    if (this.char(i)) return { av, rep, i, code: this.made.get(i) ?? this.textOf(i), char: 'v' + i.id };
     return { av, rep, i, t: i.t, code: rep === 'x' ? '0' : this.isConst(i) ? this.em.literal(av, rep) : this.sealed(i, this.wide(i) ? `${packer(av)}(v${i.id})` : 'v' + i.id) };
   }
   set(i, code) {
     if (code.startsWith('porf_pack(') && wrapped(code.slice(9))) code = packer(this.av(i)) + code.slice(9);
-    this.line(`v${i.id} = ${this.wide(i) ? unpacked(code, this.av(i)) : code};`);
+    this.line(`v${i.id} = ${this.wide(i) ? unpacked(code, this.av(i)) : this.char(i) ? this.charOf(code) : code};`);
   }
   args(i, from) { return i.a.slice(from).map(x => ({ ...this.val(x), lit: litOf(x) })); }
   as(i, rep, toAv) { return this.em.conv(this.val(i), rep, toAv); }
@@ -878,7 +882,7 @@ export class Body {
     const check = this.fast && this.v.checks.has(i) && join(av, raw.av) !== av;
     if (check) {
       const after = (this.after(i) || !!raw.done) && !this.again(i);
-      const t = this.temp(CTYPE[raw.rep], raw.code);
+      const char = raw.rep === 'box' && this.char(i), n = char && this.temp('int', this.charOf(raw.code)), t = char ? `chr_box(${n})` : this.temp(CTYPE[raw.rep], raw.code);
       const to = this.slow.rep(i), toAv = this.slow.av(i);
       const out = after ? this.exit(i, { av: toAv, rep: to, code: 'r' + i.id }) : this.exit(i);
       if (after && to !== 'x') (this.results ??= new Map()).set(i, to);
@@ -909,7 +913,7 @@ export class Body {
         return;
       }
       if (av.f === S && !av.o.length) {
-        this.line(`if (UNLIKELY(!ISSTR(${t}))) ${leave}`);
+        this.line(`if (UNLIKELY(${char ? `${n} == -1` : `!ISSTR(${t})`})) ${leave}`);
         set(this.em.conv({ av, rep: 'box', code: t }, rep, av));
         return;
       }
@@ -1200,6 +1204,7 @@ export class Body {
   truth(v) {
     if (!mayTrue(v.av)) return '0';
     if (!mayFalse(v.av)) return '1';
+    if (v.char) return `(${v.char} >= 0)`;
     switch (v.rep) {
       case 'b': return v.code;
       case 'i32': case 'i64': return `(${v.code} != 0)`;
@@ -1228,6 +1233,8 @@ export class Body {
     const { em } = this;
     if (a.rep === 'x' || b.rep === 'x') return '0';
     if (localOf(a) || localOf(b)) return (a.code === b.code) === (op[0] === '=') ? '1' : '0';
+    const chars = a.char || b.char ? this.compareChars(op, a, b) : null;
+    if (chars) return chars;
     if (!eq) {
       const strs = (a.av.f & S) !== 0 && (b.av.f & S) !== 0;
       if (!strs) {
@@ -1308,6 +1315,7 @@ export class Body {
   }
   hasType(v, name) {
     if (localOf(v)) return name === 'object' ? '1' : '0';
+    if (v.char) return name === 'string' ? `(${v.char} != -1)` : name === 'undefined' ? `(${v.char} == -1)` : '0';
     const { av } = v, x = v.rep === 'x' ? 'JV_UNDEFINED_BITS' : this.em.conv(v, 'box');
     const funcs = av.o.filter(o => isTyped(o) && o.kind === 'func'), typed = av.o.filter(isTyped);
     const cid = l => l.length === typed.length ? '1' : l.map(c => `CID((u32)${x}) == ${c.cid}`).join(' || ') || '0';
@@ -1593,7 +1601,7 @@ export class Body {
     const skip = !this.used.has(i) || this.known(i);
     if (plain && skip) return;
     if (key === 'length' && o.av.f & S) {
-      const len = { av: LENGTH, rep: 'i32', code: `(int)SLEN(${o.code})` };
+      const len = { av: LENGTH, rep: 'i32', code: o.char ? `(${o.char} >= 0)` : `(int)SLEN(${o.code})` };
       if (o.av.f === S && !o.av.o.length) return this.assign(i, len);
       this.line(`if (ISSTR(${this.em.conv(o, 'box')})) {`);
       this.assign(i, len);
@@ -1799,7 +1807,7 @@ export class Body {
       object({ ...o, av: withFlags(o.av, 0, objects) });
       this.line('}');
     }, o => {
-      const text = (o, k) => this.assign(i, { av: join(STRING, UNDEF), rep: 'box', code: `str_at(${o.code}, ${this.index(k)})` });
+      const text = (o, k) => this.assign(i, { av: join(STRING, UNDEF), rep: 'box', code: this.char(i) ? this.charAt(o.code, this.index(k), -1) : `str_at(${o.code}, ${this.index(k)})` });
       if (o.av.f === S && !o.av.o.length && !(k.av.f & ~(NUM | NZ)) && !k.av.o.length) return skip ? undefined : text(o, k);
       if (o.av.f & S && k.av.f & NUM && !skip) {
         const kn = k.rep === 'box' ? `ISNUM(${k.code})` : k.av.f & U ? `${k.rep === 'ti' ? k.code : `BD(${k.code})`} != UNDEF_N` : '1';
@@ -2303,7 +2311,11 @@ export class Body {
   instr(i) {
     this.enter(i, false);
     if (!this.clean && this.falls.has(i)) this.line(`Lf${i.id}:;`);
-    if (this.used.has(i)) this.op(i);
+    if (this.used.has(i)) {
+      this.makeTexts(i);
+      this.op(i);
+      this.made.clear();
+    }
     this.enter(i, true);
   }
   initEnv(i, d) {
@@ -2564,6 +2576,7 @@ export class Body {
       }
       this.at = null;
       let code = this.as(src, this.rep(p), this.av(p));
+      if (this.char(p)) code = this.charIn(src, code);
       const same = x => this.ropeOf(x) === this.ropeOf(src), spare = this.spareOf(src);
       if ((spare || this.inTable(src)) && ([ ...this.liveIn[to.id] ].some(same) || to.phis.some(x => x !== p && this.used.has(x) && same(x.a[k])))) if (spare) first += `${spare} = 0; `; else code = this.seal(code);
       if (this.spares.has(p) && spare !== 'spare' + p.id) moves.push([ 'u64', 'spare' + p.id, spare ?? '0' ]);
@@ -2774,7 +2787,7 @@ export class Body {
   }
   cut(i, live) {
     this.line('}');
-    const { sig, fn } = this.c, params = [ ...sig.f.params, ...live.map(x => ({ name: `#v${x.id}`, type: this.wide(x) ? C.jsval : IRT[this.rep(x)] ?? C.u32 })) ];
+    const { sig, fn } = this.c, params = [ ...sig.f.params, ...live.map(x => ({ name: `#v${x.id}`, type: this.wide(x) ? C.jsval : this.char(x) ? C.i32 : IRT[this.rep(x)] ?? C.u32 })) ];
     const f = this.em.link.newFunc({ name: `${fn.program ? '#main' : sig.f.name}_${i.id}`, params, retType: sig.f.retType, unit: sig.f.unit, strict: fn.strict, part: fn.program });
     const nothing = sig.f.retType === C.none;
     this.line(`${nothing ? '' : 'return '}\x01F${f.index}\x01(${[ ...sig.params.map(p => p.code), ...live.map(x => `v${x.id}`) ].join(', ')});`);
@@ -2831,12 +2844,12 @@ export class Body {
     for (const e of this.entries) {
       let at = sig.params.length;
       s += `case ${e.n}:`;
-      if (e.after) { const rep = this.rep(e.i); if (rep !== 'x' && this.used.has(e.i) && !this.isConst(e.i)) s += ` v${e.i.id} = ${this.wide(e.i) ? `porf_unpack(L[${at}])` : unbits(rep, `L[${at}]`)};`; at++; }
+      if (e.after) { const rep = this.rep(e.i); if (rep !== 'x' && this.used.has(e.i) && !this.isConst(e.i)) s += ` v${e.i.id} = ${this.wide(e.i) ? `porf_unpack(L[${at}])` : this.char(e.i) ? this.charOf(`L[${at}]`) : unbits(rep, `L[${at}]`)};`; at++; }
       for (const x of e.live) {
         if (this.homes?.has(x)) continue;
         if (this.rep(x) === 'env') { if (x.op !== 'env' && this.layout.dynamic(this.av(x))) s += ` v${x.id} = (u32)L[${at}];`; at++; continue; }
         if (this.ropeCopy(x)) { s += ` v${this.ropeOf(x).id} = L[${at++}];`; continue; }
-        s += ` v${x.id} = ${this.wide(x) ? `porf_unpack(L[${at++}])` : unbits(this.rep(x), `L[${at++}]`)};`;
+        s += ` v${x.id} = ${this.wide(x) ? `porf_unpack(L[${at++}])` : this.char(x) ? this.charOf(`L[${at++}]`) : unbits(this.rep(x), `L[${at++}]`)};`;
       }
       for (const x of this.grownOf(e.live)) s += ` g${x.id} = L[${at++}];`;
       s += `${this.arriveWith(e, at)} goto Le${e.n};\n`;
@@ -2876,4 +2889,5 @@ fallback(Body, Emitter);
 json(Body, Emitter);
 local(Body, Emitter);
 strings(Body.prototype, Emitter.prototype);
+chars(Body.prototype);
 bounds(Body.prototype);
