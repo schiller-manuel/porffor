@@ -56,7 +56,7 @@ export default B => {
     if (passes(i)) return true;
     if (i.op === 'rt') return this.overText(i);
     if (this.isGeneral(i)) return false;
-    if (i.op === 'callm') return i.x.key === 'charAt' ? this.ofText(i, withFlags(this.av(i.a[0]), ~NIL)) : i.x.key === 'fromCharCode' && i.a.length === 2 && this.givesChar(i);
+    if (i.op === 'callm') return /^(charA|a)t$/.test(i.x.key) ? this.ofText(i, withFlags(this.av(i.a[0]), ~NIL)) : i.x.key === 'fromCharCode' && i.a.length === 2 && this.givesChar(i);
     const k = this.av(i.a[1]), o = this.fast ? this.a.likely(this.av(i.a[0]), i, k) : this.av(i.a[0]);
     return only(k, NUM | NZ) && only(o, S | NIL) && (o.f & S) !== 0;
   };

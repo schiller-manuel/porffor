@@ -98,7 +98,7 @@ const n = { valueOf() { order += 'n'; return 7; } }, t = { toString() { order +=
 check('errors and objects', [
   () => text.repeat(-1), () => text.repeat(Infinity), () => text.repeat(2 ** 30), () => (later + '').repeat(2 ** 30), () => text.startsWith(/a/), () => text.includes(/a/, 1), () => text.endsWith([ /c/ ][+later]),
   () => text.replaceAll(/\./, ''), () => text.replaceAll(/(\.)/g, '[$1$&]'), () => text.replaceAll('.', '$$$&'), () => text.replaceAll('', '-'), () => text.replaceAll('.', () => '+'),
-  () => text.padStart(n, t), () => text.padEnd(n, t), () => text.repeat({ valueOf: () => 2 }), () => text.at(n), () => text.startsWith(t, 1), () => text.lastIndexOf(t, n), () => text.includes(undefined), () => text.startsWith(null)
-].map(name).join(' '), 'RangeError RangeError RangeError  TypeError TypeError TypeError TypeError a[..]b[..]c a$.b$.c -a-.-b-.-c- a+b+c ..a.b.c a.b.c.. a.b.ca.b.c undefined true 3 false false');
+  () => text.padStart(n, t), () => text.padEnd(n, t), () => text.repeat({ valueOf: () => 2 }), () => text.at(n), () => text.at(later ? 1 : 10n), () => text.at(later ? 1 : Symbol()), () => text.startsWith(t, 1), () => text.lastIndexOf(t, n), () => text.includes(undefined), () => text.startsWith(null)
+].map(name).join(' '), 'RangeError RangeError RangeError  TypeError TypeError TypeError TypeError a[..]b[..]c a$.b$.c -a-.-b-.-c- a+b+c ..a.b.c a.b.c.. a.b.ca.b.c undefined TypeError TypeError true 3 false false');
 check('order', order, 'ntntnttn');
 console.log('ok');

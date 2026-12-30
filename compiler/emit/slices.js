@@ -133,7 +133,7 @@ export default B => {
       case 'callm': {
         if (i.a[0] !== x || i.a.includes(x, 1) || this.isGeneral(i)) return false;
         const text = /^(starts|ends)With$/.test(i.x.key);
-        return this.cutsText(i) || (text || /^(char(Code)?At|codePointAt)$/.test(i.x.key)) && this.ofText(i, this.av(x)) && i.a.every((y, n) => !n || only(this.av(y), text && n === 1 ? S : NUM | NZ | U));
+        return this.cutsText(i) || (text || /^(char(Code)?At|codePointAt|at)$/.test(i.x.key)) && this.ofText(i, this.av(x)) && i.a.every((y, n) => !n || only(this.av(y), text && n === 1 ? S : NUM | NZ | U));
       }
       case 'call': {
         const f = this.av(i.a[0]);

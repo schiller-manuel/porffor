@@ -82,7 +82,8 @@ const pure = {
   }
 };
 for (const x of [ 'exp', 'log', 'tan', 'atan', 'atan2', 'asin', 'acos', 'sinh', 'cosh', 'tanh', 'cbrt', 'log2', 'log10', 'hypot', 'sign', 'fround' ]) pure['Math.' + x] = () => NUMBER;
-for (const x of [ 'charAt', 'substring', 'substr', 'slice', 'toLowerCase', 'toUpperCase', 'trim', 'trimStart', 'trimEnd', 'concat', 'repeat', 'replace' ]) pure['String.prototype.' + x] = () => STRING;
+for (const x of [ 'charAt', 'substring', 'substr', 'slice', 'toLowerCase', 'toUpperCase', 'trim', 'trimStart', 'trimEnd', 'concat', 'repeat', 'padStart', 'padEnd', 'replace' ]) pure['String.prototype.' + x] = () => STRING;
+pure['String.prototype.at'] = () => join(UNDEF, STRING);
 for (const x of [ 'String.fromCharCode', 'Number.prototype.toString', 'Number.prototype.toFixed', 'Number.prototype.toPrecision', 'Boolean.prototype.toString', 'RegExp.prototype.toString', 'Array.prototype.toString' ]) pure[x] = () => STRING;
 pure['Error.prototype.toString'] = (a, c, i, t) => { converts(a, t); return STRING; };
 for (const x of [ 'startsWith', 'endsWith', 'includes' ]) pure['String.prototype.' + x] = () => BOOLEAN;
@@ -279,6 +280,10 @@ export const heap = {
     if (args[0]?.o.length) matching(a, args[0]);
     return STRING;
   },
+  'String.prototype.replaceAll': (a, c, i, t, args) => {
+    if (args[0]?.o.some(o => !regexOf(o).flags.includes('g'))) bail('one that finds only the first');
+    return heap['String.prototype.replace'](a, c, i, t, args);
+  },
   'String.prototype.search': (a, c, i, t, args) => { if (!args[0]?.o.length) bail('search'); matching(a, args[0]); return int(-1, 2 ** 30); },
   'RegExp.prototype.exec': (a, c, i, t) => { matching(a, t, true); return join(NULL, matchArray(a, i, t)); },
   'RegExp.prototype.test': (a, c, i, t) => { matching(a, t, true); return BOOLEAN; },
@@ -326,8 +331,8 @@ for (const x in V.ELEMENTS) heap[x] = (a, c, i, t, args, isNew) => {
   return objOf(a.host(x));
 };
 
-export const hintOf = (name, k) => /^Number\.is/.test(name) ? null : k > 0 && /^(String|Array)\.prototype\.(indexOf|lastIndexOf|includes|startsWith|endsWith|fill)$/.test(name) ? 'number' : /^Math\.|^Number|charCodeAt|charAt|substr|String.prototype.slice|isNaN|isFinite|fromCharCode|^Date\.(UTC|prototype\.set)/.test(name) ? 'number' :
-  /^Array\.prototype\.(slice|splice|flat|with|at)$/.test(name) && k < (/slice?$/.test(name) ? 2 : 1) ? 'number' : name === 'Array.prototype.join' && k === 0 ||
+export const hintOf = (name, k) => /^Number\.is/.test(name) ? null : k > 0 && /^(String|Array)\.prototype\.(indexOf|lastIndexOf|includes|startsWith|endsWith|fill)$/.test(name) ? 'number' : /^Math\.|^Number|charCodeAt|charAt|substr|String.prototype.(slice|at$|repeat)|isNaN|isFinite|fromCharCode|^Date\.(UTC|prototype\.set)/.test(name) ? 'number' :
+  /^Array\.prototype\.(slice|splice|flat|with|at)$/.test(name) && k < (/slice?$/.test(name) ? 2 : 1) || k === 0 && /^String\.prototype\.pad/.test(name) ? 'number' : name === 'Array.prototype.join' && k === 0 ||
   name === 'String' || name === 'parseFloat' || name === 'parseInt' && k === 0 || name === 'Object.hasOwn' && k === 1 || k === 0 && /^Date\.parse$|^Object\.prototype\.hasOwnProperty$|^RegExp\.prototype\.(test|exec)$|^String\.prototype\.(startsWith|endsWith|includes|lastIndexOf)$/.test(name) || /indexOf|String.prototype.concat/.test(name) && !name.startsWith('Array') ? 'string' : null;
 
 export const SPREADS = new Set([ 'Array.prototype.push', 'Array.prototype.unshift', 'Math.max', 'Math.min', 'String.fromCharCode' ]);
@@ -469,6 +474,7 @@ const STORES = /^((Weak)?(Map|Set)\.prototype\.\w+|__Porffor_AsyncLocalStorage\.
 export const PRINTS = /^console\.(log|error|warn|info|debug)$/;
 // tell the zeros apart
 const SIGNS = new Set([ 'Math.pow', 'Math.atan2', 'Math.sign', 'Object.is' ]);
+const REPLACES = /^String\.prototype\.replace(All)?$/;
 const KEYS = /^Object\.(hasOwn|prototype\.(hasOwnProperty|propertyIsEnumerable))$/;
 // objects with a layout are written from it (emit/json.js), only others can run something
 const stringify = (a, c, i, v = UNDEF, by = UNDEF, space = UNDEF) => {
@@ -602,7 +608,7 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
   if (isNew && /^(Number|String|Boolean)$/.test(name)) bail('new ' + name);
   if ((thisv.o.length || thisv.f & V.NIL) && name.startsWith('String.prototype.')) bail();
   if (args.length && CUSTOM[name.slice(17)] && name.startsWith('String.') && a.customizes(args[0], CUSTOM[name.slice(17)])) bail();
-  if (name === 'String.prototype.replace' && args[0]?.o.some(o => o.kind === 'regexp' && hasNames(regexOf(o).source))) { const k = constOf(args[1] ?? UNDEF); if (!k || String(k.v).includes('$')) bail(); }
+  if (REPLACES.test(name) && args[0]?.o.some(o => o.kind === 'regexp' && hasNames(regexOf(o).source))) { const k = constOf(args[1] ?? UNDEF); if (!k || String(k.v).includes('$')) bail(); }
   if (args.length && refuses(a, name, 0, args[0])) bail();
   if (args.some((x, k) => x.o.length && hintOf(name, k) && !early(name, k, thisv, args))) bail();
   if (name.startsWith('Array.prototype.') && (thisv.f & ~V.NIL || !thisv.o.length || thisv.o.some(x => x.kind !== 'array'))) bail();
@@ -623,7 +629,7 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
     return r;
   });
   if (args.some(V.isBot)) return BOT;
-  if (name === 'String.prototype.replace' && args[1]?.o.length || name.startsWith('Array.prototype.') && thisv.o.some(x => x.loose)) bail('replace with a function');
+  if (REPLACES.test(name) && args[1]?.o.length || name.startsWith('Array.prototype.') && thisv.o.some(x => x.loose)) bail('replace with a function');
   if (name === 'RegExp') bail('RegExp at runtime');
   if (thisv.o.length && UNTYPED.has(name)) bail();
   const f = heap[name];

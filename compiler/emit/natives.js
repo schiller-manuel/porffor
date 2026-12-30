@@ -165,6 +165,34 @@ static NOINLINE u64 str_cased(u64 s, int upper) {
   memcpy(out + (n > 8 ? n - 8 : 0), &x, 8);
   return seen & high ? 0 : STR_B(r, 0);
 }`;
+const FILLED = `
+static void str_fill_up(u8 *out, int wide, u32 n, u64 by) {
+  const u32 m = SLEN(by);
+  if (m == 1 && !wide) { memset(out, SCHARS(by)[0], n); return; }
+  u32 i = m;
+  if (n >= m) put_text(out, by, wide);
+  else for (i = 0; i < n; i++) if (wide) ((u16*)out)[i] = str_unit(by, i); else out[i] = str_unit(by, i);
+  // twice as many each time
+  for (; i < n; i *= 2) porf_copy(out + ((size_t)i << wide), out, (size_t)(n - i < i ? n - i : i) << wide);
+}
+static NOINLINE u64 str_pad(u64 s, double to, u64 by, int start) {
+  const u32 n = SLEN(s);
+  if (!(to >= n + 1.0) || !SLEN(by)) return s;
+  if (to > 536870888) return 0;
+  const u32 all = to, wide = SWIDE(s & by), r = str_new(all, wide);
+  u8 *const out = MEM + r + 4;
+  put_text(out + (start ? (size_t)(all - n) << wide : 0), s, wide);
+  str_fill_up(out + (start ? 0 : (size_t)n << wide), wide, all - n, by);
+  return STR_B(r, wide);
+}
+static NOINLINE u64 str_repeat(u64 s, double by) {
+  if (by != by || (by > -1 && by < 1)) return EMPTY_B;
+  if (by >= 1 && by < 2) return s;
+  if (!(by > 0 && by * SLEN(s) <= 536870888) || !SLEN(s)) return 0;
+  const u32 n = SLEN(s) * (u32)by, wide = SWIDE(s), r = str_new(n, wide);
+  str_fill_up(MEM + r + 4, wide, n, s);
+  return STR_B(r, wide);
+}`;
 // whether t is in s at a place where there is room for it
 const THERE = `
 static NOINLINE int str_there_slow(u64 s, u32 at, u64 t) {
@@ -233,6 +261,15 @@ const cased = upper => (b, i, t, args, isNew, name) => {
   extra(b, CASED);
   return orLibrary(b, i, name, x => `str_cased(${x}, ${upper})`, t, args);
 };
+const padded = start => (b, i, t, args, isNew, name) => {
+  const by = args[1], space = b.em.str(' ');
+  if (args[0] === undefined || by && (by.av.o.length || by.av.f & (O | SYM | BIG))) none();
+  extra(b, FILLED);
+  return orLibrary(b, i, name, (x, to, by) => {
+    const text = missing(by) ? space : !(by.av.f & U) ? b.str(by) : `${by.code} == JV_UNDEFINED_BITS ? ${space} : ${b.str({ ...by, av: withFlags(by.av, ~U) })}`;
+    return `str_pad(${x}, ${b.f64(to)}, ${text}, ${start})`;
+  }, t, args.slice(0, 2));
+};
 // code gives 0 when the library has to do it
 const orLibrary = (b, i, name, code, t, args) => {
   const s = string(b.temp('u64', b.str(t)));
@@ -253,6 +290,17 @@ const trimmed = ends => (b, i, t) => {
   if (t.slice || b.sliced(i)) return string(b.withSlices(`slice_text(slice_trim(${t.slice ?? b.sliceOf(b.str(t))}, ${ends}))`));
   extra(b, TRIM);
   return string(`str_trim(${b.str(t)}, ${ends})`);
+};
+
+const replaced = (b, i, t, args, isNew, name) => {
+  const s = b.temp('u64', b.str(t)), k = constOf(arg(b, args, 1).av), expand = !k || String(k.v).includes('$');
+  if (!args[0]?.av.o.length) return string(`str_replace(${s}, ${b.str(arg(b, args, 0))}, ${b.str(arg(b, args, 1))}, ${+name.endsWith('All')})`);
+  if (expand && args[0].av.o.some(o => b.em.regexps.named(regexOf(o).source, regexOf(o).flags))) none();
+  const used = b.used.has(i), re = regex(b, args[0], used && expand, 'undefined');
+  if (re.state) re.last('0');
+  if (re.text) return string(`str_replace(${s}, ${b.str(re.text)}, ${b.str(arg(b, args, 1))}, ${re.global})`);
+  if (!used) { b.line(`rx_each(${re.fn}, ${s}, ${re.global});`); return b.em.constV(''); }
+  return string(`rx_replace(${re.fn}, ${s}, ${b.str(arg(b, args, 1))}, ${re.global}, ${re.groups})`);
 };
 
 const table = {
@@ -324,6 +372,18 @@ const table = {
   'String.prototype.trim': trimmed(3),
   'String.prototype.trimStart': trimmed(1),
   'String.prototype.trimEnd': trimmed(2),
+  'String.prototype.at': (b, i, t, args) => {
+    if (args[0]?.av.f & (BIG | SYM)) none(); // the conversion throws
+    const x = args[0] ? b.num(args[0]) : b.em.constV(0), k = constOf(x.av)?.v;
+    if (!t.slice) t = string(b.temp('u64', b.str(t)));
+    const n = t.slice ? `${t.slice}.n` : `SLEN(${t.code})`;
+    let at = k < 0 ? `(i64)${n} - ${-k}` : String(k);
+    if (!Number.isInteger(k) || Math.abs(k) > 2 ** 31) {
+      const d = whole(x) ? null : b.temp('double', b.f64(x)), p = b.temp('i64', whole(x) ?? `${d} != ${d} ? 0 : fabs(${d}) < 0x1p40 ? (i64)${d} : 1ll << 40`);
+      at = !d && x.av.lo >= 0 ? p : `${p} < 0 ? ${p} + ${n} : ${p}`;
+    }
+    return box(join(UNDEF, STRING), b.char(i) || t.slice ? b.charAt(t, at, -1) : `str_at(${t.code}, ${at})`);
+  },
   'String.prototype.indexOf': (b, i, t, args) => i32(found(b, t, args), int(-1, 2 ** 30)),
   'String.prototype.includes': (b, i, t, args) => { sought(b, args); return bool(`(${found(b, t, args)} >= 0)`); },
   'String.prototype.lastIndexOf': (b, i, t, args) => {
@@ -335,6 +395,12 @@ const table = {
   'String.prototype.endsWith': beside(true),
   'String.prototype.toUpperCase': cased(1),
   'String.prototype.toLowerCase': cased(0),
+  'String.prototype.padStart': padded(1),
+  'String.prototype.padEnd': padded(0),
+  'String.prototype.repeat': (b, i, t, args, isNew, name) => {
+    extra(b, FILLED);
+    return orLibrary(b, i, name, (s, by) => `str_repeat(${s}, ${b.f64(by)})`, t, [ arg(b, args, 0) ]);
+  },
   'String.prototype.localeCompare': (b, i, t, args, isNew, name) => {
     const locale = args.length > 1 ? constOf(args[1].av) : { v: undefined };
     if (!args.length || args[0].av.o.length || args[0].av.f & (O | SYM | BIG) || !missing(args[2]) || !locale || !/^(undefined|en(-[A-Z]{2})?)$/.test(String(locale.v))) none();
@@ -475,16 +541,8 @@ const table = {
     return ref(b.av(i), `rx_all(${re.fn}, ${s}, ${c.cid}, ${c.size}, ${KIND[b.em.rep(c.elem)]})`);
   },
   'String.prototype.search': (b, i, t, args) => i32(`(${regex(b, args[0], false, '(?:)').fn}(${b.str(t)}, 0) ? rx_cap[0] : -1)`, int(-1, 2 ** 30)),
-  'String.prototype.replace': (b, i, t, args) => {
-    const s = b.temp('u64', b.str(t)), k = constOf(arg(b, args, 1).av), expand = !k || String(k.v).includes('$');
-    if (!args[0]?.av.o.length) return string(`str_replace(${s}, ${b.str(arg(b, args, 0))}, ${b.str(arg(b, args, 1))}, 0)`);
-    if (expand && args[0].av.o.some(o => b.em.regexps.named(regexOf(o).source, regexOf(o).flags))) none();
-    const used = b.used.has(i), re = regex(b, args[0], used && expand, 'undefined');
-    if (re.state) re.last('0');
-    if (re.text) return string(`str_replace(${s}, ${b.str(re.text)}, ${b.str(arg(b, args, 1))}, ${re.global})`);
-    if (!used) { b.line(`rx_each(${re.fn}, ${s}, ${re.global});`); return b.em.constV(''); }
-    return string(`rx_replace(${re.fn}, ${s}, ${b.str(arg(b, args, 1))}, ${re.global}, ${re.groups})`);
-  },
+  'String.prototype.replace': replaced,
+  'String.prototype.replaceAll': replaced,
   'String.prototype.split': (b, i, t, args) => {
     const c = madeAt(b, i, 'split'), s = b.temp('u64', b.str(t)), kind = KIND[b.em.rep(c.elem)];
     const whole = () => b.typedArray(c, [ string(s) ]);
