@@ -400,6 +400,7 @@ export class Analysis {
     this.crowds = []; // objects to make one kind of
     this.grouped = 0;
     this.mergeAt = 0;
+    this.empties = new Set(); // calls that give a new object without fields
     this.above = []; // indexes in what arrays inherit from
     this.exposing = false;
 
@@ -4281,7 +4282,8 @@ const checkInit = a => {
 
   // Object.assign(x, ...) sets fields of x one by one and gives it back
   const target = x => x.op === 'callm' ? x.a[1] : x.op === 'call' ? x.a[2] : undefined;
-  const assigns = (c, x) => !c.nodes[x.id]?.general && (x.op === 'callm' ? a.methods(c, c.vals[x.a[0].id], x.x.key) : [ [ null, c.vals[x.a[0].id] ] ]).every(([ , f ]) => !f.f && f.o.length > 0 && f.o.every(t => t.native === 'Object.assign'));
+  const calling = (c, x, name) => !c.nodes[x.id]?.general && (x.op === 'callm' ? a.methods(c, c.vals[x.a[0].id], x.x.key) : [ [ null, c.vals[x.a[0].id] ] ]).every(([ , f ]) => !f.f && f.o.length > 0 && f.o.every(t => t.native === name));
+  const assigns = (c, x) => calling(c, x, 'Object.assign');
 
   // made: an object to follow instead of this, with the fields in first
   const body = (c, cls, before, made = null, first = null) => {
@@ -4453,6 +4455,12 @@ const checkInit = a => {
     }
     return out;
   };
+  // from where it is made
+  const follow = (c, x, cls, first) => {
+    if (cls.leaked) return;
+    if (x.uses.some(u => u.a[0] === x && (u.op === 'rt' || u.op === 'defprop' || u.op === 'defmethod' || u.op === 'setprop' && !first.get(u.x)) || target(u) === x && assigns(c, u))) body(c, cls, all, x, first);
+      else escape(cls, first);
+  };
   for (const c of a.clones.values()) for (const x of c.ssa.makes ??= c.ssa.instrs.filter(x => x.op === 'new' || x.op === 'object' || x.op === 'rt' && x.x.name === 'objrest')) {
     if (!c.reach[x.b.id]) continue;
     a.at = c;
@@ -4465,11 +4473,14 @@ const checkInit = a => {
         const after = construct([ t ], cls, new Map([ [ ALONE, true ] ]));
         if (after !== all) escape(cls, after);
       }
-    } else for (const [ cls, first ] of x.op === 'object' ? [ [ a.siteCls('object', x.x.node, a.realm.ObjectPrototype), new Map(x.x.keys.map(k => [ k, true ])) ] ] : rests(c, x)) {
-      if (cls.leaked) continue;
-      if (x.uses.some(u => u.a[0] === x && (u.op === 'rt' || u.op === 'defprop' || u.op === 'defmethod' || u.op === 'setprop' && !first.get(u.x)) || target(u) === x && assigns(c, u))) body(c, cls, all, x, first);
-        else escape(cls, first);
-    }
+    } else for (const [ cls, first ] of x.op === 'object' ? [ [ a.siteCls('object', x.x.node, a.realm.ObjectPrototype), new Map(x.x.keys.map(k => [ k, true ])) ] ] : rests(c, x)) follow(c, x, cls, first);
+  }
+  for (const { c, i, general } of a.empties) {
+    if (c.dropped || !c.reach[i.b.id] || general) continue;
+    a.at = c;
+    const cls = a.siteCls('object', i.x.node, a.realm.ObjectPrototype);
+    if (calling(c, i, 'Object')) follow(c, i, cls, new Map());
+      else if (!cls.leaked) escape(cls, new Map()); // something calls it for the program
   }
   for (const c of a.classes) if (c.kind === 'object' && !c.leaked && c.key?.startsWith('object ') && !c.ctor && !c.keys && !c.from) escape(c, new Map());
 
