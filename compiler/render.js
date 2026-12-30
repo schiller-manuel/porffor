@@ -676,9 +676,22 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
       }
     }
   }
-  // whether nothing is thrown in a function
+  // whether nothing is thrown in a function, or in its try block n
   const quiet = text => !/\x01[A-EG-Z]\d|\]\(|\(\*/.test(text) && [ ...text.matchAll(/([A-Za-z_]\w*)\s*\(|\x01F(\d+)\x01/g) ].every(([ , name, n ]) => n ? calm(funcs[n]) : CALM.test(name));
-  const calm = f => f.calm ??= !closing.has(f.index) && !f.guard && f.body.every(x => quiet(x.text));
+  const calm = (f, n = -1) => {
+    const known = f.calm ??= [];
+    if (known[n + 1] !== undefined) return known[n + 1];
+    known[n + 1] = false;
+    return known[n + 1] = (n !== -1 || !closing.has(f.index) && !f.guard) && f.body.every(x => (x.within ?? -1) !== n || x.behind?.some(k => calm(f, k)) || quiet(x.of === n && n !== -1 ? x.bare : x.text));
+  };
+  // try blocks nothing is thrown in need no handler
+  for (const f of linkFuncs) if (f.tries) {
+    const none = Array.from({ length: f.tries }, (_, n) => calm(f, n));
+    if (!none.includes(true)) continue;
+    if (!none.includes(false)) for (const x of f.body) if (x.text.includes('i32 tf0;')) { x.text = x.text.replace(/volatile |i32 tf\d+; ?/g, ''); break; }
+    for (const x of f.body) if (x.behind?.some(k => none[k])) x.text = ''; else if (none[x.of]) x.text = x.bare;
+    f.body = f.body.filter(x => x.text);
+  }
   for (const f of linkFuncs) if (f.tried) calm(f);
   // small enough to have what it calls of itself in place once
   const inItself = f => {

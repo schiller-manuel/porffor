@@ -2,6 +2,7 @@
 import { litOf, NoClone, suspends, WRAPPED, SOME } from '../analyze/index.js';
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst } from './ops.js';
+import { tries } from '../analyze/build.js';
 import { ELEMENTS, C_TYPES, buffers, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolName, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, isStatic, mayTrue, mayFalse } from '../analyze/value.js';
 import { valueRep, slotRep, SIZE, CTYPE } from './layout.js';
 import specialize, { intish } from '../analyze/specialize.js';
@@ -609,7 +610,7 @@ export class Body {
     this.fast = slow !== null;
     // all are set here so objects have one shape
     this.f = this.first = this.used = this.at = this.out = this.liveIn = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
-    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.small = this.tests = this.places = undefined;
+    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.small = this.tests = this.places = this.part = this.handlers = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
     this.walked = new Map(); // see ops.js
@@ -867,8 +868,32 @@ export class Body {
   flush() {
     this.count++;
     if (!this.lines.length) return;
-    this.f.body.push({ text: this.lines.join('\n') });
+    this.f.body.push({ text: this.lines.join('\n'), ...this.part });
     this.lines = [];
+  }
+  // what follows is in try block within, and only reached through the handlers of behind
+  enters(within, behind) {
+    if (!this.part || within === this.part.within && String(behind) === String(this.part.behind)) return;
+    this.flush();
+    this.part = { within, behind };
+  }
+  // bare instead when nothing is thrown in try block n
+  unless(n, bare, lines) {
+    if (this.part) this.flush();
+    for (const l of lines) this.line(l);
+    if (!this.part) return;
+    this.f.body.push({ text: this.lines.join('\n'), bare, of: n, ...this.part });
+    this.lines = [];
+  }
+  // blocks only reached through handlers: those of which try blocks
+  handling() {
+    const out = new Map(), { blocks } = this.c.ssa;
+    for (const p of blocks) if (p.ins.at(-1)?.op === 'trypush') {
+      const seen = new Set([ blocks[0] ]);
+      for (const b of seen) for (const x of b === p ? [ b.succs[0] ] : b.succs) if (x.preds.some((y, n) => y === b && this.v.edges[x.first + n])) seen.add(x);
+      for (const b of blocks) if (!seen.has(b)) out.set(b, [ ...out.get(b) ?? [], p.ins.at(-1).x.n ]);
+    }
+    return out;
   }
   temp(ctype, code) {
     const t = 'x' + this.temps++;
@@ -2615,16 +2640,20 @@ export class Body {
 
   label(b) {
     const at = `goto ${this.clean ? 'La' : 'Lb'}${b.id};`, last = this.lines.at(-2);
+    let falls = false;
     if (this.lines.at(-1) === '}' && last?.includes(at)) {
       const then = last.startsWith('if (') ? last.indexOf(` ${at} else `) : -1;
-      let falls = true;
+      falls = true;
       if (last === at) this.lines.splice(-2, 1);
         else if (then !== -1) this.lines[this.lines.length - 2] = `if (!${last.slice(3, then)}) ${last.slice(then + at.length + 7)}`;
         else if (last.startsWith('if (') && last.endsWith(` else ${at}`)) this.lines[this.lines.length - 2] = last.slice(0, -` else ${at}`.length);
         else falls = false;
       // and nothing else does
-      if (falls && !this.clean && !this.views.get(b) && this.entered(b) === 1) { this.lines.pop(); this.count++; return; }
+      falls &&= !this.clean && !this.views.get(b) && this.entered(b) === 1;
+      if (falls) { this.lines.pop(); this.count++; }
     }
+    if (this.part) this.enters(tries(this.c.ssa).get(b.ins[0]).at(-1)?.n, this.handlers.get(b));
+    if (falls) return;
     this.line(`${this.clean ? 'La' : 'Lb'}${b.id}:;`);
     this.line('{');
   }
@@ -2683,19 +2712,22 @@ export class Body {
           break;
         }
         case 'trypush': {
-          const n = i.x.n;
-          this.line(`tf${n} = porf_try_depth++;`);
-          this.line(`if (_setjmp(porf_try_ensure()[tf${n}]) == 0) ${this.jump(b, b.succs[0])}`);
-          this.line(`Lh${n}:;`);
-          this.line(`porf_try_depth = tf${n};`);
+          const n = i.x.n, { within, behind } = this.part ?? {}, to = this.jump(b, b.succs[0]);
+          this.enters(n, behind);
+          this.unless(n, to, [ `tf${n} = porf_try_depth++;`, `if (_setjmp(porf_try_ensure()[tf${n}]) == 0) ${to}`, `Lh${n}:;`, `porf_try_depth = tf${n};` ]);
+          this.enters(within, [ ...behind ?? [], n ]);
           // what has been changed since is unknown
           if (this.spares.size) for (const spare of new Set([ ...this.liveOut()[b.id] ].map(x => this.spareOf(x)))) if (spare) this.line(`${spare} = 0;`);
           // returning passes by handlers
           if (this.c.fn.generator && !i.x.finalizer) this.line('if (porf_jv_eq(porf_exception, PORF_CORO_RETURN)) porf_throw(porf_exception);');
           this.line(this.jump(b, b.succs[1]));
+          this.enters(within, behind);
           break;
         }
-        case 'trypop': this.line(`porf_try_depth = tf${i.x.n};`); break;
+        case 'trypop':
+          this.unless(i.x.n, '', [ `porf_try_depth = tf${i.x.n};` ]);
+          if (this.part) this.enters(tries(this.c.ssa).get(b.ins[b.ins.indexOf(i) + 1]).at(-1)?.n, this.part.behind);
+          break;
         default: {
           this.line('{');
           const at = this.count, from = this.lines.length;
@@ -2734,6 +2766,7 @@ export class Body {
     if (this.em.main) return this.libraryBody();
     this.findBounds();
     if (this.c.fn.program || isWrapper(this.c)) { this.range = [ 0, Infinity ]; this.findCuts(); }
+    if (n && !this.c.fn.generator && !this.c.fn.async && !this.cuts?.size) { this.part = { within: undefined, behind: undefined }; this.handlers = this.handling(); }
     for (const b of this.c.ssa.blocks) if (this.v.reach[b.id]) {
       const region = this.views.get(b);
       if (region?.twice && region.header === b && !region.around) {
@@ -2746,6 +2779,7 @@ export class Body {
       }
       this.block(b);
     }
+    this.enters();
   }
   locals() {
     const out = [], vars = new Map(), add = (type, name) => { if (vars.has(type)) vars.get(type).push(name); else vars.set(type, [ name ]); };
@@ -2829,7 +2863,12 @@ export class Body {
     this.f = f;
     f.body = [ this.first = { text: '' } ];
   }
-  end(text) { this.flush(); this.first.text = `${this.locals()}\n${this.f.sloppyThis ? `tthis = ${this.f.sloppyThis}(tthis);\n` : ''}${text}`; }
+  end(text) {
+    this.flush();
+    const { first } = this;
+    first.text = `${this.locals()}\n${this.f.sloppyThis ? `tthis = ${this.f.sloppyThis}(tthis);\n` : ''}${text}`;
+    if (this.part) this.f.tries = this.tries;
+  }
   write(f) {
     this.begin(f);
     if (this.c.fn.program) this.em.entry = this.first;
