@@ -354,6 +354,7 @@ export const OTHERS = {
     const p = args[0];
     if (!p || args.length > 1 && args[1].f !== U || p.f & ~N || p.f && p.o.length || p.o.some(x => !known(x) && !x.realm)) return null;
     const x = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'created');
+    if (!x.loose) for (const y of a.classes) if (y.heir === i.x.node) a.expose(y);
     if (a.loops(x, p.o)) { a.loosen(x); a.escape(p); return objOf(x); }
     if (!p.o.length) x.proto = null; else { x.protoSlot ??= new Slot('created from'); a.write(x.protoSlot, withFlags(p, 0)); }
     a.expose(x);

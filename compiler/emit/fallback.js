@@ -937,7 +937,8 @@ export default (Body, Emitter) => {
         const made = b.gen(c.kind === 'array' ? { type: 'ArrayExpression', elements: [] } : c.kind === 'regexp' ? { type: 'NewExpression', callee: ident('RegExp'), arguments: [ literal(c.source), literal(c.flags) ] } : { type: 'ObjectExpression', properties: [] });
         if (c.kind === 'regexp') { b.line(`return ${made.code}; }`); continue; }
         b.line(`r = copy_to[copy_depth++] = ${made.code};`);
-        const maker = c.kind === 'object' && c.ctor ? layout.a.byProto?.get(c.proto) ?? c.proto?.fields.get('constructor')?.av.o[0] : null;
+        let maker = c.kind === 'object' && c.ctor ? c.proto?.fields.get('constructor')?.av.o[0] : null;
+        if (c.heir) for (let p = c.proto; p && !maker; p = p.proto) maker = p.fields.get('constructor')?.av.o.find(x => x.fields.get('prototype')?.av.o.includes(p));
         if (maker?.fn?.name) {
           const f = { av: ANY, rep: 'box', code: `(${FUNC_B} | \x01R${this.stand(maker.fn).index}\x01)` };
           b.builtinVoid('__Porffor_object_setPrototype', [ r, b.gen(member(b.operand(f), 'prototype')) ]);
