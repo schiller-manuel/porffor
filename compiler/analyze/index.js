@@ -1934,7 +1934,7 @@ export class Analysis {
           if (isBot(f)) return BOT;
           if (this.decides(f)) return v;
           const keep = v.o.filter(o => this.isInstance(o, f) !== (i.x !== 'instanceof'));
-          return V.withFlags(v, i.x === 'instanceof' ? O : -1, keep.length === v.o.length ? v.o : keep);
+          return V.withFlags(v, i.x !== 'instanceof' ? -1 : v.f & O && this.keeps(f) ? 0 : O, keep.length === v.o.length ? v.o : keep);
         }
         if (i.a.length > 1 && isBot(val(1))) return BOT;
         let r;
@@ -2406,6 +2406,14 @@ export class Analysis {
       any = r;
     }
     return any ?? false;
+  }
+  // whether unknown code can't have instances of these
+  keeps(f) {
+    return !f.f && f.o.length > 0 && f.o.every(x => {
+      if (x.kind !== 'func') return false;
+      const s = this.field(x, 'prototype'), p = this.read(s);
+      return !p.f && p.o.length > 0 && !s.absent && p.o.every(y => { this.asking(y); return known(y); });
+    });
   }
   // one of the language's objects that has nothing but what these have. f: what is asked for
   plainHost(o, f) { return o.kind === 'host' && o.proto?.realm && !o.protoSlot && !o.moved && !f.exists && !this.givenTo(f.name); }
