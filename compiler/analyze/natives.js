@@ -187,6 +187,8 @@ const heap = {
   'Array.prototype.slice': (a, c, i, t) => {
     const r = a.arrayAt(i.x.node, 'slice');
     a.write(r.elem, elems(a, t));
+    // they are taken over as they are
+    for (const x of t.o) if (x.kind === 'array') (r.copied ??= new Set()).add(x);
     return objOf(r);
   },
   'Array.prototype.concat': (a, c, i, t, args) => {
