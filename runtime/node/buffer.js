@@ -105,12 +105,14 @@ Object.defineProperty(Buffer, Symbol.species, { enumerable: false, configurable:
 Buffer.poolSize = 64 * 1024;
 
 const fromString = (string, encoding) => {
-  let ops = encodingOps.utf8;
   if (encoding && encoding !== 'utf8' && typeof encoding === 'string') {
-    ops = getEncodingOps(encoding);
+    const ops = getEncodingOps(encoding);
     if (ops === undefined) throw errUnknownEncoding(encoding);
+    if (ops !== encodingOps.utf8) return Object.setPrototypeOf(ops.encode(string), Buffer.prototype);
   }
-  return Object.setPrototypeOf(ops.encode(string), Buffer.prototype);
+  const n = utf8Length(string), buf = new FastBuffer(n);
+  Porffor.c`porf_node_utf8_write(${string}, (u8*)porf_node_u8(${buf}), (size_t)porf_jv_val(${n}));`;
+  return buf;
 };
 
 const fromArrayBuffer = (obj, byteOffset, length) => {
