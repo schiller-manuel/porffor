@@ -1654,7 +1654,7 @@ export class Body {
       if (f === 'ro') { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot assign to read only property '${key}'`)); return; }
       if (f.sets) {
         if (isBot(f.sets.av)) { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot set property ${key} which has only a getter`)); return; }
-        return this.callValue(i, f.sets, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, [ v ], () => {});
+        return this.callValue(i, f.sets, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, [ v ], r => { if (r.effect) this.line(r.code + ';'); });
       }
       if (f === 'more') return this.line(`${this.em.typedSet()}(TYPED_B | ${o.code}, ${this.em.str(key)}, ${this.em.conv(v, 'box')});`);
       if (f.kind === 'array') { this.line(`arr_setlen(${o.code}, ${KIND[this.em.rep(f.elem)]}, ${this.f64(v)});`); return; }
