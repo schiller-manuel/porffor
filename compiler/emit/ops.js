@@ -1,9 +1,9 @@
 import { AV, ARGS, BOT, U, S, NUM, NZ, O, SYM, TDZ, NIL, ANY, UNDEF, OBJECT, STRING, BOOLEAN, NULL, LENGTH, ELEMENTS, join, constOf, isBot, isTyped, isWalked, withFlags, objOf, symbolName, MAX_LENGTH } from '../analyze/value.js';
-import { slotRep, SIZE, CTYPE } from './layout.js';
+import { slotRep, valueRep, SIZE, CTYPE } from './layout.js';
 import { declared, doubles, isInt } from '../library/annotations.js';
 import { known, repOf } from './intrinsics.js';
 import { TYPES } from '../types.js';
-import { C, piece, num32, callValue } from './c.js';
+import { C, piece, num32, callValue, written } from './c.js';
 import { tries } from '../analyze/build.js';
 import { KIND, ARRAY_B } from './index.js';
 
@@ -94,6 +94,7 @@ export default B => {
     });
   };
 
+  const NONE = { typed: false, array: false, str: false, other: false, own: [], record: false, bad: 0 };
   // kinds: 0 typed array, 1 array, 2 string, 3 anything else through its iterator, from 4 on those of own
   const kinds = (av, how) => {
     const typed = av.o.some(isTyped), all = (av.f & O) !== 0, rest = av.o.filter(x => !isTyped(x)), array = all || rest.some(x => x.kind === 'array');
@@ -138,6 +139,7 @@ export default B => {
       const then = [ first, it.n ? '' : `${it.at}++;` ].filter(Boolean).join(' ');
       this.line(`${t} = ${at} >= ${over};${then && ` if (!${t}) ${first ? `{ ${then} }` : then}`}`);
     };
+    if (it.place) { this.line(`const int ${t} = ${it.place.step};`); return t; }
     if (it.av.f === ARGS) { this.line(`int ${t} = ${at} >= ${this.countOf(it)};${it.n ? '' : ` if (!${t}) ${it.at}++;`}`); return t; }
     this.line(`int ${t};`);
     const parts = [];
@@ -195,6 +197,7 @@ export default B => {
   };
   // ints: all are integers there, which is what's expected
   B.iterValue = function (it, done, ints = null) {
+    if (it.place) return isBot(it.place.value.av) ? this.line('__builtin_unreachable();') : done(it.place.value);
     const at = it.n ?? `(${it.at} - 1)`;
     if (it.av.f === ARGS) return this.anyArgAt(at, done);
     const parts = [], { typed, array, str, own, record } = it.k;
@@ -262,8 +265,9 @@ export default B => {
     if (name === 'iterstep') return !array && !str && !record && !own.some(isTable);
     return name === 'itervalue' ? !((typed || array) && it.how === 'entries') && !own.some(type => howOf(it, type) === 'entries') : !record;
   };
-  // the iterator a value stands for: a pair that isn't made is what gave it
+  // the iterator a value stands for: a pair that isn't made is what gave it, a generator nothing went over yet the call
   B.openIter = function (x) {
+    if (/^call/.test(x.op)) return this.placed(x) && x;
     if (x.op !== 'rt') return null;
     const pair = this.folded.has(x);
     return x.x.name === 'getiter' ? pair ? x.a[0].a[0] : x : pair ? x.a[0] : null;
@@ -271,7 +275,9 @@ export default B => {
   B.openIters = function (e) { return new Set(e.live.map(x => this.openIter(x)).filter(Boolean)); };
   // the variables of one, with those for what its last step gave while that's still used
   B.openVars = function (g, e) {
+    if (g.op !== 'rt') return [ this.placed(g) ].map(p => [ p.type, p.name ]);
     const it = this.iterFor(g), vars = [], counts = this.counts(g) && g.uses.some(u => u.x.name === 'iterstep');
+    if (it.place) return [ [ it.place.type, it.place.name ] ];
     if (it.av.f === ARGS) return counts ? vars : [ [ 'u32', it.at ] ];
     const { typed, array, str, own, record } = it.k, tables = own.some(isTable);
     if (!sole(it.k) || own.length) vars.push([ 'int', it.kind ]);
@@ -294,6 +300,8 @@ export default B => {
   };
   // and what the fast version has for them
   B.openAt = function (g, e) {
+    const place = g.op === 'rt' ? this.slow.iterFor(g).place : this.placed(g);
+    if (place) return [ [ 'u64', `(uintptr_t)&${place.name}` ] ];
     const it = this.iterFor(g), to = this.slow.iterFor(g);
     // kinds only this one can tell
     for (const x of it.k.own) if (!to.k.own.includes(x)) to.k.own.push(x);
@@ -309,6 +317,8 @@ export default B => {
     // one pair, its halves are there
     if (this.folded.has(from) && from.op === 'rt') { const it = this.iterOf(from); return { pair: this.halves(it, it.k.typed ? 0 : it.k.array ? 1 : 4) }; }
     if (i.x.name === 'asynciter') return this.iterOn(i.id, OBJECT, null);
+    const place = this.placed(from);
+    if (place) return { av: BOT, k: NONE, how: null, place };
     return this.folded.has(from) ? this.iterOn(i.id, withFlags(this.av(from.a[0]), 0), from.x.key) : this.iterOn(i.id, this.av(from), null);
   };
   // iterators and pairs only made to be taken apart
@@ -317,7 +327,7 @@ export default B => {
     for (const i of this.c.ssa.instrs) {
       if (!this.v.reach[i.b.id] || !this.used.has(i)) continue;
       if (this.walks(i)) this.folded.add(i);
-      if (i.op !== 'rt' || i.x.name !== 'itervalue' || i.uses.length !== 1 || this.link.ownArrayIterator() || this.slow && !this.slow.folded.has(i)) continue;
+      if (i.op !== 'rt' || i.x.name !== 'itervalue' || i.uses.length !== 1 || this.link.ownArrayIterator() || this.av(i.a[0].a[0]).o.some(x => x.sent) || this.slow && !this.slow.folded.has(i)) continue;
       const [ u ] = i.uses;
       if (u.op !== 'rt' || u.x.name !== 'getiter' || !u.uses.every(x => x.op === 'rt' && (x.x.name === 'iternext' || x.x.name === 'iterclose'))) continue;
       const { k: { typed, array, str, own, record }, how } = this.iterOf(i);
@@ -370,6 +380,8 @@ export default B => {
   // all of it at once, unless something has to be asked for the next one
   B.appendAll = function (id, arr, v, how, room = 0) {
     if (v.av.f === ARGS) return this.eachListed(v, 0, x => this.append(arr, x));
+    const place = v.i && this.placed(v.i);
+    if (place) return this.appendEach({ av: BOT, k: NONE, how, place }, arr);
     const it = this.iterStart(id, v, how), { typed, array, str, own, record } = it.k, none = { typed: false, array: false, str: false, own: [], record: false }, parts = [];
     const add = (kind, k) => parts.push([ kind, () => {
       const type = own[kind - 4], one = { ...it, elem: `${it.elem}_${kind}`, k: { ...none, ...k } };
@@ -377,10 +389,7 @@ export default B => {
         if (howOf(it, type) !== 'entries') return this.line(`${this.more(arr, it, kind)}((u32)${arr.code}, ${it.of}, ${room});`);
         this.reserve(arr, count(it.of, kind, type), room);
       }
-      this.line('for (;;) {');
-      this.line(`if (${this.iterStep(one)}) break;`);
-      this.iterValue(one, x => this.append(arr, x));
-      this.line('}');
+      this.appendEach(one, arr);
     } ]);
     if (typed) add(0, { typed });
     if (array) add(1, { array });
@@ -388,6 +397,12 @@ export default B => {
     own.forEach((x, n) => add(4 + n, { own: [ x ] }));
     if (record) add(3, { record });
     this.cases(it, parts);
+  };
+  B.appendEach = function (it, arr) {
+    this.line('for (;;) {');
+    this.line(`if (${this.iterStep(it)}) break;`);
+    this.iterValue(it, x => this.append(arr, x));
+    this.line('}');
   };
   B.more = function (arr, it, kind) {
     const { em, layout } = this, c = arr.av.o[0], g = c && isTyped(c) ? layout.group(c.elem) : null, rep = g ? layout.repOf(g) : 'box', w = SIZE[rep];
@@ -472,7 +487,7 @@ export default B => {
     switch (name) {
       case 'getiter': {
         const [ x ] = i.a, walked = this.folded.has(x);
-        if (!this.folded.has(i)) this.iterStart(i.id, walked ? this.receiver(x) : v(0), walked ? x.x.key : null);
+        if (!this.folded.has(i) && !this.placed(x)) this.iterStart(i.id, walked ? this.receiver(x) : v(0), walked ? x.x.key : null);
         return;
       }
       case 'iterstep': {
@@ -752,6 +767,55 @@ export default B => {
       env: has('env') ? piece(C.ptr, `M(Env, (u32)${fv.code}, 4)`) : null, callee: has('self') ? this.arg(fv) : null, self: has('this') ? this.arg(thisv) : null, args: list, list: all
     }), this.a.result(t)));
   };
+  // a generator made for the loop right after it lives in variables here: null, or how it is stepped
+  B.placed = function (i) {
+    if (i.uses.length !== 1 || !/^call/.test(i.op) || this.em.main) return null;
+    let p = this.places?.get(i);
+    // both versions of a function have the same ones
+    if (p === undefined) (this.places ??= new Map()).set(i, p = this.slow ? this.slow.placed(i) : this.place(i));
+    return p;
+  };
+  B.place = function (i) {
+    const [ u ] = i.uses, av = this.av(i), g = av.o[0];
+    if (u.b !== i.b || u.op !== 'yieldstar' && (u.op !== 'rt' || u.x.name !== 'getiter' && (u.x.name !== 'pushall' || u.a[1] !== i))) return null;
+    if (av.f || av.o.length !== 1 || !g.sent || g.leaked || g.loose) return null;
+    // others can return one made before
+    const makes = f => !(f.f & ~NIL) && f.o.every(x => x.kind === 'func' && x.fn.generator), o = this.av(i.a[0]);
+    if (i.op === 'callm' ? o.f & O || !this.a.methods(this.v, o, i.x.key).every(([ , f ]) => makes(f)) : !makes(o)) return null;
+    const { c } = this, lasts = u.op === 'yieldstar' || c.ssa.instrs.some(x => /^(yield|yieldstar|await)$/.test(x.op) && this.v.reach[x.b.id] && this.liveAt(x, true).some(y => y === u || y === i));
+    if (lasts && !c.steps) return null;
+    const steps = this.em.stepper(g.owner);
+    if (!steps) return null;
+    const { sig } = steps, type = `struct S${steps.id}`, name = lasts ? `tF->G${i.id}` : `G${i.id}`;
+    const read = (s, n, rep) => ({ av: s.av, rep, code: isBot(s.av) ? '0' : this.layout.isConst(s.av) ? this.em.literal(s.av, rep) : `${name}.${n}` });
+    return { steps, name, type, lasts, step: `${sig.call}(&${name})`, value: read(g.gives, 'value', valueRep(g.gives.av, !!g.gives.nz)), result: read(steps.ret, 'ret', slotRep(steps.ret.av, !!steps.ret.nz)) };
+  };
+  B.begins = function ({ steps, name, type, lasts, step }, list) {
+    if (!lasts) this.variableOf(type, name);
+    this.line(`${list.map((x, n) => `${name}.${steps.sig.params[n].code} = ${x}; `).join('')}${name}.at = 0;`);
+    if (bindsFirst(steps.fn)) this.line(`(void)${step};`);
+  };
+  B.pause = function (i) {
+    const k = (this.points ??= []).length + 1, keep = this.keepAt(i), live = this.liveAt(i, true);
+    for (const x of live) {
+      if (x.op === 'forinkeys' && this.moreVars?.has(`fi${x.id}`)) keep.push([ `fs${x.id}`, 'u32' ], [ `fi${x.id}`, 'u32' ]);
+      if (x.op === 'rt' && x.x.name === 'getiter' && !this.placed(x.a[0])) for (const [ n, t ] of this.moreVars ?? []) if (/^i[a-z](\d+)/.exec(n)?.[1] === String(x.id)) keep.push([ n, t ]);
+    }
+    for (const x of this.grownOf(live)) if (this.measured(x)) keep.push([ `g${x.id}`, 'u64' ]);
+    this.points.push({ k, keep });
+    this.line(`${keep.map(([ n ]) => `tF->${n} = ${n}; `).join('')}tF->at = ${k}; return 0;`);
+    this.line(`Lr${k}:; ${keep.map(([ n ]) => `${n} = tF->${n};`).join(' ')}`);
+  };
+  B.stepping = function () {
+    const { points, c } = this, { gives } = c.steps, members = new Map([ [ 'at', 'i32' ] ]);
+    if (!isBot(gives.av) && !this.layout.isConst(gives.av)) members.set('value', CTYPE[valueRep(gives.av, !!gives.nz)]);
+    if (c.sig.ret) members.set('ret', CTYPE[c.sig.ret]);
+    for (const p of c.sig.params) members.set(p.code, written(p.type));
+    for (const p of points) for (const [ n, t ] of p.keep) members.set(n, t);
+    for (const [ i, p ] of this.places ?? []) if (p?.lasts) members.set(`G${i.id}`, p.type);
+    this.em.extra.push({ text: `struct S${c.id} { ${[ ...members ].map(([ n, t ]) => `${t} ${n};`).join(' ')} };` });
+    return `struct S${c.id} *const tF = tat; ${c.sig.params.map(p => `const ${written(p.type)} ${p.code} = tF->${p.code}; `).join('')}\nswitch (tF->at) { case 0: goto Lb0; ${points.map(p => `case ${p.k}: goto Lr${p.k}; `).join('')}case -1: return 1; default: __builtin_unreachable(); }`;
+  };
   B.keepAt = function (i) {
     const vars = [], live = new Set(this.liveAt(i, true));
     // what the code catching a throw on resume uses
@@ -783,7 +847,19 @@ export default B => {
   // outermost first
   B.triesAt = function (i) { return tries(this.c.ssa).get(i).map(x => x.n); };
   B.suspend = function (i) {
-    const done = r => this.assign(i, r), { fn } = this.c;
+    const done = r => this.assign(i, r), { fn, steps } = this.c;
+    if (steps) {
+      const give = v => { const { gives } = steps, rep = valueRep(gives.av, !!gives.nz); if (!isBot(gives.av) && !this.layout.isConst(gives.av)) this.line(`tF->value = ${this.em.conv(v, rep, gives.av)};`); this.pause(i); };
+      if (i.op === 'genstart') { if (bindsFirst(fn)) this.pause(i); return; }
+      if (i.op === 'yield') { give(this.val(i.a[0])); return done(this.em.constV(undefined)); }
+      const from = this.placed(i.a[0]);
+      this.line(`Ly${i.id}:;`);
+      this.line(`if (!${from.step}) {`);
+      give(from.value);
+      this.line(`goto Ly${i.id};`);
+      this.line('}');
+      return isBot(from.result.av) ? this.line('__builtin_unreachable();') : done(from.result);
+    }
     switch (i.op) {
       case 'await': {
         const v = this.val(i.a[0]);
@@ -826,7 +902,7 @@ export default B => {
   B.coroutine = function () {
     const { points } = this, vars = new Map();
     for (const p of points) for (const [ n, t ] of p.keep) vars.set(n, t);
-    for (const [ n, t ] of this.moreVars ?? []) if (n !== 'got') vars.set(n, t);
+    for (const [ n, t ] of this.moreVars ?? []) if (n !== 'got' && !t.startsWith('struct')) vars.set(n, t);
     for (const [ b, s ] of this.c.mem) if (!isBot(s.av)) {
       if (this.wideMem(s)) { vars.set(`m${b.id}_v`, 'double'); vars.set(`m${b.id}_t`, 'u64'); }
         else vars.set(`m${b.id}`, CTYPE[slotRep(s.av, !!s.nz)]);
@@ -857,6 +933,29 @@ export default B => {
 
   return {
     superResult,
+    // the version of a generator that runs in the variables of a loop, null when it can not
+    stepper(t) {
+      if (t.stepper !== undefined) return t.stepper;
+      t.stepper = null; // for one that gets back to itself
+      const { fn, ssa } = t, [ g ] = this.a.result(t).o;
+      if (t.generic || fn.async || fn.hasTry || !g?.sent || g.leaked || g.loose) return null;
+      const d = Object.assign(Object.create(Object.getPrototypeOf(t)), t, { steps: g, sig: null }), b = new B.constructor(this, d, d, null);
+      for (const i of ssa.instrs) {
+        if (!t.reach[i.b.id] || i.op !== 'yield' && i.op !== 'yieldstar') continue;
+        if (i.op === 'yieldstar' && !b.placed(i.a[0])) return null;
+        for (const x of b.liveAt(i, true)) if (x.op === 'rt' && x.x.name === 'getiter') {
+          // others have to be closed
+          const { k } = b.iterInfo(x);
+          if (k && (k.other || k.array && this.link.ownArrayIterator())) return null;
+        }
+      }
+      t.stepper = d;
+      const { f } = this.signature(d), { only } = this.a;
+      this.a.only = null;
+      b.write(f);
+      this.a.only = only;
+      return d;
+    },
     iterOpen() {
       return this.helper('#iter_open', [ { name: '#v', type: C.u64 } ], C.u64, b => {
         if (this.link.ownArrayIterator()) this.link.include('__Porffor_array_iteratorPatched');
