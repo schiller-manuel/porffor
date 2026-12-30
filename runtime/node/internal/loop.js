@@ -69,7 +69,17 @@ export const invoke = (callback, thisArg, args, context) => {
 let ticks = [], tickHead = 0;
 export const nextTick = (callback, ...args) => {
   if (typeof callback !== 'function') throw errInvalidArgType('callback', 'Function', callback);
-  ticks.push({ callback, args, context: getContext() });
+  // each has a function of its own, one list for all would mix what different callbacks are given
+  const n = args.length, a = args[0], b = args[1];
+  let run = callback;
+  if (n === 1) run = () => callback(a);
+    else if (n === 2) run = () => callback(a, b);
+    else if (n > 2) {
+      const list = [];
+      for (let i = 0; i < n; i++) list.push(args[i]);
+      run = () => callback(...list);
+    }
+  ticks.push({ callback: run, context: getContext() });
 };
 
 // nextTicks, then promise jobs, until both are empty
@@ -77,7 +87,7 @@ export const drain = () => {
   for (;;) {
     while (tickHead < ticks.length) {
       const tick = ticks[tickHead++];
-      invoke(tick.callback, undefined, tick.args, tick.context);
+      invoke(tick.callback, undefined, [], tick.context);
     }
     ticks = [];
     tickHead = 0;
