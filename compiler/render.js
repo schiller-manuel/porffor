@@ -4990,7 +4990,11 @@ ${st}u32 porf_arr_of(u32 n, const jsval* v) {
   PORF_ARR_LEN(a) = (i32)n; PORF_ARR_ENT(a) = a + 16; PORF_ARR_CAP(a) = (i32)cap; PORF_ARR_UNDERLYING(a) = 0;
   jsbits* ent = (jsbits*)(MEM + a + 16);
   if (n < 4) memset(ent, 0, 32);
-  for (u32 i = 0; i < n; i++) ent[i] = porf_arr_pack(v[i]);
+  for (u32 i = 0; i < n; i++) {
+    ent[i] = porf_arr_pack(v[i]);
+    // a large one is made here, after the array
+    if (v[i].type == ${TYPES.bigint}) porf_gc_barrier(a, ${TYPES.array});
+  }
   return a;
 }
 ${sti}i32 porf_strict_eq(jsval a, jsval b);

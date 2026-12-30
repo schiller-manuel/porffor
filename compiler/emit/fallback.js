@@ -472,7 +472,8 @@ export default (Body, Emitter) => {
       if (keys) return set(list(keys));
       const n = this.temp('u32', `LEN(${o.code})`), k = 'x' + this.temps++;
       set(`arr_new(${cls.cid}, ${cls.size}, ${KIND[rep]}, ${n}, ${n} + 2)`);
-      this.line(`for (u32 ${k} = 0; ${k} < ${n}; ${k}++) M(${em.struct(cls.elem)}, ELS(v${i.id}), 8 + ${k} * 8) = num_str(${k});`);
+      // the list can be old before its last texts are made
+      this.line(`for (u32 ${k} = 0; ${k} < ${n}; ${k}++) { M(${em.struct(cls.elem)}, ELS(v${i.id}), 8 + ${k} * 8) = num_str(${k}); WBE(ELS(v${i.id}), 8 + ${k} * 8, 0); }`);
     }), v => {
       if (!(v.av.f & (S | O)) && !v.av.o.length) return set(list([]));
       this.keysMemo(v, shape, set, copy);
