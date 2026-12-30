@@ -95,7 +95,9 @@ const from_ = (argc, x, i) => argc > 2 ? `f.call(t, ${x}, ${i})` : argc > 1 ? `f
 const FROM = {
   __proto__: null,
   'Array.from over': argc => argc < 1 ? null : `(x, f, t) { const r = []; let i = 0; for (const v of x) { ADD(r, ${from_(argc, 'v', 'i')}); i++; } return r; }`,
-  'Array.from length': argc => argc < 1 ? null : `(x, f, t) { const n = Math.trunc(x.length), r = ROOM(n); for (let i = 0; i < n; i++) ADD(r, ${from_(argc, 'undefined', 'i')}); return r; }`
+  'Array.from length': argc => argc < 1 ? null : `(x, f, t) { const n = Math.trunc(x.length), r = ROOM(n); for (let i = 0; i < n; i++) ADD(r, ${from_(argc, 'undefined', 'i')}); return r; }`,
+  'Object.groupBy': () => '(x, f) { const r = { __proto__: null }; let i = 0; for (const v of x) (r[f(v, i++)] ??= []).push(v); return r; }',
+  'Map.groupBy': () => '(x, f) { const r = new Map(); let i = 0; for (const v of x) { const k = f(v, i++), l = r.get(k); if (l) l.push(v); else r.set(k, [ v ]); } return r; }'
 };
 const within = (argc, store) => { const args = list(argc, 'x').join(', '); return `(${store}f${args && ', ' + args}) { const outer = __Porffor_promise_getContext(); this.enterWith(${store ? 's' : 'undefined'}); try { return f(${args}); } finally { __Porffor_promise_setContext(outer); } }`; };
 // replace with a function, a: where something was found, o: the new text up to there
@@ -119,6 +121,7 @@ export const COLLECTIONS = new Set(Object.keys(NEW));
 
 // without the program seeing it
 const goneOver = v => !v.f && v.o.length > 0 && v.o.every(x => x.kind === 'array' ? known(x) : x.kind === 'host' && !x.leaked && (x.gives || (x.type === 'Set' || x.type === 'Map') && !x.loose));
+const builtin = (a, type, key) => { const p = a.clsOf(a.realm[type + 'Prototype']); return a.lookup(p, key).o[0]?.native !== undefined && !a.gotten(p, key); };
 const justLength = (a, x) => isTyped(x) && x.kind === 'object' && a.listing(x) && !x.extra && !x.accessors && !x.insts.some(o => o.props.size > 1) && [ ...x.fields.values() ].every(f => !f.exists || f.name === 'length') && !a.has(x, a.ITERATOR) && !a.finds(x, a.ITERATOR) &&
   (l => (l.f & NUM) !== 0 && !(l.f & ~(NUM | NZ)) && !l.o.length)(a.lookup(x, 'length'));
 const typed = (v, kinds) => v.o.every(x => isTyped(x) && kinds.includes(x.kind));
@@ -160,7 +163,8 @@ export const covers = (a, name, thisv, args) => {
     }
     return true;
   }
-  if (COLLECTIONS.has(name)) return args.length === 1 && a.lookup(a.clsOf(a.realm[name + 'Prototype']), name.endsWith('Map') ? 'set' : 'add').o[0]?.native !== undefined && !a.gotten(a.clsOf(a.realm[name + 'Prototype']), name.endsWith('Map') ? 'set' : 'add') && !(args[0].f & ~NIL) && goneOver(withFlags(args[0], 0));
+  if (COLLECTIONS.has(name)) return args.length === 1 && builtin(a, name, name.endsWith('Map') ? 'set' : 'add') && !(args[0].f & ~NIL) && goneOver(withFlags(args[0], 0));
+  if (/^(Object|Map)\.groupBy$/.test(name)) return args.length > 1 && goneOver(args[0]) && callable(a, args[1]) && (name[0] === 'O' || [ 'get', 'set' ].every(k => builtin(a, 'Map', k)));
   if (name === 'Array.from') {
     if (thisv.f || !thisv.o.length || !args.length || thisv.o.some(x => x !== a.clsOf(a.realm.globals.get('Array'))) || args.length > 1 && !callable(a, args[1])) return false;
     return goneOver(args[0]) ? 'Array.from over' : !args[0].f && args[0].o.length > 0 && args[0].o.every(x => justLength(a, x)) && 'Array.from length';
@@ -235,6 +239,6 @@ export const instance = (name, argc, unit) => {
   resolve(ast, { module: true });
   const fn = ast.body[0].expression._f;
   fn.unit = unit;
-  fn.goesOver = COLLECTIONS.has(name) || name === 'Array.from over' || name.startsWith('Array.prototype.') && LOOKS.test(name.slice(16));
+  fn.goesOver = COLLECTIONS.has(name) || /^(Array\.from over|(Object|Map)\.groupBy)$/.test(name) || name.startsWith('Array.prototype.') && LOOKS.test(name.slice(16));
   return fn;
 };
