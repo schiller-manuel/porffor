@@ -188,6 +188,7 @@ export class Clone {
     // all are set here so objects have one shape
     this.sees = null; // see signedZeros
     this.nz = this.fast = this.sig = this.custom = this.generic = this.slowFunc = this.sums = this.restCls = this.appends = this.wraps = this.general = this.checks = this.given = this.adds = undefined;
+    this.locals = this.lents = this.lent = this.filled = this.whole = undefined; // see emit/local.js
     this.open = this.awake = this.all = this.sloppy = this.argcs = this.large = this.often = this.adopts = false;
   }
 }
