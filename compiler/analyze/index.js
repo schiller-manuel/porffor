@@ -2518,7 +2518,10 @@ export class Analysis {
     if (key === 'size' && p === o && p.kind === 'host' && (p.type === 'Map' || p.type === 'Set')) return LENGTH;
     const f = this.field(p, key);
     let r = this.read(f);
-    if (p === o && this.inExtra(p, key)) return join(join(r, this.read(p.extra)), UNDEF);
+    if (p === o && this.inExtra(p, key)) {
+      const g = p.anyAccess ? this.read(p.anyAccess.getter) : BOT;
+      return join(join(join(r, this.read(p.extra)), UNDEF), isBot(g) ? BOT : this.callBack(g, objOf(recv, recv.single), []));
+    }
     if (p.loose && p !== o && !p.realm && !o.realm) this.expose(o);
     if (p.realm) this.asking(p);
     if (p.loose && (p.realm || p.leaked)) {
@@ -3025,7 +3028,12 @@ export class Analysis {
     if (x.loose) this.throws('TypeError'); else this.asking(x);
     if (x.kind === 'array') {
       const facts = x.facts & V.keyFacts(k);
-      if (!x.anyText || facts !== x.facts) { x.anyText = true; x.facts = facts; for (const n of [ ...x.extra.readers, ...x.enumerated ?? [] ]) this.push(n); }
+      if (!x.anyText || facts !== x.facts) {
+        x.anyText = true;
+        x.facts = facts;
+        for (const n of [ ...x.extra.readers, ...x.enumerated ?? [] ]) this.push(n);
+        for (const f of x.fields.values()) for (const n of f.readers) this.push(n);
+      }
       this.write(x.elem, join(v, UNDEF)); this.write(x.extra, v);
       return;
     }
