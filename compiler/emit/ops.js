@@ -1,4 +1,4 @@
-import { AV, ARGS, BOT, U, S, NUM, NZ, O, SYM, TDZ, NIL, ANY, UNDEF, OBJECT, STRING, BOOLEAN, NULL, LENGTH, ELEMENTS, join, constOf, isBot, isTyped, isWalked, withFlags, objOf, symbolName, MAX_LENGTH } from '../analyze/value.js';
+import { AV, ARGS, BOT, U, S, NUM, NZ, O, SYM, TDZ, NIL, ANY, UNDEF, OBJECT, STRING, BOOLEAN, NULL, LENGTH, ELEMENTS, join, constOf, isBot, isTyped, isWalked, withFlags, objOf, symbolName } from '../analyze/value.js';
 import { goesOver } from '../analyze/index.js';
 import { slotRep, valueRep, SIZE, CTYPE } from './layout.js';
 import { declared, doubles, isInt } from '../library/annotations.js';
@@ -391,7 +391,7 @@ export default B => {
     const c = arr.av.o[0], a = `(u32)${arr.code}`;
     if (!c || !isTyped(c)) return this.line(`(void)porf_arr_grow(${a}, (u32)PORF_ARR_LEN(${a}) + ${n});`);
     const kind = KIND[this.layout.repOf(this.layout.group(c.elem))];
-    this.line(`if (LEN(${a}) + (u64)${n} + ${room} > CAP(${a})) ${this.em.moreRoom()}(${a}, ${kind}, LEN(${a}), LEN(${a}) + (u64)${n} + ${room});`);
+    this.line(`if (LEN(${a}) + (u64)${n} + ${room} > CAP(${a})) arr_more(${a}, ${kind}, LEN(${a}), LEN(${a}) + (u64)${n} + ${room});`);
   };
   // one that gets its elements next
   B.emptyArray = function (av, room) {
@@ -470,7 +470,7 @@ export default B => {
       }
       if (g) {
         b.line('const u32 n = LEN(ta);');
-        b.line(`if ((u64)n + m + tr > CAP(ta)) ${em.moreRoom()}(ta, ${KIND[rep]}, n + m, (u64)n + m + tr);`);
+        b.line(`if ((u64)n + m + tr > CAP(ta)) arr_more(ta, ${KIND[rep]}, n + m, (u64)n + m + tr);`);
         b.line(`const u32 to = ELS(ta), at = to + 8 + n * ${w}; struct G${g.id}* const out = (struct G${g.id}*)P(at, 0);`);
       } else b.line('const u32 n = (u32)PORF_ARR_LEN(ta), to = porf_arr_grow(ta, n + m), at = to + n * 8; u64* const out = (u64*)P(at, 0);');
       if (tell) b.line('int ints = 1;');
@@ -1055,20 +1055,6 @@ export default B => {
     tableForward() {
       this.link.include('__Porffor_hashtableForward');
       return 'porf_table_forward';
-    },
-    // new elements, those up to `to` are for the caller to write before anything else is allocated
-    moreRoom() {
-      const text = `static NOINLINE void arr_more(u32 a, u32 kind, u32 to, u64 cap) {
-  if (cap > ${MAX_LENGTH}) porf_throw_new(${TYPES.rangeerror}, 0);
-  const u32 w = kind == EL4 || kind == ELREF ? 4 : 8, n = LEN(a), old = ELS(a), e = ALLOC((8 + (u32)cap * w + 7) & ~7u);
-  M(Raw, e, 0) = M(Raw, old, 0) & ~(ASKED | MOVED | INSIDE); LEN(e) = (u32)cap;
-  if (n) memcpy(P(e, 8), P(old, 8), (size_t)n * w);
-  CAP(a) = (u32)cap; ELS(a) = e;
-  WB(a, 12);
-  if (to < cap) arr_clear(a, kind, to, (u32)cap);
-}`;
-      if (!this.extra.some(x => x.text === text)) this.extra.push({ text });
-      return 'arr_more';
     },
     // for one without its own or whose buffer is gone
     viewLength() {

@@ -503,7 +503,7 @@ const table = {
     const n = b.temp('u32', `LEN(${a.code})`), G = b.em.struct(a.slot);
     const at = b.temp('u32', `ELS(${a.code}) + (${n} - 1) * ${SIZE[a.rep]}`);
     const v = b.temp(CTYPE[rep], `${n} ? ${b.em.conv({ av: a.elem, rep: a.rep, code: `M(${G}, ${at}, 8)` }, rep, av)} : ${b.em.conv(b.em.constV(undefined), rep, av)}`);
-    b.line(`if (${n}) { LEN(${a.code}) = ${n} - 1;${a.rep === 'i32' || a.rep === 'b' || a.rep === 'i64' ? '' : ` M(${G}, ${at}, 8) = ${b.em.conv(b.em.constV(undefined), a.rep)};`} }`);
+    b.line(`if (${n}) { LEN(${a.code}) = ${n} - 1;${a.rep === 'ref' || a.rep === 'box' ? ` M(${G}, ${at}, 8) = ${b.em.conv(b.em.constV(undefined), a.rep)};` : ''} }`);
     return { av, rep, code: v };
   },
   'Array.prototype.shift': (b, i, t) => {
