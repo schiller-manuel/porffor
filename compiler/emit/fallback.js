@@ -781,7 +781,7 @@ export default (Body, Emitter) => {
           b.line('}');
           if (c.match) for (const [ key, v ] of [ [ 'index', b.source(c, 'index', 'o').v ], [ 'input', b.source(c, 'input', 'o').v ], [ 'groups', this.constV(undefined) ] ])
             b.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(b.operand(r), key), right: b.operand(v) });
-        } else for (const f of new Set([ ...[ ...c.insts ].sort((x, y) => y.props.size - x.props.size).flatMap(x => [ ...x.props.keys() ].map(k => c.fields.get(k)).filter(Boolean)), ...c.fields.values() ])) if (f.exists && f.e && f.stored) {
+        } else for (const f of c.ranked ? c.fields.values() : new Set([ ...[ ...c.insts ].sort((x, y) => y.props.size - x.props.size).flatMap(x => [ ...x.props.keys() ].map(k => c.fields.get(k)).filter(Boolean)), ...c.fields.values() ])) if (f.exists && f.e && f.stored) {
           b.line('{');
           b.line(`const u64 x = ${self}(${this.conv(b.source(c, f.name, 'o').v, 'box')});`);
           if (f.absent) b.line('if (x != JV_UNDEFINED_BITS) {'); // may never have been set
