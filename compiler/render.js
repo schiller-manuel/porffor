@@ -4134,6 +4134,8 @@ ${st}u8* PORF_SET_ONCE porf_mem;
 #define PORF_CC
 #endif
 #if defined(__clang__)
+// jumps there, so the function before it needs no frame
+#define PORF_TAIL __attribute__((musttail))
 // runs once, optimizing takes longer than it could save
 #define PORF_STARTUP __attribute__((noinline, minsize))
 #define PORF_HUGE __attribute__((noinline, optnone))
@@ -4146,6 +4148,9 @@ ${st}u8* PORF_SET_ONCE porf_mem;
 #define PORF_STARTUP
 #define PORF_HUGE
 #define PORF_COLD
+#endif
+#ifndef PORF_TAIL
+#define PORF_TAIL
 #endif
 #define PORF_NORETURN __attribute__((cold, noinline, noreturn))
 #if defined(__x86_64__) && !defined(__SSE4_1__) && !defined(__cplusplus)
@@ -4345,27 +4350,36 @@ static u8 porf_keys_none;
 // next: the shape with it added, which nobody up there prevents in the epoch 'added'
 #define PORF_KEY_NONE 0x40000000u
 #define PORF_KEY_LACKING 0x80000000u
-// the entry of a dictionary, only a hint
-static u16 porf_key_entries[32768];
+// the entry of a dictionary, only a hint: index | which key of which object asked << 16
+static u32 porf_key_entries[32768];
 // of a text or a symbol
 static inline jsbits porf_key_bits(jsval k) { return JV_PATTERN | (u64)(k.type & 0xFF) << 43 | (u32)k.val; }
-static inline porf_key_slot* porf_key_at(jsbits k, u32 shape) { return &porf_key_slots[((u32)k + (shape << 16)) * 2654435769u >> 21]; }
-static inline u16* porf_key_hint(jsbits k, u32 o) { return &porf_key_entries[((u32)k + o * 3u) * 2654435769u >> 17]; }
+// two slots for keys that meet, the second for the one that came first
+static inline porf_key_slot* porf_key_at(jsbits k, u32 shape) { return &porf_key_slots[((u32)k + (shape << 16)) * 2654435769u >> 22 << 1]; }
+static inline u32 porf_key_mix(jsbits k, u32 o) { return ((u32)k + o * 3u) * 2654435769u; }
+static inline u32 porf_key_hint(jsbits k, u32 o) { return porf_key_entries[porf_key_mix(k, o) >> 17] & 65535u; }
+static inline i32 porf_key_asked(jsbits k, u32 o) { const u32 m = porf_key_mix(k, o); return (porf_key_entries[m >> 17] ^ m << 15) >> 16 == 0u; }
+static inline void porf_key_hinted(jsbits k, u32 o, u32 i) { const u32 m = porf_key_mix(k, o); porf_key_entries[m >> 17] = (m << 15 & 0xffff0000u) | (i & 65535u); }
 // a text can still grow in the library
 static inline i32 porf_key_is(const porf_key_slot* s, jsbits k, u32 shape) { return ((s->key ^ k) | (s->shape ^ shape)) == 0u && s->len == *(const u32*)(MEM + (u32)k); }
-static void porf_key_learn(jsbits k, u32 shape, u32 found) {
+static inline porf_key_slot* porf_key_known(jsbits k, u32 shape) {
+  porf_key_slot* const s = porf_key_at(k, shape);
+  return porf_key_is(s, k, shape) ? s : porf_key_is(s + 1, k, shape) ? s + 1 : NULL;
+}
+static porf_key_slot* porf_key_learn(jsbits k, u32 shape, u32 found) {
   porf_key_slot* const s = porf_key_at(k, shape);
   const u32 i = (found & 65535u) - 1u, g = i >> 3u;
   // its type, whether it is writable, its value
   const u32 at = shape == 0u || (found & 0x1ffffu) - 1u >= 65535u ? 0u : (i + g * 64u) << 16u | (found & 0x80000u) >> 4u | (i + g + 1u);
-  *s = (porf_key_slot){ k, (u16)shape, 0u, *(const u32*)(MEM + (u32)k), found, at, 0u, 0u };
+  s[1] = s[0];
+  s[0] = (porf_key_slot){ k, (u16)shape, 0u, *(const u32*)(MEM + (u32)k), found, at, 0u, 0u };
   porf_keys_young = 1;
+  return s;
 }
 // for a key the shape itself doesn't have
 static porf_key_slot* porf_key_absent(jsbits k, u32 shape) {
-  porf_key_slot* const s = porf_key_at(k, shape);
-  if (!porf_key_is(s, k, shape)) porf_key_learn(k, shape, 0u);
-  return s;
+  porf_key_slot* const s = porf_key_known(k, shape);
+  return s != NULL ? s : porf_key_learn(k, shape, 0u);
 }
 // hashes no key of Object.prototype has, none until it is made
 static u32 porf_root_free[64];
@@ -6819,23 +6833,29 @@ ${sti}u32 porf_key_hash(u32 p) {
   return h ^ h >> 16;
 }
 ${sti}u32 porf_key_hashed(jsbits k) {
-  const porf_key_slot* const s = porf_key_at(k, 0u);
-  if (porf_key_is(s, k, 0u)) return s->found;
+  const porf_key_slot* const s = porf_key_known(k, 0u);
+  if (s != NULL) return s->found;
   const u32 h = porf_key_hash((u32)k);
   porf_key_learn(k, 0u, h);
   return h;
 }
 // texts have room for 4 bytes
 ${sti}i32 porf_bytes_eq(const u8* x, const u8* y, u32 n) {
-  if (n > 16u) return memcmp(x, y, n) == 0;
-  if (n >= 8u) return ((porf_load_un_u64(x) ^ porf_load_un_u64(y)) | (porf_load_un_u64(x + n - 8) ^ porf_load_un_u64(y + n - 8))) == 0;
+  if (n >= 8u) {
+    for (; n > 8u; n -= 8u, x += 8, y += 8) if (porf_load_un_u64(x) != porf_load_un_u64(y)) return 0;
+    return porf_load_un_u64(x + n - 8) == porf_load_un_u64(y + n - 8);
+  }
   if (n >= 4u) return ((porf_load_un_u32(x) ^ porf_load_un_u32(y)) | (porf_load_un_u32(x + n - 4) ^ porf_load_un_u32(y + n - 4))) == 0;
   return ((porf_load_un_u32(x) ^ porf_load_un_u32(y)) & ((1u << n * 8u) - 1u)) == 0;
 }
+${sti}i32 porf_text_is(u32 a, u32 b) {
+  const u32 n = *(const u32*)(MEM + b);
+  return *(const u32*)(MEM + a) == n && porf_bytes_eq(MEM + a + 4, MEM + b + 4, n);
+}
 // is the key of an entry this text
 ${sti}i32 porf_entry_is(const u8* e, u32 k) {
-  const u32 own = *(const u32*)(e + 4), n = *(const u32*)(MEM + k);
-  if (e[18] == ${TYPES.bytestring}) return own == k || (*(const u32*)(MEM + own) == n && porf_bytes_eq(MEM + own + 4, MEM + k + 4, n));
+  const u32 own = *(const u32*)(e + 4);
+  if (e[18] == ${TYPES.bytestring}) return own == k || porf_text_is(own, k);
   return e[18] == ${TYPES.string} && porf_str_eq((jsval){own, ${TYPES.string}}, (jsval){k, ${TYPES.bytestring}});
 }
 // index + 1 in a dictionary, 0 when absent (its index would have it at *at), -1 when that has to be made first
@@ -6866,16 +6886,23 @@ ${sti}u32 porf_entry_known(const u8* p, const u8* e, u32 i, jsbits k) {
   const u32 w = *(const u32*)(e + 16);
   return (w >> 16 & 255u | (u32)(JV_PATTERN >> 43)) == (u32)(k >> 43) ? w : 1u;
 }
-// index + 1 of a text in a dictionary, 0 when absent, -1 when the library has to look
-${sti}i32 porf_dict_index(jsbits o, jsbits k, u32* h, u32* at) {
-  const u8* const p = MEM + (u32)o;
-  u16* const hint = porf_key_hint(k, (u32)o);
-  if (porf_entry_known(p, MEM + *(const u32*)(p + 12) + *hint * 20ull, *hint, k) != 1u) return *hint + 1;
+// whether it has the same text from somewhere else
+${sti}i32 porf_entry_same(const u8* p, const u8* e, u32 i, jsbits k) {
+  return i < *(const u32*)p && PORF_IS_BYTES(k) && e[18] == ${TYPES.bytestring} && porf_text_is(*(const u32*)(e + 4), (u32)k);
+}
+// index + 1 of a text in a dictionary, 0 when absent, -1 when the library has to look. not where the hint says
+${st}PORF_NOINLINE i32 porf_dict_look(jsbits o, jsbits k, u32* h, u32* at) {
   if (!PORF_IS_BYTES(k)) return -1;
   *h = porf_key_hashed(k);
-  const i32 i = porf_dict_find(p, (u32)k, *h, at);
-  if (i > 0) *hint = (u16)(i - 1);
+  const i32 i = porf_dict_find(MEM + (u32)o, (u32)k, *h, at);
+  if (i > 0) porf_key_hinted(k, (u32)o, (u32)i - 1u);
   return i;
+}
+${sti}PORF_ALWAYS_INLINE i32 porf_dict_index(jsbits o, jsbits k, u32* h, u32* at) {
+  const u8* const p = MEM + (u32)o;
+  const u32 i = porf_key_hint(k, (u32)o);
+  const u8* const e = MEM + *(const u32*)(p + 12) + i * 20ull;
+  return porf_entry_known(p, e, i, k) != 1u || (porf_key_asked(k, (u32)o) && porf_entry_same(p, e, i, k)) ? (i32)i + 1 : porf_dict_look(o, k, h, at);
 }
 // nobody up the prototype chain has a key with this hash
 ${sti}i32 porf_chain_lacks(const u8* p, u32 h) { return *(const u32*)(p + 8) == 0u && (p[5] != 0u || porf_root_lacks(h)); }
@@ -6889,8 +6916,8 @@ ${st}PORF_NOINLINE i32 porf_key_own(jsbits o, jsbits k) {
     const i32 i = porf_dict_index(o, k, &h, &at);
     return i < 0 ? -1 : i > 0 ? 1 : porf_chain_lacks(p, h) ? 0 : 2;
   }
-  const porf_key_slot* const s = porf_key_at(k, shape);
-  return !porf_key_is(s, k, shape) ? -1 : s->found == PORF_KEY_NONE ? 0 : (s->found & 65535u) != 0u ? 1 : 2;
+  const porf_key_slot* const s = porf_key_known(k, shape);
+  return s == NULL ? -1 : s->found == PORF_KEY_NONE ? 0 : (s->found & 65535u) != 0u ? 1 : 2;
 }
 // 1: gone or never there, see __Porffor_object_removeEntry
 ${st}PORF_NOINLINE i32 porf_key_delete(jsbits o, jsbits k) {
@@ -6916,7 +6943,7 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_key_find(jsbits o, jsbits k) {
   if (porf_is_dict(o)) {
     const u8* const p = MEM + (u32)o;
     u32 h, at;
-    const i32 i = porf_dict_index(o, k, &h, &at);
+    const i32 i = porf_dict_look(o, k, &h, &at);
     if (i > 0) {
       const u8* const e = MEM + *(const u32*)(p + 12) + (u32)(i - 1) * 20ull;
       if (!(e[16] & 1u) && e[17] != ${TYPES.__porffor_rope}) return porf_box(porf_load_un_f64(e + 8), e[17]);
@@ -6924,26 +6951,33 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_key_find(jsbits o, jsbits k) {
   }
   return ${getAt}(porf_unpack(o), porf_unpack(k));
 }
+${st}PORF_NOINLINE PORF_CC jsval porf_key_get_text(jsbits o, jsbits k) {
+  const u8* const p = MEM + (u32)o;
+  const u32 i = porf_key_hint(k, (u32)o);
+  const u8* const e = MEM + *(const u32*)(p + 12) + i * 20ull;
+  return porf_entry_same(p, e, i, k) && !(e[16] & 1u) && e[17] != ${TYPES.__porffor_rope} ? porf_box(porf_load_un_f64(e + 8), e[17]) : porf_key_find(o, k);
+}
 ${st}PORF_NOINLINE PORF_CC jsval porf_key_get(jsbits o, jsbits k) {
   if (PORF_IS_OBJECT(o)) {
     const u8* const p = MEM + (u32)o;
     const u8* const values = MEM + *(const u32*)(p + 12);
     const u32 shape = *(const u16*)(p + 6);
     if (shape == 0u) {
-      const u32 i = *porf_key_hint(k, (u32)o);
+      const u32 i = porf_key_hint(k, (u32)o);
       const u8* const e = values + i * 20ull;
       const u32 w = porf_entry_known(p, e, i, k), type = w >> 8 & 255u;
       if (!(w & 1u) && type != ${TYPES.__porffor_rope}) return porf_box(porf_load_un_f64(e + 8), type);
+      if (porf_key_asked(k, (u32)o)) PORF_TAIL return porf_key_get_text(o, k);
     } else {
-      const porf_key_slot* const s = porf_key_at(k, shape);
-      if (porf_key_is(s, k, shape)) {
+      const porf_key_slot* const s = porf_key_known(k, shape);
+      if (s != NULL) {
         const u32 at = s->at;
         if (at != 0u) return porf_box(((const f64*)values)[at & 32767u], values[at >> 16u]);
         if (s->found == PORF_KEY_NONE) return JV_UNDEFINED;
       }
     }
   }
-  return porf_key_find(o, k);
+  PORF_TAIL return porf_key_find(o, k);
 }
 ` : ''}
 ${setAt || setAtStrict ? `// has to be there and writable, or be what an object like this got before
@@ -6953,14 +6987,14 @@ ${sti}PORF_ALWAYS_INLINE i32 porf_key_put(jsbits o, jsbits k, jsval v) {
   u8* const values = MEM + *(const u32*)(p + 12);
   const u32 shape = *(const u16*)(p + 6);
   if (shape == 0u) {
-    const u32 i = *porf_key_hint(k, (u32)o);
+    const u32 i = porf_key_hint(k, (u32)o);
     u8* const e = values + i * 20ull;
     if ((porf_entry_known(p, e, i, k) & 9u) != 8u) return 0;
     porf_store_un_f64(e + 8, v.val);
     e[17] = (u8)v.type;
   } else {
-    const porf_key_slot* const s = porf_key_at(k, shape);
-    if (!porf_key_is(s, k, shape)) return 0;
+    const porf_key_slot* const s = porf_key_known(k, shape);
+    if (s == NULL) return 0;
     u32 at = s->at;
     if (!(at & 32768u)) {
       const u32 n = *(const u32*)p, i = n & 65535u, g = i >> 3u;
@@ -6975,13 +7009,13 @@ ${sti}PORF_ALWAYS_INLINE i32 porf_key_put(jsbits o, jsbits k, jsval v) {
   if (porf_gc_type_can_reference(v.type)) porf_gc_barrier((u32)o, ${TYPES.object});
   return 1;
 }
-// adds it when there is room
+// what porf_key_put didn't find. adds it when there is room
 ${st}i32 porf_dict_put(jsbits o, jsbits k, jsval v) {
   if (!porf_is_dict(o)) return 0;
   u8* const p = MEM + (u32)o;
   u8* const entries = MEM + *(const u32*)(p + 12);
-  u32 h, at;
-  const i32 found = porf_dict_index(o, k, &h, &at);
+  u32 h, at = porf_key_hint(k, (u32)o);
+  const i32 found = porf_key_asked(k, (u32)o) && porf_entry_same(p, entries + at * 20ull, at, k) ? (i32)at + 1 : porf_dict_look(o, k, &h, &at);
   if (found < 0) return 0;
   const u32 i = found > 0 ? (u32)found - 1u : *(const u32*)p;
   u8* const e = entries + i * 20ull;
@@ -6996,7 +7030,7 @@ ${st}i32 porf_dict_put(jsbits o, jsbits k, jsval v) {
     if (n > 32768u) *(u32*)(entries + n * 20ull + (at >> 2) * 20ull + (at & 3u) * 4u) = i + 1u;
       else if (p[4] & 8u) *(u16*)(entries + n * 20ull + (at >> 3) * 20ull + (at & 7u) * 2u) = (u16)(i + 1u);
     *(u32*)p = i + 1u;
-    *porf_key_hint(k, (u32)o) = (u16)i;
+    porf_key_hinted(k, (u32)o, i);
   }
   porf_store_un_f64(e + 8, v.val);
   e[17] = (u8)v.type;

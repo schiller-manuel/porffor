@@ -650,9 +650,8 @@ export const __Porffor_object_keyIndex = (obj: any, key: any): i32 => {
 
   let known: i32 = -1;
   Porffor.c`{
-    const jsbits k = porf_key_bits(${key});
-    const porf_key_slot* const s = porf_key_at(k, (u32)${shape});
-    if (porf_key_is(s, k, (u32)${shape})) ${known} = s->found == PORF_KEY_LACKING && s->epoch != (u32)${icEpoch} ? 0 : (i32)s->found;
+    const porf_key_slot* const s = porf_key_known(porf_key_bits(${key}), (u32)${shape});
+    if (s != NULL) ${known} = s->found == PORF_KEY_LACKING && s->epoch != (u32)${icEpoch} ? 0 : (i32)s->found;
   }`;
   if (known == -1) return __Porffor_object_keyIndexNew(obj, key, shape);
   keyCacheHit = 1;
@@ -685,14 +684,14 @@ export const __Porffor_object_knownEntry = (obj: any, key: any): i32 => {
   if (Porffor.IR.loadU16(obj, 6) != 0) return 0;
   const owner: i32 = Porffor.IR.ptr(obj);
   let i: i32 = 0;
-  Porffor.c`${i} = *porf_key_hint(porf_pack(${key}), (u32)${owner});`;
+  Porffor.c`${i} = porf_key_hint(porf_pack(${key}), (u32)${owner});`;
   if (i >= Porffor.IR.loadI32(obj, 0)) return 0;
   const entryPtr: i32 = Porffor.IR.loadI32(obj, 12) + i * 20;
   return Porffor.fastAnd(Porffor.IR.loadI32(entryPtr, 4) == Porffor.IR.ptr(key), Porffor.IR.loadU8(entryPtr, 18) == Porffor.type(key)) ? entryPtr : 0;
 };
 export const __Porffor_object_learnEntry = (obj: any, key: any, i: i32): void => {
   const owner: i32 = Porffor.IR.ptr(obj);
-  Porffor.c`*porf_key_hint(porf_pack(${key}), (u32)${owner}) = (u16)${i};`;
+  Porffor.c`porf_key_hinted(porf_pack(${key}), (u32)${owner}, (u32)${i});`;
 };
 
 export const __Porffor_object_keySeen = (): boolean => keyCacheHit == 1;
@@ -720,9 +719,8 @@ export const __Porffor_object_appendKnown = (obj: any, key: any, value: any): bo
   const shape: i32 = Porffor.IR.loadU16(obj, 6);
   let next: i32 = 0;
   Porffor.c`{
-    const jsbits k = porf_key_bits(${key});
-    const porf_key_slot* const s = porf_key_at(k, (u32)${shape});
-    if (porf_key_is(s, k, (u32)${shape}) && (s->found == PORF_KEY_NONE || s->added == (u32)${icEpoch})) ${next} = s->next;
+    const porf_key_slot* const s = porf_key_known(porf_key_bits(${key}), (u32)${shape});
+    if (s != NULL && (s->found == PORF_KEY_NONE || s->added == (u32)${icEpoch})) ${next} = s->next;
   }`;
   if (Porffor.fastOr(next == 0, Porffor.IR.loadU8(obj, 4) != 0)) return false;
   const proto: i32 = Porffor.IR.loadI32(obj, 8);

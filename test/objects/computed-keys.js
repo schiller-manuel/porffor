@@ -121,6 +121,28 @@ const eq = (a, b, m) => { if (!Object.is(a, b)) fail(m + ': ' + String(a) + ' in
   }
 }
 
+// equal texts from somewhere else, and ones that differ in one place
+{
+  const dict = {}, table = {}, wide = {}, texts = [];
+  for (let i = 0; i < 300; i++) { dict['k' + more + i] = i; table['k' + i] = i; wide['\u4e2d' + more + i] = i; }
+  for (let n = 1; n < 26; n++) texts.push('abcdefghijklmnopqrstuvwxyz'.slice(0, n + more.length));
+  for (const o of [ dict, table, wide ]) for (const t of texts) o[t] = t.length;
+  const copies = texts.map(t => [ ...t ].map(c => c + more).join('')), others = copies.flatMap(t => [ ...t ].map((c, i) => t.slice(0, i) + 'Z' + more + t.slice(i + 1)));
+  const same = copies.map(t => [ ...t ].join(more));
+  for (let r = 0; r < 4; r++) for (const o of [ dict, table, wide ]) {
+    for (const from of [ copies, same ]) for (const t of from) { eq(get(o, t), t.length + (r ? .5 : 0), 'equal text'); eq(t in o, true, 'equal text'); eq(own(o, t), true, 'equal text'); }
+    for (const t of same) set(o, t, t.length + .5);
+    for (const t of others) { eq(get(o, t), undefined, 'another text'); eq(t in o, false, 'another text'); eq(own(o, t), false, 'another text'); }
+    for (let i = 0; i < 300; i += 7) { eq(get(o, (o === wide ? '\u4e2d' : 'k') + more + i), i, 'built'); eq(get(o, (o === wide ? '\u4e2e' : 'K') + more + i), undefined, 'built'); }
+  }
+  for (const o of [ dict, table, wide ]) for (let r = 0; r < 3; r++) {
+    for (const t of same) { eq(delete o[t], true, 'delete'); eq(get(o, t), undefined, 'deleted'); eq(t in o, false, 'deleted'); }
+    for (const t of copies) { eq(own(o, t), false, 'deleted'); set(o, t, r); }
+    for (const t of same) eq(get(o, t), r, 'added again');
+    eq(Object.keys(o).length, 300 + texts.length, 'added again'); eq(Object.keys(o).at(-1), texts.at(-1), 'added again');
+  }
+}
+
 // more keys than there are short references to entries
 {
   const d = {}, keys = []; for (let i = 0; i < 70000; i++) keys.push('k' + more + i);
