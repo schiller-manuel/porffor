@@ -25,7 +25,7 @@ const wantsInt = (c, i, av, depth = 0, seen = new Set()) => depth < 12 && seen.s
   return !(av.f & D) && whole && (COMPARE.has(u.x) || u.x === '-' || u.x === '*');
 });
 
-const asked = (i, depth = 0) => i.uses.some(u => u.op === 'refine' && depth < 3 ? asked(u, depth + 1) : u.op === 'typeof' || u.op === 'bin' && u.x[1] === '=' && /^[=!]/.test(u.x) && (y => y.op === 'const' && y.x == null)(u.a[u.a[0] === i ? 1 : 0]));
+const asked = (i, depth = 0) => i.uses.some(u => u.op === 'refine' && depth < 3 ? asked(u, depth + 1) : u.op === 'typeof' || i.op !== 'getelem' && (u.op === 'br' || u.op === 'un' && u.x === '!') || u.op === 'bin' && u.x[1] === '=' && /^[=!]/.test(u.x) && (y => y.op === 'const' && y.x == null)(u.a[u.a[0] === i ? 1 : 0]));
 
 const TEXT = new Set([ 'charCodeAt', 'codePointAt', 'charAt', 'substring', 'substr', 'startsWith', 'endsWith', 'toLowerCase', 'toUpperCase', 'trim', 'trimStart', 'trimEnd', 'padStart', 'padEnd', 'split', 'replace', 'replaceAll', 'localeCompare', 'repeat' ]);
 const wantsString = (c, i, av) => (av.f & (S | O)) === (S | O) && i.uses.some(u => u.op === 'callm' && u.a[0] === i && TEXT.has(u.x.key) && inLoop(c.ssa).has(u.b));
