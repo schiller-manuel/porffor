@@ -6811,8 +6811,33 @@ ${sti}void porf_dict_added(const u8* p, u8* entries, u32 capacity, u32 at, u32 i
   if (capacity > 32768u) *(u32*)(entries + capacity * 20ull + (at >> 2) * 20ull + (at & 3u) * 4u) = i + 1u;
     else if (p[4] & 8u) *(u16*)(entries + capacity * 20ull + (at >> 3) * 20ull + (at & 7u) * 2u) = (u16)(i + 1u);
 }
-// index + 1 of a hash in the keys of a shape, 0 when absent, -1 when its index has to be made first. see __Porffor_object_shapeFind
 static u32 porf_shapes;
+// values with room for so many, see __Porffor_object_ensureCapacity
+${st}PORF_NOINLINE u32 porf_shape_grow(u32 o, u32 needed) {
+  u8* const p = MEM + o;
+  const u32 n = *(const u16*)p, from = *(const u32*)(p + 12);
+  u32 shape = *(const u16*)(p + 6), capacity = *(const u16*)(p + 2);
+  // what others that went on from here got to
+  const u32 room = MEM[porf_shapes + shape * 24u + 23u];
+  if (capacity == 0u) capacity = 1u;
+  while (capacity < needed) capacity *= 2u;
+  if (room > capacity) capacity = room < capacity * 4u ? room : capacity * 4u;
+  if (capacity > 8u) capacity = (capacity + 7u) & ~7u;
+  if (capacity <= 255u) while (shape > 1u) {
+    u8* const node = MEM + porf_shapes + shape * 24u;
+    shape = *(const u16*)(node + 4);
+    if (node[23] < capacity && (capacity <= 8u || shape - 2u >= 2u)) node[23] = (u8)capacity;
+  }
+  const u32 to = porf_alloc(capacity <= 8u ? 8u + capacity * 8u : capacity * 9u, 0);
+  // slots past the size stay zero for the gc's whole-block scans
+  memcpy(MEM + to, MEM + from, (n >> 3) * 72u + (n & 7u ? 8u + (n & 7u) * 8u : 0u));
+  *(u16*)(p + 2) = (u16)capacity;
+  *(u32*)(p + 12) = to;
+  porf_gc_barrier(o, ${TYPES.object});
+  porf_gc_values_moved(o, from);
+  return to;
+}
+// index + 1 of a hash in the keys of a shape, 0 when absent, -1 when its index has to be made first. see __Porffor_object_shapeFind
 ${sti}i32 porf_shape_find(u32 shape, u32 h) {
   if (shape == 1u) return 0;
   const u8* const node = MEM + porf_shapes + shape * 24u;
@@ -7280,7 +7305,18 @@ ${st}i32 porf_dict_put(jsbits o, jsbits k, jsval v) {
   u8* const entries = MEM + *(const u32*)(p + 12);
   const u32 shape = *(const u16*)(p + 6);
   if (shape != 0u) {
-    if (porf_key_known(k, shape) != NULL) return 0;
+    const porf_key_slot* const s = porf_key_known(k, shape);
+    if (s != NULL) {
+      const u32 n = *(const u16*)p, next = s->next;
+      if (next == 0u || s->found != PORF_KEY_NONE || p[4] != 0u || n != *(const u16*)(p + 2)) return 0;
+      u8* const values = MEM + porf_shape_grow((u32)o, n + 1u);
+      *(u16*)p = (u16)(n + 1u);
+      *(u16*)(p + 6) = (u16)next;
+      ((f64*)values)[n + (n >> 3) + 1u] = v.val;
+      values[n + (n >> 3) * 64u] = (u8)v.type;
+      porf_gc_barrier((u32)o, ${TYPES.object});
+      return 1;
+    }
     const u32 found = porf_shape_look(p, shape, k), i = (found & 65535u) - 1u;
     if (i >= 65534u || (found & 0x90000u) != 0x80000u) return 0;
     ((f64*)entries)[i + (i >> 3) + 1u] = v.val;

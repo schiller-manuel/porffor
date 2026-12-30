@@ -104,24 +104,10 @@ export const __Porffor_object_valuesMoved = (obj: any, from: i32): void => {
 export const __Porffor_object_ensureCapacity = (obj: any, needed: i32): i32 => {
   const entriesPtr: i32 = Porffor.IR.loadI32(obj, 12);
   if (Porffor.IR.loadU16(obj, 6) != 0) {
-    let capacity: i32 = Porffor.IR.loadU16(obj, 2);
-    if (needed <= capacity) return entriesPtr;
-
-    if (capacity == 0) capacity = 1;
-    while (capacity < needed) capacity *= 2;
-    // copied slot by slot so slots past the size stay zero for the gc's whole-block scans
-    if (capacity > 8) capacity = ((capacity + 7) >> 3) << 3;
-    __Porffor_object_outgrown(Porffor.IR.loadU16(obj, 6), capacity);
-    const values: i32 = Porffor.malloc(__Porffor_object_valuesBytes(capacity));
-    const count: i32 = Porffor.IR.loadU16(obj, 0);
-    for (let i: i32 = 0; i < count; i++) {
-      Porffor.IR.storeF64(__Porffor_object_valueAt(values, i), 0, Porffor.IR.loadF64(__Porffor_object_valueAt(entriesPtr, i), 0));
-      Porffor.IR.storeU8(__Porffor_object_typeAt(values, i), 0, Porffor.IR.loadU8(__Porffor_object_typeAt(entriesPtr, i), 0));
-    }
-    Porffor.IR.storeU16(obj, 2, capacity);
-    Porffor.IR.storeI32(obj, 12, values);
-    Porffor.IR.gcBarrier(obj, Porffor.TYPES.object);
-    __Porffor_object_valuesMoved(obj, entriesPtr);
+    if (needed <= Porffor.IR.loadU16(obj, 2)) return entriesPtr;
+    const owner: i32 = Porffor.IR.ptr(obj);
+    let values: i32 = 0;
+    Porffor.c`${values} = (i32)porf_shape_grow((u32)${owner}, (u32)${needed});`;
     return values;
   }
 
@@ -220,20 +206,6 @@ export const __Porffor_object_newFrom = (proto: any, capacity: i32, at: i32): ob
     Porffor.IR.storeI32(at, 4, Porffor.IR.loadU16(obj, 6));
   }
   return obj;
-};
-
-// objects like this one get that room from the start
-export const __Porffor_object_outgrown = (shape: i32, capacity: i32): void => {
-  if (capacity > 8) return;
-  while (shape > 3) {
-    const node: i32 = shapeTable + shape * 24;
-    const parent: i32 = Porffor.IR.loadU16(node, 4);
-    if (Porffor.fastOr(parent == 2, parent == 3)) {
-      if (Porffor.IR.loadU8(node, 23) < capacity) Porffor.IR.storeU8(node, 23, capacity);
-      return;
-    }
-    shape = parent;
-  }
 };
 
 export const __Porffor_object_shapeDescriptors = (shape: i32): i32 => Porffor.IR.loadI32(shapeTable + shape * 24, 8);
@@ -485,20 +457,22 @@ export const __Porffor_object_slotHash = (obj: any, i: i32): i32 => {
   return Porffor.IR.loadI32(__Porffor_object_shapeDescriptors(shape) + 8 + i * 12, 0);
 };
 
+// the text of an index from porf_index_put, nobody needed it before
+export const __Porffor_object_indexKey = (obj: any, entryPtr: i32): any => {
+  const index: i32 = Porffor.IR.loadI32(entryPtr, 4);
+  let key: any = undefined;
+  Porffor.c`${key} = porf_num_to_str((f64)${index});`;
+  Porffor.IR.storeI32(entryPtr, 4, key);
+  Porffor.IR.storeU8(entryPtr, 18, Porffor.type(key));
+  Porffor.IR.gcBarrierValue(obj, Porffor.TYPES.object, key);
+  return key;
+};
+
 export const __Porffor_object_slotKey = (obj: any, i: i32): any => {
   const shape: i32 = Porffor.IR.loadU16(obj, 6);
   if (shape == 0) {
     const entryPtr: i32 = Porffor.IR.loadI32(obj, 12) + i * 20;
-    // an index from porf_index_put, nobody needed its text before
-    if (Porffor.IR.loadU8(entryPtr, 18) == Porffor.TYPES.number) {
-      const index: i32 = Porffor.IR.loadI32(entryPtr, 4);
-      let key: any = undefined;
-      Porffor.c`${key} = porf_num_to_str((f64)${index});`;
-      Porffor.IR.storeI32(entryPtr, 4, key);
-      Porffor.IR.storeU8(entryPtr, 18, Porffor.type(key));
-      Porffor.IR.gcBarrierValue(obj, Porffor.TYPES.object, key);
-      return key;
-    }
+    if (Porffor.IR.loadU8(entryPtr, 18) == Porffor.TYPES.number) return __Porffor_object_indexKey(obj, entryPtr);
     return Porffor.as(Porffor.IR.loadI32(entryPtr, 4), Porffor.IR.loadU8(entryPtr, 18));
   }
   const d: i32 = __Porffor_object_shapeDescriptors(shape) + 8 + i * 12;
