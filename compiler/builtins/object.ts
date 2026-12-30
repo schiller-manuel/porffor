@@ -212,7 +212,15 @@ export const __Object_fromEntries = (iterable: any): object => {
 };
 
 
+// see porf_key_own
+export const __Porffor_object_owns = (obj: any, prop: any): i32 => {
+  let own: i32 = 0;
+  Porffor.c`${own} = porf_key_own(porf_pack(${obj}), porf_pack(${prop}));`;
+  return own;
+};
 export const __Object_prototype_hasOwnProperty = function (this: any, prop: any): boolean {
+  const own: i32 = __Porffor_object_owns(this, prop);
+  if (own != -1) return own == 1;
   const p: any = ecma262.ToPropertyKey(prop);
   if (this == null) throw new TypeError('Argument is nullish, expected object');
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
@@ -245,11 +253,15 @@ export const __Object_prototype_hasOwnProperty = function (this: any, prop: any)
 };
 
 export const __Object_hasOwn = (obj: any, prop: any): boolean => {
+  const own: i32 = __Porffor_object_owns(obj, prop);
+  if (own != -1) return own == 1;
   if (obj == null) throw new TypeError('Argument is nullish, expected object');
   return Porffor.callThis(__Object_prototype_hasOwnProperty, obj, prop);
 };
 
 export const __Porffor_object_in = (obj: any, prop: any): boolean => {
+  const own: i32 = __Porffor_object_owns(obj, prop);
+  if (Porffor.fastAnd(own != -1, own != 2)) return own == 1;
   if (!Porffor.object.isObject(obj)) throw new TypeError("Cannot use 'in' operator to search for a property in a primitive");
   let seen: boolean = false;
   if (Porffor.type(obj) == Porffor.TYPES.object) if (Porffor.IR.ptr(obj) != 0) {
