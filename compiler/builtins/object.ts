@@ -362,6 +362,7 @@ export const __Porffor_object_instanceofType = (obj: any, type: i32, proto: i32)
     // nothing set on it, or on any other of its type
     let changed: i32 = 0;
     if (t == Porffor.TYPES.array) changed = Porffor.IR.loadI32(obj, 12);
+      else if (t == Porffor.TYPES.function) changed = Porffor.IR.loadI32(obj, 8);
       else Porffor.c`${changed} = porf_own_props[(u32)${t} & 255u];`;
     if (changed == 0) return true;
   }
