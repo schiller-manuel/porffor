@@ -1428,7 +1428,7 @@ export class Body {
     if ((rep === 'ref' || rep === 'box' || rep === 'jv') && this.heapValue(v) && !obj.startsWith('(IMG + ') && !(made && !(v.av.f & BIG) && /^(\w+\()?v\d+\)?$/.test(v.code))) this.line(`WB(${obj}, ${off}, 0);`);
   }
   unlessNumber(v, rep, code) { return rep === 'box' && v.av.f & NUM ? `if (!ISNUM(${code})) ` : ''; }
-  heapValue(v) { return v.av.o.some(x => x.alloc || x.ctor || !x.single) || (v.av.f & S && !v.av.s) || (v.av.f & (O | BIG | SYM)) !== 0; }
+  heapValue(v) { return v.av.o.some(x => x.alloc || x.ctor || !x.insts.length) || (v.av.f & S && !v.av.s) || (v.av.f & (O | BIG | SYM)) !== 0; }
   setprop(i, key = i.x, v = this.val(i.a[1]), o = this.receiver(i)) {
     if (isBot(o.av)) return;
     if (isPrivate(key)) { o = this.ownPrivate(o, key); if (isBot(o.av)) return; }
@@ -1940,14 +1940,14 @@ export class Body {
   }
   callMethod(i, o, key, args, done) {
     this.dispatch(o.av.o, o.code, c => {
-      const src = this.source(c, key, o.code), f = src.v.av;
+      const src = this.source(c, key, o.code), held = this.a.heldBy(c, o.av.inst, key), f = held ?? src.v.av;
       if (src.v.getter) return { text: src.text, v: { get: src.v, thisAv: objOf(c, o.av.inst) } };
       const thisAv = objOf(c, o.av.inst);
       const fixed = this.layout.isConst(f) && f.o.length === 1 && f.o[0].kind === 'func' && !(f.o[0].fn.cls && f.o[0].fn.constructs);
       const t = fixed ? this.a.cloneFor(f.o[0], thisAv, args.length, args.map(y => y.lit ?? null), false, args.map(y => y.av)) : null;
       // one version can be of several closures
       const own = t && this.em.signature(t).params.some(p => p.kind === 'env' || p.kind === 'self');
-      return { text: !t ? `${src.text} ${c.id}` : own ? `c${t.id} ${f.o[0].id}` : `c${t.id}`, v: { f: src.v, thisAv } };
+      return { text: !t ? `${src.text} ${c.id}` : own ? `c${t.id} ${f.o[0].id}` : `c${t.id}`, v: { f: held ? this.constSource(held).v : src.v, thisAv } };
     }, (v, classes) => {
       const av = classes.length === 1 ? v.thisAv : withFlags(o.av, 0, classes);
       if (v.get) return this.found(i, v.get, classes, o, f => this.callValue(i, f, { av, rep: 'ref', code: o.code }, args, done));
