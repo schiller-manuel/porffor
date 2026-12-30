@@ -306,7 +306,7 @@ const OTHERS = {
       if (x.realm) {
         if (f.accessor) { a.setProp(c, i, objOf(x), key, v); continue; }
         fixed();
-        a.escape(v);
+        a.putOn(x, key, v);
         a.writeField(f, v);
         continue;
       }

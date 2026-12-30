@@ -176,7 +176,9 @@ export class Clone {
 
 const LIBRARY = new Set([ 'cast', 'rawbin', 'rawlen', 'setrawlen', 'rawelem', 'anyelem', 'setrawelem', 'rawdyn', 'libget', 'libset', 'libcall', 'intrinsic', 'flag' ]);
 export const isTyped = V.isTyped;
-const LANGUAGE = new Set(Object.values(MEMBERS).flat().flatMap(x => x.split(' ')).concat([ 'toString', 'valueOf', 'toJSON', 'then', 'constructor', 'next', 'return', 'throw', 'get', 'set', 'message', 'name', 'stack' ]));
+// what the language asks of any object, and of the kinds it has itself
+const PROTOCOL = new Set([ 'toString', 'valueOf', 'toJSON', 'then', 'constructor', 'next', 'return', 'throw', 'get', 'set', 'message', 'name', 'stack' ]);
+const LANGUAGE = new Set([ ...Object.values(MEMBERS).flat().flatMap(x => x.split(' ')), ...PROTOCOL ]);
 export const known = x => !x.leaked && !x.realm && (x.kind === 'object' || x.kind === 'array' || x.kind === 'func' || x.kind === 'regexp' || x.kind === 'error');
 const general = o => (o.f & O) !== 0 || o.o.some(x => !isTyped(x) && !x.realm);
 
@@ -365,7 +367,7 @@ export class Analysis {
     this.asked = new Map();
     this.holding = new Set([ ...this.given.values() ].flat().map(x => x.o));
     this.elsewhere = new Set([ ...this.holding ].filter(x => x !== this.realm.global));
-    for (const k of [ ...this.given.keys() ]) if (LANGUAGE.has(k) || isSymbolName(k)) this.giveOut(k);
+    for (const k of [ ...this.given.keys() ]) if (LANGUAGE.has(k) || isSymbolName(k)) this.giveOut(k, null, PROTOCOL.has(k) || isSymbolName(k) ? null : this.realm.global);
     if (this.given.size) for (const k of strings(root.node)) if (this.given.has(k)) this.ask(k);
     this.enter(this.main);
   }
@@ -673,6 +675,7 @@ export class Analysis {
       if (o.realm && !o.leaked && !this.frozen) {
         o.leaked = true;
         this.loosenings++;
+        if (o === this.global) for (const f of o.fields.values()) if (f.runtime) this.escape(f.av);
         if (o.askers) for (const n of o.askers) this.push(n);
         this.seeWild();
       }
@@ -763,8 +766,8 @@ export class Analysis {
   giveOut(key = null, from = null, but = null) {
     if (this.frozen) return;
     for (const k of key === null ? [ ...this.given.keys() ] : this.given.has(key) ? [ key ] : []) {
-      const l = this.given.get(k), rest = l.filter(x => from ? x.o !== from : x.o === but);
-      if (rest.length === l.length) continue;
+      const l = this.given.get(k), rest = l?.filter(x => from ? x.o !== from : x.o === but);
+      if (rest?.length === l?.length) continue; // giving one out can do the same for others
       if (rest.length) this.given.set(k, rest); else this.given.delete(k);
       for (const x of l) if (!rest.includes(x)) this.escape(this.avOf(x.v));
     }
@@ -2350,7 +2353,7 @@ export class Analysis {
           if (!own.exists && !set.maybe) continue;
         }
       }
-      if (x.realm) this.escape(v);
+      this.putOn(x, key, v);
       this.writeField(own, v);
       if (x.kind === 'array') {
         x.anyName = true;
@@ -2359,6 +2362,8 @@ export class Analysis {
       }
     }
   }
+  // only code holding the global object finds what is on it, all else can come from any value's prototypes
+  putOn(x, key, v) { if (x.realm && (x !== this.global || x.leaked || PROTOCOL.has(key) || isSymbolName(key))) this.escape(v); }
   readOnly(x) {
     this.throws('TypeError');
     if (!x.realm) this.expose(x);
