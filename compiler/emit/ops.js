@@ -58,29 +58,25 @@ export default B => {
   };
 
   B.superCall = function (i) {
-    const parent = this.val(i.a[0]), target = this.val(i.a[1]), spread = i.op === 'superspread';
-    const own = this.param('this', this.c.thisv), self = { ...own, av: withFlags(own.av, O) }, done = r => this.assign(i, r);
-    const result = r => this.constructed(r, self, done);
-    const known = (x, f) => {
-      if (!x.fn?.constructs) return this.line(this.throwText('TypeError', 'Super constructor is not a constructor'));
-      const list = spread ? this.val(i.a[2]) : null;
-      if (spread && !list.av.o.every(isTyped)) return general(f);
-      this.callTarget(i, x, f, self, spread ? [] : this.args(i, 2), result, { isSuper: true, newt: target, ...(spread ? { list } : {}) });
+    const parent = this.val(i.a[0]), target = this.val(i.a[1]), own = this.param('this', this.c.thisv), self = { ...own, av: withFlags(own.av, O) }, done = r => this.assign(i, r);
+    const call = (args, list) => {
+      const known = (x, f) => {
+        if (!x.fn?.constructs) return this.line(this.throwText('TypeError', 'Super constructor is not a constructor'));
+        this.callTarget(i, x, f, self, args, r => this.constructed(r, self, done), { isSuper: true, newt: target, list });
+      };
+      this.split(parent, f => this.dispatch(f.av.o, f.code, c => ({ text: String(c.id), v: c }), c => known(c, { ...f, av: objOf(c, c.single) })), f => {
+        if (!f.av.f && f.av.o.length === 1 && f.av.o[0].kind === 'func') return known(f.av.o[0], f);
+        const b = any(this.temp('u64', this.em.conv(f, 'box')), f.av);
+        const ok = this.builtin('__ecma262_IsConstructor', [ b ], BOOLEAN);
+        this.line(`if (!${this.em.conv(ok, 'b')}) ${this.throwText('TypeError', 'Super constructor is not a constructor')}`);
+        const given = args.map(x => this.arg(x)), all = list ? this.arg(this.plainList(list)) : null;
+        const s = any(this.temp('u64', this.em.conv(self, 'box')), self.av), nt = this.arg(target);
+        const r = this.result(callValue(this.arg(b), this.arg(s), given, { target: nt, list: all }));
+        const fix = this.em.superResult();
+        done({ av: OBJECT, rep: 'box', code: `${fix}(${r.code}, ${s.code}, ${b.code})`, effect: true });
+      });
     };
-    const general = f => {
-      const b = any(this.temp('u64', this.em.conv(f, 'box')), f.av);
-      const ok = this.builtin('__ecma262_IsConstructor', [ b ], BOOLEAN);
-      this.line(`if (!${this.em.conv(ok, 'b')}) ${this.throwText('TypeError', 'Super constructor is not a constructor')}`);
-      const args = spread ? [] : this.args(i, 2).map(x => this.arg(x)), list = spread ? this.arg(this.val(i.a[2])) : null;
-      const s = any(this.temp('u64', this.em.conv(self, 'box')), self.av), nt = this.arg(target);
-      const r = this.result(callValue(this.arg(b), this.arg(s), args, { target: nt, list }));
-      const fix = this.em.superResult();
-      done({ av: OBJECT, rep: 'box', code: `${fix}(${r.code}, ${s.code}, ${b.code})`, effect: true });
-    };
-    this.split(parent, f => this.dispatch(f.av.o, f.code, c => ({ text: String(c.id), v: c }), c => known(c, { ...f, av: objOf(c, c.single) })), f => {
-      if (!f.av.f && f.av.o.length === 1 && f.av.o[0].kind === 'func') return known(f.av.o[0], f);
-      general(f);
-    });
+    if (i.op === 'super') call(this.args(i, 2)); else this.withList(this.listOf(i, 2), call);
   };
   const superResult = function () {
     return this.helper('#super_result', [ { name: '#r', type: C.u64 }, { name: '#s', type: C.u64 }, { name: '#p', type: C.u64 } ], C.u64, b => {
@@ -250,7 +246,7 @@ export default B => {
   // for so many more, which are undefined until they are written
   B.reserve = function (arr, n, room) {
     const c = arr.av.o[0], a = `(u32)${arr.code}`;
-    if (!isTyped(c)) return this.line(`(void)porf_arr_grow(${a}, (u32)PORF_ARR_LEN(${a}) + ${n});`);
+    if (!c || !isTyped(c)) return this.line(`(void)porf_arr_grow(${a}, (u32)PORF_ARR_LEN(${a}) + ${n});`);
     const kind = KIND[this.layout.repOf(this.layout.group(c.elem))];
     this.line(`if (LEN(${a}) + (u64)${n} + ${room} > CAP(${a})) ${this.em.moreRoom()}(${a}, ${kind}, LEN(${a}), LEN(${a}) + (u64)${n} + ${room});`);
   };
@@ -293,7 +289,7 @@ export default B => {
     this.cases(it, parts);
   };
   B.more = function (arr, it, kind) {
-    const { em, layout } = this, c = arr.av.o[0], g = isTyped(c) ? layout.group(c.elem) : null, rep = g ? layout.repOf(g) : 'box', w = SIZE[rep];
+    const { em, layout } = this, c = arr.av.o[0], g = c && isTyped(c) ? layout.group(c.elem) : null, rep = g ? layout.repOf(g) : 'box', w = SIZE[rep];
     const type = it.k.own[kind - 4], table = kind > 3 && !(type in ELEMENTS), keys = it.how === 'keys' && !table, to = { ...arr, code: 'ta' };
     // v: the one at k, of n in e
     let n = count('ts', kind, type), v = any('e[k]'), e = 'const u64* const e = (const u64*)(MEM + PORF_ARR_ENT(p));', from = '';
@@ -642,7 +638,7 @@ export default B => {
 
   B.callCoroutine = function (t, fv, thisv, args, done, opts) {
     const sig = this.em.signature(t);
-    const list = args.map(v => this.arg(v)), all = opts?.list ? `(u32)${this.temp('u64', this.listFrom(null, opts.list, 0))}` : null, has = kind => sig.params.some(p => p.kind === kind);
+    const list = opts?.list ? [] : args.map(v => this.arg(v)), all = opts?.list ? `(u32)${this.temp('u64', this.listFrom(null, opts.list, 0))}` : null, has = kind => sig.params.some(p => p.kind === kind);
     done(this.result(this.link.start(sig.f, {
       env: has('env') ? piece(C.ptr, `M(Env, (u32)${fv.code}, 4)`) : null, callee: has('self') ? this.arg(fv) : null, self: has('this') ? this.arg(thisv) : null, args: list, list: all
     }), this.a.result(t)));

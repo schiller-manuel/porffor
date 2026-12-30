@@ -54,7 +54,7 @@ export default (Body, Emitter) => {
       const to = (f, thisv, args) => !a.callsAny(f) && f.o.every(x => {
         if (x.kind !== 'func') return false;
         if (isNew ? !x.fn.constructs : x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) return !isNew;
-        const t = version(a, x, thisv, args);
+        const t = version(a, x, thisv, args.of?.(x.fn) ?? args);
         if (t) all.push(t);
         return t !== null;
       });
@@ -85,7 +85,10 @@ export default (Body, Emitter) => {
             return cls !== null && isTyped(cls) && to(o, objOf(cls), list(1)(u));
           }
           case 'super': return to(o, withFlags(c.thisv.av, 0), list(2)(u));
-          case 'superspread': return isArguments(u.a[2]) && to(o, withFlags(c.thisv.av, 0), own());
+          case 'superspread': {
+            const l = a.passed(c, u), given = ({ args, lits }) => args.map((av, n) => ({ av, lit: lits[n] }));
+            return l !== null && to(o, withFlags(c.thisv.av, 0), l.of ? { of: fn => given(l.of(fn)) } : given(l));
+          }
         }
         return false;
       };

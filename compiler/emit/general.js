@@ -339,6 +339,7 @@ ${cases}  }
 
   // args: a list of values, or { list: a value with all of them }
   B.argumentsOf = function (nodes) {
+    if (nodes.length === 1 && nodes[0].argument?.v?.plain) return { list: nodes[0].argument.v };
     return nodes.some(x => x?.type === 'SpreadElement') ? { list: this.arrayOf(nodes) } : nodes.map(x => this.evaluate(x));
   };
   B.callSyntax = function (node, av) {

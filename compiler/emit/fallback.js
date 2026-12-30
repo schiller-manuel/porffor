@@ -279,12 +279,40 @@ export default (Body, Emitter) => {
       this.finishCall(i, callOf(this.operand(f), opts?.list ? this.spreadOf(opts.list) : this.operands(args), this.operand(thisv)), done);
     });
   };
-  B.spreadOf = function (list) {
-    const typed = list.av.o.length && list.av.o.every(isTyped) && !(list.av.f & O);
-    return [ { type: 'SpreadElement', argument: this.operand(typed ? { av: OBJECT, rep: 'box', code: this.listFrom(null, list, 0) } : list) } ];
+  // what the call i spreads. lead: the arguments before the list, over: it still has to be iterated, e: what it can hold
+  B.listOf = function (i, at) { return { ...this.val(i.a[at]), lead: this.args(i, at + 1), over: i.x.over, id: i.id, e: this.a.passed(this.v, i)?.e }; };
+  // gives all arguments when their number is known, else the list, one of typed arrays or a plain one
+  B.withList = function (list, fn) {
+    const { lead, over, id, e } = list, all = this.a.valuesIn(this.v, list.av, over);
+    if (list.av.f === ARGS) return all ? fn([ ...lead, ...all.map((_, k) => this.param('arg', this.c.args[k])) ]) : fn([], list);
+    if (list.plain) return fn([], list);
+    this.split(list, l => {
+      l.code = this.temp('u32', l.code);
+      if (!all) return fn([], { ...l, lead, over, id, e });
+      const { em } = this, { elem } = this.arrays(l.av)[0], g = this.layout.group(elem), rep = this.layout.repOf(g);
+      fn([ ...lead, ...all.map((av, k) => {
+        const to = valueRep(av, g.nz);
+        return { av, rep: to, code: this.layout.isConst(av) ? em.literal(av, to) : this.temp(CTYPE[to], em.conv({ av: elem.av, rep, code: `M(G${g.id}, ELS(${l.code}), ${8 + k * SIZE[rep]})` }, to, av)) };
+      }) ]);
+    }, l => fn([], this.plainList({ ...l, lead, over, id, e })));
   };
+  // all arguments in one general array
+  B.plainList = function (list) {
+    if (list.plain) return list;
+    const { lead, over, e } = list, to = this.temp('u64', '0'), out = { av: OBJECT, rep: 'box', code: to }, set = code => this.line(`${to} = ${code};`);
+    if (list.av.f === ARGS) set(this.listFrom(null, list, 0));
+      else this.split(list, l => set(this.listFrom(null, { ...l, lead }, 0)), l => {
+        if (!over) return set(this.listFrom(null, { ...l, code: this.em.conv(l, 'box'), plain: true, lead }, 0));
+        set(this.boxArray(lead));
+        this.appendAll(list.id, out, l, null);
+      });
+    return { ...out, plain: true, lead: [], given: lead, e };
+  };
+  B.spreadOf = function (list) { return [ { type: 'SpreadElement', argument: this.operand(this.plainList(list)) } ]; };
+  // the list given to apply
   B.applied = function (list) {
-    if (list.av.f === ARGS || !list.av.f && list.av.o.length && list.av.o.every(isTyped)) return list;
+    const as = { lead: [], over: false, e: this.a.elementsOf(this.v, list.av) };
+    if (list.av.f === ARGS || !list.av.f && list.av.o.length && list.av.o.every(isTyped)) return { ...list, ...as };
     const x = this.temp('u64', this.em.conv(list, 'box')), a = this.temp('u64', '0'), typed = list.av.o.filter(isTyped);
     if (list.av.f & NIL) this.line(`if (ISNIL(${x})) ${a} = ${this.boxArray([])}; else`);
     if (typed.length) {
@@ -295,57 +323,57 @@ export default (Body, Emitter) => {
     this.line('{');
     this.line(`${a} = ${this.em.conv(this.builtin('__ecma262_CreateListFromArrayLike', [ { av: withFlags(list.av, ~NIL, list.av.o.filter(y => !isTyped(y))), rep: 'box', code: x } ], OBJECT), 'box')};`);
     this.line('}');
-    return { av: OBJECT, rep: 'box', code: a, plain: true };
+    return { av: OBJECT, rep: 'box', code: a, plain: true, ...as };
   };
-  B.callList = function (i, f, thisv, list, done, opts = {}) {
-    const native = f.av.o.find(x => x.kind === 'native');
-    // a member expression would be called on its object
-    const value = () => { const n = this.operand(f); return n.type === 'MemberExpression' ? this.operand(this.gen(n)) : n; };
-    if (list.av.o.every(isTyped) && !(list.av.f & O)) {
-      // or with the arguments of the function it is in
-      if (native && list.av.f === ARGS && !list.av.o.length) return this.c.argcs ? this.finishCall(i, callOf(value(), this.spreadOf({ av: OBJECT, rep: 'box', code: this.listFrom(null, list, 0) }), this.operand(thisv ?? this.em.constV(undefined))), done) : this.callValue(i, f, thisv ?? this.em.constV(undefined), this.spread(list, f.av), done, opts);
-      // apply without a list
-      if (native && !list.av.o.length && !(list.av.f & ~NIL)) return this.callValue(i, f, thisv ?? this.em.constV(undefined), [], done, opts);
-      if (native && f.av.o.length === 1) {
-        const to = thisv?.av, push = native.native === 'Array.prototype.push';
-        if (/^(Math\.(max|min)|String\.fromCharCode)$/.test(native.native) || push && to && !(to.f & ~NIL) && to.o.length && to.o.every(x => x.kind === 'array' && isTyped(x))) return this.nativeList(native.native, thisv, list, done);
-        return this.finishCall(i, callOf(value(), this.spreadOf(PRINTS.test(native.native) ? this.copied(list) : list), this.operand(thisv ?? this.em.constV(undefined))), done);
+  B.callList = function (i, f, thisv, list, done) {
+    // copies for printing are made when the list was iterated
+    const { lead } = list, prints = f.av.o.length === 1 && PRINTS.test(f.av.o[0].native);
+    this.withList(prints ? { ...list, lead: [] } : list, (args, list) => this.callValue(i, f, thisv, prints ? [ ...lead, ...args ] : args, done, list && { list: prints ? { ...list, lead } : list }));
+  };
+  B.nativeList = function (i, name, f, thisv, list, done, isNew) {
+    const push = name === 'Array.prototype.push', to = thisv.av;
+    const own = !isNew && (push ? !(to.f & ~NIL) && to.o.length && to.o.every(x => x.kind === 'array' && isTyped(x)) : /^(Math\.(max|min)|String\.fromCharCode)$/.test(name));
+    // turning an object into a number can change the list
+    if (own && !push && [ list.e, ...list.lead.map(x => x.av) ].some(x => x.f & O || x.o.length)) list = this.plainList(list);
+    if (!own) {
+      if (PRINTS.test(name)) {
+        const all = { av: OBJECT, rep: 'box', code: this.temp('u64', this.boxArray([])) };
+        this.eachListed(list, 0, v => this.append(all, this.copied(v)), list.lead);
+        list = { ...all, plain: true };
       }
-      return this.callValue(i, f, thisv ?? this.em.constV(undefined), [], done, { ...opts, list });
+      const callee = this.operand(f), args = this.spreadOf(list);
+      // a member expression would be called on its object
+      return this.finishCall(i, isNew ? { type: 'NewExpression', callee, arguments: args } : callOf(callee.type === 'MemberExpression' ? this.operand(this.gen(callee)) : callee, args, this.operand(thisv)), done);
     }
-    if (list.plain && f.av.o.some(isTyped)) return this.callValue(i, f, thisv ?? this.em.constV(undefined), [], done, { ...opts, list });
-    if (!f.av.o.some(isTyped)) return this.finishCall(i, callOf(value(), this.spreadOf(list), this.operand(thisv ?? this.em.constV(undefined))), done);
-    this.split(list, l => this.callList(i, f, thisv, l, done, opts), l => {
-      const code = this.temp('u64', this.gen({ type: 'ArrayExpression', elements: this.spreadOf(l) }).code);
-      this.callValue(i, f, thisv ?? this.em.constV(undefined), [], done, { ...opts, list: { av: OBJECT, rep: 'box', code, plain: true } });
-    });
-  };
-  B.nativeList = function (name, thisv, list, done) {
-    const c = this.arrays(list.av), a = this.em.conv(list, 'ref'), g = this.layout.group(c[0].elem), rep = this.layout.repOf(g);
-    const at = k => ({ av: c.reduce((r, x) => join(r, x.elem.av), c[0].elem.av), rep, code: `M(G${g.id}, ELS(${a}), 8 + ${k} * ${SIZE[rep]})` });
-    const n = 'x' + this.temps++;
-    if (name === 'Array.prototype.push') {
-      const to = this.em.conv(thisv, 'ref');
-      this.line(`for (u32 ${n} = 0; ${n} < LEN(${a}); ${n}++) {`);
-      this.putelem(to, this.arrays(thisv.av), `LEN(${to})`, at(n), true);
-      this.line('}');
-      return done({ av: new AV(I, 0, 2 ** 30), rep: 'i32', code: `(int)LEN(${to})` });
+    // a plain list also has the arguments before it
+    const each = f => this.eachListed(list, 0, f, list.lead), any = list.plain && list.e && (list.given ?? []).reduce((r, x) => join(r, x.av), list.e);
+    if (push) {
+      const o = this.temp('u32', this.em.conv(thisv, 'ref'));
+      each(v => this.putelem(o, this.arrays(to), `LEN(${o})`, v, true));
+      return done({ av: new AV(I, 0, 2 ** 30), rep: 'i32', code: `(int)LEN(${o})` });
     }
+    const number = v => {
+      const { converting } = this, av = any || v.av, rep = valueRep(av);
+      this.converting = true;
+      v = this.primitive(i, v.rep === 'box' ? { av, rep, code: this.em.conv(v, rep, av) } : v, 'number');
+      this.converting = converting;
+      return v;
+    };
     if (name === 'String.fromCharCode') {
       const s = this.temp('u64', 'EMPTY_B');
-      this.line(`for (u32 ${n} = 0; ${n} < LEN(${a}); ${n}++) ${s} = str_cat(${s}, str_char((u16)${this.int32(at(n))}));`);
+      each(v => this.line(`${s} = str_cat(${s}, str_char((u16)${this.int32(number(v))}));`));
       return done({ av: STRING, rep: 'box', code: s });
     }
     const r = this.temp('double', name === 'Math.max' ? '-INFINITY' : 'INFINITY');
-    this.line(`for (u32 ${n} = 0; ${n} < LEN(${a}); ${n}++) ${r} = js_${name.slice(5)}(${r}, ${this.f64(at(n))});`);
+    each(v => this.line(`${r} = js_${name.slice(5)}(${r}, ${this.f64(number(v))});`));
     done({ av: NUMBER, rep: 'f64', code: r });
   };
-  B.genericNew = function (i, f, args, done) {
+  B.genericNew = function (i, f, args, done, opts = {}) {
     this.split(f, f => {
       const fns = f.av.o.filter(x => x.kind === 'func' && x.fn.constructs);
       if (fns.length < f.av.o.length) this.line(`if (${f.av.o.filter(x => !fns.includes(x)).map(c => `CID(${f.code}) == ${c.cid}`).join(' || ')}) ${this.throwText('TypeError', 'value is not a constructor')}`);
-      if (fns.length) this.dispatch(fns, f.code, c => ({ text: String(c.id), v: c }), c => this.constructWith(i, c, { ...f, av: objOf(c, c.single) }, args, done));
-    }, f => this.finishCall(i, { type: 'NewExpression', callee: this.operand(f), arguments: this.operands(args) }, done));
+      if (fns.length) this.dispatch(fns, f.code, c => ({ text: String(c.id), v: c }), c => this.constructWith(i, c, { ...f, av: objOf(c, c.single) }, args, done, opts));
+    }, f => this.finishCall(i, { type: 'NewExpression', callee: this.operand(f), arguments: opts.list ? this.spreadOf(opts.list) : this.operands(args) }, done));
   };
   B.genericThis = function (f) {
     // with room for what constructors give all of them
@@ -414,32 +442,32 @@ export default (Body, Emitter) => {
     this.give(i, { type: 'ArrayExpression', elements: i.a.map(x => x.op === 'const' && x.x === HOLE ? null : this.operand(this.val(x))) });
   };
   B.genericRegexp = function (i) { this.give(i, { type: 'Literal', value: i.x.value, raw: i.x.raw, regex: { ...i.x.regex } }); };
+  // f for the first values and then for those of the list, which can be the one f adds to
+  B.eachListed = function (list, from, f, first = []) {
+    const k = 'x' + this.temps++, end = () => this.line('}');
+    if (list.av.f === ARGS) {
+      first.forEach(f);
+      return this.c.args.slice(0, this.c.argc).forEach((s, n) => { this.line(`if (targc > ${n}) {`); f(this.param('arg', s)); end(); });
+    }
+    const c = list.plain ? null : this.arrays(list.av), a = this.em.conv(list, 'ref'), g = c && this.layout.group(c[0].elem), rep = c ? this.layout.repOf(g) : 'box';
+    const e = c ? c.reduce((r, x) => join(r, x.elem.av), c[0].elem.av) : ANY, n = isBot(e) ? null : this.temp('u32', c ? `LEN(${a})` : `PORF_ARR_LEN((u32)${list.code})`);
+    first.forEach(f);
+    if (!n) return;
+    this.line(`for (u32 ${k} = ${from}; ${k} < ${n}; ${k}++) {`);
+    f({ av: e, rep, code: c ? `M(G${g.id}, ELS(${a}), 8 + ${k} * ${SIZE[rep]})` : `arr_bits((u32)${list.code}, ${k})` });
+    end();
+  };
   B.listFrom = function (cls, list, from) {
-    if (list.plain) {
-      if (!from && !(cls && isTyped(cls))) return list.code;
-      const to = cls && isTyped(cls) ? { av: objOf(cls), rep: 'ref', code: this.typedArray(cls, []) } : { av: OBJECT, rep: 'box', code: this.boxArray([]) }, k = 'x' + this.temps++;
-      this.line(`for (u32 ${k} = ${from}; ${k} < (u32)PORF_ARR_LEN((u32)${list.code}); ${k}++) {`);
-      this.append(to, { av: ANY, rep: 'box', code: `arr_bits((u32)${list.code}, ${k})` });
-      this.line('}');
+    const { lead = [] } = list, typed = cls && isTyped(cls), first = lead.slice(from), given = first.length;
+    if (list.plain && !list.kept && !from && !lead.length && !typed) return list.code;
+    from = Math.max(from - lead.length, 0);
+    if (list.av.f === ARGS) first.push(...this.c.args.slice(from, this.c.argc).map(s => this.param('arg', s)));
+    const to = typed ? { av: objOf(cls), rep: 'ref', code: this.temp('u32', this.typedArray(cls, first)) } : { av: OBJECT, rep: 'box', code: this.temp('u64', this.boxArray(first)) };
+    if (list.av.f === ARGS) {
+      if (this.c.argcs) this.line(`${typed ? `LEN(${to.code})` : `*(i32*)(MEM + (u32)${to.code})`} = ${given ? given + ' + ' : ''}(targc > ${from} ? targc - ${from} : 0);`);
       return to.code;
     }
-    if (list.av.f === ARGS) {
-      const all = this.c.args.slice(from, this.c.argc).map(s => this.param('arg', s)), typed = cls && isTyped(cls);
-      if (typed) {
-        const to = this.temp('u32', this.typedArray(cls, all));
-        if (this.c.argcs) this.line(`LEN(${to}) = targc > ${from} ? targc - ${from} : 0;`);
-        return to;
-      }
-      const to = this.temp('u64', this.boxArray(all));
-      if (this.c.argcs) this.line(`*(i32*)(MEM + (u32)${to}) = targc > ${from} ? targc - ${from} : 0;`);
-      return to;
-    }
-    const c = this.arrays(list.av), a = this.em.conv(list, 'ref'), g = this.layout.group(c[0].elem), rep = this.layout.repOf(g), k = 'x' + this.temps++;
-    const to = cls && isTyped(cls) ? { av: objOf(cls), rep: 'ref', code: this.typedArray(cls, []) } : { av: OBJECT, rep: 'box', code: this.boxArray([]) };
-    const e = c.reduce((r, x) => join(r, x.elem.av), c[0].elem.av);
-    this.line(`for (u32 ${k} = ${from}; ${k} < LEN(${a}); ${k}++) {`);
-    if (!isBot(e)) this.append(to, { av: e, rep, code: `M(G${g.id}, ELS(${a}), 8 + ${k} * ${SIZE[rep]})` });
-    this.line('}');
+    this.eachListed(list, from, v => this.append(to, v));
     return to.code;
   };
   B.boxArray = function (args) { return this.gen({ type: 'ArrayExpression', elements: this.operands(args) }).code; };
@@ -1104,14 +1132,8 @@ export default (Body, Emitter) => {
       case 'defmethod': return this.defMethod(v(0), literal(i.x.key), v(1), i.x);
       case 'class': return this.makeClass(i);
       case 'protoof': return this.split(v(0), o => this.dispatch(o.av.o, o.code, c => this.source(c, 'prototype', o.code), r => done(r)), o => give(member(this.operand(o), 'prototype')));
-      case 'callspread': return this.callList(i, v(0), v(1), v(2), done);
-      case 'newspread': {
-        const f = v(0), list = v(1);
-        if (list.av.o.every(isTyped) && f.av.o.every(isTyped) && !(f.av.f & O) && f.av.o.length) {
-          return this.dispatch(f.av.o, this.em.conv(f, 'ref'), c => ({ text: String(c.id), v: c }), c => this.constructWith(i, c, { ...f, av: objOf(c, c.single) }, [], done, { list }));
-        }
-        return give({ type: 'NewExpression', callee: this.operand(f), arguments: this.spreadOf(list) });
-      }
+      case 'callspread': return this.callList(i, v(0), v(1), this.listOf(i, 2), done);
+      case 'newspread': return this.withList(this.listOf(i, 1), (args, list) => this.construct(i, args, list && { list }));
       case 'super': case 'superspread': return this.superCall(i);
       case 'rt': return this.helperOp(i, i.x.name);
       case 'await': case 'yield': case 'yieldstar': case 'genstart': return this.suspend(i);

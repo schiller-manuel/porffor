@@ -18,6 +18,8 @@ import { told } from './tests.js';
 
 let nextSlot = 0, nextSite = 0;
 const EMPTY = [];
+// where calls have the list they spread, the arguments before it come after it
+const LISTS = { callspread: 2, newspread: 1, superspread: 2 };
 const CODE = new WeakMap(); // of functions, for every analysis of a program
 const NONE = new Set();
 const maker = f => f.single ?? f.fn;
@@ -300,6 +302,7 @@ const unsets = (ssa, fn) => {
 };
 const SMALL_CALLER = 150, CALLBACKS = 60;
 const MAX_VERSIONS = 64, MOST = 20000, CONTEXTS = 32, MANY = 24, URGENT = 34;
+const superArgs = (c, i) => ({ args: i.a.slice(2).map(x => c.vals[x.id]), lits: i.a.slice(2).map(litOf) });
 export class NoClone extends Error {}
 // what numbers and strings ending in one can name
 // in deleted: some of the numbered ones
@@ -1223,7 +1226,7 @@ export class Analysis {
       this.ssas.set(fn, s);
       this.programSize += s.instrs.length;
       fn.argsObject ??= s.ops.has('arguments') && (fn.rest !== null || fn.async || fn.generator || s.instrs.some(i => i.op === 'arguments' && i.uses.some(u => !(u.op === 'getprop' && u.x === 'length' || u.op === 'getelem' && u.a[1] !== i ||
-        u.op === 'callm' && u.x.key === 'apply' && u.a[2] === i && u.a[0] !== i && u.a[1] !== i))));
+        u.op === 'callm' && u.x.key === 'apply' && u.a[2] === i && u.a[0] !== i && u.a[1] !== i || u.a[LISTS[u.op]] === i && u.a.every((x, n) => x !== i || n === LISTS[u.op])))));
     }
     return s;
   }
@@ -2044,7 +2047,11 @@ export class Analysis {
         if (isBot(f)) return BOT;
         return this.invoke(c, i, f, val(1), i.a.slice(2).map(x => c.vals[x.id]), i.a.slice(2).map(litOf));
       }
-      case 'callspread': return this.spreadCall(c, i, val(0), val(1), val(2));
+      case 'callspread': {
+        const f = val(0), thisv = val(1), l = this.passed(c, i);
+        if (isBot(f) || isBot(thisv) || !l) return BOT;
+        return l.of ? this.callMany(c, i, f, thisv, l) : this.invoke(c, i, f, thisv, l.args, l.lits);
+      }
       case 'callm': {
         const o = this.recv(val(0), i);
         if (isBot(o)) return BOT;
@@ -2101,38 +2108,24 @@ export class Analysis {
         return this.construct(c, i, f, args, i.a.slice(1).map(litOf));
       }
       case 'newspread': {
-        const f = val(0), list = val(1);
-        if (isBot(f) || isBot(list)) return BOT;
-        const e = list.o.reduce((r, x) => join(r, this.read(x.elem)), UNDEF);
-        for (const x of f.o) if (x.kind === 'native') this.escape(list);
-        this.countless(f, e);
-        for (const x of [ ...f.o, ...list.o ]) this.asking(x);
-        if (f.f & O || ![ ...f.o, ...list.o ].every(isTyped)) for (const x of f.o) if (x.kind === 'func') this.expose(x);
-        return this.construct(c, i, f, this.manyArgs(f, e), null, true);
+        const f = val(0), l = this.passed(c, i);
+        if (isBot(f) || !l) return BOT;
+        for (const x of f.o) this.asking(x);
+        return this.construct(c, i, f, l.args, l.lits, l.of);
       }
       case 'super': case 'superspread': {
-        const parent = val(0);
-        if (isBot(parent)) return BOT;
-        let args = i.a.slice(2).map(x => c.vals[x.id]), given = args;
-        const lits = i.op === 'super' ? i.a.slice(2).map(litOf) : null;
-        if (args.some(isBot)) return BOT;
-        if (i.op === 'superspread') {
-          if (this.callsAny(parent) || parent.o.some(x => x.kind === 'native')) this.escape(args[0]);
-          const e = args[0].o.reduce((r, x) => join(r, this.read(x.elem)), UNDEF);
-          this.countless(parent, e);
-          args = this.manyArgs(parent, e);
-          given = [ e, e ]; // builtins have no parameters to count
-        }
-        const made = V.withFlags(this.read(c.thisv), O), leak = () => { for (const x of made.o) this.loosen(x); };
+        const parent = val(0), l = i.op === 'superspread' ? this.passed(c, i) : superArgs(c, i);
+        if (isBot(parent) || !l || l.args.some(isBot)) return BOT;
+        const { args } = l, made = V.withFlags(this.read(c.thisv), O), leak = () => { for (const x of made.o) this.loosen(x); };
         let r = BOT;
         if (this.callsAny(parent)) { this.escape(parent); this.callUnknown(args); leak(); r = made; }
         if (parent.f & ~O) this.throws('TypeError');
         for (const x of parent.o) {
           if (ERRORS.includes(x.native) && made.o.length && !(made.f & O) && made.o.every(known)) {
-            const cause = fails(this, given);
+            const cause = fails(this, args);
             for (const y of made.o) {
               for (const k of [ 'message', 'stack' ]) this.writeField(this.field(y, k), STRING);
-              if (given.length > 1) this.writeField(this.field(y, 'cause'), cause);
+              if (args.length > 1) this.writeField(this.field(y, 'cause'), cause);
               this.expose(y);
             }
             r = join(r, made);
@@ -2140,11 +2133,7 @@ export class Analysis {
           }
           if (x.kind === 'native') { this.callUnknown(args); leak(); r = join(r, made); continue; }
           if (x.kind !== 'func' || !x.fn.constructs) { this.throws('TypeError'); continue; }
-          const list = i.op === 'superspread' ? val(2) : null;
-          if (list && this.now) for (const y of list.o) (y.askers ??= new Set()).add(this.now);
-          const general = list && !list.o.every(isTyped);
-          if (general) this.expose(x);
-          const ret = general ? this.callKnown([ x ], made, args, this.read(c.newt)) : this.invoke(c, i, objOf(x, x.single), made, args, lits, this.read(c.newt));
+          const own = l.of?.(x.fn) ?? l, ret = this.invoke(c, i, objOf(x, x.single), made, own.args, own.lits, this.read(c.newt));
           if (ret.f & ~O) r = join(r, made);
           // it can have its fields already, derived constructors handle that themselves
           if (x.fn.kind !== 'derived') for (const y of ret.o) this.expose(y);
@@ -2249,28 +2238,29 @@ export class Analysis {
     if (!q.single) k.owner = q;
     return k;
   }
-  construct(c, i, f, args, lits, many = false) {
+  // of: what a function gets when nobody knows how many there are
+  construct(c, i, f, args, lits, of = null) {
     let r = BOT;
-    const natives = !(f.f & O) && f.o.length > 1 && f.o.every(x => x.kind === 'native' && !x.some);
+    const natives = !of && !(f.f & O) && f.o.length > 1 && f.o.every(x => x.kind === 'native' && !x.some);
     if (natives) for (const x of f.o) r = join(r, generalCall(this, c, i, x.native, UNDEF, args, true));
-      else if (f.f & O || f.o.filter(x => !isTyped(x)).length > 1 || many && f.o.some(x => x.kind === 'func' && !isTyped(x))) {
+      else if (f.f & O || f.o.filter(x => !isTyped(x)).length > 1) {
         const rest = f.o.filter(x => !isTyped(x));
         if (f.f & O || !rest.every(x => x.kind === 'func')) { this.escape(f); this.callUnknown(args); r = OBJECT; }
           else for (const x of rest) if (x.fn.constructs) {
             const cls = this.constructed(x, c, i);
             this.expose(cls);
-            const ret = this.callKnown([ x ], objOf(cls), args, objOf(x));
+            const ret = this.callKnown([ x ], objOf(cls), of?.(x.fn).args ?? args, objOf(x));
             r = join(r, objOf(cls));
             if (ret.o.length || ret.f & O) r = join(r, V.withFlags(ret, O));
           } else this.throws('TypeError');
       }
     if (f.f & ~O) this.throws('TypeError');
     if (!natives) for (const x of r !== BOT ? f.o.filter(isTyped) : f.o) {
-      if (x.kind === 'native') { r = join(r, many ? (this.callUnknown(args), OBJECT) : this.native(c, i, x.native, UNDEF, args, true)); continue; }
+      if (x.kind === 'native') { r = join(r, of ? (this.callUnknown(args), OBJECT) : this.native(c, i, x.native, UNDEF, args, true)); continue; }
       if (x.kind === 'host') { r = join(r, OBJECT); this.callUnknown([ objOf(x), ...args ]); continue; }
       if (x.kind !== 'func' || !x.fn.constructs) { this.throws('TypeError'); continue; }
-      const cls = this.constructed(x, c, i);
-      const ret = this.invoke(c, i, objOf(x, x.single), objOf(cls), args, lits, objOf(x, x.single));
+      const cls = this.constructed(x, c, i), own = of?.(x.fn);
+      const ret = this.invoke(c, i, objOf(x, x.single), objOf(cls), own?.args ?? args, own?.lits ?? lits, objOf(x, x.single));
       if (ret.f & ~O) r = join(r, objOf(cls));
       if (ret.o.length || ret.f & O) r = join(r, V.withFlags(ret, O));
     }
@@ -3832,10 +3822,8 @@ export class Analysis {
       else if (/^(en|de)codeURI/.test(name)) this.throws('URIError');
     if (name === 'Function.prototype.call') return this.invoke(c, i, thisv, args[0] ?? UNDEF, args.slice(1), lits?.slice(1));
     if (name === 'Function.prototype.apply') {
-      const a = args[1] ?? UNDEF;
-      if (a.f === ARGS && !c.argcs) return this.invoke(c, i, thisv, args[0] ?? UNDEF, c.args.slice(0, c.argc).map(s => this.read(s)));
-      if (a.f === ARGS) { for (const s of c.args) this.escape(this.read(s)); return this.callUnknown([ thisv, args[0] ]); }
-      return this.applyTo(c, i, thisv, args[0] ?? UNDEF, a);
+      const a = args[1] ?? UNDEF, all = this.valuesIn(c, a, false);
+      return all ? this.invoke(c, i, thisv, args[0] ?? UNDEF, all) : this.applyTo(c, i, thisv, args[0] ?? UNDEF, a);
     }
     if (name === 'Function.prototype.bind') {
       const own = this.binderFor(c, i, thisv, args);
@@ -3922,64 +3910,74 @@ export class Analysis {
     own.retired = false;
     return own;
   }
-  manyArgs(f, e) {
-    let n = 0;
-    for (const x of f.o) if (x.fn) n = Math.max(n, +x.fn.node.params.length);
-    const r = [];
-    while (n-- > 0) r.push(e);
+  // the values of a list when their number is known, else null. over: they are iterated
+  valuesIn(c, { f, o }, over) {
+    if (f === ARGS && !o.length) return c.argcs ? null : c.args.slice(0, c.argc).map(s => this.read(s));
+    // apply can go without a list
+    if (!over && !(f & ~NIL) && !o.length) return EMPTY;
+    for (const x of o) this.asking(x);
+    const n = f ? 0 : o[0]?.at?.length;
+    if (!n || !o.every(x => x.at?.length === n && isTyped(x) && !(over && this.goneOver(x)))) return null;
+    return Array.from({ length: n }, (_, k) => o.reduce((r, x) => join(r, this.nth(x, constAV(k))), BOT));
+  }
+  // any of them
+  elementsOf(c, { f, o }) {
+    let r = f & O ? ANY : BOT;
+    if (f & ARGS) for (const s of c.args) r = join(r, this.read(s));
+    for (const x of o) if (x.kind === 'array') r = join(r, this.read(x.elem)); else { this.loosen(x); r = ANY; }
+    return r;
+  }
+  // what a call that spreads a list passes
+  passed(c, i) {
+    const at = LISTS[i.op], list = c.vals[i.a[at].id], first = i.a.slice(at + 1), lead = first.map(x => c.vals[x.id]), lits = first.map(litOf);
+    if (isBot(list) || lead.some(isBot)) return null;
+    const all = this.valuesIn(c, list, i.x.over);
+    if (all) return { args: [ ...lead, ...all ], lits: [ ...lits, ...all.map(() => null) ] };
+    return this.many(i.x.over && !(list.f & ARGS) ? this.iterated(list) : this.elementsOf(c, list), lead, lits);
+  }
+  // any number of e after the lead. of: what a function gets of them
+  many(e, lead = EMPTY, lits = EMPTY) {
+    return { e, lead, args: isBot(e) ? lead : [ ...lead, e, e ], of: fn => {
+      const args = this.manyArgs(fn, lead, e);
+      return { args, lits: args.map((_, k) => lits[k] ?? null) };
+    } };
+  }
+  manyArgs(fn, lead, e) {
+    if (fn.usesArguments && !fn.argsObject) this.argsObject(fn);
+    const r = [ ...lead ], n = +(fn.rest ?? fn.node.params.length);
+    while (r.length < n) r.push(join(e, UNDEF));
+    if (!isBot(e) && (fn.rest !== null || fn.usesArguments)) r.push(e);
     return r;
   }
   applyTo(c, i, f, thisv, list) {
     if (list.f & ~(NIL | O | ARGS)) this.throws('TypeError');
-    if (!list.o.length && !(list.f & O)) return list.f & ~(NIL | ARGS) ? this.callMany(c, i, f, thisv, UNDEF, OBJECT) : this.invoke(c, i, f, thisv, EMPTY);
-    if (list.f & O || list.o.some(x => x.kind !== 'array')) {
-      this.escape(list);
-      return this.callMany(c, i, f, thisv, ANY, list);
-    }
-    let e = UNDEF;
-    for (const x of list.o) e = join(e, this.read(x.elem));
-    return this.callMany(c, i, f, thisv, e, list);
-  }
-  spreadCall(c, i, f, thisv, list) {
-    if (isBot(f) || isBot(list) || isBot(thisv)) return BOT;
-    return this.applyTo(c, i, f, thisv, list);
+    return this.callMany(c, i, f, thisv, this.many(this.elementsOf(c, list)));
   }
   // by the runtime's own apply
   applyBack(c, i, f, thisv, list) {
     if (list.f & ~NIL || list.o.some(x => x.kind !== 'array')) return null;
     if (!list.o.length) return this.callBack(f, thisv, []);
     for (const x of [ ...f.o, ...list.o ]) if (known(x)) this.expose(x);
-    return this.applyTo(c, i, f, thisv, list);
+    return this.callMany(c, i, f, thisv, this.many(this.elementsOf(c, list)), true);
   }
-  callMany(c, i, f, thisv, e, list) {
+  callMany(c, i, f, thisv, { args, lead, of }, any = this.callsAny(f)) {
     let r = BOT;
-    for (const x of list.o) this.asking(x);
-    const any = this.callsAny(f) || !f.o.some(isTyped) && ((list.f & ~ARGS) !== 0 || !list.o.every(isTyped)), rest = f.o.filter(x => !isTyped(x));
-    if (any) if (!(f.f & O) && rest.every(x => x.kind === 'func' || x.some && x.native !== '*')) {
-      for (const x of list.o) this.expose(x);
-      const maybe = join(e, UNDEF), own = rest.filter(x => x.kind === 'func');
-      r = this.callKnown(own, thisv, this.manyArgs(f, maybe));
-      for (const x of rest) if (x.some) r = join(r, generalCall(this, c, i, x.native, thisv, [ maybe, maybe, maybe, maybe ], false));
-    } else { this.escape(f); this.escape(list); r = this.callUnknown([ thisv, e ]); }
+    const n = this.node(c.general ?? c, i), tells = v => { for (const x of v.o) this.asking(x); return v.o.some(isTyped) || !(v.f & O) && (v.f & ~NIL) !== 0; };
+    // a version of its own would know no more than the general one
+    if (!this.frozen) n.blind = ![ thisv, ...args ].some(tells);
+    if (f.f & O) { this.escape(f); r = this.callUnknown([ thisv, ...args ]); }
     if (f.f & ~O) this.throws('TypeError');
-    for (const x of any ? f.o.filter(x => isTyped(x) || x.kind === 'native' && !x.some) : f.o) {
+    for (const x of f.o) {
       const one = objOf(x, x.single);
-      if (x.kind === 'native') {
-        if (SPREADS.has(x.native) && !isBot(e)) r = join(r, nativeCall(this, c, i, x.native, thisv, [ e, e ], false));
-          else if (PRINTS.test(x.native) && f.o.length === 1 && !f.f && !list.f) r = join(r, nativeCall(this, c, i, x.native, thisv, [ list ], false));
-          else { this.escape(list); r = join(r, this.callUnknown([ thisv ])); }
-        continue;
-      }
-      this.countless(one, e);
-      r = join(r, this.invoke(c, i, one, thisv, this.manyArgs(one, e)));
+      if (x.kind === 'func') {
+        const own = of(x.fn);
+        r = join(r, (any || n.blind) && !isTyped(x) ? this.callKnown([ x ], thisv, own.args) : this.invoke(c, i, one, thisv, own.args, own.lits));
+      } else if (x.some && x.native !== '*') r = join(r, generalCall(this, c, i, x.native, thisv, [ 0, 1, 2, 3 ].map(k => join(args[k] ?? UNDEF, UNDEF)), false));
+        else if (SPREADS.has(x.native) || !any && !f.f && f.o.length === 1 && PRINTS.test(x.native)) for (const l of [ lead, args ]) r = join(r, (any ? generalCall : nativeCall)(this, c, i, x.native, thisv, l, false));
+        else if (known(x) && !x.bound) this.throws('TypeError');
+        else r = join(r, this.callUnknown([ thisv, ...args, one ]));
     }
     return r;
-  }
-  countless(f, e) {
-    for (const x of f.o) if (x.fn?.usesArguments) {
-      if (!x.fn.argsObject) this.argsObject(x.fn);
-      this.escape(e);
-    }
   }
 }
 
@@ -4163,11 +4161,10 @@ const checkInit = a => {
         for (const x of parts ? parts.get(b) ?? EMPTY : b.ins) {
           if (x === made) { s = first; continue; }
           if (!made && (x.op === 'super' || x.op === 'superspread')) {
-            const parent = c.vals[x.a[0].id], made = c.vals[x.id], list = x.op === 'superspread' ? c.vals[x.a[2].id] : null;
+            const parent = c.vals[x.a[0].id], made = c.vals[x.id], l = x.op === 'superspread' ? a.passed(c, x) : superArgs(c, x);
             if (x.a.some(y => holds(s, y))) escape(cls, s);
-            if (parent.f || made.f || made.o.length !== 1 || made.o[0] !== cls || !parent.o.every(f => f.kind === 'func' && f.fn.constructs) || list && !list.o.every(isTyped)) { escape(cls, s); continue; }
-            const args = list ? a.manyArgs(parent, list.o.reduce((r, y) => join(r, a.read(y.elem)), UNDEF)) : x.a.slice(2).map(y => c.vals[y.id]);
-            s = construct(parent.o.map(f => a.versionFor(f, made, args.length, list ? null : x.a.slice(2).map(litOf), false, args)), cls, s);
+            if (parent.f || made.f || made.o.length !== 1 || made.o[0] !== cls || !parent.o.every(f => f.kind === 'func' && f.fn.constructs) || !l) { escape(cls, s); continue; }
+            s = construct(parent.o.map(f => { const { args, lits } = l.of?.(f.fn) ?? l; return a.versionFor(f, made, args.length, lits, false, args); }), cls, s);
             continue;
           }
           if (!made && x.op === 'closure' && (kept || x.x.arrow && x.x.usesThis)) { s = share(s); continue; }
@@ -4243,7 +4240,8 @@ const checkInit = a => {
                       else if (t.native === 'Function.prototype.apply') {
                         if (passed[1]) ok = false;
                         const list = args[1] ?? UNDEF;
-                        add(thisv, args[0] ?? UNDEF, passed[0], list.f === ARGS ? c.args.slice(0, c.argc).map(s => s.av) : a.manyArgs(thisv, UNDEF), [], []);
+                        const all = a.valuesIn(c, list, false);
+                        for (const f of thisv.o) add(objOf(f), args[0] ?? UNDEF, passed[0], all ?? (f.fn ? a.manyArgs(f.fn, [], ANY) : []), [], []);
                       } else if (t.native === 'Function.prototype.bind' && a.binderFor(c, x, thisv, args)) { if (passed.includes(true)) s = share(s); }
                         else if (own || passed.includes(true)) ok = false;
                     continue;
