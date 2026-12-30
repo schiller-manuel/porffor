@@ -951,7 +951,7 @@ export class Analysis {
     if (typeof key === 'string' && isDigit(key.charCodeAt(0))) (c.digits ??= []).push(f);
     let has = 0;
     for (const o of c.insts) if (this.begin(f, o)) has++;
-    if (has) if (c.realm) { f.exists = true; this.indexed(f); } else this.there(f);
+    if (has) if (c.realm) { f.exists = true; this.indexed(f); for (const n of c.enumerated ?? []) this.push(n); } else this.there(f);
     if (this.wild(c, key)) { f.absent = true; f.av = join(f.av, c.extra.av); }
     if (has < c.insts.length || this.absent.has(c.key + '.' + key)) f.absent = true;
     if (c.kind === 'func' && key === 'prototype' && !c.single && c.fn.prototyped) {
@@ -3155,11 +3155,14 @@ export class Analysis {
   copyNames(c, i, o, k, { from, rest }) {
     const to = o.o, list = this.keyStrings(k);
     if (o.f & ~NIL || !to.every(x => known(x) && x.kind === 'object')) return this.setElem(c, i, o, k, c.vals[i.a[2].id]);
-    const names = new Set(list ?? []);
+    const names = new Set(list ?? []), facts = V.keyFacts(k), symbols = k.o.length || k.f & (SYM | O), listed = !list && this.listedIn(c, i.a[1], from);
     for (const x of from) {
       (x.enumerated ??= new Set()).add(this.now);
       for (const y of x.insts) for (const n of y.props.keys()) this.field(x, n);
-      if (!list) for (const p of this.chain(x)) for (const f of p.fields.values()) if (f.exists && !isPrivate(f.name) && !isSymbolName(f.name) && (p === x || f.e)) names.add(f.name);
+      if (!list) for (const p of this.chain(x)) {
+        (p.enumerated ??= new Set()).add(this.now);
+        for (const f of p.fields.values()) if (f.exists && !isPrivate(f.name) && (isSymbolName(f.name) ? symbols : (p === x || f.e || !listed) && V.canBe(facts, f.name))) names.add(f.name);
+      }
     }
     for (const x of [ ...to, ...from ]) this.anyKey(x);
     let more = rest;
@@ -3169,7 +3172,7 @@ export class Analysis {
       for (const x of from) v = join(v, this.lookup(x, n, c, i));
       for (const x of to) this.setProp(c, i, objOf(x), n, v);
     }
-    if (!list && !(isBot(more) && this.listedIn(c, i.a[1], from))) this.setElem(c, i, o, k, join(more, UNDEF));
+    if (!list && !(isBot(more) && listed)) this.setElem(c, i, o, k, join(more, UNDEF));
   }
   setElem(c, i, o, k, v) {
     if (isBot(k) || isBot(v)) return;
