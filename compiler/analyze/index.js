@@ -1867,6 +1867,7 @@ export class Analysis {
       }
       case 'refine': {
         const v = val(0);
+        if (i.x === 'index') return V.int(0, Math.min(this.read(this.lengths).hi, 2 ** 31 - 1) - 1);
         if (i.x === 'instanceof' || i.x === '!instanceof') {
           const f = val(1);
           if (isBot(f)) return BOT;

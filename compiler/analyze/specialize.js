@@ -3,7 +3,7 @@
 import { Clone, NoClone, added, tested, isTyped } from './index.js';
 import { buffers, ELEMENTS, AV, U, S, O, T, F, I, D, NAN, NZ, NUM, BIG, NUMBER, STRING, TIME, MAX_INT, constOf, join, unsigned, without } from './value.js';
 
-const LOADS = new Set([ 'getprop', 'getelem', 'getvar', 'param', 'call', 'callm' ]);
+const LOADS = new Set([ 'getprop', 'getelem', 'getvar', 'param', 'call', 'callm' ]), loads = i => LOADS.has(i.op) || i.op === 'rt' && (i.x.name === 'itervalue' || i.x.name === 'iternext');
 const MIN32 = -(2 ** 31), MAX32 = 2 ** 31 - 1;
 
 export const intish = av => (av.f & I) !== 0 && (av.f & ~(I | U | NAN | NZ)) === 0 && av.o.length === 0;
@@ -55,7 +55,7 @@ const rounds = (a, c, i) => {
 const assume = a => (c, i, av) => {
   // each assumption is a way out that keeps values alive
   if (c.large && !nearLoop(c.ssa, i)) return av;
-  if (LOADS.has(i.op)) {
+  if (loads(i)) {
     if (wantsString(c, i, av)) return STRING;
     if (constOf(av) || av.lo > MAX32 || av.hi < MIN32 || av.hi === TIME.hi) return av;
     // hashes and the like use all of the range
@@ -112,7 +112,7 @@ const inLoop = ssa => {
 };
 const repeated = c => { for (const n of c.callers) if (n.c !== c && inLoop(n.c.ssa).has(n.i.b)) return true; return false; };
 const specialize = (a, c) => {
-  if (c.fn.program || c.fn.hasTry || c.fn.async || c.fn.generator || c.ssa.ops.has('rt') && c.ssa.instrs.some(i => i.op === 'rt' && i.x.name === 'getiter')) return null;
+  if (c.fn.program || c.fn.hasTry || c.fn.async || c.fn.generator) return null;
   // compiled for size, and as fast without
   if (c.fn.unit === 'temporal') return null;
   if (c.ssa.instrs.length > (repeated(c) ? 3 * LARGE : LARGE) && !inLoop(c.ssa).size) return null;
@@ -137,7 +137,7 @@ const specialize = (a, c) => {
   f.checks = new Set();
   for (const i of c.ssa.instrs) {
     if (!f.reach[i.b.id]) continue;
-    if (LOADS.has(i.op) || i.op === 'bin' || i.op === 'refine' || i.op === 'tdz') {
+    if (loads(i) || i.op === 'bin' || i.op === 'refine' || i.op === 'tdz') {
       const raw = a.eval(f, i);
       if (raw instanceof AV && join(f.vals[i.id], raw) !== f.vals[i.id]) f.checks.add(i);
     }

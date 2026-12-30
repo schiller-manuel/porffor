@@ -567,6 +567,7 @@ const looksInto = (v, i, x) => {
   return false;
 };
 const wideArg = (c, n) => c.sig.params.some(p => p.kind === 'arg' && p.n === n && p.jsval);
+const isIter = i => i.op === 'rt' && /^(getiter$|iter)/.test(i.x.name);
 const passes = i => i.op === 'phi' || i.op === 'toprim' || i.op === 'refine';
 const unknown = (v, i) => (v.vals[i.id].f & (O | BIG | SYM)) !== 0 || (i.op === 'toprim' || i.op === 'refine') && unknown(v, i.a[0]);
 // sums with something unknown, others it's known for, and what they get to
@@ -603,6 +604,7 @@ export class Body {
     this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.tests = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
+    this.over = new Map(); // see ops.js
     this.near = false; // reads check the shape in place
     this.added = null;
     this.homes = c.fn ? em.homesOf(c) : null; // see local.js
@@ -762,6 +764,7 @@ export class Body {
     if (i.op === 'br' || i.op === 'jmp' || i.op === 'toprim' && this.v.checks.has(i)) return true;
     if (i.op === 'getelem' && buffers(this.av(i.a[0]))) { const k = this.av(i.a[1]); if (!(k.f & ~(NUM | NZ)) && !k.o.length) return true; }
     if (i.op === 'bin' && this.av(i).f & S && !this.unmade(i) || this.c.appends?.has(i)) return false;
+    if (isIter(i)) return this.iterAgain(i);
     return (AGAIN.has(i.op) || i.op === 'rt' && i.x.name === 'coercible') && !this.acts(i, true);
   }
   // checks share a way out when everything between them may be done again: back to where that starts
@@ -797,7 +800,7 @@ export class Body {
     for (const i of this.c.ssa.instrs) if (this.v.reach[i.b.id] && this.effect(i)) need(i);
     this.used = used;
   }
-  after(i) { return i.op === 'call' || i.op === 'callm'; }
+  after(i) { return i.op === 'call' || i.op === 'callm' || i.op === 'rt' && i.x.name === 'iternext'; }
 
   liveOut() {
     if (this.out) return this.out;
@@ -1000,6 +1003,7 @@ export class Body {
     };
     const quiet = (i, set) => {
       if (i.op === 'rt' && i.x.name === 'coercible') return true;
+      if (isIter(i)) return this.iterQuiet(i);
       switch (i.op) {
         case 'call': {
           const f = this.av(i.a[0]);
@@ -1036,8 +1040,9 @@ export class Body {
           if (i.x.key[0] === 's') x.w = `m${h.id}_${base.id}`;
           continue;
         }
-        if (i.op !== 'getelem' && i.op !== 'setelem' || i.op === 'getelem' && !this.used.has(i)) continue;
-        const base = this.viewBase(i.a[0]), av = this.av(base), k = this.av(i.a[1]), hope = !had(base) && hopes(i, set);
+        const over = this.countedOver(i);
+        if (!over && i.op !== 'getelem' && i.op !== 'setelem' || i.op === 'getelem' && !this.used.has(i)) continue;
+        const base = this.viewBase(over ?? i.a[0]), av = this.av(base), k = this.av(i.a[1]), hope = !over && !had(base) && hopes(i, set);
         if (had(base)) continue;
         if (!hope && (!this.steady(base, set) || !(av instanceof AV) || av.f & ~NIL || !av.o.length || k.f & ~(NUM | NZ) || !(k.f & NUM) || k.o.length)) continue;
         const known = hope && av.o.filter(x => x.kind === 'host' && x.type in ELEMENTS), kinds = hope ? [ known.length === 1 ? known[0].type : 'Uint8Array' ] : buffers(av);
@@ -1047,8 +1052,9 @@ export class Body {
       if (!list.size) continue;
       const ints = new Map();
       for (const b of set) for (const i of b.ins) {
-        if (i.op !== 'getelem' && i.op !== 'setelem' || !this.v.vals[i.a[0].id]) continue;
-        for (const x of this.arrays(this.av(i.a[0]))) {
+        const over = i.op !== 'getelem' && i.op !== 'setelem' ? i.op === 'rt' && i.x.name === 'itervalue' && this.countedOver(i) : i.a[0];
+        if (!over || !this.v.vals[over.id]) continue;
+        for (const x of this.arrays(this.av(over))) {
           const g = this.layout.group(x.elem);
           if (this.layout.repOf(g) !== 'ti') continue;
           if (i.op === 'setelem' ? !this.whole(this.av(i.a[2])) : !this.used.has(i) || !(this.fast && this.v.checks.has(i) && intish(this.av(i)))) ints.set(g, false);
@@ -1109,7 +1115,7 @@ export class Body {
     const { obj, slot } = this.variable(base.a[0], base.x);
     return { av: slot.av, rep: this.em.rep(slot), code: `M(${this.em.struct(slot)}, ${obj}, ${slot.off})` };
   }
-  viewOf(i) { return this.views?.get(i.b)?.list.get(this.viewBase(i.a[0])); }
+  viewOf(i) { return this.views?.get(i.b)?.list.get(this.viewBase(i.op === 'rt' ? this.goesOver(i.a[0]).base : i.a[0])); }
   setViews(region, list = region.list) {
     return [ ...list.values() ].map(({ n, p, m, code, base, kind, hope, bytes, w }) => bytes ? this.bytesAt(base, n, p, w) : (code ??= kind ? null : this.baseVal(base).code, kind) ? `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0; if ((b >> 43) == (${hex(boxBits(this.em.hostType(kind)))} >> 43)) { const i32 l = BUFLEN(b); if (l > 0) { ${n} = (u32)l; ${p} = P(BUFELS(b), 0); } } }` : `if (${code} > 1) { ${n} = LEN(${code}); ${p} = P(ELS(${code}), 8);${m ? ` ${m} = arr_ints(ELS(${code}), ${n});` : ''} } else { ${n} = 0; ${p} = 0;${m ? ` ${m} = 0;` : ''} }`).join(' ');
   }
@@ -1308,6 +1314,7 @@ export class Body {
     return typeof name === 'string' && /^(string|number|boolean|undefined|function|object|symbol|bigint)$/.test(name) ? { x: t.a[0], name } : null;
   }
   operandsOf(i) {
+    if (i.op === 'rt' && (i.x.name === 'iterstep' || i.x.name === 'itervalue') && !this.counts(i.a[0])) return [ i.a[0] ];
     // what it was compared with is only for the analysis, and may be known on one of the ways here
     if (i.op === 'refine') return i.a.slice(0, 1);
     const t = this.typeTest(i);
@@ -2818,6 +2825,7 @@ export class Body {
       if (e.after) slots.push(bits({ rep: this.slow.rep(e.i), code: this.slow.rep(e.i) === 'x' ? '0' : this.em.conv(e.raw, this.slow.rep(e.i), this.slow.av(e.i)) }));
       for (const x of e.live) {
         if (this.homes?.has(x)) continue;
+        if (this.slow.openIter(x)) continue;
         const r = this.ropeOf(x), info = this.appendOf(r);
         if (info?.general && (x === r ? info.get === r : this.ropeCopy(x))) slots.push((x === r ? this.slow.appendOf(r)?.general : this.slow.ropeCopy(x)) ? `v${r.id}` : this.em.conv(this.builtin('__Porffor_rope_flat', [ { av: this.av(x), rep: 'box', code: `v${r.id}` } ], this.av(x)), 'box'));
           else slots.push(this.rep(x) === 'env' ? `(u64)${this.envCode(x)}` : bits({ rep: this.slow.rep(x), code: this.em.conv(this.val(x), this.slow.rep(x), this.slow.av(x)) }));
@@ -2826,6 +2834,7 @@ export class Body {
         const s = this.em.conv(this.val(x), 'box');
         slots.push(this.measured(x) ? `g${x.id}` : `(ISSTR(${s}) ? SLEN(${s}) : 0xffffffffull)`);
       }
+      for (const g of this.slow.openIters(e)) for (const [ type, code ] of this.openAt(g, e)) slots.push(bits({ rep: WORDS[type], code }));
       this.leaveFor(n, e, slots);
     });
     if (this.c.fn.program) this.finishProgram();
@@ -2847,11 +2856,13 @@ export class Body {
       if (e.after) { const rep = this.rep(e.i); if (rep !== 'x' && this.used.has(e.i) && !this.isConst(e.i)) s += ` v${e.i.id} = ${this.wide(e.i) ? `porf_unpack(L[${at}])` : this.char(e.i) ? this.charOf(`L[${at}]`) : unbits(rep, `L[${at}]`)};`; at++; }
       for (const x of e.live) {
         if (this.homes?.has(x)) continue;
+        if (this.openIter(x)) continue;
         if (this.rep(x) === 'env') { if (x.op !== 'env' && this.layout.dynamic(this.av(x))) s += ` v${x.id} = (u32)L[${at}];`; at++; continue; }
         if (this.ropeCopy(x)) { s += ` v${this.ropeOf(x).id} = L[${at++}];`; continue; }
         s += ` v${x.id} = ${this.wide(x) ? `porf_unpack(L[${at++}])` : this.char(x) ? this.charOf(`L[${at++}]`) : unbits(this.rep(x), `L[${at++}]`)};`;
       }
       for (const x of this.grownOf(e.live)) s += ` g${x.id} = L[${at++}];`;
+      for (const g of this.openIters(e)) for (const [ type, name ] of this.openVars(g, e)) s += ` ${name} = ${unbits(WORDS[type], `L[${at++}]`)};`;
       s += `${this.arriveWith(e, at)} goto Le${e.n};\n`;
     }
     this.end(s + '}\n__builtin_unreachable();');
@@ -2882,6 +2893,8 @@ const tidy = s => s.replace(/\b(?:porf_unpack|up_obj|up_num)\((?:porf_pack|pk_ob
   .replace(/\((?:porf_pack|pk_obj|pk_num)\((\w+)\) >> 43\) == \(PROXY_B >> 43\)/g, `$1.type == ${TYPES.proxy}`)
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) TDZ_B\b/g, `$1.type $2 ${TYPES.__porffor_closureenv}`)
   .replace(/\(u32\)(?:porf_pack|pk_obj|pk_num)\((\w+)\)/g, '(u32)$1.val');
+// of C's types
+const WORDS = { __proto__: null, int: 'i32', u32: 'ref', u64: 'box', i64: 'i64', double: 'f64' };
 const bits = ({ rep, code }) => rep === 'f64' ? `BD(${code})` : rep === 'i64' || rep === 'box' || rep === 'ti' ? `(u64)(${code})` : `(u64)(u32)(${code})`;
 const unbits = (rep, code) => rep === 'f64' ? `DB(${code})` : rep === 'box' || rep === 'ti' ? code : `(${CTYPE[rep]})${code}`;
 
