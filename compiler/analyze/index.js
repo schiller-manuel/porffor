@@ -550,9 +550,9 @@ export class Analysis {
     if (c.realm || c.leaked || c.opened) return;
     c.opened = true;
     this.expose(c);
-    if (!known(c)) return;
+    if (!known(c) && c.kind !== 'host') return;
     for (const f of c.fields.values()) for (const s of [ f, f.getter, f.setter ]) if (s) this.openSlot(s);
-    for (const s of [ c.elem, c.extra ]) if (s) this.openSlot(s);
+    for (const s of [ c.elem, c.extra, c.held, c.kept ]) if (s) this.openSlot(s);
   }
   openSlot(s) {
     if (s.open) return;
