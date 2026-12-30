@@ -326,13 +326,13 @@ export const OTHERS = {
     if (!to || to.f || !to.o.length) return null;
     // setters run
     const sets = x => { a.asking(x); for (let p = x; p && !p.realm; p = p.proto) if (p.accessors || p.protoSlot) return true; return false; };
-    const own = withFlags(to, 0, to.o.filter(x => x.realm || sets(x))), rest = withFlags(to, 0, to.o.filter(x => !own.o.includes(x)));
+    const own = withFlags(to, 0, to.o.filter(x => x.realm || sets(x) || x.kind === 'func')), rest = withFlags(to, 0, to.o.filter(x => !own.o.includes(x)));
     for (const x of own.o) if (!x.realm) a.expose(x);
     for (const from of args.slice(1)) {
       if (own.o.length) {
         if (from.f & (S | O) || !from.o.every(x => LISTED.has(x.kind) && known(x))) return null;
         let some = false;
-        for (const y of from.o) a.listed(y, (k, v, any) => { if (k !== null) a.setProp(c, i, own, k, v); else if (own.o.every(x => known(x))) for (const x of own.o) a.setAny(x, v, any); else some = true; });
+        for (const y of from.o) a.listed(y, (k, v, any) => { if (k !== null) a.setProp(c, i, own, k, v); else if (own.o.every(x => known(x) && x.kind !== 'func')) for (const x of own.o) a.setAny(x, v, any); else some = true; });
         if (some) return null;
       }
       if (rest.o.length && !a.copyAll(rest, from)) return null;
