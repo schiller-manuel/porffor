@@ -455,7 +455,7 @@ ${cases}  }
     const x = this.hold(v);
     return this.temp('double', `JISNUM(${x.code}) ? ${x.code}.val : ${this.numeric(x)}`);
   };
-  B.numeric = function (x) { return `(${this.link.call('__ecma262_ToNumeric', [ this.raw(x) ]).text}).val`; };
+  B.numeric = function (x) { return `(${this.link.call(this.link.bigints() ? '__ecma262_ToNumber' : '__ecma262_ToNumeric', [ this.raw(x) ]).text}).val`; };
   B.arithmetic = function (op, a, b) {
     switch (op) {
       case '+': case '-': case '*': case '/': return `(${a} ${op} ${b})`;
