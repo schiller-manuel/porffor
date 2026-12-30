@@ -1659,7 +1659,7 @@ export class Body {
     this.line(`switch (${t}) {`);
     for (let x = 0; x < n; x++) { this.line(`case ${x}: {`); this.assign(i, get(x)); this.line('break; }'); }
     this.line('default: {');
-    if (this.av(i).f & U) this.assign(i, this.em.constV(undefined)); else this.line('__builtin_unreachable();');
+    this.missing(i);
     this.line('} }');
   }
   setelem(i) {

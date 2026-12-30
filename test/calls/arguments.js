@@ -35,11 +35,15 @@ test('many', '200:199', () => { const f = (...a) => a.length + ':' + a[199]; ret
 test('nested', '8', () => { const f = (...a) => a[a[a.length - 1]]; return f(7, 8, 9, 1); });
 test('defaults', '1:0:2:1', () => { const f = (x, y = arguments_(x), ...r) => y + ':' + r.length; function arguments_() { return arguments.length; } return f(1) + ':' + f(1, 2, 3); });
 test('defaults2', '1:5:3', () => { const f = function (x, y = arguments.length) { return y; }; return f(1) + ':' + f(1, 5) + ':' + f(1, undefined, 3); });
-test('besideRest', '3:2:x:2:x,1:0:::', () => { const f = function (a, ...r) { return [ arguments.length, r.length, arguments[2], arguments[1], r.slice(1) ].join(':'); }; return f(1, 2, 'x') + ',' + f(1); });
-test('besideRestLoop', '1;b;3;|b-3', () => { const f = function (a, ...r) { let s = ''; for (let i = 0; i < arguments.length; i++) s += arguments[i] + ';'; return s + '|' + r.join('-'); }; return f(1, 'b', 3); });
-test('ownApply', '3:1,none,2', () => { const o = { apply(a, b) { return b ? b.length + ':' + b[0] : 'none'; } }; const f = function () { return o.apply(null, arguments); }; class K { apply(x, y) { return y.length; } }
+// not known when compiling, what is gets worked out there
+const none = process.argv.length > 5 ? 1 : 0;
+test('besideRest', '3:2:x:2:x,1:0:::', () => { const f = function (a, ...r) { return [ arguments.length, r.length, arguments[2], arguments[1], r.slice(1) ].join(':'); }; return f(none + 1, 2, 'x') + ',' + f(none + 1); });
+test('besideRestLoop', '1;b;3;|b-3', () => { const f = function (a, ...r) { let s = ''; for (let i = none; i < arguments.length; i++) s += arguments[i] + ';'; return s + '|' + r.join('-'); }; return f(1, 'b', 3); });
+test('ownApply', '3:1,none,2', () => { const o = { apply(a, b) { return b ? b.length + ':' + b[none] : 'none'; } }; const f = function () { return o.apply(null, arguments); }; class K { apply(x, y) { return y.length + none; } }
   const g = function (z) { return z.apply(null, arguments); }; return f(1, 2, 3) + ',' + (function () { return o.apply(arguments); })() + ',' + g(new K(), 1); });
-test('ownOrNativeApply', '2:3', () => { const f = function (z) { return z.apply(null, arguments); }; return f({ apply: (a, b) => b.length }, 1) + ':' + f((...a) => a.length, 1, 2); });
+test('ownOrNativeApply', '2:3', () => { const f = function (z) { return z.apply(null, arguments); }; return f({ apply: (a, b) => b.length + none }, 1) + ':' + f((...a) => a.length + none, 1, 2); });
+test('pastTheEnd', '2,3,,', () => { const f = function (k) { return arguments[k + 1]; }; const r = []; for (let k = none; k < 4; k++) r.push(f(k, 2, 3)); return r.join(); });
+test('generatorArguments', '1|3,b0,2', () => { const f = function* (k) { yield arguments.length; for (let i = k; i < arguments.length; i++) yield arguments[i]; }; return [ ...f(none + 1) ].join() + '|' + [ ...f(none + 1, 'b' + none, none + 2) ].join(); });
 test('tryCatch', 'no:2:1:fin', () => { const f = (...a) => { try { if (a.length > 1) throw a[1]; return 'no'; } catch (e) { return e + ':' + a[0]; } finally { if (a[0] === 'z') return 'fin'; } }; return f(1) + ':' + f(1, 2) + ':' + f('z', 1); });
 test('recursion', '21', () => { const f = (...a) => a.length === 0 ? 0 : a[0] + f(...a.slice(1)); return f(1, 2, 3, 4, 5, 6); });
 test('recursion2', '7', () => { const f = function (n) { return n === 0 ? arguments.length : f.apply(this, [ n - 1, ...arguments ]); }; return f(6); });

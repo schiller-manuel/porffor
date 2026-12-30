@@ -940,7 +940,7 @@ export class Analysis {
       if (!s) CODE.set(fn, s = build(fn, body, this.root.scope));
       this.ssas.set(fn, s);
       this.programSize += s.instrs.length;
-      fn.argsObject ??= s.ops.has('arguments') && (fn.rest !== null || s.instrs.some(i => i.op === 'arguments' && i.uses.some(u => !(u.op === 'getprop' && u.x === 'length' || u.op === 'getelem' && u.a[1] !== i ||
+      fn.argsObject ??= s.ops.has('arguments') && (fn.rest !== null || fn.async || fn.generator || s.instrs.some(i => i.op === 'arguments' && i.uses.some(u => !(u.op === 'getprop' && u.x === 'length' || u.op === 'getelem' && u.a[1] !== i ||
         u.op === 'callm' && u.x.key === 'apply' && u.a[2] === i && u.a[0] !== i && u.a[1] !== i))));
     }
     return s;
