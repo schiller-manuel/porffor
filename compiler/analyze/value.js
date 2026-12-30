@@ -454,4 +454,6 @@ export const ELEMENTS = {
   Int32Array: element('i32', 4, -(2 ** 31), 2 ** 31 - 1), Uint32Array: element('u32', 4, 0, 2 ** 32 - 1, 'i64'),
   Float32Array: element('f32', 4, undefined, undefined, 'f64'), Float64Array: element('f64', 8, undefined, undefined, 'f64')
 };
+// gone over in place
+export const isWalked = c => c.kind === 'array' || c.kind === 'host' && (c.type === 'Map' || c.type === 'Set' || c.type in ELEMENTS);
 export const buffers = av => av.f & ~NIL || !av.o.length || !av.o.every(x => x.kind === 'host' && x.type in ELEMENTS) ? null : [ ...new Set(av.o.map(x => x.type)) ];
