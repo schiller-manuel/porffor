@@ -84,7 +84,6 @@ static inline u64 json_copy(u8* p, const u8* q, u32 n, int wide, u64* more) {
   return json_odd(x[0], wide) & in[0];
 }
 #else
-typedef u8 porf_16x8 __attribute__((vector_size(16)));
 static inline u64 json_copy(u8* p, const u8* q, u32 n, int wide, u64* more) {
   porf_2x64 all, in;
   memcpy(&all, q, 16);

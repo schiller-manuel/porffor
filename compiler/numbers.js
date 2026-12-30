@@ -124,6 +124,7 @@ static inline u64 porf_8_digits(u64 x) {
 typedef u64 porf_2x64 __attribute__((vector_size(16)));
 typedef u32 porf_4x32 __attribute__((vector_size(16)));
 typedef u16 porf_8x16 __attribute__((vector_size(16)));
+typedef u8 porf_16x8 __attribute__((vector_size(16)));
 #endif
 // as text, and how many there are without zeros at the end
 static inline u32 porf_16_digits(u64 x, u64* a, u64* b) {
