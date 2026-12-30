@@ -401,6 +401,10 @@ export class Interp {
   }
 
   copied(o) { return this.keys(o).concat([ ...o.props ].filter(([ k, p ]) => p.e && isSymbolName(k)).map(x => x[0])); }
+  // these keys with their values, without those a getter before them takes away
+  *read(o, keys) {
+    for (const k of keys) if (o.props.get(k)?.e || o.kind === 'array' && k in o.elems && o.elems[k] !== HOLE) yield [ k, this.get(o, k) ];
+  }
 
   toPrim(v, hint) {
     if (!(v instanceof HObj)) return v;
@@ -558,7 +562,7 @@ export class Interp {
           if (x.type === 'RestElement') {
             const o = this.obj('object', this.realm.ObjectPrototype, x);
             if (!(v instanceof HObj)) stop('rest of a primitive');
-            for (const k of this.keys(v)) if (!used.has(k)) o.props.set(k, prop(this.get(v, k)));
+            for (const [ k, x ] of this.read(v, this.copied(v).filter(k => !used.has(k)))) o.props.set(k, prop(x));
             this.bind(x.argument, o, env, frame, init);
             continue;
           }
@@ -1001,7 +1005,7 @@ export class Interp {
             const v = this.expr(p.argument, env, frame);
             if (v === undefined || v === null || typeof v === 'number' || typeof v === 'boolean') continue;
             if (!(v instanceof HObj) || v.kind !== 'object') stop('spread');
-            for (const k of this.copied(v)) o.props.set(k, prop(this.get(v, k)));
+            for (const [ k, x ] of this.read(v, this.copied(v))) o.props.set(k, prop(x));
             continue;
           }
           if (p.type !== 'Property') stop(p.type);
