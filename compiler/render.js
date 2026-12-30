@@ -471,6 +471,7 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `${st}PORF_NOINLINE jsval porf_
       if (p.name === '#this') { args.push(v.thisv); continue; }
       if (p.name === '#newtarget') { args.push(v.newtv); continue; }
       if (p.name === '#callee') { args.push(v.callee); continue; }
+      if (p.name === '#argc') { args.push(v.argc); continue; }
       if (p.name === '#allargs') {
         pre.push(`u32 _aa = porf_arr_new(${v.argc}, ${v.argc} > 4 ? ${v.argc} : 4);`);
         pre.push(`for (i32 _k = 0; _k < ${v.argc}; _k++) porf_arr_set(_aa, (u32)_k, porf_unpack(${v.argv}[_k]));`);
@@ -623,6 +624,7 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
     thisv: 'thisv',
     callee: `porf_box((f64)(u32)ra, ${TYPES.function})`,
     newtv: 'JV_UNDEFINED',
+    argc: '(i32)(ra >> 32)',
     arg: j => j < DYN_REGS ? `a${j}` : 'JV_UNDEFINED'
   })} }\n`;
 
