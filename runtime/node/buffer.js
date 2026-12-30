@@ -234,6 +234,7 @@ const byteLength = (string, encoding) => {
     throw errInvalidArgType('string', [ 'string', 'Buffer', 'ArrayBuffer' ], string);
   }
   if (string.length === 0) return 0;
+  if (encoding === undefined) return utf8Length(string);
   return (getEncodingOps(encoding) ?? encodingOps.utf8).byteLength(string);
 };
 Buffer.byteLength = byteLength;
