@@ -6769,6 +6769,7 @@ ${sti}i32 porf_entry_is(const u8* e, u32 k, u32 h) {
   if (e[18] == ${TYPES.bytestring}) return own == k || porf_text_is(own, k);
   return e[18] == ${TYPES.string} && porf_str_eq((jsval){own, ${TYPES.string}}, (jsval){k, ${TYPES.bytestring}});
 }
+${sti}i32 porf_entry_dead(const u8* e) { return *(const u32*)(e + 4) == 0u && e[18] == ${TYPES.symbol}; }
 // slot s of the index of a dictionary, which starts after its capacity of entries
 ${sti}u32 porf_dict_slot(const u8* index, u32 capacity, u32 s) {
   return capacity > 32768u ? *(const u32*)(index + (s >> 2) * 20ull + (s & 3u) * 4u) : *(const u16*)(index + (s >> 3) * 20ull + (s & 7u) * 2u);
@@ -6782,11 +6783,16 @@ ${sti}PORF_ALWAYS_INLINE porf_place porf_dict_search(const u8* p, u32 k, u32 h, 
     const u32 n = 1u << (entries[19] & 31u), mask = n * 2u - 1u, step = porf_hash_step(h);
     const u8* const index = entries + n * 20ull;
     if (p[4] & 32u) return (porf_place){ -1, 0u, h };
+    u32 dead = ~0u;
     for (u32 s = h & mask;; s = (s + step) & mask) {
       const u32 i = porf_dict_slot(index, n, s);
-      if (i == 0u) return (porf_place){ 0, s, h };
+      if (i == 0u) return (porf_place){ 0, dead != ~0u ? dead : s, h };
       const u8* const e = entries + (i - 1u) * 20ull;
-      if (*(const u32*)e != h) continue;
+      if (*(const u32*)e != h) {
+        // a new key takes the first slot of a deleted one
+        if (*(const u32*)e == 0u && dead == ~0u && porf_entry_dead(e)) dead = s;
+        continue;
+      }
       if (quick && e[18] != ${TYPES.bytestring}) return (porf_place){ -2, 0u, h };
       if (quick ? porf_short_eq(MEM + *(const u32*)(e + 4), MEM + k, *(const u32*)(MEM + k)) : porf_entry_is(e, k, h)) return (porf_place){ (i32)i, s, h };
     }

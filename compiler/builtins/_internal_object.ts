@@ -853,7 +853,12 @@ export const __Porffor_object_indexGet = (index: i32, capacity: i32, n: i32): i3
 export const __Porffor_object_indexInsert = (index: i32, capacity: i32, hash: i32, i: i32): void => {
   const mask: i32 = capacity * 2 - 1;
   let slot: i32 = hash & mask;
-  while (__Porffor_object_indexGet(index, capacity, slot) != 0) slot = (slot + __Porffor_object_hashStep(hash)) & mask;
+  while (true) {
+    const other: i32 = __Porffor_object_indexGet(index, capacity, slot);
+    // nothing looks for a deleted entry any more
+    if (other == 0 || __Porffor_object_entryDeleted(index + (other - 1 - capacity) * 20)) break;
+    slot = (slot + __Porffor_object_hashStep(hash)) & mask;
+  }
   if (capacity > 32768) Porffor.IR.storeI32(index + (slot >> 2) * 20 + (slot & 3) * 4, 0, i + 1);
     else Porffor.IR.storeU16(index + (slot >> 3) * 20 + (slot & 7) * 2, 0, i + 1);
 };
@@ -1604,18 +1609,6 @@ export const __Porffor_object_lookupEntry = (obj: any, target: any, targetHash: 
   let ptr: i32 = __Porffor_object_entriesPtr(obj);
   const endPtr: i32 = ptr + Porffor.IR.loadI32(obj, 0) * 20;
 
-  if (Porffor.comptime.flag`hasType.symbol`) {
-    if (Porffor.type(target) == Porffor.TYPES.symbol) {
-      // symbols are equal by pointer
-      const targetPtr: i32 = Porffor.IR.ptr(target);
-      for (; ptr < endPtr; ptr += 20) {
-        if (Porffor.fastAnd(Porffor.IR.loadI32(ptr, 4) == targetPtr, Porffor.IR.loadU8(ptr, 18) == Porffor.TYPES.symbol)) return ptr;
-      }
-
-      return 0;
-    }
-  }
-
   if (Porffor.IR.loadU8(obj, 4) & 0b1000) {
     if (Porffor.IR.loadU8(obj, 4) & 0b100000) __Porffor_object_rebuildIndex(obj);
     const capacity: i32 = __Porffor_object_entriesCapacity(ptr);
@@ -1638,10 +1631,13 @@ export const __Porffor_object_lookupEntry = (obj: any, target: any, targetHash: 
   return 0;
 };
 
-// another key can share the hash, but not that of an index. deleted ones are a symbol at 0 with the hash of the empty
-// text, which can be there too
+// another key can share the hash, but not that of an index. symbols are equal by address. deleted entries have one at 0 and
+// the hash of the empty text, which can be there too
 export const __Porffor_object_entryIs = (entryPtr: i32, target: any): boolean => {
   const own: i32 = Porffor.IR.loadI32(entryPtr, 4), type: i32 = Porffor.IR.loadU8(entryPtr, 18);
+  if (Porffor.comptime.flag`hasType.symbol`) {
+    if (Porffor.type(target) == Porffor.TYPES.symbol) return Porffor.fastAnd(type == Porffor.TYPES.symbol, own == Porffor.IR.ptr(target));
+  }
   if (type == Porffor.TYPES.symbol) return false;
   if (Porffor.fastOr(own == Porffor.IR.ptr(target), Porffor.IR.loadI32(entryPtr, 0) < 0)) return true;
   return Porffor.strcmp(target, Porffor.as(own, type));
