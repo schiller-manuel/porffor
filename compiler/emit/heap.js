@@ -668,25 +668,45 @@ static int arr_back(u32 a, u32 kind, i64 at) {
   if (kind == ELREF || kind == ELBOX) WBS(b, 0, 8 + n * w);
   return 1;
 }
-` : ''}// the places where a replace found its text: start and end of each, then those of its groups
+` : ''}// the places where a text or an expression was found: start and end of each, then those of its groups
 static i32 *str_spots;
 static u32 str_spot_room;
 static NOINLINE void str_spots_more(u32 n) {
-  if (n > 1u << 30) porf_throw_new(${TYPES.rangeerror}, 0);
+  if (n > 1u << 28) porf_throw_new(${TYPES.rangeerror}, 0);
   str_spot_room = n < 1024 ? 2048 : n * 2;
   str_spots = realloc(str_spots, (size_t)str_spot_room * 4);
   if (!str_spots) porf_throw_new(${TYPES.rangeerror}, 0);
 }
-static u32 str_finds(u64 s, u64 t, u32 at, int all) {
-  const u32 n = SLEN(s), m = SLEN(t);
+// those of the text t, at most this many
+static inline __attribute__((always_inline)) u32 str_finds_in(u64 s, u64 t, u32 from, u32 most, int wide) {
+  const u32 n = SLEN(s), m = SLEN(t), c = str_unit(t, 0), d = m > 1 ? str_unit(t, 1) : 0;
   u32 k = 0;
-  do {
-    if (k + 2 > str_spot_room) str_spots_more(k + 2);
-    str_spots[k++] = at; str_spots[k++] = at + m;
-    if (!all || at >= n) break;
-    at = str_index(s, t, m ? at + m : at + 1);
-  } while (at != (u32)-1);
-  return k / 2;
+  if (!wide && (c | d) > 255) return 0;
+  for (u32 i = from, none = 0; i < n; i += 8 >> wide) {
+    const u8 *p = SCHARS(s) + ((size_t)i << wide);
+    u64 x = unit_marks(p, c, wide);
+    if (m > 1) x &= unit_marks(p + (1 << wide), d, wide);
+    if (x) none = 0; else if (++none == 4) i = str_skip(s, i, c) - (8 >> wide);
+    for (; x; x &= x - 1) {
+      const u32 at = i + ((u32)__builtin_ctzll(x) >> (3 + wide));
+      if (at >= n) return k;
+      if (m > 1 && (at < from || !str_has(s, t, at))) continue;
+      if (k * 2 + 2 > str_spot_room) str_spots_more(k * 2 + 2);
+      str_spots[k * 2] = at; str_spots[k * 2 + 1] = at + m;
+      if (++k == most) return k;
+      if (at - from > 32) none = 3; // the next one is probably far away as well
+      from = at + m;
+    }
+  }
+  return k;
+}
+static NOINLINE u32 str_finds(u64 s, u64 t, u32 from, u32 most) {
+  if (SLEN(t)) return SWIDE(s) ? str_finds_in(s, t, from, most, 1) : str_finds_in(s, t, from, most, 0);
+  if (from > SLEN(s)) return 0;
+  const u32 k = SLEN(s) - from < most ? SLEN(s) - from + 1 : most;
+  if (k * 2 > str_spot_room) str_spots_more(k * 2);
+  for (u32 i = 0; i < k; i++) str_spots[i * 2] = str_spots[i * 2 + 1] = from + i;
+  return k;
 }
 static int str_has_unit(u64 s, u32 c) {
   for (u32 i = 0; i < SLEN(s); i += 8 >> SWIDE(s)) if (str_marks(s, i, c)) return 1;
@@ -760,7 +780,7 @@ static u64 str_replace(u64 s, u64 from, u64 to, int all) {
   const int at = str_index(s, from, 0);
   if (at < 0) return s;
   const u32 n = SLEN(s), wide = SWIDE(s);
-  if (!all || SLEN(from) != 1 || SLEN(to) != 1 || (!wide && str_unit(to, 0) > 255)) return str_fill(s, to, str_finds(s, from, at, all), 2, str_has_unit(to, '$'));
+  if (!all || SLEN(from) != 1 || SLEN(to) != 1 || (!wide && str_unit(to, 0) > 255)) return str_fill(s, to, str_finds(s, from, at, all ? -1 : 1), 2, str_has_unit(to, '$'));
   // one unit in place of another. the length in front of the characters goes through as well
   const u32 c = str_unit(from, 0), d = str_unit(to, 0), r = str_new(n, wide);
   for (u32 i = 0; i < 4 + (n << wide); i += 16) {
@@ -780,31 +800,18 @@ static u64 str_replace(u64 s, u64 from, u64 to, int all) {
   return STR_B(r, wide);
 }
 static u32 str_split(u64 s, u64 sep, u32 cid, u32 size) {
-  const u32 n = SLEN(s), m = SLEN(sep), wide = SWIDE(s), c = m ? str_unit(sep, 0) : 0;
-  const u32 a = arr_new(cid, size, ELBOX, 0, m ? 9 : n | 1);
-  u32 e = ELS(a), k = 0, at = 0;
-#define ADD(x) do { \\
-    const u64 part = (x); \\
-    if (k == CAP(a)) { LEN(a) = k; arr_grow(a, ELBOX, k); e = ELS(a); } \\
-    M(Raw8, e, 8 + k * 8) = part; WBE(e, 8 + k * 8, 0); k++; \\
-  } while (0)
+  const u32 n = SLEN(s), m = SLEN(sep), count = m ? str_finds(s, sep, 0, -1) + 1 : n;
+  const u32 a = arr_new(cid, size, ELBOX, 0, count | 1), e = ELS(a);
+  const i32 *const p = str_spots;
+  u32 k = 0, at = 0;
+#define ADD(x) do { const u64 part = (x); M(Raw8, e, 8 + k * 8) = part; WBE(e, 8 + k * 8, 0); k++; } while (0)
   if (m == 0) while (k < n) ADD(str_char(str_unit(s, k)));
   else {
-    if (wide || c < 256) for (u32 i = 0, none = 0; i < n; i += 8 >> wide) {
-      u64 x = str_marks(s, i, c);
-      if (x) none = 0; else if (++none == 4) i = str_skip(s, i, c) - (8 >> wide);
-      for (; x; x &= x - 1) {
-        const u32 to = i + ((u32)__builtin_ctzll(x) >> (3 + wide));
-        if (m > 1 && (to < at || !str_has(s, sep, to))) continue;
-        ADD(str_sub(s, at, to));
-        if (to - at > 32) none = 3; // the next one is probably long as well
-        at = to + m;
-      }
-    }
+    for (u32 i = 0; i + 1 < count; i++) { ADD(str_sub(s, at, p[i * 2])); at = p[i * 2 + 1]; }
     ADD(str_sub(s, at, n));
   }
 #undef ADD
-  LEN(a) = k;
+  LEN(a) = count;
   return a;
 }
 

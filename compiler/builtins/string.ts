@@ -691,10 +691,84 @@ export const __Porffor_string_replaceText = (str: any, search: any, to: any, all
   return out;
 };
 
+// where a text is found in another, in str_spots. how many there are, at most this many
+export const __Porffor_string_spots = (str: any, search: any, most: i32): i32 => {
+  let count: i32 = 0;
+  Porffor.c`${count} = (i32)str_finds(pk_obj(${str}), pk_obj(${search}), 0, (u32)${most});`;
+  return count;
+};
+
+// the text between two numbers in memory, undefined when they are -1
+export const __Porffor_string_atSpot = (str: any, at: i32): any => {
+  let out: any = undefined;
+  Porffor.c`const i32 *const p = (const i32*)(MEM + (u32)${at});
+  if (p[0] >= 0) ${out} = up_obj(str_sub(pk_obj(${str}), (u32)p[0], (u32)p[1]));`;
+  return out;
+};
+
+// a text with what f gives for each place in str_spots. names: of its groups, each with its number
+export const __Porffor_string_replaceCalling = (str: any, count: i32, groups: i32, names: i32, f: any): any => {
+  if (count == 0) return str;
+  // f can search as well
+  const size: i32 = groups * 8 + 8;
+  let places: any = '';
+  Porffor.c`const size_t bytes = (size_t)(u32)${count} * (u32)${size};
+  ${places} = up_obj(STR_B(str_new((u32)bytes, 0), 0));
+  memcpy(MEM + (u32)${places}.val + 4, str_spots, bytes);`;
+
+  const texts: any[] = Porffor.array.new(count);
+  const many: boolean = Porffor.fastOr(groups > 1, names != 0);
+  const args: any[] = Porffor.array.new(many ? groups + 4 : 0);
+  let at: i32 = Porffor.IR.ptr(places) + 4;
+  for (let i: i32 = 0; i < count; i++) {
+    const start: i32 = Porffor.IR.loadI32(at, 0);
+    const found: any = __Porffor_string_atSpot(str, at);
+    let text: any;
+    if (many) {
+      Porffor.IR.storeI32(args, 0, 0);
+      Porffor.array.fastPush(args, found);
+      for (let k: i32 = 8; k < size; k += 8) Porffor.array.fastPush(args, __Porffor_string_atSpot(str, at + k));
+      Porffor.array.fastPush(args, start);
+      Porffor.array.fastPush(args, str);
+      if (names != 0) Porffor.array.fastPush(args, __Porffor_regex_groupsObj(names, at + 8, str, Porffor.type(str), false));
+      text = Porffor.call(f, args, undefined, undefined);
+    } else if (groups == 0) text = f(found, start, str);
+      else text = f(found, __Porffor_string_atSpot(str, at + 8), start, str);
+    Porffor.array.fastPush(texts, ecma262.ToString(text));
+    at += size;
+  }
+
+  const error: i32 = Porffor.TYPES.rangeerror;
+  let out: any = '';
+  Porffor.c`const u64 s = pk_obj(${str}), *text = (const u64*)(MEM + PORF_ARR_ENT((u32)${texts}.val));
+  const i32 *const from = (const i32*)(MEM + (u32)${places}.val + 4);
+  const u32 n = SLEN(s), each = (u32)${size} / 4;
+  u32 wide = SWIDE(s), last = 0;
+  u64 total = n;
+  for (u32 i = 0; i < (u32)${count}; i++) {
+    total += SLEN(text[i]) - (u64)(from[i * each + 1] - from[i * each]);
+    wide |= SWIDE(text[i]);
+  }
+  if (total > 0x1FFFFFE8) porf_throw_new(${error}, 0);
+  if (total != 0) {
+    const u32 r = str_new((u32)total, wide);
+    u8 *to = MEM + r + 4;
+    const u8 *const end = MEM + r + ((4 + (total << wide) + 15) & ~15ull) - 16;
+    for (u32 i = 0; i < (u32)${count}; i++) {
+      to = put_part(to, s, last, (u32)from[i * each], wide, end);
+      to = put_part(to, text[i], 0, SLEN(text[i]), wide, end);
+      last = (u32)from[i * each + 1];
+    }
+    put_part(to, s, last, n, wide, end);
+    ${out} = up_obj(STR_B(r, wide));
+  }`;
+  return out;
+};
+
 export const __Porffor_string_replace = (str: any, searchValue: any, replaceValue: any) => {
   if (Porffor.comptime.flag`hasType.regexp`) {
-    if ((Porffor.type(replaceValue) | 0b10000000) == Porffor.TYPES.bytestring) if (__Porffor_regex_plain(str, searchValue, 3, Symbol.replace, __RegExp_prototype_Symbol_replace)) {
-      const replaced: any = __Porffor_regex_replaceText(searchValue, str, replaceValue);
+    if (Porffor.fastOr((Porffor.type(replaceValue) | 0b10000000) == Porffor.TYPES.bytestring, Porffor.type(replaceValue) == Porffor.TYPES.function)) if (__Porffor_regex_plain(str, searchValue, 3, Symbol.replace, __RegExp_prototype_Symbol_replace)) {
+      const replaced: any = __Porffor_regex_replaceDirect(searchValue, str, replaceValue);
       if (replaced !== undefined) return replaced;
     }
   }
@@ -710,11 +784,7 @@ export const __Porffor_string_replace = (str: any, searchValue: any, replaceValu
   if ((Porffor.type(str) | 0b10000000) != Porffor.TYPES.bytestring) str = ecma262.ToString(str);
   searchValue = ecma262.ToString(searchValue);
   if (Porffor.type(replaceValue) != Porffor.TYPES.function) return __Porffor_string_replaceText(str, searchValue, ecma262.ToString(replaceValue), 0);
-
-  const at: i32 = __Porffor_string_find(str, searchValue, 0);
-  if (at == -1) return str;
-  const out: any = __Porffor_strcat(__Porffor_string_cut(str, 0, at), ecma262.ToString(replaceValue(searchValue, at, str)));
-  return __Porffor_strcat(out, __Porffor_string_cut(str, at + searchValue.length, str.length));
+  return __Porffor_string_replaceCalling(str, __Porffor_string_spots(str, searchValue, 1), 0, 0, replaceValue);
 };
 
 export const __String_prototype_replace = function <T>(this: any, searchValue: T, replaceValue: any): T extends RegExp ? string | bytestring : T extends object ? any : string | bytestring {
@@ -744,21 +814,7 @@ export const __Porffor_string_replaceAll = (str: any, searchValue: any, replaceV
   if ((Porffor.type(str) | 0b10000000) != Porffor.TYPES.bytestring) str = ecma262.ToString(str);
   searchValue = ecma262.ToString(searchValue);
   if (Porffor.type(replaceValue) != Porffor.TYPES.function) return __Porffor_string_replaceText(str, searchValue, ecma262.ToString(replaceValue), 1);
-
-  const thisLen: i32 = str.length;
-  const searchLen: i32 = searchValue.length;
-  let out: any = '';
-  let appendIndex: i32 = 0;
-  let at: i32 = __Porffor_string_find(str, searchValue, 0);
-  if (at == -1) return str;
-  while (at != -1) {
-    out = __Porffor_strappend(out, __Porffor_string_cut(str, appendIndex, at));
-    out = __Porffor_strappend(out, ecma262.ToString(replaceValue(searchValue, at, str)));
-    appendIndex = at + searchLen;
-    if (searchLen == 0) at = at < thisLen ? at + 1 : -1;
-      else at = __Porffor_string_find(str, searchValue, appendIndex);
-  }
-  return __Porffor_strseal(__Porffor_strappend(out, __Porffor_string_cut(str, appendIndex, thisLen)));
+  return __Porffor_string_replaceCalling(str, __Porffor_string_spots(str, searchValue, -1), 0, 0, replaceValue);
 };
 
 export const __String_prototype_replaceAll = function <T>(this: any, searchValue: T, replaceValue: any): T extends RegExp ? string | bytestring : T extends object ? any : string | bytestring {
@@ -771,59 +827,49 @@ export const __ByteString_prototype_replaceAll = function <T>(this: bytestring, 
 };
 
 
-// regex split per spec: split between separator matches, splicing captures in, uses the engine's positions mode
-export const __Porffor_string_splitRegex = (str: any, separator: any, limit: number, out: any[]): any[] => {
-  let outLen: i32 = 0;
-  const strType: i32 = Porffor.type(str);
-  const thisLen: i32 = str.length;
-  const nCaps: i32 = Porffor.IR.loadU16(separator, 6);
-  const uv: boolean = (Porffor.IR.loadU16(separator, 4) & 0b10010000) != 0;
-
-  if (thisLen == 0) {
-    const e0: i32 = __Porffor_regex_seek(separator, str, 0);
-    out.length = 0;
-    if (e0 == -1) Porffor.array.fastPush(out, str);
-      else if (Porffor.comptime.flag`hasFunc.__Porffor_regex_legacyGet`) __Porffor_regex_legacyLast(separator, str, 0);
-    return out;
+// the texts between the places in str_spots and those of their groups, at most this many. split: 0 for only those at the places, -1 for each character
+export const __Porffor_string_parts = (str: any, count: i32, groups: i32, most: number, split: i32): any[] => {
+  const type: i32 = Porffor.TYPES.array;
+  let out: any = undefined;
+  Porffor.c`const u64 s = pk_obj(${str});
+  const u32 each = (u32)${groups} + 1, all = (u32)${count} * each + (${split} > 0), n = ${most} < all ? (u32)${most} : all;
+  // many are in a block of their own: the collector only looks at the new ones
+  const u32 a = porf_arr_new(n > 512 ? 0 : (i32)n, 4), entries = porf_arr_grow(a, n);
+  PORF_ARR_LEN(a) = (i32)n;
+  const i32 *p = str_spots;
+  for (u32 k = 0, i = 0, at = 0; k < n; k++) {
+    u64 part;
+    if (${split} < 0) part = str_char(str_unit(s, k));
+      else if (i != 0 || !${split}) part = p[i * 2] < 0 ? JV_UNDEFINED_BITS : str_sub(s, (u32)p[i * 2], (u32)p[i * 2 + 1]);
+      else part = str_sub(s, at, k + 1 < all ? (u32)p[0] : SLEN(s));
+    *(u64*)(MEM + entries + (size_t)k * 8) = part;
+    if (entries == a + 16) porf_gc_card_fast(a); else porf_gc_barrier_slot(a, entries, entries + k * 8);
+    if (${split} >= 0 && ++i == each && k + 1 < all) { at = (u32)p[1]; p += each * 2; i = 0; }
   }
-
-  let p: i32 = 0;
-  let q: i32 = 0;
-  while (q < thisLen) {
-    const e: i32 = __Porffor_regex_seek(separator, str, q);
-    if (e == -1) break;
-    const mi: i32 = __Porffor_regex_matchStart();
-    if (Porffor.comptime.flag`hasFunc.__Porffor_regex_legacyGet`) __Porffor_regex_legacyLast(separator, str, mi);
-    if (mi >= thisLen) break; // only matches starting before the end split
-    if (e == p) { // empty match at previous split point: advance
-      q = mi + 1;
-      if (uv && strType == Porffor.TYPES.string && q < thisLen) {
-        const u1: i32 = Porffor.IR.loadU16(Porffor.IR.ptr(str) + (q - 1) * 2, 4);
-        const u2: i32 = Porffor.IR.loadU16(Porffor.IR.ptr(str) + q * 2, 4);
-        if (u1 >= 0xD800 && u1 <= 0xDBFF && u2 >= 0xDC00 && u2 <= 0xDFFF) q += 1;
-      }
-      continue;
-    }
-
-    outLen = Porffor.array.fastPush(out, __Porffor_regex_inputSubstring(str, strType, p, mi));
-    if (outLen >= limit) { out.length = outLen; return out; }
-    for (let k: i32 = 0; k < nCaps; k++) {
-      const cs: i32 = __Porffor_regex_capsRead(k * 2);
-      const ce: i32 = __Porffor_regex_capsRead(k * 2 + 1);
-      if (cs != -1 && ce != -1) outLen = Porffor.array.fastPush(out, __Porffor_regex_inputSubstring(str, strType, cs, ce));
-        else outLen = Porffor.array.fastPush(out, undefined);
-      if (outLen >= limit) { out.length = outLen; return out; }
-    }
-    p = e;
-    q = e;
-  }
-
-  outLen = Porffor.array.fastPush(out, __Porffor_regex_inputSubstring(str, strType, p, thisLen));
-  out.length = outLen;
+  ${out} = porf_box(a, ${type});`;
   return out;
 };
 
+// by a regexp without own props that isn't sticky
+export const __Porffor_string_splitRegex = (str: any, regexp: any, limit: number): any[] => {
+  if (limit == 0) return Porffor.array.new(4);
+  const groups: i32 = Porffor.IR.loadU16(regexp, 6);
+  let count: i32 = 0;
+  if (Porffor.IR.loadI32(str, 0) == 0) {
+    if (__Porffor_regex_seek(regexp, str, 0) != -1) {
+      if (Porffor.comptime.flag`hasFunc.__Porffor_regex_legacyGet`) __Porffor_regex_legacyLast(regexp, str, 0);
+      return Porffor.array.new(4);
+    }
+  } else count = __Porffor_regex_spots(regexp, str, 0, limit < 2147483647 ? Math.ceil(limit / (groups + 1)) : -1, groups, 1);
+  return __Porffor_string_parts(str, count, groups, limit, 1);
+};
+
 export const __Porffor_string_split = (str: any, separator: any, limit: any): any => {
+  if (Porffor.comptime.flag`hasType.regexp`) {
+    if (Porffor.fastOr(limit === undefined, Porffor.type(limit) == Porffor.TYPES.number)) if (__Porffor_regex_plain(str, separator, 4, Symbol.split, __RegExp_prototype_Symbol_split)) {
+      if ((Porffor.IR.loadU16(separator, 4) & 0b00100000) == 0) if (__Porffor_object_speciesKnown(Porffor.TYPES.regexp)) return __Porffor_string_splitRegex(str, separator, __Porffor_regex_splitLimit(limit));
+    }
+  }
   if (Porffor.object.isObject(separator)) {
     const splitter: any = __Porffor_regex_getData(separator, Symbol.split);
     if (Porffor.comptime.flag`hasType.regexp`) {
@@ -832,44 +878,13 @@ export const __Porffor_string_split = (str: any, separator: any, limit: any): an
     if (splitter != null) return Porffor.callThis(splitter, separator, str, limit);
   }
 
-  const out: any[] = Porffor.array.new(4);
-  let outLen: i32 = 0;
-  limit = __Porffor_regex_splitLimit(limit);
-
-  if (Porffor.type(separator) == Porffor.TYPES.undefined) {
-    if (limit == 0) {
-      out.length = 0;
-      return out;
-    }
-
-    out.length = 1;
-    Porffor.IR.storeJv(Porffor.IR.loadI32(out, 4), 0, str);
-    return out;
-  }
-
+  const most: number = __Porffor_regex_splitLimit(limit);
+  const whole: boolean = separator === undefined;
   separator = ecma262.ToString(separator);
-  if (limit == 0) {
-    out.length = 0;
-    return out;
-  }
-
-  const len: i32 = Porffor.IR.loadI32(str, 0), sepLen: i32 = Porffor.IR.loadI32(separator, 0);
-  if (sepLen == 0) {
-    for (let i: i32 = 0; i < len && i < limit; i++) outLen = Porffor.array.fastPush(out, __Porffor_string_cut(str, i, i + 1));
-  } else {
-    let start: i32 = 0;
-    while (outLen < limit) {
-      const at: i32 = __Porffor_string_find(str, separator, start);
-      if (at == -1) break;
-      outLen = Porffor.array.fastPush(out, __Porffor_string_cut(str, start, at));
-      start = at + sepLen;
-    }
-
-    if (outLen < limit) outLen = Porffor.array.fastPush(out, __Porffor_string_cut(str, start, len));
-  }
-
-  out.length = outLen;
-  return out;
+  if (most == 0) return Porffor.array.new(4);
+  if (whole) return __Porffor_string_parts(str, 0, 0, 1, 1);
+  if (Porffor.IR.loadI32(separator, 0) == 0) return __Porffor_string_parts(str, Porffor.IR.loadI32(str, 0), 0, most, -1);
+  return __Porffor_string_parts(str, __Porffor_string_spots(str, separator, most < 2147483647 ? most : -1), 0, most, 1);
 };
 export const __String_prototype_split = function <T>(this: string, separator: T, limit: any): T extends RegExp ? (string | bytestring | undefined)[] : T extends object ? any : (string | bytestring)[] { return __Porffor_string_split(this, separator, limit); };
 export const __ByteString_prototype_split = function <T>(this: bytestring, separator: T, limit: any): T extends RegExp ? (string | bytestring | undefined)[] : T extends object ? any : (string | bytestring)[] { return __Porffor_string_split(this, separator, limit); };
