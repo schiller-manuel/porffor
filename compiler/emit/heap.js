@@ -373,6 +373,8 @@ static double str_num(u64 s) {
   u32 a = 0, b = SLEN(s);
   while (a < b && is_space(str_unit(s, a))) a++;
   while (b > a && is_space(str_unit(s, b - 1))) b--;
+  double d;
+  if (!SWIDE(s) && porf_dec(SCHARS(s) + a, SCHARS(s) + b, 1, &d)) return d;
   return a == b ? 0 : porf_str_to_num(porf_unpack(str_sub(s, a, b)), 1);
 }
 static NOINLINE double key_num(u64 x) { return ISNUM(x) ? UD(x) : ISSTR(x) ? str_num(x) : porf_to_num(porf_unpack(x)); }

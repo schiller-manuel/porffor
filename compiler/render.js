@@ -6049,7 +6049,45 @@ static f64 porf_digits_radix(const char* q, i32 radix, const char** end) {
   return n;
 }
 
+// up to 19 digits and a power of ten a double holds exactly: rounds once, like strtod. whole: nothing may follow
+${st}int porf_dec(const u8* p, const u8* end, int whole, f64* out) {
+  static const f64 tens[] = { 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22 };
+  const int neg = p < end && *p == '-';
+  if (p < end && (*p == '-' || *p == '+')) p++;
+  const u8* from = p;
+  u64 m = 0;
+  i32 e = 0;
+  while (p < end && (u8)(*p - '0') < 10) m = m * 10u + (u64)(*p++ - '0');
+  i64 n = p - from;
+  if (p < end && *p == '.') {
+    from = ++p;
+    while (p < end && (u8)(*p - '0') < 10) m = m * 10u + (u64)(*p++ - '0');
+    e = (i32)(from - p);
+    n += p - from;
+  }
+  if (n == 0 || n > 19) return 0;
+  if (p < end && (*p | 32) == 'e') {
+    if (++p == end) return 0;
+    const int down = *p == '-';
+    if (*p == '-' || *p == '+') p++;
+    from = p;
+    i32 x = 0;
+    while (p < end && (u8)(*p - '0') < 10 && p - from < 4) x = x * 10 + (*p++ - '0');
+    if (p == from || p - from == 4) return 0;
+    e += down ? -x : x;
+  } else if (p < end && (whole || (*p | 32) == 'x' || (*p | 32) == 'o' || (*p | 32) == 'b')) return 0;
+  if ((whole && p != end) || m > 1ull << 53 || e < -22 || e > 22) return 0;
+  const f64 d = e < 0 ? (f64)m / tens[-e] : (f64)m * tens[e];
+  *out = neg ? -d : d;
+  return 1;
+}
+
 ${st}f64 porf_str_to_num(jsval s, i32 strict) {
+  if (s.type == ${TYPES.bytestring}) {
+    const u8* p = (const u8*)MEM + (u32)s.val + 4;
+    f64 d;
+    if (porf_dec(p, p + *(u32*)(p - 4), strict, &d)) return d;
+  }
   char small[256];
   char* buf = porf_str_cstr(s, small, sizeof small);
   const char* q = buf + (buf[0] == '+' || buf[0] == '-');
@@ -6102,7 +6140,7 @@ ${st}f64 porf_parse_int(jsval s, i32 radix) {
     const char* end;
     n = porf_digits_radix(q, radix, &end);
     if (end == q) n = NAN;
-    else if (radix == 10) {
+    else if (radix == 10 && n > 9007199254740992.0) {
       const char c = *end;
       *(char*)end = 0;
       n = strtod(q, NULL);
