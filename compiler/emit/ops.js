@@ -1016,7 +1016,7 @@ export default B => {
     const put = ({ n, t, at }) => t === 'jsval' ? `*(jsval*)(_f + ${at}) = ${n};` : `_f[${at}] = ${t === 'double' ? `BD(${n})` : t === 'u64' || t === 'i64' ? `(u64)${n}` : `(u64)(u32)${n}`};`;
     const get = ({ n, t, at }) => `${n} = ${t === 'jsval' ? `*(const jsval*)(_f + ${at})` : t === 'double' ? `DB(_f[${at}])` : `(${t})_f[${at}]`};`;
     let s = `${this.c.fn.async && !this.c.fn.generator ? 'const u8 *const direct = porf_direct; porf_direct = &porf_never;\n' : ''}if (porf_fr->resume) {\nconst u64 *_f = (const u64*)porf_coro_frame(porf_fr);\n${list.map(get).join(' ')}\nswitch (porf_fr->resume) {\n`;
-    for (const p of points) s += `case ${p.k}: ${p.tries.map(n => `tf${n} = porf_try_depth++; if (_setjmp(porf_try_ensure()[tf${n}])) goto Lh${n};`).join(' ')} goto Lr${p.k};\n`;
+    for (const p of points) s += `case ${p.k}: ${p.tries.map(n => `tf${n} = porf_try_depth++; if (porf_try_save(porf_try_ensure()[tf${n}])) goto Lh${n};`).join(' ')} goto Lr${p.k};\n`;
     s += '}\n}\ngoto Lb0;';
     this.line('L_save:;');
     this.line(`{ u64 *_f = (u64*)porf_coro_frame(porf_fr); ${list.map(put).join(' ')} }`);

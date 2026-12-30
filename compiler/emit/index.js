@@ -2726,7 +2726,7 @@ export class Body {
         case 'trypush': {
           const n = i.x.n, { within, behind } = this.part ?? {}, to = this.jump(b, b.succs[0]);
           this.enters(n, behind);
-          this.unless(n, to, [ `tf${n} = porf_try_depth++;`, `if (_setjmp(porf_try_ensure()[tf${n}]) == 0) ${to}`, `Lh${n}:;`, `porf_try_depth = tf${n};` ]);
+          this.unless(n, to, [ `tf${n} = porf_try_depth++;`, `if (porf_try_save(porf_try_ensure()[tf${n}]) == 0) ${to}`, `Lh${n}:;`, `porf_try_depth = tf${n};` ]);
           this.enters(within, [ ...behind ?? [], n ]);
           // what has been changed since is unknown
           if (this.spares.size) for (const spare of new Set([ ...this.liveOut()[b.id] ].map(x => this.spareOf(x)))) if (spare) this.line(`${spare} = 0;`);
@@ -2810,7 +2810,7 @@ export class Body {
     for (const h of this.keeps) out.push(`int k${h.id} = 0;`);
     for (const [ b, s ] of this.c.mem) if (!isBot(s.av)) {
       const rep = slotRep(s.av, !!s.nz), start = s.av.f & U ? ` = ${this.em.conv(this.em.constV(undefined), rep, s.av)}` : '';
-      out.push(this.wideMem(s) ? `volatile f64 m${b.id}_v = 0; volatile u64 m${b.id}_t = 0;` : `volatile ${CTYPE[rep]} m${b.id}${start};${this.tried.has(b) ? ` volatile u64 m${b.id}_r = 0;` : ''}`);
+      out.push(this.wideMem(s) ? `f64 m${b.id}_v = 0; u64 m${b.id}_t = 0; PORF_IN_MEMORY(m${b.id}_v); PORF_IN_MEMORY(m${b.id}_t);` : `${CTYPE[rep]} m${b.id}${start}; PORF_IN_MEMORY(m${b.id});${this.tried.has(b) ? ` u64 m${b.id}_r = 0; PORF_IN_MEMORY(m${b.id}_r);` : ''}`);
     }
     for (let n = 0; n < this.tries; n++) out.push(`i32 tf${n};`);
     for (const [ i, rep ] of this.results ?? []) out.push(`${CTYPE[rep]} r${i.id};`);
