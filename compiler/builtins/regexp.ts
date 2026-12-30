@@ -3724,7 +3724,37 @@ export const __Porffor_regex_parseFlags = (flagsStr: any): i32 => {
 let __Porffor_regex_cNames: any = 0;
 let __Porffor_regex_cCaps: i32 = 0;
 
+// part of programs with compiled matchers for expressions that are objects
+export const __Porffor_regex_matcherOf = (pattern: any, flags: i32): i32 => {
+  const text: i32 = Porffor.IR.ptr(pattern);
+  const wide: i32 = Porffor.type(pattern) == Porffor.TYPES.string ? 1 : 0;
+  let found: i32 = 0;
+  Porffor.c`${found} = rx_find(STR_B((u32)${text}, ${wide}), (u32)${flags} & ~65u);`;
+  return found;
+};
+
+export const __Porffor_regex_matchBy = (matcher: i32, input: i32, wide: i32, start: i32, nCaps: i32): i32 => {
+  let end: i32 = 0;
+  const caps: i32 = __Porffor_regex_capsPtr;
+  Porffor.c`${end} = rx_match((u32)${matcher}, STR_B((u32)${input}, ${wide}), (u32)${start}, (u32)${caps}, (u32)${nCaps});`;
+  Porffor.c`${__Porffor_regex_mStart} = rx_cap[0];`;
+  return end;
+};
+
 export const __Porffor_regex_compileBlob = (pattern: any, flags: i32): i32 => {
+  let matcher: i32 = 0;
+  if (Porffor.comptime.flag`hasFunc.__Porffor_regex_matcherOf`) {
+    matcher = __Porffor_regex_matcherOf(pattern, flags);
+    if (Porffor.fastAnd(matcher != 0, matcher < 0x1000000)) {
+      const blob: i32 = Porffor.malloc(44);
+      Porffor.IR.fill(blob, 0, 44);
+      Porffor.IR.storeU16(blob, 42, matcher);
+      __Porffor_regex_cNames = 0;
+      __Porffor_regex_cCaps = matcher >> 16;
+      return blob;
+    }
+  }
+
   const root: i32 = __Porffor_regex_parse(pattern, flags);
   __Porffor_regex_capRangePass(root);
 
@@ -3781,6 +3811,7 @@ export const __Porffor_regex_compileBlob = (pattern: any, flags: i32): i32 => {
   Porffor.IR.storeU16(blob, 6, __Porffor_regex_eCounters);
   Porffor.IR.copy(blob + 8, Porffor.IR.ptr(__Porffor_regex_fsBitmap), 32);
   Porffor.IR.storeU8(blob, 40, 0);
+  if (Porffor.comptime.flag`hasFunc.__Porffor_regex_matcherOf`) Porffor.IR.storeU16(blob, 42, matcher);
   Porffor.IR.copy(blob + 44, Porffor.IR.ptr(__Porffor_regex_bufBc), __Porffor_regex_bcTop);
 
   // [name, capIdx, ...] pairs, shared and gc-traced via the regexp objects
@@ -4006,6 +4037,7 @@ export const __Porffor_regex_interpretProp = (regexp: RegExp, input: any, mode: 
 export const __Porffor_regex_has = (regexp: RegExp, input: any): i32 => {
   if (Porffor.fastOr(Porffor.type(input) != Porffor.TYPES.bytestring, Porffor.IR.loadU8(regexp, 22) != Porffor.TYPES.bytestring)) return -1;
   const blob: i32 = Porffor.IR.loadI32(regexp, 12);
+  if (Porffor.comptime.flag`hasFunc.__Porffor_regex_matcherOf`) if (Porffor.IR.loadU16(blob, 42) != 0) return -1;
   const anchored: i32 = Porffor.fastAnd(Porffor.IR.loadU8(blob, 2) == 1, (Porffor.IR.loadU16(regexp, 4) & 0b00000100) == 0) ? 1 : 0;
   let has: i32 = 0;
   Porffor.c`${has} = porf_regex_has((u32)${blob}, (u32)${input}.val, ${anchored});`;
@@ -4075,7 +4107,13 @@ export const __Porffor_regex_interpretFrom = (regexp: RegExp, input: any, mode: 
   let matchEnd: i32 = -1;
   let pos: i32 = start;
 
-  if (pos + minLen <= inputLen) {
+  let matcher: i32 = 0;
+  if (Porffor.comptime.flag`hasFunc.__Porffor_regex_matcherOf`) {
+    matcher = Porffor.IR.loadU16(blob, 42);
+    if (matcher != 0) matchEnd = __Porffor_regex_matchBy(matcher, inputPtr, isU16 ? 1 : 0, start, nCaps);
+  }
+
+  if (matcher == 0 && pos + minLen <= inputLen) {
     if (sticky) {
       matchEnd = __Porffor_regex_attempt(bc, inputPtr, inputLen, isU16, cpMode, flags, nCaps, nSlots, pos);
       if (matchEnd != -1) __Porffor_regex_mStart = pos;

@@ -2,6 +2,7 @@
 import { ANY, U, O, S, NUM, NZ, OBJECT, STRING, NUMBER, BOOLEAN, constOf } from '../analyze/value.js';
 import { TYPES, TYPE_NAMES, TYPE_FLAGS } from '../types.js';
 import { C, piece, num32, undef, callValue } from './c.js';
+import { canMatch } from './regex.js';
 
 const TYPED_ARRAYS = [ 'uint8array', 'int8array', 'uint8clampedarray', 'uint16array', 'int16array', 'uint32array', 'int32array', 'bigint64array', 'biguint64array', 'float16array', 'float32array', 'float64array' ];
 const ERRORS = Object.keys(TYPES).filter(x => TYPES[x] >= TYPES.error && TYPES[x] <= TYPES.suppressederror);
@@ -97,11 +98,19 @@ export default (Body, Emitter, typeOfAV) => {
     if (node.bigint != null) return this.lib('__Porffor_bigint_fromString', [ this.em.constV(node.bigint) ], av);
     if (node.regex) {
       const parts = [ this.em.constV(node.regex.pattern), this.em.constV(node.regex.flags) ];
+      this.matcher(node.regex.pattern, node.regex.flags);
       const site = !this.once() && oneByte(node.regex.pattern) ? this.link.site(this.f) : null;
       return site ? this.lib('__Porffor_regex_literal', [ ...parts, site ], av) : this.lib('__Porffor_regex_compile', parts, av);
     }
     if (typeof node.value === 'string') for (const m of node.value.matchAll(/\.prototype\.([\w$]+)/g)) this.link.demand(m[1]);
     return this.em.constV(node.value);
+  };
+  B.matcher = function (source, flags) {
+    flags = flags.replace('d', '');
+    try { new RegExp(source, flags); } catch { return; }
+    if (!canMatch(source, flags)) return;
+    this.em.regexps.list(source, flags, this.em.conv(this.em.constV(source), 'box'));
+    this.link.include('__Porffor_regex_matcherOf');
   };
   B.once = function () { return !!this.f.topLevel && !this.f.loops; };
 
@@ -336,6 +345,10 @@ ${cases}  }
     if (!sig) throw new Error('nothing called ' + name);
     if (!self && !target && sig.params.some(x => x[0] === '#this') && /^__(?!Porffor_|ecma262_)/.test(name) && !name.includes('_prototype_')) { const owner = name.slice(2, name.indexOf('_', 2)); if (link.isName(owner)) self = this.named_(owner, ANY); }
     if (name === 'Number' && !args.length) args = [ this.em.constV(0) ];
+    if (name === 'RegExp' && args.length) {
+      const [ p, f ] = [ args[0], args[1] ?? this.em.constV('') ].map(x => constOf(x.av));
+      if (typeof p?.v === 'string' && f && typeof (f.v ?? '') === 'string') this.matcher(p.v || '(?:)', f.v ?? '');
+    }
     let n = 0;
     for (const [ p ] of sig.params) switch (p) {
       case '#newtarget': list.push(target ? this.raw(target) : undef); break;

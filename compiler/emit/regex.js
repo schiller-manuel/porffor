@@ -266,8 +266,16 @@ export class RegexCompiler {
     this.ranges = new Map();
     this.done = new Map();
     this.text = [];
+    this.listed = new Map();
   }
 
+  // for objects: the library finds the matcher by the text
+  list(source, flags, text) {
+    const key = flags.replace(/[dg]/g, '') + '/' + source;
+    if (this.listed.has(key)) return;
+    const { groups, names } = parse(source, flags);
+    this.listed.set(key, `{${text}, ${this.compile(source, flags, true)}, ${[ ...'gimsuy' ].reduce((r, x, n) => r | (x !== 'g' && flags.includes(x)) << n, 0)}, ${groups + (names.size ? 256 : 0)}}`);
+  }
   groups(source, flags) { return parse(source, flags).groups + 1; }
   named(source, flags) { return parse(source, flags).names.size > 0; }
 
@@ -298,6 +306,22 @@ export class RegexCompiler {
     for (const [ key, k ] of this.sets) for (const [ a, b ] of JSON.parse(key)) for (let c = a; c <= b; c++) t[k >> 3][c] |= 1 << (k & 7);
     t.forEach((x, i) => out.push(`static const u8 rx_set${i}[256] = {${x.join(',')}};`));
     return out.join('\n');
+  }
+
+  lookup() {
+    return `typedef struct { u64 text; rx_fn match; u16 flags, groups; } rx_known;
+static const rx_known rx_list[${this.listed.size}] = {${[ ...this.listed.values() ].join(',\n')}};
+// its number from 1, and above 16 bits the groups with 256 added when there are names
+static NOINLINE i32 rx_find(u64 text, u32 flags) {
+  for (u32 k = 0; k < ${this.listed.size}; k++) if (rx_list[k].flags == flags && str_eq(rx_list[k].text, text)) return (i32)(k + 1 + ((u32)rx_list[k].groups << 16));
+  return 0;
+}
+static NOINLINE i32 rx_match(u32 k, u64 s, u32 from, u32 caps, u32 groups) {
+  if (from > SLEN(s) || !rx_list[k - 1].match(s, from)) return -1;
+  memcpy(MEM + caps, rx_cap + 2, groups * 8);
+  return rx_cap[1];
+}
+`;
   }
 
   // int name(u32 str, u32 from), leaves captures in rx_cap

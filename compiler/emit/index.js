@@ -513,7 +513,7 @@ export class Emitter {
     for (const l of new Set([ layout, last ])) for (const e of l.envs) types[e.cid] = mask([ [ 4, 'ref' ], ...e.slots.map(s => [ s.off, l.repOf(l.group(s)) ]) ]);
     const { regexps } = this, text = headOf({
       seg: image.seg, types: Array.from({ length: last.cid }, (_, i) => types[i] ?? '{0}'), slots: slots.length ? slots : [ 0 ], roots: [ 0, ...image.roots ], used: this.link.types, shifts: this.shifts,
-      tables: regexps.done.size ? regexps.tables() : null, matchers: regexps.text, extra: this.extra.map(x => x.text).join('\n')
+      tables: regexps.done.size ? regexps.tables() : null, matchers: regexps.text, extra: [ ...this.extra.map(x => x.text), ...regexps.listed.size ? [ regexps.lookup() ] : [] ].join('\n')
     });
     return { text, matchers: this.regexps.text, kinds: new Map(groups.map(g => [ g.id, CTYPE[layout.repOf(g)] ])), makers: this.makers, shifts: this.shifts };
   }
