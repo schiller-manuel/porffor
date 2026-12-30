@@ -1,190 +1,89 @@
-export const __ecma262_Modulo = (x: number, y: number): number => x - Math.floor(x / y) * y;
+// time values are whole numbers of ms, porf_date_ms and porf_date_day count from long before the first one
 
 // 21.4.1.3 Day (t)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-day
 // 1. Return 𝔽(floor(ℝ(t / msPerDay))).
-export const __ecma262_Day = (t: number): number => Math.floor(t / 86400000);
+export const __ecma262_Day = (t: f64): f64 => {
+  let out: f64 = 0;
+  Porffor.c`${out} = (f64)((i32)porf_date_day(${t}) - PORF_DATE_DAYS);`;
+  return out;
+};
 
 // 21.4.1.4 TimeWithinDay (t)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-day
 // 1. Return 𝔽(ℝ(t) modulo ℝ(msPerDay)).
-export const __ecma262_TimeWithinDay = (t: number): number => __ecma262_Modulo(t, 86400000);
-
-// 21.4.1.5 DaysInYear (y)
-// https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-daysinyear
-export const __ecma262_DaysInYear = (y: number): number => {
-  // 1. Let ry be ℝ(y).
-  // 2. If (ry modulo 400) = 0, return 366𝔽.
-  if (__ecma262_Modulo(y, 400) == 0) return 366;
-
-  // 3. If (ry modulo 100) = 0, return 365𝔽.
-  if (__ecma262_Modulo(y, 100) == 0) return 365;
-
-  // 4. If (ry modulo 4) = 0, return 366𝔽.
-  if (__ecma262_Modulo(y, 4) == 0) return 366;
-
-  // 5. Return 365𝔽.
-  return 365;
+export const __ecma262_TimeWithinDay = (t: f64): f64 => {
+  let out: f64 = 0;
+  Porffor.c`${out} = (f64)(porf_date_ms(${t}) % 86400000u);`;
+  return out;
 };
-
-// 21.4.1.6 DayFromYear (y)
-// https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-dayfromyear
-export const __ecma262_DayFromYear = (y: number): number => {
-  // 1. Let ry be ℝ(y).
-  // 2. NOTE: In the following steps, numYears1, numYears4, numYears100, and numYears400
-  //    represent the number of years divisible by 1, 4, 100, and 400, respectively,
-  //    that occur between the epoch and the start of year y.
-  //    The number is negative if y is before the epoch.
-  // 3. Let numYears1 be (ry - 1970).
-  // 4. Let numYears4 be floor((ry - 1969) / 4).
-  // 5. Let numYears100 be floor((ry - 1901) / 100).
-  // 6. Let numYears400 be floor((ry - 1601) / 400).
-  // 7. Return 𝔽(365 × numYears1 + numYears4 - numYears100 + numYears400).
-  return 365 * (y - 1970)
-    + Math.floor((y - 1969) / 4)
-    - Math.floor((y - 1901) / 100)
-    + Math.floor((y - 1601) / 400);
-};
-
-// 21.4.1.7 TimeFromYear (y)
-// https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-timefromyear
-// 1. Return msPerDay × DayFromYear(y).
-export const __ecma262_TimeFromYear = (y: number): number => 86400000 * __ecma262_DayFromYear(y);
 
 // 21.4.1.8 YearFromTime (t)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-yearfromtime
-export const __ecma262_YearFromTime = (t: number): number => {
-  // 1. Return the largest integral Number y (closest to +∞) such that TimeFromYear(y) ≤ t.
-  // guess year with floor(t / (365.2425 * msPerDay)) + 1970
-  const y: number = Math.floor(t / 31556952000) + 1970;
-
-  // get timestamp for guessed year
-  const t2: number = __ecma262_TimeFromYear(y);
-
-  // if timestamp is higher, we guessed too high
-  if (t2 > t) return y - 1;
-
-  // if timestamp + days in year is lower, we guessed too low
-  if ((t2 + __ecma262_DaysInYear(y) * 86400000) <= t) return y + 1;
-
-  // we guessed correct
-  return y;
+export const __ecma262_YearFromTime = (t: f64): f64 => {
+  let out: f64 = 0;
+  Porffor.c`${out} = porf_date_ymd(porf_date_day(${t})).year;`;
+  return out;
 };
-
-// 21.4.1.9 DayWithinYear (t)
-// https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-daywithinyear
-// 1. Return Day(t) - DayFromYear(YearFromTime(t)).
-export const  __ecma262_DayWithinYear = (t: number): number => __ecma262_Day(t) - __ecma262_DayFromYear(__ecma262_YearFromTime(t));
-
-// 21.4.1.10 InLeapYear (t)
-// https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-inleapyear
-// 1. If DaysInYear(YearFromTime(t)) is 366𝔽, return 1𝔽; else return +0𝔽.
-export const __ecma262_InLeapYear = (t: number): number => __ecma262_DaysInYear(__ecma262_YearFromTime(t)) == 366 ? 1 : 0;
 
 // 21.4.1.11 MonthFromTime (t)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-monthfromtime
-export const __ecma262_MonthFromTime = (t: number): number => __ecma262_MonthOfDay(__ecma262_DayWithinYear(t), __ecma262_InLeapYear(t));
-
-// steps 3 on, for callers that have both already
-export const __ecma262_MonthOfDay = (dayWithinYear: number, inLeapYear: number): number => {
-
-  // 3. If dayWithinYear < 31𝔽, return +0𝔽.
-  if (dayWithinYear < 31) return 0;
-  // 4. If dayWithinYear < 59𝔽 + inLeapYear, return 1𝔽.
-  if (dayWithinYear < 59 + inLeapYear) return 1;
-  // 5. If dayWithinYear < 90𝔽 + inLeapYear, return 2𝔽.
-  if (dayWithinYear < 90 + inLeapYear) return 2;
-  // 6. If dayWithinYear < 120𝔽 + inLeapYear, return 3𝔽.
-  if (dayWithinYear < 120 + inLeapYear) return 3;
-  // 7. If dayWithinYear < 151𝔽 + inLeapYear, return 4𝔽.
-  if (dayWithinYear < 151 + inLeapYear) return 4;
-  // 8. If dayWithinYear < 181𝔽 + inLeapYear, return 5𝔽.
-  if (dayWithinYear < 181 + inLeapYear) return 5;
-  // 9. If dayWithinYear < 212𝔽 + inLeapYear, return 6𝔽.
-  if (dayWithinYear < 212 + inLeapYear) return 6;
-  // 10. If dayWithinYear < 243𝔽 + inLeapYear, return 7𝔽.
-  if (dayWithinYear < 243 + inLeapYear) return 7;
-  // 11. If dayWithinYear < 273𝔽 + inLeapYear, return 8𝔽.
-  if (dayWithinYear < 273 + inLeapYear) return 8;
-  // 12. If dayWithinYear < 304𝔽 + inLeapYear, return 9𝔽.
-  if (dayWithinYear < 304 + inLeapYear) return 9;
-  // 13. If dayWithinYear < 334𝔽 + inLeapYear, return 10𝔽.
-  if (dayWithinYear < 334 + inLeapYear) return 10;
-
-  // 14. Assert: dayWithinYear < 365𝔽 + inLeapYear.
-  // 15. Return 11𝔽.
-  return 11;
+export const __ecma262_MonthFromTime = (t: f64): f64 => {
+  let out: f64 = 0;
+  Porffor.c`${out} = porf_date_ymd(porf_date_day(${t})).month;`;
+  return out;
 };
 
 // 21.4.1.12 DateFromTime (t)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-datefromtime
-export const __ecma262_DateFromTime = (t: number): number => {
-  const inLeapYear: number = __ecma262_InLeapYear(t);
-  const dayWithinYear: number = __ecma262_DayWithinYear(t);
-  return __ecma262_DateOfDay(dayWithinYear, inLeapYear, __ecma262_MonthOfDay(dayWithinYear, inLeapYear));
-};
-
-// steps 4 on, for callers that have all three already
-export const __ecma262_DateOfDay = (dayWithinYear: number, inLeapYear: number, month: number): number => {
-
-  // 4. If month is +0𝔽, return dayWithinYear + 1𝔽.
-  if (month == 0) return dayWithinYear + 1;
-  // 5. If month is 1𝔽, return dayWithinYear - 30𝔽.
-  if (month == 1) return dayWithinYear - 30;
-  // 6. If month is 2𝔽, return dayWithinYear - 58𝔽 - inLeapYear.
-  if (month == 2) return dayWithinYear - 58 - inLeapYear;
-  // 7. If month is 3𝔽, return dayWithinYear - 89𝔽 - inLeapYear.
-  if (month == 3) return dayWithinYear - 89 - inLeapYear;
-  // 8. If month is 4𝔽, return dayWithinYear - 119𝔽 - inLeapYear.
-  if (month == 4) return dayWithinYear - 119 - inLeapYear;
-  // 9. If month is 5𝔽, return dayWithinYear - 150𝔽 - inLeapYear.
-  if (month == 5) return dayWithinYear - 150 - inLeapYear;
-  // 10. If month is 6𝔽, return dayWithinYear - 180𝔽 - inLeapYear.
-  if (month == 6) return dayWithinYear - 180 - inLeapYear;
-  // 11. If month is 7𝔽, return dayWithinYear - 211𝔽 - inLeapYear.
-  if (month == 7) return dayWithinYear - 211 - inLeapYear;
-  // 12. If month is 8𝔽, return dayWithinYear - 242𝔽 - inLeapYear.
-  if (month == 8) return dayWithinYear - 242 - inLeapYear;
-  // 13. If month is 9𝔽, return dayWithinYear - 272𝔽 - inLeapYear.
-  if (month == 9) return dayWithinYear - 272 - inLeapYear;
-  // 14. If month is 10𝔽, return dayWithinYear - 303𝔽 - inLeapYear.
-  if (month == 10) return dayWithinYear - 303 - inLeapYear;
-
-  // 15. Assert: month is 11𝔽.
-  // 16. Return dayWithinYear - 333𝔽 - inLeapYear.
-  return dayWithinYear - 333 - inLeapYear;
+export const __ecma262_DateFromTime = (t: f64): f64 => {
+  let out: f64 = 0;
+  Porffor.c`${out} = porf_date_ymd(porf_date_day(${t})).date;`;
+  return out;
 };
 
 // 21.4.1.13 WeekDay (t)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-weekday
 // 1. Return 𝔽(ℝ(Day(t) + 4𝔽) modulo 7).
-export const __ecma262_WeekDay = (t: number): number => __ecma262_Modulo(__ecma262_Day(t) + 4, 7);
+export const __ecma262_WeekDay = (t: f64): f64 => {
+  let out: f64 = 0;
+  Porffor.c`${out} = porf_date_weekday(porf_date_day(${t}));`;
+  return out;
+};
 
 // 21.4.1.14 HourFromTime (t)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-hourfromtime
 // 1. Return 𝔽(floor(ℝ(t / msPerHour)) modulo HoursPerDay).
-export const __ecma262_HourFromTime = (t: number): number => __ecma262_Modulo(Math.floor(t / 3600000), 24);
+export const __ecma262_HourFromTime = (t: f64): f64 => {
+  let out: f64 = 0;
+  Porffor.c`${out} = (u32)(porf_date_ms(${t}) % 86400000u) / 3600000u;`;
+  return out;
+};
 
 // 21.4.1.15 MinFromTime (t)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-minfromtime
 // 1. Return 𝔽(floor(ℝ(t / msPerMinute)) modulo MinutesPerHour).
-export const __ecma262_MinFromTime = (t: number): number => __ecma262_Modulo(Math.floor(t / 60000), 60);
+export const __ecma262_MinFromTime = (t: f64): f64 => {
+  let out: f64 = 0;
+  Porffor.c`${out} = (u32)(porf_date_ms(${t}) % 3600000u) / 60000u;`;
+  return out;
+};
 
 // 21.4.1.16 SecFromTime (t)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-secfromtime
 // 1. Return 𝔽(floor(ℝ(t / msPerSecond)) modulo SecondsPerMinute).
-export const __ecma262_SecFromTime = (t: number): number => __ecma262_Modulo(Math.floor(t / 1000), 60);
+export const __ecma262_SecFromTime = (t: f64): f64 => {
+  let out: f64 = 0;
+  Porffor.c`${out} = (u32)(porf_date_ms(${t}) % 60000u) / 1000u;`;
+  return out;
+};
 
 // 21.4.1.17 msFromTime (t)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-msfromtime
 // 1. Return 𝔽(ℝ(t) modulo ℝ(msPerSecond)).
-export const __ecma262_msFromTime = (t: number): number => __ecma262_Modulo(t, 1000);
-
-// Date's time zone string at utc t: +0100 (CET)
-export const __Porffor_date_tzString = (t: number): bytestring => {
-  const tv: number = t;
-  let out: bytestring = '';
-  Porffor.c`{ char buf[48]; ${out} = porf_bstr_of(buf, (u32)porf_local_tz_string(${tv}, buf)); }`;
+export const __ecma262_msFromTime = (t: f64): f64 => {
+  let out: f64 = 0;
+  Porffor.c`${out} = (u32)(porf_date_ms(${t}) % 1000u);`;
   return out;
 };
 
@@ -195,109 +94,45 @@ export const __Porffor_date_zoneId = (): bytestring => {
   return out;
 };
 
-// 21.4.1.25 LocalTime (t)
+// 21.4.1.25 LocalTime (t), for finite t
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-localtime
-// the local time zone's offset at utc t (see porf_local_offset)
-export const __ecma262_LocalTime = (t: number): number => {
-  let out: number = t;
-  Porffor.c`${out} += porf_local_offset(${out}, 1);`;
+export const __ecma262_LocalTime = (t: f64): f64 => {
+  let out: f64 = 0;
+  Porffor.c`${out} = porf_local_time(${t});`;
   return out;
 };
 
 // 21.4.1.26 UTC (t)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-utc-t
-export const __ecma262_UTC = (t: number): number => {
-  // 1. If t is not finite, return NaN.
-  if (!Number.isFinite(t)) return NaN;
-  // the offset at local time t (see porf_local_offset)
-  let out: number = t;
-  Porffor.c`${out} -= porf_local_offset(${out}, 0);`;
+// 1. If t is not finite, return NaN.
+export const __ecma262_UTC = (t: f64): f64 => {
+  let out: f64 = 0;
+  Porffor.c`${out} = porf_utc_time(${t});`;
   return out;
 };
 
 // 21.4.1.27 MakeTime (hour, min, sec, ms)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-maketime
-export const __ecma262_MakeTime = (hour: number, min: number, sec: number, ms: number): number => {
-  const h: f64 = hour;
-  const m: f64 = min;
-  const s: f64 = sec;
-  const milli: f64 = ms;
-  let whole: i32 = 0;
-  Porffor.c`${whole} = fabs(${h}) < 1e9 && fabs(${m}) < 1e9 && fabs(${s}) < 1e9 && fabs(${milli}) < 1e9 && (f64)(i32)${h} == ${h} && (f64)(i32)${m} == ${m} && (f64)(i32)${s} == ${s} && (f64)(i32)${milli} == ${milli};`;
-  if (whole) return ((h * 3600000 + m * 60000) + s * 1000) + milli;
-
-  // 1. If hour is not finite, min is not finite, sec is not finite, or ms is not finite, return NaN.
-  if (Porffor.fastOr(!Number.isFinite(hour), !Number.isFinite(min), !Number.isFinite(sec), !Number.isFinite(ms))) return NaN;
-
-  // 2. Let h be 𝔽(! ToIntegerOrInfinity(hour)).
-  // 3. Let m be 𝔽(! ToIntegerOrInfinity(min)).
-  // 4. Let s be 𝔽(! ToIntegerOrInfinity(sec)).
-  // 5. Let milli be 𝔽(! ToIntegerOrInfinity(ms)).
-  // 6. Return ((h × msPerHour + m × msPerMinute) + s × msPerSecond) + milli.
-  return ((ecma262.ToIntegerOrInfinity(hour) * 3600000
-    + ecma262.ToIntegerOrInfinity(min) * 60000)
-    + ecma262.ToIntegerOrInfinity(sec) * 1000)
-    + ecma262.ToIntegerOrInfinity(ms);
+export const __ecma262_MakeTime = (hour: f64, min: f64, sec: f64, ms: f64): f64 => {
+  let out: f64 = 0;
+  Porffor.c`${out} = porf_make_time(${hour}, ${min}, ${sec}, ${ms});`;
+  return out;
 };
 
 // 21.4.1.28 MakeDay (year, month, date)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-makeday
-export const __ecma262_MakeDay = (year: number, month: number, date: number): number => {
-  // https://howardhinnant.github.io/date_algorithms.html#days_from_civil
-  const yr: f64 = year;
-  const mo: f64 = month;
-  const da: f64 = date;
-  let whole: f64 = NaN;
-  Porffor.c`if (fabs(${yr}) < 1e6 && fabs(${mo}) < 1e6 && fabs(${da}) < 1e9 && (f64)(i32)${yr} == ${yr} && (f64)(i32)${mo} == ${mo} && (f64)(i32)${da} == ${da}) {
-    const i32 m = (i32)${mo}, over = (m >= 0 ? m : m - 11) / 12, mn = m - over * 12, y = (i32)${yr} + over - (mn <= 1);
-    const i32 era = (y >= 0 ? y : y - 399) / 400, yoe = y - era * 400, doy = (153 * (mn > 1 ? mn - 2 : mn + 10) + 2) / 5;
-    ${whole} = (f64)((i64)era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468) + ${da} - 1.0;
-  }`;
-  if (whole == whole) return whole;
-
-  // 1. If year is not finite, month is not finite, or date is not finite, return NaN.
-  if (Porffor.fastOr(!Number.isFinite(year), !Number.isFinite(month), !Number.isFinite(date))) return NaN;
-
-  // 2. Let y be 𝔽(! ToIntegerOrInfinity(year)).
-  const y: number = ecma262.ToIntegerOrInfinity(year);
-  // 3. Let m be 𝔽(! ToIntegerOrInfinity(month)).
-  const m: number = ecma262.ToIntegerOrInfinity(month);
-  // 4. Let dt be 𝔽(! ToIntegerOrInfinity(date)).
-  const dt: number = ecma262.ToIntegerOrInfinity(date);
-
-  // 5. Let ym be y + 𝔽(floor(ℝ(m) / 12)).
-  let ym: number = y + Math.floor(m / 12);
-
-  // 6. If ym is not finite, return NaN.
-  if (!Number.isFinite(ym)) return NaN;
-
-  // 7. Let mn be 𝔽(ℝ(m) modulo 12).
-  const mn: number = __ecma262_Modulo(m, 12);
-
-  // 8. Find a finite time value t such that YearFromTime(t) is ym, MonthFromTime(t) is mn, and DateFromTime(t) is 1𝔽;
-  //    but if this is not possible (because some argument is out of range), return NaN.
-  // https://howardhinnant.github.io/date_algorithms.html#days_from_civil
-  if (mn <= 1) ym -= 1;
-
-  const era: number = Math.trunc((ym >= 0 ? ym : (ym - 399)) / 400);
-  const yoe: number = ym - era * 400;
-  const doy: number = Math.trunc((153 * (mn + (mn > 1 ? -2 : 10)) + 2) / 5);
-  const doe: number = yoe * 365 + Math.trunc(yoe / 4) - Math.trunc(yoe / 100) + doy;
-  const day: number = era * 146097 + doe - 719468;
-
-  // 9. Return Day(t) + dt - 1𝔽.
-  // day = Day(t) (our day calculated is already as day)
-  return day + dt - 1;
+export const __ecma262_MakeDay = (year: f64, month: f64, date: f64): f64 => {
+  let out: f64 = 0;
+  Porffor.c`${out} = porf_make_day(${year}, ${month}, ${date});`;
+  return out;
 };
 
 // 21.4.1.29 MakeDate (day, time)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-makedate
-export const __ecma262_MakeDate = (day: number, time: number): number => {
+export const __ecma262_MakeDate = (day: f64, time: f64): f64 => {
   // 1. If day is not finite or time is not finite, return NaN.
-  if (Porffor.fastOr(!Number.isFinite(day), !Number.isFinite(time))) return NaN;
-
   // 2. Let tv be day × msPerDay + time.
-  const tv: number = day * 86400000 + time;
+  const tv: f64 = day * 86400000 + time;
 
   // 3. If tv is not finite, return NaN.
   if (!Number.isFinite(tv)) return NaN;
@@ -308,12 +143,11 @@ export const __ecma262_MakeDate = (day: number, time: number): number => {
 
 // 21.4.1.30 MakeFullYear (year)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-makefullyear
-export const __ecma262_MakeFullYear = (year: number): number => {
+export const __ecma262_MakeFullYear = (year: f64): f64 => {
   // 1. If year is NaN, return NaN.
-  if (Number.isNaN(year)) return NaN;
-
   // 2. Let truncated be ! ToIntegerOrInfinity(year).
-  const truncated: number = ecma262.ToIntegerOrInfinity(year);
+  let truncated: f64 = 0;
+  Porffor.c`${truncated} = porf_date_whole(${year});`;
 
   // 3. If truncated is in the inclusive interval from 0 to 99, return 1900𝔽 + 𝔽(truncated).
   if (Porffor.fastAnd(truncated >= 0, truncated <= 99)) return 1900 + truncated;
@@ -322,17 +156,15 @@ export const __ecma262_MakeFullYear = (year: number): number => {
   return truncated;
 };
 
-
 // 21.4.1.31 TimeClip (time)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-timeclip
-export const __ecma262_TimeClip = (time: number): number => {
-  // 1. If time is not finite, return NaN.
-  if (!Number.isFinite(time)) return NaN;
-  // 2. If abs(ℝ(time)) > 8.64 × 10**15, return NaN.
-  if (Math.abs(time) > 8.64e+15) return NaN;
-
-  // 3. Return 𝔽(! ToIntegerOrInfinity(time)).
-  return ecma262.ToIntegerOrInfinity(time);
+// 1. If time is not finite, return NaN.
+// 2. If abs(ℝ(time)) > 8.64 × 10**15, return NaN.
+// 3. Return 𝔽(! ToIntegerOrInfinity(time)).
+export const __ecma262_TimeClip = (time: f64): f64 => {
+  let out: f64 = 0;
+  Porffor.c`${out} = porf_time_clip(${time});`;
+  return out;
 };
 
 
@@ -349,51 +181,33 @@ ${ms} = (f64)now.tv_sec * 1000.0 + (f64)(now.tv_nsec / 1000000);`;
 
 // 21.4.3.4 Date.UTC (year [, month [, date [, hours [, minutes [, seconds [, ms ]]]]]])
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-date.utc
-export const __Date_UTC = (year: unknown, month: unknown, date: unknown, hours: unknown, minutes: unknown, seconds: unknown, ms: unknown): i64 | NaN => {
-  // todo: passing undefined to params should not act like no arg was passed
-
-  if (Porffor.fastAnd(Porffor.type(year) == Porffor.TYPES.number, (Porffor.type(month) | Porffor.type(date) | Porffor.type(hours) | Porffor.type(minutes) | Porffor.type(seconds) | Porffor.type(ms)) <= Porffor.TYPES.number)) {
-    const yr: f64 = year, mo: f64 = month, da: f64 = date, hr: f64 = hours, mi: f64 = minutes, se: f64 = seconds, mil: f64 = ms;
-    const one: i32 = Porffor.type(date) == Porffor.TYPES.undefined ? 1 : 0;
-    let at: f64 = NaN;
-    Porffor.c`{
-      const f64 dd = ${one} ? 1.0 : ${da};
-      if (${yr} >= 100 && ${yr} < 1e5 && fabs(${mo}) < 1e5 && fabs(dd) < 1e6 && fabs(${hr}) < 1e6 && fabs(${mi}) < 1e6 && fabs(${se}) < 1e6 && fabs(${mil}) < 1e9) {
-        const i32 yi = (i32)${yr}, m = (i32)${mo}, d = (i32)dd, h = (i32)${hr}, n = (i32)${mi}, s = (i32)${se}, l = (i32)${mil};
-        const i32 over = (m >= 0 ? m : m - 11) / 12, mn = m - over * 12, y = yi + over - (mn <= 1);
-        const i32 era = (y >= 0 ? y : y - 399) / 400, yoe = y - era * 400, doy = (153 * (mn > 1 ? mn - 2 : mn + 10) + 2) / 5;
-        ${at} = (f64)(((i64)era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468 + d - 1) * 86400000 + (i64)h * 3600000 + (i64)n * 60000 + (i64)s * 1000 + l);
-      }
-    }`;
-    if (at == at) return at;
-  }
-
+export const __Date_UTC = function (_argc: i32, year: unknown, month: unknown, date: unknown, hours: unknown, minutes: unknown, seconds: unknown, ms: unknown): i64 | NaN {
   // 1. Let y be ? ToNumber(year).
   const y: number = ecma262.ToNumber(year);
 
   // 2. If month is present, let m be ? ToNumber(month); else let m be +0𝔽.
   let m: number = 0;
-  if (Porffor.type(month) != Porffor.TYPES.undefined) m = ecma262.ToNumber(month);
+  if (_argc >= 2) m = ecma262.ToNumber(month);
 
   // 3. If date is present, let dt be ? ToNumber(date); else let dt be 1𝔽.
   let dt: number = 1;
-  if (Porffor.type(date) != Porffor.TYPES.undefined) dt = ecma262.ToNumber(date);
+  if (_argc >= 3) dt = ecma262.ToNumber(date);
 
   // 4. If hours is present, let h be ? ToNumber(hours); else let h be +0𝔽.
   let h: number = 0;
-  if (Porffor.type(hours) != Porffor.TYPES.undefined) h = ecma262.ToNumber(hours);
+  if (_argc >= 4) h = ecma262.ToNumber(hours);
 
   // 5. If minutes is present, let min be ? ToNumber(minutes); else let min be +0𝔽.
   let min: number = 0;
-  if (Porffor.type(minutes) != Porffor.TYPES.undefined) min = ecma262.ToNumber(minutes);
+  if (_argc >= 5) min = ecma262.ToNumber(minutes);
 
   // 6. If seconds is present, let s be ? ToNumber(seconds); else let s be +0𝔽.
   let s: number = 0;
-  if (Porffor.type(seconds) != Porffor.TYPES.undefined) s = ecma262.ToNumber(seconds);
+  if (_argc >= 6) s = ecma262.ToNumber(seconds);
 
   // 7. If ms is present, let milli be ? ToNumber(ms); else let milli be +0𝔽.
   let milli: number = 0;
-  if (Porffor.type(ms) != Porffor.TYPES.undefined) milli = ecma262.ToNumber(ms);
+  if (_argc >= 7) milli = ecma262.ToNumber(ms);
 
   // 8. Let yr be MakeFullYear(y).
   // 9. Return TimeClip(MakeDate(MakeDay(yr, m, dt), MakeTime(h, min, s, milli))).
@@ -404,162 +218,8 @@ export const __Date_UTC = (year: unknown, month: unknown, date: unknown, hours: 
 };
 
 
-export const __ecma262_WeekDayName = (tv: number): bytestring => {
-  // Name of the entry in Table 62 with the Number WeekDay(tv).
-  // Table 62: Names of days of the week
-  const lut: bytestring = 'SunMonTueWedThuFriSat';
-  const weekday: number = __ecma262_WeekDay(tv);
-
-  const out: bytestring = Porffor.malloc(8);
-  out.length = 3;
-
-  let outPtr: number = Porffor.IR.ptr(out);
-  let lutPtr: number = Porffor.IR.ptr(lut) + (weekday * 3);
-
-  Porffor.IR.storeU8(outPtr++, 4, Porffor.IR.loadU8(lutPtr++, 4));
-  Porffor.IR.storeU8(outPtr++, 4, Porffor.IR.loadU8(lutPtr++, 4));
-  Porffor.IR.storeU8(outPtr, 4, Porffor.IR.loadU8(lutPtr, 4));
-  return out;
-};
-
-export const __ecma262_MonthName = (tv: number): bytestring => {
-  // Name of the entry in Table 63 with the Number MonthFromTime(tv).
-  // Table 63: Names of months of the year
-  const lut: bytestring = 'JanFebMarAprMayJunJulAugSepOctNovDec';
-  const month: number = __ecma262_MonthFromTime(tv);
-
-  const out: bytestring = Porffor.malloc(8);
-  out.length = 3;
-
-  let outPtr: number = Porffor.IR.ptr(out);
-  let lutPtr: number = Porffor.IR.ptr(lut) + (month * 3);
-
-  Porffor.IR.storeU8(outPtr++, 4, Porffor.IR.loadU8(lutPtr++, 4));
-  Porffor.IR.storeU8(outPtr++, 4, Porffor.IR.loadU8(lutPtr++, 4));
-  Porffor.IR.storeU8(outPtr, 4, Porffor.IR.loadU8(lutPtr, 4));
-  return out;
-};
-
-// fixed width decimal at ptr, NaN if out of bounds or not digits
-export const __Porffor_date_digits = (ptr: i32, count: i32, endPtr: i32): number => {
-  if (ptr + count > endPtr) return NaN;
-
-  let n: number = 0;
-  for (let i: i32 = 0; i < count; i++) {
-    const chr: i32 = Porffor.IR.loadU8(ptr + i, 4);
-    if (Porffor.fastOr(chr < 48, chr > 57)) return NaN;
-    n = n * 10 + (chr - 48);
-  }
-
-  return n;
-};
-
-// DTSF parser
-export const __ecma262_ParseDTSF = (string: bytestring): number => {
-  // YYYY[-MM[-DD]][THH:mm[:ss[.sss]][Z|+HH:mm|-HH:mm]], expanded years are +YYYYYY or -YYYYYY
-  let ptr: i32 = Porffor.IR.ptr(string);
-  const endPtr: i32 = ptr + string.length;
-
-  let y: number;
-  let chr: i32 = Porffor.IR.loadU8(ptr, 4);
-  if (Porffor.fastOr(chr == 43, chr == 45)) { // + -
-    y = __Porffor_date_digits(ptr + 1, 6, endPtr);
-    if (chr == 45) {
-      if (y == 0) return NaN;
-      y = -y;
-    }
-    ptr += 7;
-  } else {
-    y = __Porffor_date_digits(ptr, 4, endPtr);
-    ptr += 4;
-  }
-
-  let m: number = 0;
-  let dt: number = 1;
-  // YYYY/MM/DD is a common local time variant
-  const sep: i32 = ptr < endPtr ? Porffor.IR.loadU8(ptr, 4) : 0;
-  let local: boolean = sep == 47;
-  if (Porffor.fastOr(sep == 45, sep == 47)) { // - /
-    m = __Porffor_date_digits(ptr + 1, 2, endPtr) - 1;
-    ptr += 3;
-    if (Porffor.fastAnd(ptr < endPtr, Porffor.IR.loadU8(ptr, 4) == sep)) {
-      dt = __Porffor_date_digits(ptr + 1, 2, endPtr);
-      ptr += 3;
-    }
-  }
-
-  let h: number = 0;
-  let min: number = 0;
-  let s: number = 0;
-  let milli: number = 0;
-  chr = ptr + 1 < endPtr ? Porffor.IR.loadU8(ptr, 4) : 0;
-  if (Porffor.fastOr(chr == 84, chr == 116, Porffor.fastAnd(chr == 32, Porffor.IR.loadU8(ptr + 1, 4) >= 48, Porffor.IR.loadU8(ptr + 1, 4) <= 57))) { // T t or a space before digits
-    // date-time forms without an offset are local time
-    local = true;
-    h = __Porffor_date_digits(ptr + 1, 2, endPtr);
-    if (Porffor.IR.loadU8(ptr + 3, 4) != 58) return NaN; // :
-    min = __Porffor_date_digits(ptr + 4, 2, endPtr);
-    ptr += 6;
-
-    if (Porffor.fastAnd(ptr < endPtr, Porffor.IR.loadU8(ptr, 4) == 58)) { // :
-      s = __Porffor_date_digits(ptr + 1, 2, endPtr);
-      ptr += 3;
-
-      if (Porffor.fastAnd(ptr < endPtr, Porffor.IR.loadU8(ptr, 4) == 46)) { // .
-        // any number of fraction digits, only milliseconds count
-        ptr++;
-        let scale: number = 100;
-        const start: i32 = ptr;
-        while (ptr < endPtr) {
-          const d: i32 = Porffor.IR.loadU8(ptr, 4) - 48;
-          if (Porffor.fastOr(d < 0, d > 9)) break;
-          milli += d * scale;
-          scale /= 10;
-          ptr++;
-        }
-        if (ptr == start) return NaN;
-        milli = Math.floor(milli);
-      }
-    }
-
-    if (Porffor.fastOr(h > 24, min > 59, s > 59, Porffor.fastAnd(h == 24, min + s + milli > 0))) return NaN;
-
-    chr = Porffor.IR.loadU8(ptr, 4);
-    if (Porffor.fastAnd(ptr < endPtr, Porffor.fastOr(chr == 90, chr == 122))) { // Z z
-      local = false;
-      ptr++;
-    } else if (Porffor.fastAnd(ptr < endPtr, Porffor.fastOr(chr == 43, chr == 45))) { // + -
-      // +HH:mm, +HHmm or +HH
-      const offsetH: number = __Porffor_date_digits(ptr + 1, 2, endPtr);
-      let offsetM: number = 0;
-      ptr += 3;
-      if (ptr < endPtr) {
-        const next: i32 = Porffor.IR.loadU8(ptr, 4);
-        if (next == 58) { // :
-          offsetM = __Porffor_date_digits(ptr + 1, 2, endPtr);
-          ptr += 3;
-        } else if (Porffor.fastAnd(next >= 48, next <= 57)) {
-          offsetM = __Porffor_date_digits(ptr, 2, endPtr);
-          ptr += 2;
-        }
-      }
-      if (Porffor.fastOr(offsetH > 23, offsetM > 59)) return NaN;
-      const offset: number = offsetH * 60 + offsetM;
-      if (chr == 43) min -= offset;
-        else min += offset;
-      local = false;
-    }
-  }
-
-  if (Porffor.fastOr(ptr != endPtr, m < 0, m > 11, dt < 1, dt > 31)) return NaN;
-
-  const t: number = __ecma262_MakeDate(__ecma262_MakeDay(y, m, dt), __ecma262_MakeTime(h, min, s, milli));
-  if (local) return __ecma262_TimeClip(__ecma262_UTC(t));
-  return __ecma262_TimeClip(t);
-};
-
 // other formats, like v8's legacy parser
-export const __Porffor_date_parseLegacy = (string: bytestring): number => {
+export const __Porffor_date_parseLegacy = (string: bytestring): f64 => {
   let ptr: i32 = Porffor.IR.ptr(string);
   const end: i32 = ptr + string.length;
 
@@ -637,11 +297,12 @@ export const __Porffor_date_parseLegacy = (string: bytestring): number => {
       continue;
     }
 
-    if (Porffor.fastAnd((chr | 32) >= 97, (chr | 32) <= 122)) {
+    // a word, all chars from A on but nbsp
+    if (Porffor.fastAnd(chr >= 65, chr != 160)) {
       const word: i32 = ptr;
       while (ptr < end) {
-        const c: i32 = Porffor.IR.loadU8(ptr, 4) | 32;
-        if (Porffor.fastOr(c < 97, c > 122)) break;
+        const c: i32 = Porffor.IR.loadU8(ptr, 4);
+        if (Porffor.fastOr(c < 65, c == 160)) break;
         ptr++;
       }
       const len: i32 = ptr - word;
@@ -763,30 +424,32 @@ export const __Porffor_date_parseLegacy = (string: bytestring): number => {
 export const __Date_parse = (string: any): i64 | NaN => {
   let str: any = ecma262.ToString(string);
   if (Porffor.type(str) == Porffor.TYPES.string) {
-    // dates are ascii, but \u202f and the like can separate them
+    // dates are ascii, but \u202f and the like can separate them and all others count as letters
     const wide: string = str;
     const len: i32 = wide.length;
     const bytes: bytestring = Porffor.malloc(4 + len);
     bytes.length = len;
     for (let i: i32 = 0; i < len; i++) {
       const c: i32 = wide.charCodeAt(i);
-      Porffor.IR.storeU8(Porffor.IR.ptr(bytes) + i, 4, c > 255 ? 32 : c);
+      Porffor.IR.storeU8(Porffor.IR.ptr(bytes) + i, 4, c < 256 ? c : __Porffor_string_isSpace(c) ? 32 : 95);
     }
     str = bytes;
   }
 
-  const t: number = __ecma262_ParseDTSF(str);
-  if (!Number.isNaN(t)) return t;
+  // Date Time String Format
+  let t: f64 = 0;
+  Porffor.c`${t} = porf_date_parse_iso((u32)${str}.val);`;
+  if (t == t) return t;
   return __Porffor_date_parseLegacy(str);
 };
 
 
-export const __Porffor_date_read = (date: any): number => {
+export const __Porffor_date_read = (date: any): f64 => {
   if (Porffor.type(date) != Porffor.TYPES.date) throw TypeError('Date prototype methods require this to be a Date object');
   return Porffor.IR.loadF64(date, 0);
 };
 
-export const __Porffor_date_write = (date: any, val: number) => {
+export const __Porffor_date_write = (date: any, val: f64) => {
   if (Porffor.type(date) != Porffor.TYPES.date) throw TypeError('Date prototype methods require this to be a Date object');
   Porffor.IR.storeF64(date, 0, val);
 };
@@ -1685,63 +1348,10 @@ export const __Porffor_bytestring_append2Char = (str: bytestring, char1: i32, ch
   return 1;
 };
 
-
-// fast appending padded number
-export const __Porffor_bytestring_appendPadNum = (str: bytestring, num: number, len: number): i32 => {
-  const n: i32 = num;
-  const start: i32 = Porffor.IR.ptr(str) + str.length;
-  let digits: i32 = len;
-  Porffor.c`{
-    u32 u = (u32)${n}, need = 1;
-    for (u32 r = u; r >= 10u; r /= 10u) need++;
-    if (need > (u32)${digits}) ${digits} = (i32)need;
-    for (i32 i = ${digits}; i > 0; u /= 10u) MEM[(u32)${start} + 3 + i--] = (u8)(48u + u % 10u);
-  }`;
-
-  str.length += digits;
-  return 1;
-};
-
-// Timestamp to UTC DTSF
-export const __ecma262_ToUTCDTSF = (t: number): bytestring => {
-  const tv: f64 = t;
-  const out: bytestring = Porffor.malloc(34);
-  const start: i32 = out as i32;
-  let len: i32 = 0;
-  // https://howardhinnant.github.io/date_algorithms.html#civil_from_days
-  Porffor.c`{
-    const i64 ms = (i64)${tv};
-    i64 day = ms / 86400000;
-    i32 rest = (i32)(ms - day * 86400000);
-    if (rest < 0) { rest += 86400000; day--; }
-    day += 719468;
-    const i64 era = (day >= 0 ? day : day - 146096) / 146097;
-    const u32 doe = (u32)(day - era * 146097), yoe = (doe - doe / 1460u + doe / 36524u - doe / 146096u) / 365u;
-    const u32 doy = doe - (365u * yoe + yoe / 4u - yoe / 100u), mp = (5u * doy + 2u) / 153u, month = mp < 10u ? mp + 3u : mp - 9u;
-    const i32 year = (i32)(era * 400) + (i32)yoe + (month <= 2u);
-    const u32 time = (u32)rest;
-    u8* p = MEM + (u32)${start} + 4;
-    #define PORF_PAD(v) { memcpy(p, &PORF_TWO_DIGITS[(v) * 2u], 2); p += 2; }
-    if (year < 0 || year >= 10000) {
-      const u32 far = (u32)(year < 0 ? -year : year);
-      *p++ = year > 0 ? 43 : 45;
-      PORF_PAD(far / 10000u) PORF_PAD(far / 100u % 100u) PORF_PAD(far % 100u)
-    } else { PORF_PAD((u32)year / 100u) PORF_PAD((u32)year % 100u) }
-    *p++ = 45; PORF_PAD(month)
-    *p++ = 45; PORF_PAD(doy - (153u * mp + 2u) / 5u + 1u)
-    if (time == 0u) { memcpy(p, "T00:00:00.000Z", 14); p += 14; }
-      else {
-        const u32 secs = time / 1000u, mins = secs / 60u, part = time - secs * 1000u;
-        *p++ = 84; PORF_PAD(mins / 60u)
-        *p++ = 58; PORF_PAD(mins % 60u)
-        *p++ = 58; PORF_PAD(secs - mins * 60u)
-        *p++ = 46; *p++ = (u8)(48u + part / 100u); PORF_PAD(part % 100u)
-        *p++ = 90;
-      }
-    #undef PORF_PAD
-    ${len} = (i32)(p - (MEM + (u32)${start} + 4));
-  }`;
-  Porffor.IR.storeI32(out, 0, len);
+// Date Time String Format in utc
+export const __Porffor_date_iso = (t: f64): bytestring => {
+  let out: bytestring = '';
+  Porffor.c`${out} = porf_date_iso_text(${t});`;
   return out;
 };
 
@@ -1764,7 +1374,7 @@ export const __Date_prototype_toISOString = function (this: any): bytestring {
   // todo
 
   // 7. Return a String representation of tv in the Date Time String Format on the UTC time scale, including all format elements and the UTC offset representation "Z".
-  return __ecma262_ToUTCDTSF(tv);
+  return __Porffor_date_iso(tv);
 };
 
 // 21.4.4.37 Date.prototype.toJSON (key)
@@ -1785,103 +1395,17 @@ export const __Date_prototype_toJSON = function (this: any): this extends Date ?
 };
 
 
-// 21.4.4.41.1 TimeString (tv)
-// https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-timestring
-export const __ecma262_TimeString = (tv: number): bytestring => {
-  // we do not follow spec exactly by using number vars and appending at the end
-
-  // 1. Let hour be ToZeroPaddedDecimalString(ℝ(HourFromTime(tv)), 2).
-  const hour: number = __ecma262_HourFromTime(tv);
-
-  // 2. Let minute be ToZeroPaddedDecimalString(ℝ(MinFromTime(tv)), 2).
-  const minute: number = __ecma262_MinFromTime(tv);
-
-  // 3. Let second be ToZeroPaddedDecimalString(ℝ(SecFromTime(tv)), 2).
-  const second: number = __ecma262_SecFromTime(tv);
-
-  // 4. Return the string-concatenation of hour, ":", minute, ":", second, the code unit 0x0020 (SPACE), and "GMT".
-  const out: bytestring = Porffor.malloc(64);
-  Porffor.IR.storeI32(out, 0, 0);
-  __Porffor_bytestring_appendPadNum(out, hour, 2);
-  __Porffor_bytestring_appendChar(out, 58); // ':'
-
-  __Porffor_bytestring_appendPadNum(out, minute, 2);
-  __Porffor_bytestring_appendChar(out, 58); // ':'
-
-  __Porffor_bytestring_appendPadNum(out, second, 2);
-
-  __Porffor_bytestring_appendChar(out, 32); // ' '
-  __Porffor_bytestring_appendChar(out, 71); // 'G'
-  __Porffor_bytestring_appendChar(out, 77); // 'M'
-  __Porffor_bytestring_appendChar(out, 84); // 'T'
-  return out;
-};
-
-// 21.4.4.41.2 DateString (tv)
-// https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-datestring
-export const __ecma262_DateString = (tv: number): bytestring => {
-  // we do not follow spec exactly by using number vars and appending at the end
-
-  // 1. Let weekday be the Name of the entry in Table 62 with the Number WeekDay(tv).
-  const weekday: bytestring = __ecma262_WeekDayName(tv);
-
-  // 2. Let month be the Name of the entry in Table 63 with the Number MonthFromTime(tv).
-  const month: bytestring = __ecma262_MonthName(tv);
-
-  // 3. Let day be ToZeroPaddedDecimalString(ℝ(DateFromTime(tv)), 2).
-  const day: number = __ecma262_DateFromTime(tv);
-
-  // 4. Let yv be YearFromTime(tv).
-  const yv: number = __ecma262_YearFromTime(tv);
-
-  // 5. If yv is +0𝔽 or yv > +0𝔽, let yearSign be the empty String; otherwise, let yearSign be "-".
-  // 6. Let paddedYear be ToZeroPaddedDecimalString(abs(ℝ(yv)), 4).
-  // 7. Return the string-concatenation of weekday, the code unit 0x0020 (SPACE), month, the code unit 0x0020 (SPACE), day, the code unit 0x0020 (SPACE), yearSign, and paddedYear.
-  const out: bytestring = Porffor.malloc(64);
-  Porffor.IR.storeI32(out, 0, 0);
-
-  // weekday
-  __Porffor_bytestring_appendStr(out, weekday);
-  __Porffor_bytestring_appendChar(out, 32); // ' '
-
-  // month
-  __Porffor_bytestring_appendStr(out, month);
-  __Porffor_bytestring_appendChar(out, 32); // ' '
-
-  // day
-  __Porffor_bytestring_appendPadNum(out, day, 2);
-  __Porffor_bytestring_appendChar(out, 32); // ' '
-
-  // year
-  if (yv < 0) __Porffor_bytestring_appendChar(out, 45); // sign
-  __Porffor_bytestring_appendPadNum(out, Math.abs(yv), 4);
-  return out;
-};
-
-// 21.4.4.41.3 TimeZoneString (tv)
-// https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-timezonestring
-export const __ecma262_TimeZoneString = (tv: number) => {
-  return __Porffor_date_tzString(tv);
-};
-
 // 21.4.4.41.4 ToDateString (tv)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-todatestring
-export const __ecma262_ToDateString = (tv: number) => {
+// parts: 1 DateString, 2 TimeString and TimeZoneString, 3 all of them
+export const __Porffor_date_text = (tv: f64, parts: i32): bytestring => {
   // 1. If tv is NaN, return "Invalid Date".
-  if (Number.isNaN(tv)) return 'Invalid Date';
+  if (tv != tv) return 'Invalid Date';
 
   // 2. Let t be LocalTime(tv).
-  const t: number = __ecma262_LocalTime(tv);
-
   // 3. Return the string-concatenation of DateString(t), the code unit 0x0020 (SPACE), TimeString(t), and TimeZoneString(tv).
-  const out: bytestring = Porffor.malloc(80);
-  Porffor.IR.storeI32(out, 0, 0);
-  __Porffor_bytestring_appendStr(out, __ecma262_DateString(t));
-  __Porffor_bytestring_appendChar(out, 32);
-
-  __Porffor_bytestring_appendStr(out, __ecma262_TimeString(t));
-
-  __Porffor_bytestring_appendStr(out, __ecma262_TimeZoneString(tv));
+  let out: bytestring = '';
+  Porffor.c`${out} = porf_date_text(${tv}, ${parts});`;
   return out;
 };
 
@@ -1894,7 +1418,7 @@ export const __Date_prototype_toString = function (this: any): bytestring {
   const tv: number = __Porffor_date_read(this);
 
   // 4. Return ToDateString(tv).
-  return __ecma262_ToDateString(tv);
+  return __Porffor_date_text(tv, 3);
 };
 
 // 21.4.4.42 Date.prototype.toTimeString ()
@@ -1906,17 +1430,9 @@ export const __Date_prototype_toTimeString = function (this: any): bytestring {
   const tv: number = __Porffor_date_read(this);
 
   // 4. If tv is NaN, return "Invalid Date".
-  if (Number.isNaN(tv)) return 'Invalid Date';
-
   // 5. Let t be LocalTime(tv).
-  const t: number = __ecma262_LocalTime(tv);
-
   // 6. Return the string-concatenation of TimeString(t) and TimeZoneString(tv).
-  const out: bytestring = Porffor.malloc(64);
-  Porffor.IR.storeI32(out, 0, 0);
-  __Porffor_bytestring_appendStr(out, __ecma262_TimeString(t));
-  __Porffor_bytestring_appendStr(out, __ecma262_TimeZoneString(tv));
-  return out;
+  return __Porffor_date_text(tv, 2);
 };
 
 
@@ -1929,13 +1445,9 @@ export const __Date_prototype_toDateString = function (this: any): bytestring {
   const tv: number = __Porffor_date_read(this);
 
   // 4. If tv is NaN, return "Invalid Date".
-  if (Number.isNaN(tv)) return 'Invalid Date';
-
   // 5. Let t be LocalTime(tv).
-  const t: number = __ecma262_LocalTime(tv);
-
   // 6. Return DateString(t).
-  return __ecma262_DateString(t);
+  return __Porffor_date_text(tv, 1);
 };
 
 // 21.4.4.43 Date.prototype.toUTCString ()
@@ -1950,44 +1462,16 @@ export const __Date_prototype_toUTCString = function (this: any): bytestring {
   if (Number.isNaN(tv)) return 'Invalid Date';
 
   // 5. Let weekday be the Name of the entry in Table 62 with the Number WeekDay(tv).
-  const weekday: bytestring = __ecma262_WeekDayName(tv);
-
   // 6. Let month be the Name of the entry in Table 63 with the Number MonthFromTime(tv).
-  const month: bytestring = __ecma262_MonthName(tv);
-
   // 7. Let day be ToZeroPaddedDecimalString(ℝ(DateFromTime(tv)), 2).
-  const day: number = __ecma262_DateFromTime(tv);
-
   // 8. Let yv be YearFromTime(tv).
-  const yv: number = __ecma262_YearFromTime(tv);
-
   // 9. If yv is +0𝔽 or yv > +0𝔽, let yearSign be the empty String; otherwise, let yearSign be "-".
   // 10. Let paddedYear be ToZeroPaddedDecimalString(abs(ℝ(yv)), 4).
   // 11. Return the string-concatenation of weekday, ",", the code unit 0x0020 (SPACE),
   // day, the code unit 0x0020 (SPACE), month, the code unit 0x0020 (SPACE),
   // yearSign, paddedYear, the code unit 0x0020 (SPACE), and TimeString(tv).
-  const out: bytestring = Porffor.malloc(64);
-  Porffor.IR.storeI32(out, 0, 0);
-
-  // weekday
-  __Porffor_bytestring_appendStr(out, weekday);
-  __Porffor_bytestring_appendChar(out, 44); // ','
-  __Porffor_bytestring_appendChar(out, 32); // ' '
-
-  // day
-  __Porffor_bytestring_appendPadNum(out, day, 2);
-  __Porffor_bytestring_appendChar(out, 32); // ' '
-
-  // month
-  __Porffor_bytestring_appendStr(out, month);
-  __Porffor_bytestring_appendChar(out, 32); // ' '
-
-  // year
-  if (yv < 0) __Porffor_bytestring_appendChar(out, 45); // sign
-  __Porffor_bytestring_appendPadNum(out, Math.abs(yv), 4);
-
-  __Porffor_bytestring_appendChar(out, 32); // ' '
-  __Porffor_bytestring_appendStr(out, __ecma262_TimeString(tv));
+  let out: bytestring = '';
+  Porffor.c`${out} = porf_date_utc_text(${tv});`;
   return out;
 };
 
@@ -2039,7 +1523,7 @@ export const Date = function (...values: any[]): bytestring | Date {
   if (!new.target) {
     // a. Let now be the time value (UTC) identifying the current time.
     // b. Return ToDateString(now).
-    return __ecma262_ToDateString(__Date_now());
+    return __Porffor_date_text(__Date_now(), 3);
   }
 
   // 2. Let numberOfArgs be the number of elements in values.
