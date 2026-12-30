@@ -2017,7 +2017,7 @@ export class Analysis {
         for (const x of f.o) if (x.kind === 'native') this.escape(list);
         this.countless(f, e);
         for (const x of [ ...f.o, ...list.o ]) this.asking(x);
-        if (!list.o.every(isTyped)) for (const x of f.o) if (x.kind === 'func') this.expose(x);
+        if (f.f & O || ![ ...f.o, ...list.o ].every(isTyped)) for (const x of f.o) if (x.kind === 'func') this.expose(x);
         return this.construct(c, i, f, this.manyArgs(f, e), null, true);
       }
       case 'super': case 'superspread': {
