@@ -7,6 +7,7 @@ import { symbolName, isSymbolName, isPrivate, nameOf, fold } from './value.js';
 
 const NO_CONSTRUCTOR = /\.prototype\b|^(Math|JSON|Reflect|Object|Array|Number|String|Symbol|Date|Promise)\.|^(Symbol|BigInt|parseInt|parseFloat|isNaN|isFinite)$/;
 export const HOLE = Symbol('hole');
+const KEEPS = new Set([ 'Function.prototype.call', 'Function.prototype.apply', 'Function.prototype.bind', 'Reflect.apply', 'Reflect.construct', 'Array.prototype.push' ]); // don't look at what they are given
 
 let nextId = 1;
 export class HObj {
@@ -19,7 +20,7 @@ export class HObj {
     this.elems = kind === 'array' ? [] : undefined;
     this.changes = 0; // to a collection
     // all are set here so objects have one shape
-    this.ownSymbols = this.native = this.unknown = this.methods = this.arity = this.under = this.fn = this.env = this.protoOf = this.type = this.data = this._site = this.holed = this.source = this.flags = this.made = this.closed = undefined;
+    this.ownSymbols = this.native = this.unknown = this.methods = this.arity = this.under = this.fn = this.env = this.protoOf = this.type = this.data = this.list = this._site = this.holed = this.source = this.flags = this.made = this.closed = undefined;
   }
 }
 // e: enumerable, ro: can't be written, fixed: can't be deleted or defined again
@@ -44,6 +45,10 @@ export class Env {
     this.reached = undefined;
   }
 }
+
+// when the program starts, as a number: that times k (1 or -1) plus c
+const EARLIEST = 1.6e12;
+export class Moment { constructor(k, c) { this.k = k; this.c = c; } }
 
 export class Stop extends Error {}
 class Thrown extends Error { constructor(value) { super('thrown'); this.value = value; } }
@@ -97,6 +102,7 @@ const moves = (x, loop, leaves, labels) => {
 };
 export const FLAGS = { __proto__: null, global: 'g', ignoreCase: 'i', multiline: 'm', sticky: 'y', unicode: 'u', dotAll: 's', hasIndices: 'd', unicodeSets: 'v' };
 const MISSING = { missing: true }; // leaves an optional chain
+export const ofBytes = k => typeof k === 'number' || String(Number(k)) === k || /^(length|byteLength|byteOffset|buffer)$/.test(k);
 export const keyOf = p => p.key.type === 'Identifier' ? p.key.name : p.key.type === 'PrivateIdentifier' ? p._priv.key : String(p.key.value);
 
 export class Interp {
@@ -119,6 +125,7 @@ export class Interp {
     this.left = []; // for runtime, those of functions with the variables around them
     this.times = new Map(); // how often those were
     this.done = new Set(); // statements of functions evaluated before
+    this.moments = new Map();
     this.open = true; // nothing catches what is thrown
     this.size = 0; // of all that was made
     this.wasted = 0; // steps of what was undone
@@ -166,7 +173,7 @@ export class Interp {
       if (this.later?.readsProp(o, key)) stop('changed later: ' + key);
       const p = o.props.get(key);
       if (p) return p;
-      const own = !setting && o.id < this.language && this.realm.symbols.get(o)?.get(key);
+      const own = o.id < this.language && this.realm.symbols.get(o)?.get(key);
       if (own) return own;
       if (o.unknown?.has(key) && !(setting && o.methods?.has(key)) || !setting && o.id < this.language && isSymbolName(key) && (!o.ownSymbols || o.ownSymbols.has(key))) stop('unknown ' + key);
       if (o === this.realm.global) {
@@ -223,12 +230,18 @@ export class Interp {
       if (FLAGS[key]) return o.flags.includes(FLAGS[key]);
     }
     if (o.kind === 'host' && key === 'size' && (o.type === 'Map' || o.type === 'Set')) return this.data(o).size;
+    if (o.list) {
+      if (typeof key === 'number' && ArrayBuffer.isView(o.list)) return this.bytes(o)[key];
+      if ((key === 'length' || key === 'byteLength') && o.list[key] !== undefined) return o.list[key];
+      if (ofBytes(key)) stop(key + ' of bytes');
+    }
     const p = this.findProp(holder, this.key(key));
     if (!p) return undefined;
     if (p.get || p.set) return p.get ? this.call(p.get, o, []) : undefined;
     return p.v;
   }
-  set(o, key, v) {
+  // strict: null when that is not known
+  set(o, key, v, strict = null) {
     if (o === undefined || o === null) this.throwError('TypeError', `Cannot set properties of ${o} (setting '${String(key)}')`);
     if (!(o instanceof HObj) || key === '__proto__') stop('set on primitive');
     if (o.kind === 'array') {
@@ -252,10 +265,23 @@ export class Interp {
         return;
       }
     }
+    if (o.list && typeof key === 'number' && ArrayBuffer.isView(o.list)) {
+      v = this.toNum(v);
+      const list = this.bytes(o), old = list[key];
+      if (old === undefined) return;
+      this.record(o, () => { list[key] = old; });
+      list[key] = v;
+      return;
+    }
     key = this.key(key);
     if (o.kind === 'array' && String(Number(key)) === key) stop('number that is no index');
     const found = this.findProp(o, key, true);
-    if (found?.ro) stop('read-only');
+    if (found?.ro) {
+      if (strict === null) stop('read-only');
+      if (strict) this.throwError('TypeError', 'Cannot assign to read only property');
+      return;
+    }
+    if (o.list) stop('property of bytes');
     if (found && (found.get || found.set)) {
       if (!found.set) stop('setter missing');
       this.call(found.set, o, [ v ]);
@@ -314,6 +340,10 @@ export class Interp {
     }
     return o.data;
   }
+  bytes(o) {
+    if (this.later?.objects.has(o)) stop('bytes seen later');
+    return o.list;
+  }
   // while something goes through a list or collection, functions can change it or leave that for runtime
   live(o) {
     if (this.later?.readsProp(o, 0) || this.later?.readsProp(o, 'length')) stop('changed later');
@@ -328,6 +358,7 @@ export class Interp {
     return (s._made ??= {})[what] ??= { type: 'Made', start: s.start };
   }
   keys(o) {
+    if (o.list) stop('keys of bytes');
     if (this.later?.lists(o)) stop('changed later');
     if (o.kind === 'array') return [ ...o.elems.keys() ].filter(i => o.elems[i] !== HOLE).map(String).concat(this.named(o));
     return this.named(o);
@@ -358,8 +389,25 @@ export class Interp {
     }
     this.throwError('TypeError', 'Cannot convert object to primitive value');
   }
-  toStr(v) { v = this.toPrim(v, 'string'); if (typeof v === 'symbol') stop('symbol to string'); return String(v); }
-  toNum(v) { v = this.toPrim(v, 'number'); if (typeof v === 'symbol' || typeof v === 'bigint') stop(typeof v + ' to number'); return Number(v); }
+  toStr(v) { v = this.toPrim(v, 'string'); if (typeof v === 'symbol') stop('symbol to string'); if (v instanceof Moment) stop('time to string'); return String(v); }
+  toNum(v) { v = this.toPrim(v, 'number'); if (typeof v === 'symbol' || typeof v === 'bigint') stop(typeof v + ' to number'); if (v instanceof Moment) stop('time to number'); return Number(v); }
+  moment(k, c) {
+    if (k === 0) return c;
+    if (Math.abs(k) > 1 || !Number.isInteger(c) || Math.abs(c) > EARLIEST / 2) stop('time');
+    const key = `${k} ${c}`;
+    let m = this.moments.get(key);
+    if (!m) this.moments.set(key, m = new Moment(k, c));
+    return m;
+  }
+  timed(op, l, r) {
+    const other = l instanceof Moment ? r : l;
+    if (typeof other !== 'number' && !(other instanceof Moment)) if (/^[!=]==$/.test(op) || /^[!=]=$/.test(op) && (other === null || other === undefined)) return op[0] === '!'; else stop('time ' + op);
+    const [ a, b ] = [ l, r ].map(x => x instanceof Moment ? x : { k: 0, c: x });
+    if (op === '+') return this.moment(a.k + b.k, a.c + b.c);
+    if (op !== '-' && !/^([<>]=?|[!=]==?)$/.test(op)) stop('time ' + op);
+    const d = this.moment(a.k - b.k, a.c - b.c);
+    return op === '-' ? d : fold(op, d instanceof Moment ? d.k : d, 0);
+  }
 
   call(f, thisv, args, newTarget = undefined) {
     if (!(f instanceof HObj) || f.kind !== 'function') this.throwError('TypeError', 'value is not a function');
@@ -367,6 +415,7 @@ export class Interp {
     if (f.native) {
       const impl = this.realm.natives[f.native];
       if (!impl) stop(f.native);
+      if (args.some(x => x instanceof Moment) && !KEEPS.has(f.native)) stop('time');
       if (this.later) for (const x of [ thisv, ...args ]) if (x instanceof HObj && x.kind === 'array' && this.later.objects.has(x)) stop('array seen later');
       try {
         return impl(this, thisv, args, newTarget);
@@ -962,14 +1011,15 @@ export class Interp {
           const g = arg.type === 'Identifier' && !arg._b && !arg._arguments && !arg._with ? this.global(arg.name) : null;
           if (g === HOLE) return 'undefined';
           const v = g ?? this.expr(arg, env, frame);
-          return v instanceof HObj ? v.kind === 'function' ? 'function' : 'object' : typeof v;
+          return v instanceof HObj ? v.kind === 'function' ? 'function' : 'object' : v instanceof Moment ? 'number' : typeof v;
         }
         if (op === 'delete') {
           if (arg.type !== 'MemberExpression' || arg.property.type === 'PrivateIdentifier' || arg.object.type === 'Super') stop('delete');
           const o = this.expr(arg.object, env, frame);
           const key = this.key(arg.computed ? this.expr(arg.property, env, frame) : arg.property.name);
-          if (!(o instanceof HObj) || o.kind !== 'object') stop('delete');
+          if (!(o instanceof HObj) || o.kind !== 'object' && (!o.list || o.props.has(key) || ofBytes(key))) stop('delete');
           if (this.later?.writesProp(o, key)) stop('seen later: ' + key);
+          if (o.list) return true;
           if (o.id < this.language || o.props.get(key)?.fixed) stop('delete');
           const old = o.props;
           this.record(o, () => o.props = old);
@@ -981,8 +1031,8 @@ export class Interp {
         const v = this.expr(arg, env, frame);
         switch (op) {
           case '!': return !this.truthy(v);
-          case '-': return typeof v === 'bigint' ? -v : -this.toNum(v);
-          case '+': return this.toNum(v);
+          case '-': return typeof v === 'bigint' ? -v : v instanceof Moment ? this.moment(-v.k, -v.c) : -this.toNum(v);
+          case '+': return v instanceof Moment ? v : this.toNum(v);
           case '~': return ~this.toNum(v);
           case 'void': return undefined;
         }
@@ -1089,11 +1139,12 @@ export class Interp {
       } };
     }
     if (node.property.type === 'PrivateIdentifier') stop('private');
-    if (!node.computed) return { thisv: o, get: () => this.get(o, node.property.name), set: v => this.set(o, node.property.name, v) };
+    const strict = frame.fn.strict || env.scope.strict;
+    if (!node.computed) return { thisv: o, get: () => this.get(o, node.property.name), set: v => this.set(o, node.property.name, v, strict) };
     const k = this.expr(node.property, env, frame);
     let at;
     const key = () => at ??= this.elemKey(k);
-    return { thisv: o, get: () => this.get(o, key()), set: v => this.set(o, key(), v) };
+    return { thisv: o, get: () => this.get(o, key()), set: v => this.set(o, key(), v, strict) };
   }
 
   // nothing says what its instances are
@@ -1107,6 +1158,7 @@ export class Interp {
     return false;
   }
   binary(op, l, r) {
+    if ((l instanceof Moment || r instanceof Moment) && op !== 'in' && op !== 'instanceof') return this.timed(op, l, r);
     switch (op) {
       case '===': return l === r;
       case '!==': return l !== r;
@@ -1130,6 +1182,7 @@ export class Interp {
       case 'in': {
         if (!(r instanceof HObj)) this.throwError('TypeError', "Cannot use 'in' operator");
         const k = this.key(l);
+        if (r.list && ofBytes(k)) stop('in bytes');
         if (r.kind === 'array' && (k === 'length' || /^(0|[1-9]\d*)$/.test(k))) {
           if (this.later?.readsProp(r, k)) stop('changed later: ' + k);
           if (k === 'length' || k < r.elems.length && r.elems[k] !== HOLE) return true;

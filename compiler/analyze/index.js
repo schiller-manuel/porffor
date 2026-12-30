@@ -1,6 +1,6 @@
 // whole-program type analysis: runs all reachable code on abstract values until nothing changes
 // loose: any code may do anything with it, so it keeps the general format
-import { HObj, HOLE, FLAGS } from './interp.js';
+import { HObj, HOLE, FLAGS, Moment } from './interp.js';
 import build, { TDZ as UNSET, reaching, tries } from './build.js';
 import * as V from './value.js';
 import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, NIL, ANY, OBJECT, PRIMITIVE, UNDEF, NULL, STRING, BOOLEAN, LENGTH, join, objOf, constAV, constOf, isBot, isPrivate, isSymbolName, symbolName } from './value.js';
@@ -319,6 +319,18 @@ export class Analysis {
   clsOf(o) {
     let c = this.byObj.get(o);
     if (c) return c;
+    if (o.list && o.type !== 'Promise') {
+      this.byObj.set(o, c = this.host(o.type));
+      return c;
+    }
+    if (o.list) {
+      this.byObj.set(o, c = this.newCls('host', this.clsOf(this.realm.PromisePrototype), 'Promise'));
+      c.type = 'Promise';
+      c.alloc = true;
+      c.value = new Slot('promised');
+      this.write(c.value, this.avOf(o.list.value));
+      return c;
+    }
     if (o.kind === 'host') {
       this.byObj.set(o, c = this.collection(o, o.type));
       c.single = o;
@@ -709,7 +721,7 @@ export class Analysis {
     this.write(this.nameSlot('*'), v);
   }
 
-  avOf(v) { return v instanceof HObj ? objOf(this.clsOf(v), v) : constAV(v); }
+  avOf(v) { return v instanceof HObj ? objOf(this.clsOf(v), v) : v instanceof Moment ? V.int(-V.MAX_INT, V.MAX_INT) : constAV(v); }
 
   field(c, key) {
     let f = c.fields.get(key);

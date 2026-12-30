@@ -1,7 +1,7 @@
 // builtins at compile time, ones without an implementation here only run at runtime
 import { MEMBERS, LENGTHS, GLOBALS, ERRORS, libraryName } from '../library/names.js';
-import { HObj, HOLE, prop, Stop } from './interp.js';
-import { symbolName, symbolOf, isSymbolName, isPrivate } from './value.js';
+import { HObj, HOLE, prop, ofBytes, Stop } from './interp.js';
+import { symbolName, symbolOf, isSymbolName, isPrivate, ELEMENTS } from './value.js';
 import { binder, caller } from './inline.js';
 
 const MATH_PURE = [ 'abs', 'acos', 'acosh', 'asin', 'asinh', 'atan', 'atan2', 'atanh', 'cbrt', 'ceil', 'clz32', 'cos', 'cosh', 'exp', 'expm1', 'floor', 'fround', 'hypot', 'imul', 'log', 'log10', 'log1p', 'log2', 'max', 'min', 'pow', 'round', 'sign', 'sin', 'sinh', 'sqrt', 'tan', 'tanh', 'trunc' ];
@@ -140,6 +140,36 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
     for (const [ k, v ] of list) { it.call(a[0], a[1], [ v, k, t ]); it.unchanged(t, going); }
   };
 }
+// ones with their value from this engine
+const hosted = (it, type, list) => {
+  const o = it.obj('host', it.realm[type + 'Prototype'], it.site);
+  o.type = type;
+  o.data = new Map();
+  o.list = list;
+  return o;
+};
+const count = (x, size, type) => { if (typeof x !== 'number' || !Number.isInteger(x) || x < 0 || x * size > 1 << 20) throw new Stop('length of ' + type); return x; };
+for (const type in ELEMENTS) natives[type] = (it, _, a, nt) => {
+  if (!nt || a.length > 1) throw new Stop(type);
+  const [ x = 0 ] = a, { size } = ELEMENTS[type];
+  if (!(x instanceof HObj)) return hosted(it, type, new globalThis[type](count(x, size, type)));
+  if (x.kind !== 'array') throw new Stop(type + ' of an object');
+  const l = it.iterate(x).map(v => it.toNum(v));
+  count(l.length, size, type);
+  return hosted(it, type, globalThis[type].from(l));
+};
+natives['ArrayBuffer'] = (it, _, a, nt) => {
+  if (!nt || a.length > 1) throw new Stop('ArrayBuffer');
+  return hosted(it, 'ArrayBuffer', new ArrayBuffer(count(a[0] ?? 0, 1, 'ArrayBuffer')));
+};
+natives['DataView'] = (it, _, a, nt) => {
+  if (!nt || a.length !== 1 || !(a[0] instanceof HObj) || a[0].type !== 'ArrayBuffer') throw new Stop('DataView');
+  return hosted(it, 'DataView', { buffer: a[0] });
+};
+natives['Promise.resolve'] = (it, t, a) => {
+  if (t !== it.realm.globals.get('Promise') || a[0] instanceof HObj || /^(symbol|bigint)$/.test(typeof a[0])) throw new Stop('Promise.resolve');
+  return hosted(it, 'Promise', { value: a[0] });
+};
 natives.__Porffor_AsyncLocalStorage = (it, _, a, isNew) => {
   if (!isNew || a[0] !== undefined) throw new Stop('AsyncLocalStorage');
   const o = it.obj('host', it.realm.__Porffor_AsyncLocalStoragePrototype, it.site);
@@ -296,7 +326,8 @@ natives['Object.prototype.hasOwnProperty'] = (it, t, a) => {
   if (!(t instanceof HObj)) throw new Stop('hasOwnProperty');
   const k = it.key(a[0]);
   if (t.unknown?.has(k) || t === it.realm.global && it.realm.holds(k)) throw new Stop('hasOwnProperty');
-  return t.kind === 'function' && (k === 'name' || k === 'length') || t.kind === 'array' && k === 'length' || it.keys(t).includes(k) || t.props.has(k);
+  if (t.list && ofBytes(k)) throw new Stop('hasOwnProperty');
+  return t.kind === 'function' && (k === 'name' || k === 'length') || t.kind === 'array' && k === 'length' || !t.list && it.keys(t).includes(k) || t.props.has(k);
 };
 const SHOWN = { __proto__: null, error: 'Error', regexp: 'RegExp', string: 'String', number: 'Number', boolean: 'Boolean' };
 natives['Object.prototype.toString'] = (it, t) => {
@@ -306,6 +337,7 @@ natives['Object.prototype.toString'] = (it, t) => {
   const own = [ 'Array', 'String', 'Number', 'Boolean' ].find(x => t === it.realm[x + 'Prototype']), tag = it.get(t, it.known('toStringTag'));
   return `[object ${typeof tag === 'string' ? tag : own ?? (t.kind === 'array' ? t.isArguments ? 'Arguments' : 'Array' : t.kind === 'function' ? 'Function' : SHOWN[t.kind ?? typeof t] ?? 'Object')}]`;
 };
+natives['Date.now'] = it => it.moment(1, 0); // all of it happens at once
 natives['Function'] = (it, _, a) => { if (!a.length) throw new Stop('Function'); it.throwError('SyntaxError', 'Dynamic code evaluation is not supported'); };
 natives['Function.prototype.toString'] = (it, t) => {
   if (t instanceof HObj && t.kind === 'function') return `function ${t.bound || t.under ? '' : it.get(t, 'name')}() { [native code] }`;
@@ -484,7 +516,7 @@ natives['RegExp.prototype.toString'] = (it, t) => { if (!(t instanceof HObj) || 
 
 // only run at runtime
 const RUNTIME = [
-  'console.log', 'Date', 'Date.now', 'Date.prototype.getTime', 'Date.prototype.valueOf', 'performance.now', 'Math.random',
+  'console.log', 'Date', 'Date.prototype.getTime', 'Date.prototype.valueOf', 'performance.now', 'Math.random',
   'RegExp', 'RegExp.prototype.exec', 'RegExp.prototype.test', 'String.prototype.match', 'String.prototype.search',
   'Array.prototype.shift', 'Array.prototype.unshift', 'Array.prototype.reverse', 'Array.prototype.sort', 'Array.prototype.forEach',
   'Array.prototype.map', 'Array.prototype.filter', 'Array.prototype.fill'
@@ -550,7 +582,7 @@ export const createRealm = (knows = null, builtins = []) => {
   }
   for (const x of [ ...Object.keys(natives), ...RUNTIME ]) {
     const parts = x.split('.');
-    if (parts.length === 1 || x === 'Function.prototype' || /^(Symbol|BigInt|Reflect|(Weak)?(Map|Set)|__Porffor_AsyncLocalStorage)$/.test(parts[0])) continue;
+    if (parts.length === 1 || x === 'Function.prototype' || /^(Symbol|BigInt|Reflect|Promise|(Weak)?(Map|Set)|__Porffor_AsyncLocalStorage)$/.test(parts[0])) continue;
     const target = parts[1] === 'prototype' ? r[parts[0] + 'Prototype'] : owners[parts[0]];
     if (!target.props.has(parts.at(-1))) target.props.set(parts.at(-1), prop(fn(x), false));
   }

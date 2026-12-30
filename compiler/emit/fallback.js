@@ -1,5 +1,5 @@
 // operations the analysis knows too little about, as syntax over values that exist
-import { HObj, HOLE } from '../analyze/interp.js';
+import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { LENGTH, AV, ARGS, U, S, I, NZ, O, BIG, SYM, BOOL, NUM, NIL, ANY, OBJECT, STRING, NUMBER, BOOLEAN, PRIMITIVE, SYMBOL, BIGINT, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolOf, symbolName, withFlags, objOf, isStatic, TDZ } from '../analyze/value.js';
 import { valueRep, SIZE, CTYPE } from './layout.js';
 import { TYPES } from '../types.js';
@@ -804,7 +804,7 @@ export default (Body, Emitter) => {
     symbolNode = s => own.has(s) ? { type: 'MemberExpression', object: ident('Symbol'), property: ident(own.get(s)), computed: false, optional: false } : ({ type: 'Value', v: { av: SYMBOL, rep: 'box', code: this.static(s) } });
   };
   E.startup = function () {
-    if (this.main && !this.start && !this.statics.size && !this.lateWides.length && !this.a.it.touched.size) return false;
+    if (this.main && !this.start && !this.statics.size && !this.lateWides.length && !this.moments.length && !this.a.it.touched.size) return false;
     const st = this.start ??= { make: null, fill: null, done: new Map(), touched: false };
     const open = name => {
       const f = this.link.newFunc({ name, params: [], retType: C.none, internal: !!this.main, once: true });
@@ -820,6 +820,11 @@ export default (Body, Emitter) => {
         any = true;
         (st.fill ??= open('#statics_fill')).given(o, k);
       }
+    }
+    for (const [ at, v, rep ] of this.moments.splice(0)) {
+      any = true;
+      st.link ??= open('#statics_link');
+      st.link.line(rep === 'i64' ? `M(Any_i64, IMG + ${at}, 0) = (i64)${this.moment(v)};` : `M(Any_double, IMG + ${at}, 0) = ${this.moment(v)};`);
     }
     const wides = this.lateWides;
     this.lateWides = [];
@@ -851,7 +856,12 @@ export default (Body, Emitter) => {
         continue;
       }
       if (n === 0) {
-        const keys = this.plainStatic(o);
+        const keys = this.plainStatic(o), under = o.list?.buffer;
+        if (under instanceof HObj && !st.done.get(under)) {
+          this.static(under);
+          this.makeStatic(under, this.statics.get(under)[0], st.make, st.fill);
+          st.done.set(under, 1);
+        }
         if (keys === null) this.makeStatic(o, first, st.make, st.fill);
         else {
           const l = alike.get(keys);
@@ -864,6 +874,11 @@ export default (Body, Emitter) => {
     for (const list of alike.values()) {
       if (list.length > 8) this[list[0][0].kind === 'array' ? 'makeStaticArrays' : 'makeStatics'](list, st.make, st.fill);
         else for (const [ o, at ] of list) this.makeStatic(o, at, st.make, st.fill);
+    }
+    if (this.startsAt !== undefined && !st.timed) {
+      any = st.timed = true;
+      st.make ??= open('#statics_make');
+      st.make.line(`M(Any_double, IMG + ${this.startsAt}, 0) = ${this.conv(st.make.gen({ type: 'CallExpression', callee: member(ident('Date'), 'now'), arguments: [], optional: false }), 'f64')};`);
     }
     return any;
   };
@@ -888,7 +903,9 @@ export default (Body, Emitter) => {
     if (p.e) return this.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(obj, k), right: this.operand(this.staticV(p.v)) });
     this.genVoid(callOf(ident('__Porffor_object_class_method'), [ obj, key, this.operand(this.staticV(p.v)) ]));
   };
+  E.moment = function (v) { return `(M(Any_double, IMG + ${this.startsAt ??= this.image.alloc(8)}, 0) * ${v.k} + ${v.c})`; };
   B.staticV = function (v) {
+    if (v instanceof Moment) return { av: this.a.avOf(v), rep: 'f64', code: this.em.moment(v) };
     if (Object.is(v, -0) || typeof v === 'number' && !Number.isFinite(v)) return { av: constAV(v), rep: 'f64', code: cnum(v) };
     if (typeof v === 'bigint') return { av: BIGINT, rep: 'box', code: this.em.static(v) };
     const av = this.a.avOf(v === HOLE ? undefined : v), rep = valueRep(av);
@@ -962,7 +979,12 @@ export default (Body, Emitter) => {
       case 'array': make.line(`${at} = ${make.gen({ type: 'ArrayExpression', elements: [] }).code};`); break;
       case 'regexp': make.line(`${at} = ${make.gen({ type: 'NewExpression', callee: ident('RegExp'), arguments: [ literal(o.source), literal(o.flags) ] }).code};`); break;
       case 'object': make.line(`${at} = ${make.gen({ type: 'ObjectExpression', properties: [] }).code};`); break;
-      case 'host': make.line(`${at} = ${make.gen({ type: 'NewExpression', callee: ident(o.type), arguments: [] }).code};`); break;
+      case 'host': {
+        const { list } = o, args = !list ? [] : ArrayBuffer.isView(list) ? [ literal(list.length) ] : o.type === 'ArrayBuffer' ? [ literal(list.byteLength) ] : o.type === 'DataView' ? [ make.operand({ av: objOf(this.a.clsOf(list.buffer), null), rep: 'box', code: this.static(list.buffer) }) ] : [];
+        make.line(`${at} = ${this.conv(make.gen(o.type === 'Promise' ? callOf(member(ident('Promise'), 'resolve'), [ make.operand(make.staticV(list.value)) ]) : { type: 'NewExpression', callee: ident(o.type), arguments: args }), 'box')};`);
+        if (ArrayBuffer.isView(list)) make.copyBytes(at, list);
+        break;
+      }
       default: make.line(`${at} = ${make.gen({ type: 'NewExpression', callee: ident(o.errorName ?? 'Error'), arguments: [] }).code};`);
     }
     const proto = o.proto, usual = this.a.realm[{ function: 'Function', array: 'Array', regexp: 'RegExp' }[o.kind] ? { function: 'FunctionPrototype', array: 'ArrayPrototype', regexp: 'RegExpPrototype' }[o.kind] : 'ObjectPrototype'];
@@ -1003,6 +1025,21 @@ export default (Body, Emitter) => {
     fill.close(o, self);
     make.line('}');
     fill.line('}');
+  };
+  B.copyBytes = function (at, { buffer }) {
+    const { image } = this.em, n = Math.ceil(buffer.byteLength / 8), all = new BigUint64Array(n), used = [];
+    new Uint8Array(all.buffer).set(new Uint8Array(buffer));
+    all.forEach((v, i) => { if (v) used.push(i); });
+    if (!used.length) return;
+    const to = `BUFELS((u32)${at})`;
+    if (used.length * 2 > n || used.at(-1) === n - 1) {
+      const e = image.alloc(n * 8);
+      for (const i of used) image.set8(e + i * 8, all[i]);
+      return this.line(`memcpy(P(${to}, 0), P(IMG + ${e}, 0), ${buffer.byteLength});`);
+    }
+    const e = image.alloc(used.length * 16);
+    used.forEach((i, k) => { image.set(e + k * 16, i * 8); image.set8(e + k * 16 + 8, all[i]); });
+    this.line(`for (u32 i = 0; i < ${used.length}; i++) M(Raw8, ${to} + M(Raw, IMG + ${e} + i * 16, 0), 0) = M(Raw8, IMG + ${e} + i * 16, 8);`);
   };
   E.finish = function () {
     const st = this.start;

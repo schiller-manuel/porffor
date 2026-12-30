@@ -1,6 +1,6 @@
 // writes analyzed functions as C, one per version
 import { litOf, NoClone, WRAPPED, SOME } from '../analyze/index.js';
-import { HObj, HOLE } from '../analyze/interp.js';
+import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst } from './ops.js';
 import { ELEMENTS, C_TYPES, buffers, AV, ANY, BOT, U, N, S, I, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolName, toNumber, withFlags, objOf, LENGTH, NUMBER, isStatic, mayTrue, mayFalse } from '../analyze/value.js';
 import { valueRep, slotRep, SIZE, CTYPE } from './layout.js';
@@ -54,6 +54,7 @@ class Image {
   put(at, v, rep) {
     if (v === HOLE) v = undefined;
     if (v === undefined && /^(b|i32|i64)$/.test(rep)) v = 0; // never read
+    if (v instanceof Moment) { this.em.moments.push([ at, v, rep ]); v = 0; }
     switch (rep) {
       case 'b': this.set(at, v ? 1 : 0); return;
       case 'i32': this.set(at, v); return;
@@ -173,6 +174,7 @@ export class Emitter {
     this.makers = main?.makers ?? new Map();
     this.allocs = new Map();
     this.lateWides = [];
+    this.moments = [];
     this.statics = new Map();
     this.helpers = main?.helpers ?? new Map();
     this.queue = [];
@@ -942,7 +944,7 @@ export class Body {
     return !(set.has(base.a[0].b) && this.layout.dynamic(this.a.rootEnv(this.av(base.a[0])))) && ![ ...set ].some(b => b.ins.some(i => i.op === 'setvar' && i.x === base.x));
   }
   baseVal(base) {
-    if (base.op !== 'getvar') return this.val(base);
+    if (base.op !== 'getvar' || this.isConst(base)) return this.val(base);
     const { obj, slot } = this.variable(base.a[0], base.x);
     return { av: slot.av, rep: this.em.rep(slot), code: `M(${this.em.struct(slot)}, ${obj}, ${slot.off})` };
   }
