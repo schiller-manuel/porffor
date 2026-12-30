@@ -2400,7 +2400,7 @@ export class Analysis {
   }
   // assumed until checkUnsets finds otherwise
   isUnset(c, i) {
-    if (!c.custom || !unsets(c.ssa, c.fn).has(i)) return false;
+    if (!c.custom || !unsets(c.ssa, c.fn).has(i) || i.x === 'length' && c.custom.kind === 'array') return false;
     let l = this.unsets.get(i);
     if (!l) this.unsets.set(i, l = { fn: c.fn, by: new Map() });
     if (!l.by.has(c.custom)) { if (this.frozen) return false; l.by.set(c.custom, true); }
