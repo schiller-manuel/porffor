@@ -7,7 +7,7 @@ import * as V from './value.js';
 import { effects, iterator, pairs, converts, arr, CUSTOM, refuses } from './effects.js';
 import { gives, resultOf, isHost } from './returns.js';
 import { ANOTHER, MUTATING } from '../library/names.js';
-import { AV, ARGS, BOT, U, N, S, I, D, NAN, NZ, O, BIG, SYM, NUM, ANY, OBJECT, UNDEF, NULL, STRING, NUMBER, BOOLEAN, LENGTH, TIME, join, objOf, constAV, constOf, int } from './value.js';
+import { AV, ARGS, BOT, U, N, S, I, D, NAN, NZ, O, BIG, SYM, NUM, ANY, OBJECT, UNDEF, NULL, STRING, NUMBER, BOOLEAN, BIGINT, LENGTH, TIME, join, objOf, constAV, constOf, int } from './value.js';
 
 // left to the general implementation
 export const GENERAL = { general: true };
@@ -466,29 +466,61 @@ const stringify = (a, c, i, v = UNDEF, by = UNDEF, space = UNDEF) => {
   if ((by.f | space.f) & O || by.o.length || space.o.length || v.f & ARGS || a.above.length) bail();
   return written(a, c, i, v, null);
 };
+const callable = x => x.kind === 'func' || x.kind === 'native' || !!x.bound, calls = t => (t.f & O) !== 0 || t.o.some(callable);
+// functions have no text unless something gave them a toJSON
+export const silent = (a, x) => callable(x) && !x.leaked && !calls(a.lookup(x, 'toJSON'));
 // what giving the text of v does. by: the replacer general code calls, null when typed code goes over v
 export const written = (a, c, i, v, by) => {
-  let all = v, on = BOT;
-  const seen = new Map(), callable = x => x.kind === 'func' || x.kind === 'native' || !!x.bound;
-  const only = t => !(t.f & ~U) && t.o.every(x => x.kind === 'native' && !x.some), named = f => !V.isPrivate(f.name) && !V.isSymbolName(f.name);
+  let all = v, on = BOT, big = false;
+  const seen = new Map(), named = f => !V.isPrivate(f.name) && !V.isSymbolName(f.name);
   // whether it can have no text
   const look = v => {
+    if (v.f & ARGS) bail();
+    // the replacer gets what is in there as well
+    if (v.f & O && by) { v = join(v, ANY); on = join(on, OBJECT); }
     if (v.f & (O | BIG)) a.unknown();
     let none = (v.f & (U | SYM | O | BIG)) !== 0;
+    all = join(all, v);
+    if (v.f & BIG && !big) { big = true; for (const p of a.primitiveProto(BIG)) none = asked(BIGINT, a.lookup(p, 'toJSON')) || none; }
     for (const y of v.o) {
       if (!seen.has(y)) { seen.set(y, true); seen.set(y, one(y)); }
       none = seen.get(y) || none;
     }
-    all = join(all, v);
     return none;
   };
   const made = v => { for (const y of v.o) if (y.kind !== 'host') a.open(y); return look(v); };
+  const asked = (x, t) => {
+    const able = t.f & O ? t : V.withFlags(t, 0, t.o.filter(callable));
+    return !V.isBot(able) && made(a.callBack(able, x, [ STRING ]));
+  };
+  const members = y => {
+    on = join(on, objOf(y, y.single));
+    a.ownFields(y);
+    for (const f of [ ...y.fields.values() ]) if (f.exists && named(f)) made(f.accessor ? a.lookup(y, f.name, c, i) : a.read(f));
+    for (const s of [ y.elem, y.extra ]) if (s) made(a.read(s));
+  };
+  // when what a date or something wrapped is turned into is what the language makes of it
+  const plainly = y => [ 'toJSON', 'toISOString', 'valueOf', 'toString' ].every(k => {
+    const t = a.lookup(y, k);
+    return !(t.f & O) && t.o.every(x => !callable(x) || x.kind === 'native' && (/^to(JSON|ISO)/.test(k) ? x.native === 'Date.prototype.' + k : !x.some));
+  });
   const one = y => {
-    if (y.realm) return callable(y) && only(a.lookup(y, 'toJSON')) || bail();
-    if (a.now && !a.frozen) for (const k of [ 'enumerated', 'askers' ]) (y[k] ??= new Set()).add(a.now);
-    if (callable(y) || y.kind === 'host') {
-      if (!y.leaked && (callable(y) ? [ 'toJSON' ] : [ 'toJSON', 'toISOString', 'valueOf', 'toString' ]).every(k => only(a.lookup(y, k)))) return callable(y);
-      a.loosen(y);
+    if (y.realm && !silent(a, y) && (!by || !callable(y))) bail();
+    if (!y.realm && a.now && !a.frozen) for (const k of [ 'enumerated', 'askers' ]) (y[k] ??= new Set()).add(a.now);
+    if (callable(y)) {
+      if (silent(a, y)) return true;
+      if (y.kind === 'func') a.open(y); else if (!y.realm) a.loosen(y);
+      asked(objOf(y, y.single), a.lookup(y, 'toJSON', c, i));
+      return true;
+    }
+    if (y.kind === 'host') {
+      if (y.leaked || !plainly(y)) a.loosen(y);
+        else {
+          members(y);
+          if (by && y.type === 'Date') made(join(STRING, NULL));
+          if (by && /Array$/.test(y.type)) made(V.ELEMENTS[y.type]?.av ?? BIGINT);
+          return false;
+        }
     } else if (V.isTyped(y) && !by) {
       const t = a.lookup(y, 'toJSON');
       if (V.isBot(t)) return false;
@@ -504,16 +536,14 @@ export const written = (a, c, i, v, by) => {
         }
     }
     a.open(y);
-    on = join(on, objOf(y, y.single));
     if (y.leaked || y.anyAccess) {
       a.loosen(y);
-      a.unknown();
+      look(ANY);
       return true;
     }
-    for (const f of y.fields.values()) if (f.exists && named(f)) made(f.accessor ? a.lookup(y, f.name, c, i) : a.read(f));
-    for (const s of [ y.elem, y.extra ]) if (s) made(a.read(s));
-    const t = a.lookup(y, 'toJSON', c, i), able = t.f & O ? t : V.withFlags(t, 0, t.o.filter(callable));
-    return !V.isBot(able) && made(a.callBack(able, objOf(y, y.single), [ STRING ]));
+    members(y);
+    if (y.kind === 'array') made(UNDEF); // gaps
+    return asked(objOf(y, y.single), a.lookup(y, 'toJSON', c, i));
   };
   let none = by ? made(v) : look(v);
   if (by && (by.o.length || by.f & O)) {

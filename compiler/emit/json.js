@@ -1,5 +1,6 @@
 // JSON.stringify of objects with a layout: a C function for each, which knows the names and where the values are
 import { U, N, S, O, BIG, SYM, ANY, STRING, UNDEF, constOf, int, isBot, isTyped, join, withFlags } from '../analyze/value.js';
+import { silent } from '../analyze/natives.js';
 import { SIZE, CTYPE } from './layout.js';
 import { C } from './c.js';
 import { SPARE, CALLED, RETURNED, JSON_CALLS } from '../json.js';
@@ -21,7 +22,6 @@ const bytesOf = text => {
 };
 const quoted = l => l.map(c => c >= 32 && c < 127 && !'"\\?(){};\'/'.includes(String.fromCharCode(c)) ? String.fromCharCode(c) : '\\' + c.toString(8).padStart(3, '0')).join('');
 const absent = (rep, x) => rep === 'ref' ? `${x} == UNDEF` : rep === 'box' ? `${x} == JV_UNDEFINED_BITS` : `${rep === 'f64' ? `BD(${x})` : x} == UNDEF_N`;
-const silent = c => c.kind === 'func' || c.kind === 'native' || !!c.bound;
 const LINE = '\n'; // a new line is never text, all of those are escaped
 
 // the text of a value or of what is in one. constant text is kept back to be put together
@@ -87,7 +87,7 @@ class Writer {
   }
   present(v, before, after, other, key) {
     const { b } = this, { em } = b, { av, rep, code } = v, typed = av.o.filter(isTyped), rest = withFlags(av, -1, av.o.filter(x => !isTyped(x)));
-    const objects = () => this.call(`${em.jsonSet(typed, this.pretty)}((u64)p, (u32)${code}${this.pretty ? ', tlevel + 1' : ''})`, !typed.some(silent), before, after, other);
+    const objects = () => this.call(`${em.jsonSet(typed, this.pretty)}((u64)p, (u32)${code}${this.pretty ? ', tlevel + 1' : ''})`, !typed.some(c => em.silent(c)), before, after, other);
     const text = f => {
       if (f & (O | BIG | SYM) || rest.o.length) return this.call(`${em.jsonAny()}(p, ${em.conv({ ...v, av: rest }, 'box')}, ${key}, ${this.pretty ? 'tlevel + 1' : '0'})`, false, before, after, other);
       this.text += before + (f === N ? 'null' : f === S ? '"' : '');
@@ -109,7 +109,7 @@ class Writer {
     const list = [];
     for (const name of a.keysOf(c, [], true)) {
       const { v } = b.source(c, name, '(u32)to'), known = em.jsonText(v.av);
-      if (known !== undefined) list.push({ name, v, sure: known !== null || !(v.av.f & (U | O | BIG | SYM)) && !v.av.o.some(x => silent(x) || !isTyped(x)) });
+      if (known !== undefined) list.push({ name, v, sure: known !== null || !(v.av.f & (U | O | BIG | SYM)) && !v.av.o.some(x => em.silent(x) || !isTyped(x)) });
     }
     // no comma needs a test when one is always there
     const first = list.findIndex(x => x.sure);
@@ -153,11 +153,12 @@ export default (Body, Emitter) => {
   const E = Emitter.prototype;
   const ON = [ { name: '#p', type: C.u64 }, { name: '#o', type: C.u64 } ], AT = [ ...ON, { name: '#level', type: C.u32 } ];
 
+  E.silent = function (c) { return silent(this.a, c); };
   // the text when it is always the same, undefined when there is none, null when it depends
   E.jsonText = function (av) {
     const k = constOf(av), [ c ] = av.o, all = this.jsonTexts ??= new Map();
     if (k) return typeof k.v === 'bigint' ? null : JSON.stringify(k.v);
-    if (!(av.f & ~(U | SYM)) && av.o.every(silent)) return undefined;
+    if (!(av.f & ~(U | SYM)) && av.o.every(c => this.silent(c))) return undefined;
     if (av.f || av.o.length > 1 || !isTyped(c) || c.kind === 'array') return null;
     if (c.kind === 'regexp') return '{}';
     if (all.has(c)) return all.get(c);
@@ -184,7 +185,7 @@ export default (Body, Emitter) => {
     return f;
   };
   E.jsonSet = function (classes, pretty) {
-    const of = new Map(classes.map(c => [ c, silent(c) ? null : this.jsonOf(c, pretty) ])), call = f => `\x01F${f.index}\x01`;
+    const of = new Map(classes.map(c => [ c, this.silent(c) ? null : this.jsonOf(c, pretty) ])), call = f => `\x01F${f.index}\x01`;
     if (new Set(of.values()).size === 1 && of.get(classes[0])) return call(of.get(classes[0]));
     const b = this.scratch({});
     b.dispatch([ ...classes ].sort((x, y) => x.cid - y.cid), '(u32)to', c => ({ text: String(of.get(c)?.index), v: of.get(c) }), f => b.line(f ? `return ${call(f)}(tp, to${pretty ? ', tlevel' : ''});` : 'return 0;'));
@@ -226,7 +227,7 @@ export default (Body, Emitter) => {
         if (!plain) b.line('volatile u64 keep = tspace; (void)keep; json_gap(tspace);');
         const [ x, y ] = [ `${sets[0]}((u64)p, to)`, `${sets[1]}((u64)p, to, 0)` ];
         b.line(`p = (u8*)${plain ? x : k ? y : `(json.gap_n ? ${y} : ${x})`};`);
-        if (list.some(silent)) b.line('if (!p) return JV_UNDEFINED_BITS;');
+        if (list.some(c => em.silent(c))) b.line('if (!p) return JV_UNDEFINED_BITS;');
         b.line('return json_finish(p, at);');
       });
       this.line(`${r} = ${f}(${o.code}${plain ? '' : `, ${em.conv(space, 'box')}`});`);
