@@ -544,6 +544,7 @@ const headOf = ({ seg, types, slots, roots, used, shifts, tables, matchers, extr
 
 const EFFECTS = new Set([ 'setprop', 'setelem', 'setvar', 'setmem', 'call', 'callm', 'callspread', 'new', 'newspread', 'super', 'superspread', 'ret', 'throw', 'trypush', 'trypop', 'catch',
   'delete', 'defprop', 'defmethod', 'await', 'yield', 'yieldstar', 'genstart', 'rawc', 'class', 'libset', 'libcall', 'setrawlen', 'setrawelem', 'anyelem' ]);
+const COPIES = new Set([ 'toprim', 'refine' ]);
 const QUIET = new Set([ 'setname', 'restargs', 'privatein', 'rawout', 'protoget', 'ctorret', 'toobject', 'itervalue', 'template', 'importmeta' ]);
 
 // done once more they give the same, unless something they use can run code
@@ -595,7 +596,7 @@ export class Body {
     this.temps = 0;
     this.fast = slow !== null;
     // all are set here so objects have one shape
-    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = undefined;
+    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
     this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.tests = undefined;
     this.keeps = [];
     this.near = false; // reads check the shape in place
@@ -2581,13 +2582,37 @@ export class Body {
     this.line(`${this.clean ? 'La' : 'Lb'}${b.id}:;`);
     this.line('{');
   }
+  // the next value of a loop's double comes after the last read of this one: both fit one register, a copy would delay every round
+  ordered(b) {
+    let { ins } = b;
+    if (this.cuts || !this.loops.size) return ins;
+    if (!this.nexts) {
+      this.nexts = [];
+      for (const [ h, set ] of this.loops) for (const p of h.phis) if (this.used.has(p) && this.rep(p) === 'f64') {
+        const seen = new Set([ p ]);
+        const find = x => {
+          if (seen.has(x) || seen.size > 30 || !set.has(x.b)) return;
+          seen.add(x);
+          if (x.op === 'phi') x.a.forEach(find); else if (COPIES.has(x.op)) find(x.a[0]); else this.nexts.push([ x, p ]);
+        };
+        h.preds.forEach((q, n) => { if (set.has(q) && this.v.edges[h.first + n]) find(p.a[n]); });
+      }
+    }
+    const last = x => Math.max(-1, ...x.uses.map(u => this.used.has(u) ? Math.max(ins.indexOf(u), COPIES.has(u.op) ? last(u) : -1) : -1));
+    const free = x => !this.effect(x) && (!this.used.has(x) || COPIES.has(x.op) || x.op === 'bin' || x.op === 'un');
+    for (const [ next, p ] of this.nexts) if (next.b === b) {
+      const from = ins.indexOf(next), to = last(p);
+      if (to > from && ins.slice(from, to + 1).every(x => free(x) && !x.a.includes(next))) ins = [ ...ins.slice(0, from), ...ins.slice(from + 1, to + 1), next, ...ins.slice(to + 1) ];
+    }
+    return ins;
+  }
   block(b) {
     if (this.passes(b)) return;
     this.f.loops = this.depths === NO_LOOPS ? 0 : this.depths[b.id];
     this.label(b);
     const { strict } = b.left?.fn ?? this.c.fn;
     this.f.strict = strict;
-    for (const i of b.ins) {
+    for (const i of this.ordered(b)) {
       if (this.cuts?.has(i)) { this.cut(i, this.cuts.get(i)); this.f.strict = strict; }
       switch (i.op) {
         case 'jmp': this.line(this.jump(b, b.succs[0])); break;
