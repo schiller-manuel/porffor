@@ -1,5 +1,5 @@
 // values nothing is known about: quick checks inline, the rest in library functions
-import { ANY, U, O, S, NUM, NZ, OBJECT, STRING, NUMBER, BOOLEAN, LENGTH, constOf } from '../analyze/value.js';
+import { ANY, U, O, S, NUM, NZ, OBJECT, STRING, NUMBER, BOOLEAN, LENGTH, constOf, constAV } from '../analyze/value.js';
 import { TYPES, TYPE_NAMES, TYPE_FLAGS } from '../types.js';
 import { C, piece, num32, undef, convert, callValue } from './c.js';
 import { canMatch, textOf } from './regex.js';
@@ -134,6 +134,7 @@ export default (Body, Emitter, typeOfAV) => {
     if (name === 'NaN') return this.em.constV(NaN);
     if (name === 'Infinity') return this.em.constV(Infinity);
     if (!this.link.isName(name) && this.link.isFunction(name + '$get')) { const at = name.indexOf('_prototype_'); return this.callBuiltin(name + '$get', this.named_(at === -1 ? name.slice(2, name.indexOf('_', 2)) : name.slice(0, at + 10), ANY), [], av); }
+    if (av === ANY && name.startsWith('__Symbol_')) av = this.em.symbolNamed(name.slice(9));
     return this.result(this.link.isName(name) || name.startsWith('__') ? this.link.value(this.f, name) : this.link.globalGet(this.f, name), av);
   };
 
@@ -150,11 +151,10 @@ export default (Body, Emitter, typeOfAV) => {
     k = named(k);
     const t = typeOf(o);
     if (typeof k !== 'string') {
-      const sym = k.av.sym && this.em.symbolKey(k.av.sym);
-      if (sym) {
-        this.asked('Symbol_' + sym, o, t);
-        const site = this.once() ? null : this.link.site(this.f);
-        return site ? this.lib('__Porffor_object_get_icSymbol', [ o, k, site ], av) : this.lib('__Porffor_object_get', [ o, k ], av);
+      if (k.av.sym) {
+        const own = this.em.symbolKey(k.av.sym);
+        if (own) this.asked('Symbol_' + own, o, t);
+        return this.getNamed(o, k, null, av);
       }
       if (this.em.main || isNumber(k)) return this.lib('__Porffor_get_at', [ o, k ], av);
       this.link.include('__Porffor_get_at');
@@ -200,12 +200,11 @@ export default (Body, Emitter, typeOfAV) => {
   };
   const REMEMBERED = new Set([ 'object', 'array', 'function', 'promise', 'map', 'set', 'date', 'arraybuffer', 'weakmap', '__porffor_iteratorhelper', '__porffor_asynciterator' ].map(x => TYPES[x]));
   B.getNamed = function (o, k, t = null, av = ANY) {
-    const key = this.em.constV(k), hash = hashOf(k);
-    if (hash === null) return this.lib('__Porffor_object_get', [ o, key ], av);
-    const site = !this.once() && (t == null || REMEMBERED.has(t)) ? this.link.site(this.f) : null;
-    if (!site) return this.lib('__Porffor_object_get_withHash', [ o, key, num32(hash) ], av);
-    if (this.near && this.em.near-- > 0) return this.getNear(o, `(i32)${this.pointerOf(key)}`, site.text, av);
-    return this.lib('__Porffor_object_get_ic', [ o, piece(C.i32, `(i32)${this.pointerOf(key)}`), site ], av);
+    const text = typeof k === 'string', key = text ? this.em.constV(k) : k, hash = text ? hashOf(k) : null;
+    const site = (hash !== null || !text) && !this.once() && (t == null || REMEMBERED.has(t)) ? this.link.site(this.f) : null;
+    if (!site) return hash === null ? this.lib('__Porffor_object_get', [ o, key ], av) : this.lib('__Porffor_object_get_withHash', [ o, key, num32(hash) ], av);
+    if (this.near && this.em.near-- > 0) return this.getNear(o, this.siteKey(key), site.text, av);
+    return this.lib('__Porffor_object_get_ic', [ o, piece(C.i32, this.siteKey(key)), site ], av);
   };
   // the shape checked in place
   B.getNear = function (o, key, site, av) {
@@ -216,6 +215,8 @@ export default (Body, Emitter, typeOfAV) => {
     return this.result(piece(C.jsval, `LIKELY(${isObject} && porf_ic_same(${of}, ${at})) ? porf_ic_own(${of}, ${at}) : porf_ic_learn(${whole}, ${key}, (i32)${site})`), av);
   };
   B.pointerOf = function (key) { const [ , seg ] = this.link.string(constOf(key.av).v); return seg === null ? '0u' : `\x01D${seg}\x01`; };
+  // see __Porffor_object_icKey
+  B.siteKey = function (key) { return key.av.sym ? `(i32)((u32)${this.em.conv(key, 'box')} | 1u)` : `(i32)${this.pointerOf(key)}`; };
   // the library always means its own
   B.replaced = function (name) { return !this.em.main && this.link.replaced(name); };
   B.lengthAny = function (o, t, av) {
@@ -234,9 +235,12 @@ export default (Body, Emitter, typeOfAV) => {
     k = named(k);
     const t = typeOf(o), strict = !!this.f.strict;
     if (typeof k !== 'string') {
-      const sym = k.av.sym && this.em.symbolKey(k.av.sym);
-      if (sym) this.link.demand('Symbol_' + sym);
-      if (sym || this.em.main && !(k.av.f & (NUM | O))) return void this.lib(strict ? '__Porffor_object_setStrict' : '__Porffor_object_set', [ o, k, v ]);
+      if (k.av.sym) {
+        const own = this.em.symbolKey(k.av.sym);
+        if (own) this.link.demand('Symbol_' + own);
+        return this.setNamed(o, k, v, t);
+      }
+      if (this.em.main && !(k.av.f & (NUM | O))) return void this.lib(strict ? '__Porffor_object_setStrict' : '__Porffor_object_set', [ o, k, v ]);
       const put = (o, k, v) => {
         const name = strict ? '__Porffor_set_atStrict' : '__Porffor_set_at';
         if (this.em.main || isNumber(k)) return void this.lib(name, [ o, k, v ]);
@@ -258,8 +262,10 @@ export default (Body, Emitter, typeOfAV) => {
     }
     if (k !== '__proto__') this.link.demand(k);
     if (k === 'length' && (t == null || t === TYPES.array)) return void this.lib(strict ? '__Porffor_set_lengthStrict' : '__Porffor_set_length', [ o, v ]);
-    const key = this.em.constV(k), hash = hashOf(k), set = strict ? '__Porffor_object_setStrict' : '__Porffor_object_set';
-    if (hash === null) return void this.lib(set, [ o, key, v ]);
+    this.setNamed(o, k, v, t);
+  };
+  B.setNamed = function (o, k, v, t) {
+    const text = typeof k === 'string', key = text ? this.em.constV(k) : k, hash = text ? hashOf(k) : null, strict = !!this.f.strict, set = strict ? '__Porffor_object_setStrict' : '__Porffor_object_set';
     const header = k === 'lastIndex' && !this.em.main && (t == null || t === TYPES.regexp);
     if (header) {
       o = this.hold(o);
@@ -268,9 +274,10 @@ export default (Body, Emitter, typeOfAV) => {
       this.line(`if (${at} <= 2147483647u) *(u32*)(MEM + (u32)${o.code}.val + 8) = ${at};`);
       this.line('else {');
     }
-    const site = !this.once() && (t == null || t === TYPES.object || t === TYPES.array) ? this.link.site(this.f) : null;
-    if (!site) this.lib(set + '_withHash', [ o, key, v, num32(hash) ]);
-      else this.lib('__Porffor_object_set_ic', [ o, piece(C.i32, `(i32)${this.pointerOf(key)}`), v, site, num32(strict ? 1 : 0) ]);
+    const site = (hash !== null || !text) && !this.once() && (t == null || t === TYPES.object || t === TYPES.array) ? this.link.site(this.f) : null;
+    if (site) this.lib('__Porffor_object_set_ic', [ o, piece(C.i32, this.siteKey(key)), v, site, num32(strict ? 1 : 0) ]);
+      else if (hash === null) this.lib(set, [ o, key, v ]);
+      else this.lib(set + '_withHash', [ o, key, v, num32(hash) ]);
     if (header) this.line('}');
   };
   B.deleteAny = function (o, k) {
@@ -281,6 +288,10 @@ export default (Body, Emitter, typeOfAV) => {
   E.symbolKey = function (sym) {
     this.symbolKeys ??= new Map([ ...this.a.realm.globals.get('Symbol').props ].filter(x => typeof x[1].v === 'symbol').map(([ k, p ]) => [ p.v, k ]));
     return this.symbolKeys.get(sym) ?? null;
+  };
+  E.symbolNamed = function (key) {
+    const symbol = this.a.realm.globals.get('Symbol')?.props.get(key)?.v;
+    return typeof symbol === 'symbol' ? constAV(symbol) : ANY;
   };
   E.written = function (name, source) { this.link.write(name, source); return name; };
   const T = x => `Porffor.TYPES.${x}`;
@@ -528,10 +539,11 @@ ${cases}  }
     const { link } = this, s = typeOf(a), t = typeOf(b), numbers = s === TYPES.number && t === TYPES.number;
     if (op === 'instanceof') return this.instanceAny(a, b, right);
     if (op === 'in') {
-      const k = constOf(a.av);
+      const k = constOf(a.av), sym = a.av.sym && this.em.symbolKey(a.av.sym);
       if (typeof k?.v === 'string') this.asked(k.v, b, t);
-      const site = k && typeof k.v === 'string' && hashOf(k.v) !== null && String(Number(k.v)) !== k.v && !this.once() ? link.site(this.f) : null;
-      if (site) return this.lib('__Porffor_object_in_ic', [ b, piece(C.i32, `(i32)${this.pointerOf(this.em.constV(k.v))}`), site ], BOOLEAN);
+      if (sym) this.asked('Symbol_' + sym, b, t);
+      const site = (a.av.sym || k && typeof k.v === 'string' && hashOf(k.v) !== null && String(Number(k.v)) !== k.v) && !this.once() ? link.site(this.f) : null;
+      if (site) return this.lib('__Porffor_object_in_ic', [ b, piece(C.i32, this.siteKey(a.av.sym ? a : this.em.constV(k.v))), site ], BOOLEAN);
       return this.lib('__Porffor_object_in', [ b, a ], BOOLEAN);
     }
     const nil = v => { const c = !v.av.sym && constOf(v.av); return !!c && c.v == null; };
