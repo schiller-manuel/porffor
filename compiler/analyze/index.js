@@ -171,8 +171,8 @@ export class Clone {
     this.mem = new Map(); // binding -> slot, for variables kept in memory
     // all are set here so objects have one shape
     this.sees = null; // see signedZeros
-    this.nz = this.fast = this.sig = this.custom = this.generic = this.slowFunc = this.sums = this.restCls = this.appends = this.wraps = this.general = this.checks = undefined;
-    this.open = this.awake = this.all = this.sloppy = this.argcs = this.large = false;
+    this.nz = this.fast = this.sig = this.custom = this.generic = this.slowFunc = this.sums = this.restCls = this.appends = this.wraps = this.general = this.checks = this.given = undefined;
+    this.open = this.awake = this.all = this.sloppy = this.argcs = this.large = this.often = false;
   }
 }
 

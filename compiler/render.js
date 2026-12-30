@@ -6472,6 +6472,25 @@ ${sti}jsval porf_ic_get_inline(jsval o, i32 key, i32 slot, porf_ic_get_fn miss) 
 }
 ${getIc ? `PORF_CC jsval ${getIc}(jsval, i32, i32);
 ${st}PORF_NOINLINE PORF_CC jsval porf_ic_get(jsval o, i32 key, i32 slot) { return porf_ic_get_inline(o, key, slot, ${getIc}); }
+
+// checked in place where code repeats: word 19 has the shape seen last, inverted so none is zero, and where its value and type are
+${sti}i32 porf_ic_same(u32 o, u32 at) { return (*(const u32*)(MEM + o + 4u) ^ at) >= 0xffff0000u; }
+${sti}jsval porf_ic_own(u32 o, u32 at) {
+  const u8* const v = MEM + *(const u32*)(MEM + o + 12u);
+  return porf_box(((const f64*)v)[at & 127u], v[at >> 7u & 511u]);
+}
+${st}PORF_NOINLINE PORF_CC jsval porf_ic_learn(jsval o, i32 key, i32 slot) {
+  const u32 shape = o.type == ${TYPES.object} ? *(const u16*)(MEM + (u32)o.val + 6u) : 0u;
+  const u32* const own = (const u32*)(MEM + (u32)slot + (shape & 7u) * 4u);
+  if (shape == 0u) return porf_ic_get(o, key, slot);
+  const i32 known = *own >> 16u == shape;
+  const jsval r = known ? JV_UNDEFINED : porf_ic_get(o, key, slot);
+  if (*own >> 16u != shape) return r;
+  const u32 i = *own & 65535u, g = i >> 3u;
+  const u32 at = (shape ^ 65535u) << 16u | (i + g * 64u) << 7u | (i + g + 1u);
+  if (i < 64u) *(u32*)(MEM + (u32)slot + 76u) = at;
+  return !known ? r : i < 64u ? porf_ic_own((u32)o.val, at) : porf_ic_get(o, key, slot);
+}
 ` : ''}
 
 static char** porf_argv;

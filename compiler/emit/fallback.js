@@ -163,7 +163,9 @@ export default (Body, Emitter) => {
       const v = this.builtin('__Porffor_private_load', [ o, this.em.constV(key) ], this.full(i));
       if (this.used.has(i) && !this.known(i)) this.assign(i, v); else this.line(`(void)${v.code};`);
     }, o => this.give(i, member(this.operand(o), key)));
+    this.near = this.often(i);
     this.give(i, member(this.operand(o), key));
+    this.near = false;
   };
   const nameOf = k => { const x = constOf(k.av); return x && typeof x.v === 'string' && String(Number(x.v)) !== x.v ? x.v : null; };
   B.genericElem = function (i, o, k) {
@@ -172,7 +174,7 @@ export default (Body, Emitter) => {
     if (!(k.av.f & NUM) || !this.used.has(i) || this.known(i) || !this.repeats(i)) return this.otherElem(i, o, k);
     const b = this.temp('u64', this.em.conv(o, 'box')), box = k.av.f & ~(NUM | NZ) || k.av.o.length ? this.temp('u64', this.em.conv(k, 'box')) : null;
     const at = box ? `ISNUM(${box}) ? d2idx(UD(${box})) : -1` : this.index(k);
-    const x = this.temp('u64', `(${b} >> 43) == (${ARRAY_B} >> 43) ? arr_stored((u32)${b}, (u64)(${at})) : 0`);
+    const x = this.temp('u64', `(${b} >> 43) == (${ARRAY_B} >> 43) ? ${this.held(i) ? 'arr_object' : 'arr_stored'}((u32)${b}, (u64)(${at})) : 0`);
     this.line(`if (LIKELY(${x} != 0)) {`);
     this.assign(i, { av: this.full(i), rep: 'box', code: x });
     if (this.full(i).f & NUM) {

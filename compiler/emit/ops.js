@@ -136,7 +136,7 @@ export default B => {
   const recordDone = it => `iter_done(${it.of})`;
   const howOf = (it, type) => it.how ?? (type === 'Map' ? 'entries' : 'values');
   // loop: nothing asks again after the last one
-  B.iterStep = function (it, loop = true) {
+  B.iterStep = function (it, loop = true, bits = 'arr_bits') {
     const t = 'x' + this.temps++, { typed, array, str, own, record } = it.k, both = it.how === 'entries', p = `(u32)${it.of}`;
     this.line(`int ${t};`);
     const parts = [];
@@ -145,7 +145,7 @@ export default B => {
       if (both) { const { rep, code } = this.elemOf(it, it.at); first = `{ ${this.variableOf(CTYPE[rep], it.elem)} = ${code}; `; }
       this.line(`${t} = ${it.at} >= LEN(${p}); if (!${t}) ${first}${it.at}++;${first ? ' }' : ''}`);
     } ]);
-    if (array) parts.push([ 1, () => this.line(it.how === 'keys' ? `${t} = ${it.at} >= SLEN(${it.of}); if (!${t}) ${it.at}++;` : `${t} = ${it.at} >= SLEN(${it.of}); if (!${t}) { ${it.val} = arr_bits(${p}, ${it.at}++); if (UNLIKELY(${it.val} == JV_UNDEFINED_BITS)) ${it.val} = ${this.em.iterHole()}(${it.of}, ${it.at} - 1); }`) ]);
+    if (array) parts.push([ 1, () => this.line(it.how === 'keys' ? `${t} = ${it.at} >= SLEN(${it.of}); if (!${t}) ${it.at}++;` : `${t} = ${it.at} >= SLEN(${it.of}); if (!${t}) { ${it.val} = ${bits}(${p}, ${it.at}++); if (UNLIKELY(${it.val} == JV_UNDEFINED_BITS)) ${it.val} = ${this.em.iterHole()}(${it.of}, ${it.at} - 1); }`) ]);
     if (str) parts.push([ 2, () => this.line(`${t} = ${it.at} >= SLEN(${it.of}); if (!${t}) { ${it.val} = str_point_at(${it.of}, ${it.at}); ${it.at} += SLEN(${it.val}); }`) ]);
     own.forEach((type, n) => parts.push([ 4 + n, () => {
       const how = howOf(it, type);
@@ -251,7 +251,10 @@ export default B => {
         if (!this.folded.has(i)) this.iterStart(i.id, walked ? this.receiver(x) : v(0), walked ? x.x.key : null);
         return;
       }
-      case 'iterstep': return done({ av: BOOLEAN, rep: 'b', code: this.iterStep(this.iterOf(i)) });
+      case 'iterstep': {
+        const it = this.iterOf(i), held = it.how !== 'entries' && i.a[0].uses.some(u => u.op === 'rt' && u.x.name === 'itervalue' && this.held(u));
+        return done({ av: BOOLEAN, rep: 'b', code: this.iterStep(it, true, held ? 'arr_bits_object' : 'arr_bits') });
+      }
       case 'itervalue': return skip || this.folded.has(i) ? undefined : this.iterValue(this.iterOf(i), done);
       case 'iternext': {
         const it = this.iterOf(i);

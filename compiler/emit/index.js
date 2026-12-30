@@ -178,6 +178,7 @@ export class Emitter {
     this.statics = new Map();
     this.helpers = main?.helpers ?? new Map();
     this.queue = [];
+    this.near = 2000; // so many reads are checked in place, more would only be more code
     // all are set here so objects have one shape
     this.staticSlots = this.realmRefs = this.realmPaths = this.names = this.records = this.start = this.finished = this.inits = this.uncaught = undefined;
     this.symbolNodes();
@@ -343,6 +344,8 @@ export class Emitter {
     return f;
   }
 
+  // for parameters
+  looked(c, n) { return c.often && paramsOf(c, n).every(i => i.uses.every(u => !c.reach[u.b.id] || looksInto(c, u, i))); }
   signature(c) {
     if (c.sig) return c.sig;
     const { layout, link } = this, { fn } = c;
@@ -368,7 +371,8 @@ export class Emitter {
       const slot = (s, name, kind, n) => {
         if (isBot(s.av) || layout.isConst(s.av)) return;
         const rep = slotRep(s.av, !!s.nz);
-        p.push({ name, rep, kind, slot: s, n, jsval: rep === 'box' && (s.av.f & (O | BIG | SYM)) !== 0 });
+        const wide = (s.av.f & (O | BIG | SYM)) !== 0 && !(kind === 'arg' && c.given?.[n] && this.looked(c, n));
+        p.push({ name, rep, kind, slot: s, n, jsval: rep === 'box' && wide });
       };
       if (has('self')) slot(c.self, '#f', 'self');
       if (has('newtarget') || has('super') || has('superspread')) slot(c.newt, '#n', 'newt');
@@ -518,6 +522,20 @@ const AGAIN = new Set([ 'param', 'this', 'self', 'env', 'const', 'global', 'getv
 const NO_LOOPS = new Uint16Array(0);
 // a whole library in a function
 const isWrapper = c => c.ssa.instrs.length > 4000 && !c.fn.cls && !c.fn.generator && !c.fn.async && !c.ssa.blocks.some(b => b.preds.some(p => p.id >= b.id));
+const paramsOf = (c, n) => c.ssa.instrs.filter(i => i.op === 'param' && i.x === n && c.reach[i.b.id]);
+// i reads something of x or compares it to null
+const looksInto = (v, i, x) => {
+  const other = i.a.find(y => y !== x), av = other && v.vals[other.id];
+  switch (i.op) {
+    case 'getprop': return !isPrivate(i.x);
+    case 'getelem': return i.a[1] !== x && av instanceof AV && (av.f & NUM) !== 0;
+    case 'bin': return /^[!=]==?$/.test(i.x) && av instanceof AV && !(av.f & ~NIL) && !av.o.length;
+    case 'rt': return i.x.name === 'coercible';
+  }
+  return false;
+};
+const wideArg = (c, n) => c.sig.params.some(p => p.kind === 'arg' && p.n === n && p.jsval);
+
 export class Body {
   constructor(em, c, v, slow) {
     this.em = em;
@@ -538,6 +556,7 @@ export class Body {
     // all are set here so objects have one shape
     this.f = this.first = this.used = this.at = this.out = this.liveIn = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = undefined;
     this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = undefined;
+    this.near = false; // reads check the shape in place
     if (this.fast) this.findStarts();
     this.mark();
     this.findFolds();
@@ -600,13 +619,44 @@ export class Body {
   }
   wide(i) {
     let r = this.wides.get(i);
-    if (r === undefined) this.wides.set(i, r = ((this.av(i).f & (O | BIG | SYM)) !== 0 || this.sumsAny(i)) && this.rep(i) === 'box' && !this.growing?.has(i) && !this.c.appends?.has(i));
+    if (r !== undefined) return r;
+    this.wides.set(i, false); // for itself
+    r = ((this.av(i).f & (O | BIG | SYM)) !== 0 ? !this.held(i) : this.sumsAny(i)) && this.rep(i) === 'box' && !this.growing?.has(i) && !this.c.appends?.has(i);
+    this.wides.set(i, r);
     return r;
   }
   // adding something unknown gives this form, and packing it for each round of a loop is slow
   sumsAny(i) {
     const sum = x => x.op === 'bin' && x.x === '+' && x.a.some(y => (this.av(y).f & (O | BIG | SYM)) !== 0);
     return (this.av(i).f & NUM) !== 0 && (sum(i) || i.op === 'phi' && i.a.some(sum) || (i.op === 'toprim' || i.op === 'refine') && this.wide(i.a[0]));
+  }
+  // values that are only looked into keep the form they're stored in
+  held(i) {
+    const { used } = this;
+    if (!used) return false;
+    const stored = i.op === 'getelem' || i.op === 'rt' && i.x.name === 'itervalue' || i.op === 'param' && !wideArg(this.c, i.x)
+      || (i.op === 'phi' || i.op === 'refine') && !i.a.some(x => this.av(x) instanceof AV && !this.isConst(x) && this.wide(x));
+    return stored && i.uses.every(u => {
+      if (!used.has(u)) return true;
+      if (u.op === 'phi' || u.op === 'refine') return !this.wide(u);
+      if (u.op !== 'call') return looksInto(this.v, u, i) && (u.op !== 'getprop' || this.often(u));
+      const t = u.a[0] !== i && u.a[1] !== i ? this.targetOf(u) : null;
+      if (!t) return false;
+      if (this.often(u)) t.often = true;
+      return u.a.every((x, n) => x !== i || (t.sig ? !wideArg(t, n - 2) : this.em.looked(t, n - 2)));
+    });
+  }
+  // the function a call goes to when there's one
+  targetOf(i) {
+    const f = this.av(i.a[0]), given = i.a.slice(2);
+    if (f.f || f.o.length !== 1 || f.o[0].kind !== 'func') return null;
+    try {
+      const t = this.a.cloneFor(f.o[0], this.av(i.a[1]), given.length, given.map(litOf), false, given.map(x => this.av(x)));
+      return t.generic || t.fn.async || t.fn.generator ? null : t;
+    } catch (e) {
+      if (!(e instanceof NoClone)) throw e;
+      return null;
+    }
   }
   // as two of C's
   wideMem(s) { return slotRep(s.av, !!s.nz) === 'box' && (s.av.f & (O | BIG | SYM)) !== 0; }
@@ -1027,6 +1077,8 @@ export class Body {
     if (set && used) this.assign(i, this.em.constV(undefined));
   }
 
+  // also in functions called from there
+  often(i) { return !this.em.main && (!!this.c.often || i !== null && this.repeats(i)); }
   repeats(i) { return this.depths !== NO_LOOPS && this.depths[i.b.id] > 0; }
 
   num(v) {
@@ -1871,6 +1923,8 @@ export class Body {
     if (!opts.isNew && !opts.isSuper && x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) { this.line(this.throwText('TypeError', `Class constructor ${x.fn.jsName} cannot be invoked without 'new'`)); return; }
     const t = a.cloneFor(x, thisv.av, args.length, args.map(y => y.lit ?? null), false, args.map(y => y.av));
     if (t.fn.async || t.fn.generator) return this.callCoroutine(t, fv, thisv, args, done, opts);
+    if (this.often(i)) t.often = true;
+    if (!t.sig) t.given = args.map(x => x.rep === 'box' && !this.wideCode(x.code));
     const sig = em.signature(t);
     const env = () => `M(Env, (u32)${fv.code}, 4)`;
     const list = sig.params.map(p => {
