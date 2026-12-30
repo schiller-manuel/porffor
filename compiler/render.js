@@ -1287,7 +1287,7 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
   // how many arguments a function can look at
   if (funcByName.has('__Porffor_funcLut_takes')) link.push(`${st}const u8 porf_fntakes[] = { ${linkFuncs.map(f => dynRegThunk(f) ? Math.min(f.params.filter(p => p.name[0] !== '#').length, 255) : 255).join(', ')} };\n`);
   link.push(`${st}const u32 porf_fnname[] = { ${fnNameOff.join(', ') || '0'} };\n`);
-  link.push(`const u32 porf_static_end = ${staticEnd}u;\n`);
+  link.push(`const u32 porf_static_end = ${staticEnd}u;\nconst u32 porf_heap_base = (${staticEnd}u + PORF_HEAP_ALIGN - 1u) & ~(PORF_HEAP_ALIGN - 1u);\n`);
   link.push(`const u32 porf_num_strs = ${numStrs}u;\nconst u32 porf_char_strs = ${charStrs}u;\nconst u32 porf_stack_text = ${stackText}u;\n`);
   if (split) {
     for (const u of unitOrder) link.push(`const u32 porf_fnbase_${u} = ${fnBase[u]}u;\n`);
@@ -1716,11 +1716,25 @@ const splitRuntime = text => {
   };
 };
 
+const ARENA_MAP = `static __attribute__((noinline, minsize)) void porf_arena_map(void) {
+  void* got = mmap(PORF_ARENA_HINT, PORF_ARENA_RESERVE, PORF_MMAP_RESERVE_PROT,
+    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (got == MAP_FAILED) {
+    fprintf(stderr, "porffor: failed to reserve arena\\n");
+    exit(1);
+  }
+  PORF_SET_MEM((u8*)got);
+#ifdef MADV_NOHUGEPAGE
+  // transparent huge pages would make every touched 4K of the arena (and the gc's tables) resident 2M
+  (void)madvise(got, PORF_ARENA_RESERVE, MADV_NOHUGEPAGE);
+#endif
+}
+`;
+
 const PORF_BUMP_ALLOC = () => {
   const st = 'static ';
   const sti = 'static inline ';
   return `// fixed-address reserve; commit-on-demand; NEVER moves. 32-bit offsets.
-static u32 porf_heap_base = 0;
 static u32 porf_heap_cur = 0;
 static u32 porf_heap_committed = 0;
 
@@ -1735,19 +1749,7 @@ static void porf_commit(u32 end) {
   porf_heap_committed = want - 4096u;
 }
 
-static __attribute__((noinline, minsize)) void porf_arena_init(void) {
-  void* got = mmap(PORF_ARENA_HINT, PORF_ARENA_RESERVE, PORF_MMAP_RESERVE_PROT,
-    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (got == MAP_FAILED) {
-    fprintf(stderr, "porffor: failed to reserve arena\\n");
-    exit(1);
-  }
-  porf_mem = (u8*)got;
-#ifdef MADV_NOHUGEPAGE
-  // transparent huge pages would make every touched 4K of the arena (and the gc's tables) resident 2M
-  (void)madvise(got, PORF_ARENA_RESERVE, MADV_NOHUGEPAGE);
-#endif
-  porf_heap_base = (porf_static_end + 4095u) & ~4095u;
+${ARENA_MAP}static __attribute__((noinline, minsize)) void porf_arena_init(void) {
   porf_heap_cur = porf_heap_base + 8;
   porf_heap_committed = PORF_CAN_DECOMMIT ? 0u : (u32)PORF_ARENA_RESERVE;
   porf_commit(porf_heap_base + 65536u);
@@ -1845,8 +1847,7 @@ const PORF_GC_ALLOC = (shifts, promises, parses) => {
     }
   }
 
-  return `static u32 porf_heap_base = 0;
-static u32 porf_heap_top = 0;
+  return `static u32 porf_heap_top = 0;
 static u64 porf_heap_committed = 0;
 
 #define PORF_GC_SPAGE 8192u
@@ -2038,19 +2039,7 @@ static __attribute__((minsize)) void porf_gc_alias_init(void) {
   }
 }
 
-static __attribute__((noinline, minsize)) void porf_arena_init(void) {
-  void* got = mmap(PORF_ARENA_HINT, PORF_ARENA_RESERVE, PORF_MMAP_RESERVE_PROT,
-    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (got == MAP_FAILED) {
-    fprintf(stderr, "porffor: failed to reserve arena\\n");
-    exit(1);
-  }
-  porf_mem = (u8*)got;
-#ifdef MADV_NOHUGEPAGE
-  // transparent huge pages would make every touched 4K of the arena (and the gc's tables) resident 2M
-  (void)madvise(got, PORF_ARENA_RESERVE, MADV_NOHUGEPAGE);
-#endif
-  porf_heap_base = (porf_static_end + PORF_GC_SPAGE_MASK) & ~PORF_GC_SPAGE_MASK;
+${ARENA_MAP}static __attribute__((noinline, minsize)) void porf_arena_init(void) {
   porf_heap_top = porf_heap_base;
   porf_gc_alias_init();
   porf_heap_committed = PORF_CAN_DECOMMIT ? 0ull : (u64)PORF_ARENA_RESERVE;
@@ -2108,7 +2097,7 @@ static inline u32 porf_gc_chunk_start(u32 pg) {
 }
 
 static inline void porf_gc_set_kind(i32 body, u32 kind) {
-  if (porf_heap_base == 0 || body <= 0) return;
+  if (body <= 0) return;
   const u32 pg = (u32)body >> PORF_GC_SPAGE_SHIFT;
   const u8 k = porf_gc_page_kind[pg];
   if (k == PORF_GC_PK_SMALL) {
@@ -2486,7 +2475,6 @@ static i64 porf_gc_budget(void);
 
 static u32 porf_alloc_more(u32 bytes, u32 typeId);
 ${st}u32 porf_alloc_slow(u32 bytes, u32 typeId) {
-  if (porf_heap_base == 0) porf_arena_init();
   porf_gc_note();
   const u32 body = porf_alloc_more(bytes, typeId);
   porf_gc_stack_from = NULL;
@@ -2574,7 +2562,7 @@ static inline int porf_gc_old_block(u32 p) {
   return ((w[PORF_GC_B_ALLOC] & ~w[PORF_GC_B_YOUNG]) >> (g & 63u)) & 1ull;
 }
 ${sti}void porf_gc_barrier_impl(u32 p, i32 type) {
-  if (porf_heap_base == 0 || p == 0) return;
+  if (p == 0) return;
   if (porf_gc_old_block(p)) porf_gc_cards[p >> 9] = 1;
   if (type <= 0) return;
   if (type > 195 && type < 248) return;
@@ -2583,7 +2571,6 @@ ${sti}void porf_gc_barrier_impl(u32 p, i32 type) {
 }
 // entries that aren't their own heap block (static, views) are scanned through their owner
 ${sti}void porf_gc_barrier_slot(u32 owner, u32 block, u32 slot) {
-  if (porf_heap_base == 0) return;
   if (block >= porf_heap_base && (block & 15u) == 0u) {
     const u32 g = block >> 4;
     const u64* w = porf_gc_meta + porf_gc_widx(g);
@@ -2597,13 +2584,12 @@ ${sti}void porf_gc_barrier_slot(u32 owner, u32 block, u32 slot) {
 }
 // a new entries block is scanned per card from the start, the old one is garbage that may point at freed blocks
 ${sti}void porf_gc_entries_moved(u32 from, u32 to) {
-  if (porf_heap_base == 0) return;
   porf_gc_set_kind((i32)to, PORF_GC_KIND_ARRAY_ENTRIES);
   if (from >= porf_heap_base) porf_gc_set_kind((i32)from, PORF_GC_KIND_LEAF);
 }
 // its card is the object's, and the old block can go away first
 ${sti}void porf_gc_values_moved(u32 owner, u32 from) {
-  if (porf_heap_base != 0 && from >= porf_heap_base && from != owner + 16u) porf_gc_barrier_reclassify(from, PORF_GC_KIND_LEAF);
+  if (from >= porf_heap_base && from != owner + 16u) porf_gc_barrier_reclassify(from, PORF_GC_KIND_LEAF);
 }
 static inline u32 porf_gc_barrier_ptr_u32(u32 p) { return p; }
 static inline u32 porf_gc_barrier_ptr_i32(i32 p) { return (u32)p; }
@@ -2611,9 +2597,9 @@ static inline u32 porf_gc_barrier_ptr_jsval(jsval v) { return (u32)v.val; }
 #define porf_gc_ptr(p) _Generic((p), jsval: porf_gc_barrier_ptr_jsval, i32: porf_gc_barrier_ptr_i32, default: porf_gc_barrier_ptr_u32)(p)
 #define porf_gc_barrier(p, type) porf_gc_barrier_impl(porf_gc_ptr(p), (type))
 static inline void porf_gc_card_inline(u32 p) { if (porf_gc_old_block(p)) porf_gc_cards[p >> 9] = 1; }
-${sti}void porf_gc_card_fast(u32 p) { if (porf_heap_base != 0 && porf_gc_old_block(p)) porf_gc_cards[p >> 9] = 1; }
+${sti}void porf_gc_card_fast(u32 p) { if (porf_gc_old_block(p)) porf_gc_cards[p >> 9] = 1; }
 ${sti}u32 porf_gc_alloc_size(u32 p, u32 req) {
-  if (porf_heap_base == 0 || p < porf_heap_base) return req;
+  if (p < porf_heap_base) return req;
   const u32 bs = porf_gc_block_size((i32)p);
   return bs > req ? bs : req;
 }
@@ -4079,7 +4065,7 @@ ${st}i64 porf_gc_idle_due(void) {
   const i64 now = porf_gc_now_ms();
   if (!porf_gc_busy) {
     // a large heap may take many requests to its next collection
-    if (porf_heap_base == 0 || porf_gc_window_bytes + porf_gc_span_bytes < 1048576) return -1;
+    if (porf_gc_window_bytes + porf_gc_span_bytes < 1048576) return -1;
     porf_gc_busy = 1;
     porf_gc_quiet_from = now;
   }
@@ -4108,7 +4094,6 @@ static void porf_gc_clear_marks(u32 lo, u32 hi) {
 static void porf_gc_collect_now(i64 minor);
 ${st}void porf_gc_collect(int minor) { porf_gc_enter(porf_gc_collect_now, minor); }
 static void porf_gc_collect_now(i64 minor) {
-  if (porf_heap_base == 0) return;
   porf_iter_spare = 0;
   porf_gc_count++;
   memset(porf_str_builder_caps, 0, sizeof(porf_str_builder_caps));
@@ -4243,18 +4228,32 @@ typedef u64 jsbits;
 // x86-64 has no [imm64+reg] addressing so a constant folds to a register
 // materialization anyway - a once-set global compiles to the same code.
 // 0x400000000 is used as a hint for deterministic debugging when free.
-// const in other units, so its load survives stores and calls
+// const in other units, so its load survives stores and calls. a single unit would fold its first value,
+// so there the assembler makes room for it and C knows only the constant
 #ifndef PORF_SET_ONCE
 #define PORF_SET_ONCE
 #endif
-// @file gc
-${st}u8* PORF_SET_ONCE porf_mem;
-// @file
-#define MEM porf_mem
-#define PORF_NOINLINE __attribute__((noinline))
 #define PORF_STR2_(x) #x
 #define PORF_STR_(x) PORF_STR2_(x)
 #define PORF_ASYM(x) PORF_STR_(__USER_LABEL_PREFIX__) #x
+${prefs.split ? `// @file gc
+static u8* PORF_SET_ONCE porf_mem;
+// @file
+#define PORF_SET_MEM(to) (porf_mem = (to))
+` : `#if defined(__clang__) && (defined(__APPLE__) || defined(__ELF__)) && !defined(__wasm__)
+extern u8* const porf_mem __attribute__((visibility("hidden")));
+#ifdef __APPLE__
+__asm__(".private_extern " PORF_ASYM(porf_mem) "\\n.zerofill __DATA,__common," PORF_ASYM(porf_mem) ",8,3\\n");
+#else
+__asm__(".pushsection .bss.porf_mem,\\"aw\\",%nobits\\n.globl porf_mem\\n.hidden porf_mem\\n.balign 8\\nporf_mem: .zero 8\\n.popsection\\n");
+#endif
+#define PORF_SET_MEM(to) do { u8** at = (u8**)&porf_mem; __asm__("" : "+r"(at)); *at = (to); } while (0)
+#else
+static u8* porf_mem;
+#define PORF_SET_MEM(to) (porf_mem = (to))
+#endif
+`}#define MEM porf_mem
+#define PORF_NOINLINE __attribute__((noinline))
 #ifndef PORF_THK_REL
 // gcc lto can split the table's asm from the thunks
 #if defined(__clang__) && defined(__ELF__) && (defined(__x86_64__) || defined(__aarch64__))
@@ -4359,6 +4358,9 @@ static inline void porf_zero(u8* to, size_t n) {
 // builtins hold heap offsets in i32s
 #define PORF_HEAP_LIMIT (PORF_ARENA_RESERVE < (1ull << 31) ? PORF_ARENA_RESERVE : (1ull << 31))
 extern const u32 porf_static_end;
+// the heap starts at a page of the collector
+#define PORF_HEAP_ALIGN ${prefs.gc === false ? 4096 : 8192}u
+extern const u32 porf_heap_base;
 extern const u32 porf_num_strs, porf_char_strs;
 static inline u32 porf_char_str(u32 c) {
   const u32 s = porf_char_strs + c * 8u;
@@ -6966,6 +6968,7 @@ static char** porf_argv;
 static void porf_init(int argc, char** argv) {
   (void)argc;
   porf_argv = argv;
+  porf_arena_map();
   porf_arena_init();
 }
 
