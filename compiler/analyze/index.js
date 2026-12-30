@@ -2092,7 +2092,10 @@ export class Analysis {
 
   throws(name) { this.write(this.thrown, objOf(this.errorCls(name))); }
   unknown() { this.write(this.thrown, ANY); }
+  // general code gets values of the instruction
+  sees() { if (this.now && !this.frozen) this.now.signs = true; }
   callUnknown(args) {
+    this.sees();
     for (const x of args) {
       this.escape(x);
       if (x.f === ARGS && !this.frozen) for (const s of this.now.c.args) this.escape(this.read(s));
@@ -3312,7 +3315,7 @@ export class Analysis {
     this.write(t.newt, newt);
     for (let k = 0; k < n; k++) this.write(t.args[k], args[k] ?? UNDEF);
     if (rest !== null) for (let k = n; k < args.length; k++) this.write(t.rest, args[k]);
-    if (t.all) for (let k = seen; k < args.length; k++) this.escape(args[k]);
+    if (t.all && args.length > seen) { for (let k = seen; k < args.length; k++) this.escape(args[k]); this.sees(); }
     return this.result(t);
   }
   givenThis(t, v) {

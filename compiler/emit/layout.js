@@ -1,7 +1,6 @@
 // how values are kept in C variables and in memory
 import { Field } from '../analyze/index.js';
 import { U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, BOT, UNDEF, OBJECT, MAX_INT, join, objOf, isStatic, isTyped, isBot, isPrivate, isSymbolName, symbolName, constOf, unsigned } from '../analyze/value.js';
-import { PRINTS } from '../analyze/natives.js';
 
 const OTHER = U | N | T | F | S | ARGS | O | BIG | SYM | TDZ;
 // b: 0 or 1. ref: null 0, undefined 1 or the address of a typed object. box: any value, NaN-boxed
@@ -27,7 +26,7 @@ export const SIZE = { __proto__: null, b: 4, ref: 4, i32: 4, i64: 8, f64: 8, ti:
 export const CTYPE = { __proto__: null, b: 'int', ref: 'u32', i32: 'int', i64: 'i64', f64: 'double', ti: 'u64', box: 'u64', jv: 'jsval' };
 
 // whether the sign of a zero can be seen
-const PUTS = new Set([ 'setprop', 'setelem', 'defprop', 'defmethod' ]), CALLS = new Set([ 'call', 'callm', 'new' ]), LEAVES = new Set([ 'throw', 'await', 'yield', 'yieldstar' ]);
+const PUTS = new Set([ 'setprop', 'setelem', 'defprop', 'defmethod' ]), CALLS = new Set([ 'call', 'callm', 'new', 'super', 'callspread', 'newspread', 'superspread' ]), LEAVES = new Set([ 'throw', 'await', 'yield', 'yieldstar' ]);
 export const signedZeros = a => {
   const where = [], work = []; // versions and their instructions
   for (const c of a.clones.values()) c.sees = null;
@@ -62,7 +61,6 @@ export const signedZeros = a => {
   // give the same for both zeros, or keep the sign
   const EVEN = /^Math\.(abs|imul|clz32|cos|cosh|exp|hypot|log|log2|log10|floor|ceil|round|trunc|max|min)$/;
   const even = (c, i) => i.op === 'callm' && a.methods(c, c.vals[i.a[0].id], i.x.key).every(([ , f ]) => !f.f && f.o.length > 0 && f.o.every(x => EVEN.test(x.native)));
-  const SINKS = new Set([ 'Math.pow', 'Math.atan2', 'console.log', 'Math.sign', 'Object.is' ]);
   for (const c of a.clones.values()) if (c.fn.usesArguments) for (const s of c.args) slot(s);
   for (const c of a.clones.values()) for (const i of c.ssa.instrs) {
     if (!c.reach[i.b.id]) continue;
@@ -72,10 +70,8 @@ export const signedZeros = a => {
     if (CALLS.has(i.op) && general(c.vals[i.a[0].id]) && !even(c, i) || i.op === 'ret' && (c.generic || c.cls?.loose || c.fn.async || c.fn.generator) || LEAVES.has(i.op)) from(c, i);
     if (i.op === 'rt' && (general(c.vals[i.id]) || i.a.some(x => general(c.vals[x.id])))) from(c, i);
     const n = c.nodes[i.id], r = c.vals[i.id];
-    if (n?.general || n?.assigns && general(r) || n?.lists && r.o.some(x => general(x.elem?.av))) from(c, i);
-    if (i.op === 'callm') for (const [ , f ] of a.methods(c, c.vals[i.a[0].id], i.x.key)) if (f.o?.some(x => SINKS.has(x.native) || PRINTS.test(x.native))) { from(c, i); if (f.o.some(x => PRINTS.test(x.native))) for (const y of i.a.slice(1)) printed(c.vals[y.id]); }
-    if (i.op === 'call' && c.vals[i.a[0].id].o?.some(x => SINKS.has(x.native))) from(c, i);
-    if (i.op === 'callspread' && c.vals[i.a[0].id].o?.some(x => PRINTS.test(x.native))) printed(c.vals[i.a[2].id]);
+    if (n?.general || n?.signs || n?.prints || n?.assigns && general(r) || n?.lists && r.o.some(x => general(x.elem?.av))) from(c, i);
+    n?.prints?.forEach(printed);
   }
   for (let more = true; more;) {
     while (work.length) from(where.pop(), work.pop());
@@ -220,6 +216,7 @@ export class Layout {
       if (n?.json) this.written(n.json);
       if (n?.lists) readAll(n.lists);
       n?.assigns?.forEach(x => readAll(x));
+      for (const x of n?.prints ?? []) this.printed(x);
       switch (i.op) {
         case 'getprop': readField(i.x === 'length' ? v(0).o : [ ...v(0).o, ...a.primitiveProto(v(0).f) ], i.x, r); break;
         case 'getelem':
@@ -239,14 +236,12 @@ export class Layout {
           for (const [ recv, f ] of a.methods(c, v(0), i.x.key)) {
             if (!this.isConst(f)) readField(recv.o.length ? recv.o : a.primitiveProto(recv.f), i.x.key, f);
             for (const x of f.o) {
-              if (x.kind === 'native' && PRINTS.test(x.native)) for (const y of i.a.slice(1)) this.printed(c.vals[y.id]);
               if (x.kind === 'native' && x.native.startsWith('Array.prototype.')) elems(v(0));
               if (x.kind === 'native' && x.native === 'Function.prototype.apply') elems(c.vals[i.a[2]?.id] ?? UNDEF);
             }
           }
           break;
         }
-        case 'callspread': if (v(0).o.some(x => PRINTS.test(x.native))) this.printed(v(2)); break;
         case 'rt':
           if (i.x.name === 'superget' && constOf(v(2))) readField(v(0).o.flatMap(x => a.protosOf(x) ?? []), String(constOf(v(2)).v), r);
           if (i.x.name === 'objspread') readAll(v(1));

@@ -378,6 +378,7 @@ export const nativeCall = (a, c, i, name, thisv, args, isNew) => {
   moved(a, name, thisv);
   // once general it stays so
   const node = a.now, general = () => generalCall(a, c, i, name, thisv, isNew ? args : turned(a, c, i, name, thisv, args), isNew);
+  if (node && !a.frozen) if (PRINTS.test(name)) node.prints = args; else if (SIGNS.has(name)) node.signs = true;
   if (node?.general) return general();
   try {
     const r = modelled(a, c, i, name, thisv, args, isNew);
@@ -397,6 +398,8 @@ const MAKES = /^((Weak)?(Map|Set)|__Porffor_AsyncLocalStorage|Array|Object|Array
 const STORES = /^((Weak)?(Map|Set)\.prototype\.\w+|__Porffor_AsyncLocalStorage\.prototype\.\w+|Array|Boolean|Array\.isArray|Array\.prototype\.(push|unshift))$/;
 // printing gets copies of typed objects
 export const PRINTS = /^console\.(log|error|warn|info|debug)$/;
+// tell the zeros apart
+const SIGNS = new Set([ 'Math.pow', 'Math.atan2', 'Math.sign', 'Object.is' ]);
 const KEYS = /^Object\.(hasOwn|prototype\.(hasOwnProperty|propertyIsEnumerable))$/;
 // objects with a layout are written from it (emit/json.js), only others can run something
 const stringify = (a, c, i, v = UNDEF, by = UNDEF, space = UNDEF) => {
