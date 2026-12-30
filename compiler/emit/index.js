@@ -628,7 +628,7 @@ export class Body {
     if (i.op === 'instanceof') { const f = this.av(i.a[1]); if (f.f || f.o.some(x => x.kind !== 'func' && x.kind !== 'native')) return true; }
     if (i.op === 'instanceof' || i.op === 'in' || i.op === 'forinkeys') return i.a.some(loose);
     if (i.op === 'tdz') return i.x !== null && (this.av(i.a[0]).f & TDZ) !== 0;
-    if (i.op === 'global') return !i.x.typeof && !this.a.realm.globals.has(i.x.name ?? i.x);
+    if (i.op === 'global') return !i.x.typeof && !this.a.realm.globals.has(i.x.name ?? i.x) && !this.a.lasting(i.x.name ?? i.x);
     if (i.op === 'br') return !this.isConst(i.a[0]) && !isBot(this.av(i.a[0]));
     return false;
   }
