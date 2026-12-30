@@ -207,6 +207,7 @@ const LANGUAGE = new Set([ ...Object.values(MEMBERS).flat().flatMap(x => x.split
 const isFrom = i => i.op === 'callm' && i.x.key === 'from' && i.a.length === 2;
 export const known = x => !x.leaked && !x.realm && (x.kind === 'object' || x.kind === 'array' || x.kind === 'func' || x.kind === 'regexp' || x.kind === 'error');
 const general = o => (o.f & O) !== 0 || o.o.some(x => !isTyped(x) && !x.realm);
+const receiver = x => x instanceof AV ? x : objOf(x, x.single);
 // one of the language's own objects nothing was added to
 const ordinary = (realm, o) => !o.props.size && o.proto === realm[o.type + 'Prototype'];
 
@@ -2550,7 +2551,7 @@ export class Analysis {
     let r = this.read(f);
     if (p === o && this.inExtra(p, key)) {
       const g = p.anyAccess ? this.read(p.anyAccess.getter) : BOT;
-      return join(join(join(r, this.read(p.extra)), UNDEF), isBot(g) ? BOT : this.callBack(g, objOf(recv, recv.single), []));
+      return join(join(join(r, this.read(p.extra)), UNDEF), isBot(g) ? BOT : this.callBack(g, receiver(recv), []));
     }
     if (p.loose && p !== o && !p.realm && !o.realm) this.expose(o);
     if (p.realm) this.asking(p);
@@ -2593,10 +2594,10 @@ export class Analysis {
         const g = this.read(f.getter);
         const all = recv.loose && known(recv);
         if (!c && !all) r = ANY;
-          else r = join(r, isBot(g) ? UNDEF : all ? this.callBack(g, objOf(recv, recv.single), []) : this.invoke(c, i, g, objOf(recv, recv.single), []));
+          else r = join(r, isBot(g) ? UNDEF : all ? this.callBack(g, receiver(recv), []) : this.invoke(c, i, g, receiver(recv), []));
       }
     } else r = p.loose && p.realm ? r : this.wild(p, key) ? this.read(p.extra) : BOT;
-    if (p.anyAccess && this.wild(p, key)) { const g = this.read(p.anyAccess.getter); if (!isBot(g)) r = join(r, this.callBack(g, objOf(recv, recv.single), [])); }
+    if (p.anyAccess && this.wild(p, key)) { const g = this.read(p.anyAccess.getter); if (!isBot(g)) r = join(r, this.callBack(g, receiver(recv), [])); }
     if (f.exists && !f.absent) return r;
     const list = this.protosOf(p);
     if (list === null) { this.unknown(); return ANY; }
@@ -3522,6 +3523,7 @@ export class Analysis {
       case 'superget': {
         const [ home, self, k ] = v, s = constOf(k);
         let r = BOT;
+        if (isBot(self)) return r;
         if (home.f || !s || self.f & O) {
           this.escape(self);
           this.escape(k);
@@ -3540,7 +3542,7 @@ export class Analysis {
         for (const h of home.o) {
           const list = this.protosOf(h);
           if (list === null || h.leaked && !h.fn?.cls && !h.late) { this.unknown(); return ANY; }
-          for (const p of list) for (const x of self.o) r = join(r, this.find(p, p, String(s.v), c, i, x));
+          for (const p of list) r = join(r, this.find(p, p, String(s.v), c, i, self));
         }
         return r;
       }
