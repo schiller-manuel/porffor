@@ -534,7 +534,7 @@ export class Body {
     this.fast = slow !== null;
     // all are set here so objects have one shape
     this.f = this.first = this.used = this.at = this.out = this.liveIn = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = undefined;
-    this.entries = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = undefined;
+    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = undefined;
     this.mark();
     this.findFolds();
   }
@@ -547,7 +547,7 @@ export class Body {
     b.tracked = this.tracked; b.folded = this.folded; b.loops = this.loops; b.depths = this.depths; b.views = this.views; b.extended = this.extended;
     b.growing = this.growing; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
     b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
-    b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on;
+    b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on; b.handed = this.handed;
     b.shown = null;
     return b;
   }
@@ -577,16 +577,20 @@ export class Body {
     }
     return r;
   }
-  truncated(i) {
+  // `any`: in whatever form this version has them
+  truncated(i, any = false) {
+    if (this.handed.has(i) && !this.slow.truncated(i, true)) return false;
     return i.uses.every(u => {
       if (!this.used.has(u)) return true;
-      if (u.op === 'toprim' || u.op === 'refine') return this.truncated(u);
+      if (u.op === 'toprim' || u.op === 'refine') return this.truncated(u, any);
       if (u.op === 'un') return u.x === '~';
       if (u.op !== 'bin') return false;
       const other = (this.slow ?? this).av(u.a[u.a[0] === i ? 1 : 0]);
       if (!(other instanceof AV) || other.f & (O | BIG | SYM) || other.o.length) return false;
       if (/^([&|^]|<<|>>>?)$/.test(u.x)) return true;
-      return (u.x === '+' || u.x === '-') && !((this.slow ?? this).av(u).f & (S | ARGS)) && (this.fullRep(u) === 'i32' && !this.v.checks?.has(u) && u.a.every(x => /^i/.test(this.fullRep(x))) || this.low(u));
+      if (u.x !== '+' && u.x !== '-' || (this.slow ?? this).av(u).f & (S | ARGS)) return false;
+      if (any) return !(other.f & D) && other.lo >= -(2 ** 40) && other.hi <= 2 ** 40 && this.truncated(u, true);
+      return this.fullRep(u) === 'i32' && !this.v.checks?.has(u) && u.a.every(x => /^i/.test(this.fullRep(x))) || this.low(u);
     });
   }
   wide(i) {
@@ -638,7 +642,7 @@ export class Body {
   checked(i) { return this.fast && this.v.checks.has(i) && i.uses.length > 0; }
   known(i) { return this.isConst(i) && !this.checked(i); }
   mark() {
-    const used = new Set();
+    const used = new Set(), handed = this.handed = new Set();
     const need = i => {
       const stack = [ i ];
       while (stack.length) {
@@ -648,7 +652,7 @@ export class Body {
         const operand = x => { if (!(this.av(x) instanceof AV) || !(this.isConst(x) || isBot(this.av(x)))) stack.push(x); };
         if (i.op === 'phi') i.a.forEach((x, n) => { if (this.v.edges[i.b.first + n]) operand(x); });
           else if (!this.isConst(i) || this.effect(i)) this.operandsOf(i).forEach(operand);
-        if (this.fast && this.v.checks.has(i)) for (const x of this.slow.liveAt(i, false)) operand(x);
+        if (this.fast && this.v.checks.has(i)) for (const x of this.slow.liveAt(i, false)) { handed.add(x); operand(x); }
       }
     };
     for (const i of this.c.ssa.instrs) if (this.v.reach[i.b.id] && this.effect(i)) need(i);
