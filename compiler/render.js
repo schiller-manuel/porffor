@@ -27,7 +27,7 @@ const NEVER_INLINE = new Set([
 const ALWAYS_INLINE = new Set([
   '__Porffor_object_lookup', '__Porffor_object_lookupEntry', '__Porffor_object_hash', '__Porffor_object_hashAvalanche', '__Porffor_object_underlyingPtr',
   '__Porffor_object_find', '__Porffor_object_shapeFind', '__Porffor_object_shapeDescriptors', '__Porffor_object_valueAt', '__Porffor_object_typeAt',
-  '__Porffor_object_slotFlags', '__Porffor_object_slotValue', '__Porffor_object_slotWrite', '__Porffor_object_slotRead', '__Porffor_object_entryIs', '__Porffor_strcmp', '__Porffor_object_getWith', '__Porffor_object_deleteWith',
+  '__Porffor_object_slotFlags', '__Porffor_object_slotValue', '__Porffor_object_slotWrite', '__Porffor_object_slotRead', '__Porffor_object_entryIs', '__Porffor_strcmp', '__Porffor_object_getWith', '__Porffor_object_get_ic', '__Porffor_object_deleteWith',
   '__Porffor_json_serializeThen'
 ]);
 
@@ -517,7 +517,7 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `${st}PORF_NOINLINE jsval porf_
       const out = [];
       for (const { text } of f.body) {
         // a read can call a getter
-        if (/porf_call|porf_ic_(get|learn)\(|porf_key_[gs]et/.test(text)) calling.add(f.index);
+        if (/porf_call|porf_ic_(get|miss\w*)\(|porf_key_[gs]et/.test(text)) calling.add(f.index);
         if (text.includes('\x01F')) for (const [ , n ] of text.matchAll(/\x01F(\d+)\x01/g)) out.push(+n);
       }
       if (out.length) calling.add(f.index);
@@ -6682,47 +6682,41 @@ ${st}u32 porf_table_new(u32 type) {
   return table;
 }
 
-` : ''}// own data hit: words direct mapped by shape & 7, each (shape << 16) | slot index
-${getIc ? `PORF_CC jsval ${getIc}(jsval, i32, i32);
+` : ''}${getIc ? `// what a site keeps of own data at shape & 7: the rest of the shape inverted, so an empty word fits no object, then where the type and the value are.
+// There is room for those up to index 226
+${sti}u32 porf_ic_word(u32 shape, u32 i) {
+  const u32 g = i >> 3u;
+  return (shape >> 3u ^ 8191u) << 19u | (i + g * 64u) << 8u | (i + g + 1u);
+}
+${sti}u32 porf_ic_index(u32 word) {
+  const u32 at = (word & 255u) - 1u;
+  return at - at / 9u;
+}
+${sti}i32 porf_ic_has(u32 o, u32 slot, u32* at) {
+  const u32 w = *(const u32*)(MEM + o + 4u);
+  *at = ((const u32*)(MEM + slot))[w >> 16u & 7u];
+  return (w ^ *at) >= 0xfff80000u;
+}
+${sti}jsval porf_ic_own(u32 o, u32 at) {
+  const u8* const v = MEM + *(const u32*)(MEM + o + 12u);
+  return porf_box(((const f64*)v)[at & 255u], v[at >> 8u & 2047u]);
+}
+PORF_CC jsval ${getIc}(jsval, i32, i32);
 PORF_CC jsval ${getIcOther}(jsval, i32, i32);
-// the only call of porf_ic_get, so just this one needs a frame
+// where code repeats the site is asked in place, and these are for the rest
 ${st}PORF_NOINLINE PORF_CC jsval porf_ic_miss(jsval o, i32 key, i32 slot) {
   return o.type == ${TYPES.object} ? ${getIc}(o, key, slot) : ${getIcOther}(o, key, slot);
 }
+// numbers, bigints and ropes, out of line as unpacking them calls
+${st}PORF_NOINLINE PORF_CC jsval porf_ic_miss_number(jsbits b, i32 key, i32 slot) { return ${getIcOther}(porf_unpack(b), key, slot); }
+${st}PORF_NOINLINE PORF_CC jsval porf_ic_miss_packed(jsbits b, i32 key, i32 slot) {
+  if (b >> 43 == (JV_PATTERN >> 43 | ${TYPES.object}u)) return ${getIc}(porf_box((f64)(u32)b, ${TYPES.object}), key, slot);
+  if ((b & JV_PATTERN) != JV_PATTERN || b & 1ull << 42) return porf_ic_miss_number(b, key, slot);
+  return ${getIcOther}(porf_unpack(b), key, slot);
+}
 ${st}PORF_NOINLINE PORF_CC jsval porf_ic_get(jsval o, i32 key, i32 slot) {
-  if (o.type == ${TYPES.object}) {
-    // null has no shape
-    const u8* const m = MEM + (u32)o.val;
-    const u32 shape = *(const u16*)(m + 6u);
-    const u32 own = *(const u32*)(MEM + (u32)slot + (shape & 7u) * 4u);
-    if (shape != 0u && own >> 16u == shape) {
-      const u32 i = own & 65535u;
-      const u8* const v = MEM + *(const u32*)(m + 12u);
-      return porf_box(*(const f64*)(v + (i * 8u + (i >> 3u) * 8u) + 8u), v[i + (i >> 3u) * 64u]);
-    }
-  }
-  return porf_ic_miss(o, key, slot);
-}
-
-// checked in place where code repeats: word 19 has the shape seen last, inverted so none is zero, and where its value and type are
-${sti}i32 porf_ic_same(u32 o, u32 at) { return (*(const u32*)(MEM + o + 4u) ^ at) >= 0xffff0000u; }
-${sti}jsval porf_ic_own(u32 o, u32 at) {
-  const u8* const v = MEM + *(const u32*)(MEM + o + 12u);
-  return porf_box(((const f64*)v)[at & 127u], v[at >> 7u & 511u]);
-}
-// the time after the site got to know the shape, so nothing has to be kept over a call
-${st}PORF_NOINLINE PORF_CC jsval porf_ic_learn(jsval o, i32 key, i32 slot) {
-  if (o.type == ${TYPES.object}) {
-    const u32 shape = *(const u16*)(MEM + (u32)o.val + 6u);
-    const u32 own = *(const u32*)(MEM + (u32)slot + (shape & 7u) * 4u), i = own & 65535u, g = i >> 3u;
-    if (shape != 0u && own >> 16u == shape && i < 64u) {
-      const u32 at = (shape ^ 65535u) << 16u | (i + g * 64u) << 7u | (i + g + 1u);
-      *(u32*)(MEM + (u32)slot + 76u) = at;
-      return porf_ic_own((u32)o.val, at);
-    }
-  }
-  // no tail call: when nothing wants the types, clang drops them from what this one gives
-  return porf_ic_get(o, key, slot);
+  u32 at;
+  return __builtin_expect(o.type == ${TYPES.object} && porf_ic_has((u32)o.val, (u32)slot, &at), 1) ? porf_ic_own((u32)o.val, at) : porf_ic_miss(o, key, slot);
 }
 ` : ''}
 // o[k] by the key's address. null has shape 0 and no entries

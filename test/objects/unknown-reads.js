@@ -36,7 +36,33 @@ const shapes = Array.from({ length: 40 }, (_, i) => { const o = {}; for (let j =
 both('forty shapes', shapes, shapes.map((_, i) => i));
 const wide = Array.from({ length: 6 }, (_, i) => { const o = {}; for (let j = 0; j < 55 + i * 3; j++) o['w' + j] = j; o.x = 'wide' + i; return o; });
 both('more than 64 properties', wide, wide.map((_, i) => 'wide' + i));
-const words = Array.from({ length: 3 }, (_, i) => { const o = {}; for (let j = 0; j < 100; j++) o[`word${j * 7 % 100}`] = j; o.x = i; return o; });
+const hidden = value => ({ value, writable: true, configurable: true });
+const some = i => i % 3 === 0 ? {} : i % 3 === 1 ? () => i : [ i ];
+const many = Array.from({ length: 24 }, (_, i) => {
+  const o = some(i);
+  for (let j = 0; j < 54 + i; j++) Object.defineProperty(o, 'm' + j, hidden(j));
+  return Object.defineProperty(o, 'x', hidden('many' + i));
+});
+both('more than 64 properties, as in classes', many, many.map((_, i) => 'many' + i));
+both('two of those', [ many[3], many[18], many[3], many[21] ], [ 'many3', 'many18', 'many3', 'many21' ]);
+// a place has no room for where they are from the 228th on
+const far = Array.from({ length: 48 }, (_, i) => {
+  const o = some(i);
+  for (let j = 0; j < 216 + (i >> 1); j++) Object.defineProperty(o, 'm' + j, hidden(j));
+  return Object.defineProperty(o, 'x', i % 7 === 6 ? { get: () => 'far' + i } : hidden('far' + i));
+});
+both('more than 227 properties', far, far.map((_, i) => 'far' + i));
+for (let i = 0; i < 47; i++) both('next to each other', [ far[i], far[i + 1], many[i % 24], far[i] ], [ 'far' + i, 'far' + (i + 1), 'many' + i % 24, 'far' + i ]);
+// so many other reads that the cache all places share forgets them, but not the place itself
+const letters = o => [ o.a, o.b, o.c, o.d, o.e, o.f, o.g, o.h, o.i, o.j, o.k, o.l, o.m, o.n, o.o, o.p, o.q, o.r, o.s, o.t, o.u, o.v, o.w ].filter(x => x !== undefined).length;
+const alone = [ many[10], many[11], far[47] ];
+for (let round = 0; round < 3; round++) {
+  both('shared cache full', alone, [ 'many10', 'many11', 'far47' ]);
+  let found = 0;
+  for (let i = 0; i < 400; i++) found += letters({ ['only' + i]: i, w: 1 });
+  is('letters', found, 400);
+}
+const words = Array.from({ length: 3 }, (_, i) => { const o = some(i); for (let j = 0; j < 100; j++) o[`word${j * 7 % 100}`] = j; o.x = i; return o; });
 both('dictionaries', words, [ 0, 1, 2 ]);
 const without = [ { x: 1, y: 2 }, { x: 1, y: 2 }, { y: 2, x: 3 } ];
 delete without[0].x; delete without[2].y;
@@ -95,4 +121,7 @@ is('kept', kept.map(p => p.name).join(), 'Bob,Ann,Bob,Cyd,Dan');
 const swap = JSON.parse('[{"x":3},{"x":1},{"x":2}]');
 for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) if (swap[j].x > swap[j + 1].x) { const t = swap[j]; swap[j] = swap[j + 1]; swap[j + 1] = t; }
 is('swapped', show(swap.map(o => o.x)), '[1 2 3]');
+// more shapes than there are numbers for. The last ones come first, to a place that knows none yet
+const last = Array.from({ length: 36000 }, (_, i) => { const o = { ['only this' + i]: 0 }; o.x = i; return o; }).reverse();
+is('out of shapes', last.map(o => o.x).findIndex((x, i) => x !== 35999 - i), -1);
 if (failed) throw new Error(`${failed} wrong`);
