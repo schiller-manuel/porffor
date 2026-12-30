@@ -580,6 +580,12 @@ export const __Object_isExtensible = (obj: any): boolean => {
 
 
 export const __Object_freeze = <T>(obj: T): T => {
+  let shape: i32 = 0;
+  if (Porffor.type(obj) == Porffor.TYPES.object) if (Porffor.IR.ptr(obj) != 0) {
+    if (__Porffor_object_freezeKnown(obj)) return obj;
+    shape = Porffor.IR.loadU16(obj, 6);
+  }
+
   // make inextensible
   Porffor.object.preventExtensions(obj);
 
@@ -587,11 +593,19 @@ export const __Object_freeze = <T>(obj: T): T => {
   Porffor.object.overrideAllFlags(obj, 0b0000, 0b10101);
   if (Porffor.type(obj) == Porffor.TYPES.array) __Porffor_array_mark(obj, 0b0110);
   __Porffor_object_markAllSetKeys(obj);
+  if (shape != 0) __Porffor_object_freezeLearn(shape, Porffor.IR.loadU16(obj, 6));
 
   return obj;
 };
 
 export const __Object_isFrozen = (obj: any): boolean => {
+  // null has no flags
+  if (Porffor.type(obj) == Porffor.TYPES.object) {
+    if ((Porffor.IR.loadU8(obj, 4) & 0b0001) == 0) return Porffor.IR.ptr(obj) == 0;
+    const shape: i32 = Porffor.IR.loadU16(obj, 6);
+    if (shape != 0) return shape == 1 || (__Porffor_object_shapeKind(shape) & 8) == 0;
+  }
+
   if (!Porffor.object.isObject(obj)) {
     return true;
   }

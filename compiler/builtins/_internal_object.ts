@@ -347,6 +347,7 @@ export const __Porffor_object_shapeTransition = (shape: i32, key: any, hash: i32
     let kind: i32 = Porffor.IR.loadU8(parent, 22);
     if (__Porffor_array_propertyKeyIndex(key) != -1) kind |= 1;
     if (flags != 0b1110) kind |= 2;
+    if ((flags & 0b10000) == 0) if ((flags & ((flags & 0b0001) ? 0b0010 : 0b1010)) != 0) kind |= 8;
     Porffor.IR.storeU8(node, 22, kind);
 
     // append to the parent's descriptors while they end at it, else copy its prefix
@@ -1570,6 +1571,28 @@ export const __Porffor_object_overrideAllFlags = (obj: any, overrideOr: i32, ove
     if ((flags & 0b10000) == 0) flags = (flags | overrideOr) & overrideAnd;
     Porffor.IR.storeU8(ptr, 16, flags);
   }
+};
+
+// shapes stay, so what one becomes is known the second time
+export const __Porffor_object_freezeKnown = (obj: any): boolean => {
+  const from: i32 = Porffor.IR.loadU16(obj, 6);
+  let to: i32 = 0;
+  Porffor.c`{
+    const porf_merge* const e = &porf_merges[(${from} * 31) & 127];
+    if (e->from == ${from} && e->source == 0 && e->state == 3) ${to} = e->to;
+  }`;
+  if (to == 0) return false;
+  __Porffor_object_icInvalidate(obj);
+  Porffor.IR.storeU8(obj, 4, Porffor.IR.loadU8(obj, 4) | 0b0001);
+  Porffor.IR.storeU16(obj, 6, to);
+  return true;
+};
+
+export const __Porffor_object_freezeLearn = (from: i32, to: i32): void => {
+  if (Porffor.fastAnd(from != 0, to != 0)) Porffor.c`{
+    porf_merge* const e = &porf_merges[(${from} * 31) & 127];
+    e->from = (u16)${from}; e->source = 0; e->to = (u16)${to}; e->state = 3;
+  }`;
 };
 
 export const __Porffor_object_checkAllFlags = (obj: any, dataAnd: i32, accessorAnd: i32, dataExpected: i32, accessorExpected: i32): boolean => {
