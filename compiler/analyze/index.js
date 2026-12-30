@@ -4,7 +4,7 @@ import { HObj, HOLE, FLAGS } from './interp.js';
 import build, { TDZ as UNSET, reaching, tries } from './build.js';
 import * as V from './value.js';
 import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, NIL, ANY, OBJECT, PRIMITIVE, UNDEF, NULL, STRING, BOOLEAN, LENGTH, join, objOf, constAV, constOf, isBot, isPrivate, isSymbolName, symbolName } from './value.js';
-import { nativeCall, generalCall, SPREADS } from './natives.js';
+import { nativeCall, generalCall, SPREADS, PRINTS } from './natives.js';
 import { COLLECTIONS, covers, instance } from './inline.js';
 import { methodOfAny, fails, pairs, quiet, converts, taken } from './effects.js';
 import { ERRORS } from './realm.js';
@@ -3265,6 +3265,7 @@ export class Analysis {
       const one = objOf(x, x.single);
       if (x.kind === 'native') {
         if (SPREADS.has(x.native) && !isBot(e)) r = join(r, nativeCall(this, c, i, x.native, thisv, [ e, e ], false));
+          else if (PRINTS.test(x.native) && f.o.length === 1 && !f.f && !list.f) r = join(r, nativeCall(this, c, i, x.native, thisv, [ list ], false));
           else { this.escape(list); r = join(r, this.callUnknown([ thisv ])); }
         continue;
       }

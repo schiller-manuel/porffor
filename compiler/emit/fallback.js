@@ -7,6 +7,7 @@ import { C, piece, num32 } from './c.js';
 import { single } from '../library/annotations.js';
 import { cnum, KIND, FUNC_B, ARRAY_B, unpacked, packer } from './index.js';
 import { libraryName } from '../library/names.js';
+import { PRINTS } from '../analyze/natives.js';
 import ops, { ident, literal, memberAt } from './ops.js';
 import general from './general.js';
 
@@ -291,7 +292,7 @@ export default (Body, Emitter) => {
       if (native && f.av.o.length === 1) {
         const to = thisv?.av, push = native.native === 'Array.prototype.push';
         if (/^(Math\.(max|min)|String\.fromCharCode)$/.test(native.native) || push && to && !(to.f & ~NIL) && to.o.length && to.o.every(x => x.kind === 'array' && isTyped(x))) return this.nativeList(native.native, thisv, list, done);
-        return this.finishCall(i, callOf(value(), this.spreadOf(list), this.operand(thisv ?? this.em.constV(undefined))), done);
+        return this.finishCall(i, callOf(value(), this.spreadOf(PRINTS.test(native.native) ? this.copied(list) : list), this.operand(thisv ?? this.em.constV(undefined))), done);
       }
       return this.callValue(i, f, thisv ?? this.em.constV(undefined), [], done, { ...opts, list });
     }
