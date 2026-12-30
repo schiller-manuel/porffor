@@ -1,4 +1,5 @@
 import { AV, ARGS, BOT, U, S, NUM, NZ, O, SYM, TDZ, NIL, ANY, UNDEF, OBJECT, STRING, BOOLEAN, NULL, LENGTH, ELEMENTS, join, constOf, isBot, isTyped, isWalked, withFlags, objOf, symbolName, MAX_LENGTH } from '../analyze/value.js';
+import { goesOver } from '../analyze/index.js';
 import { slotRep, valueRep, SIZE, CTYPE } from './layout.js';
 import { declared, doubles, isInt } from '../library/annotations.js';
 import { known, repOf } from './intrinsics.js';
@@ -107,6 +108,26 @@ export default B => {
   const tests = (em, b, { typed, array, str, own }) => [ typed && [ `ISTYPED(${b})`, 0 ], array && [ tagged(b, TYPES.array), 1 ], str && [ `ISSTR(${b})`, 2 ], ...own.map((x, n) => [ tagged(b, em.hostType(x)), 4 + n ]) ].filter(Boolean);
   // how: as keys(), values() or entries() of it do
   B.iterOn = (id, av, how) => ({ k: kinds(av, how), kind: `ik${id}`, of: `io${id}`, at: `ii${id}`, val: `iv${id}`, list: `iq${id}`, half: `iw${id}`, elem: `ie${id}`, how, av });
+  // what i iterates: the value, or what its own iterator makes
+  B.over = function (i, v) { const to = this.a.opens(this.v, i, v.av); return to ? { av: to.av, rep: isBot(to.av) ? 'x' : 'box', code: `io${i.id}`, i } : v; };
+  B.open = function (i, v) {
+    const to = this.a.opens(this.v, i, v.av);
+    if (!to) return v;
+    const obj = { av: withFlags(v.av, 0, to.own), rep: 'ref' }, call = () => this.callMethod(i, obj, this.a.ITERATOR, [], r => this.line(`${this.variableOf('u64', `io${i.id}`)} = ${this.em.conv(r, 'box')};`));
+    if (to.all) {
+      if (v.av.f) this.line(`if (UNLIKELY(${v.rep === 'ref' ? `${v.code} < 2` : `!ISOBJECT(${v.code})`})) ${this.throwText('TypeError', 'value is not iterable')}`);
+      obj.code = this.em.conv({ ...v, av: obj.av }, 'ref');
+      call();
+    } else {
+      const of = this.variableOf('u64', `io${i.id}`);
+      this.line(`${of} = ${this.em.conv(v, 'box')};`);
+      obj.code = `(u32)${of}`;
+      this.line(`if (ISTYPED(${of}) && (${to.own.map(x => `CID(${obj.code}) == ${x.cid}`).join(' || ')})) {`);
+      call();
+      this.line('}');
+    }
+    return this.over(i, v);
+  };
   B.iterStart = function (id, v, how = null) {
     const it = this.iterOn(id, v.av, how), { typed, array, str, own, record } = it.k, b = it.of, some = own.map((x, n) => [ x, 4 + n ]), only = sole(it.k);
     if (v.av.f === ARGS) { this.line(`${this.variableOf('u32', it.at)} = 0;`); return it; }
@@ -232,10 +253,10 @@ export default B => {
   B.walks = function (i) { return i.op === 'callm' && !(this.slow && !this.slow.folded.has(i)) && this.a.walks(this.v, i, this.av(i.a[0])); };
   // what a loop or pattern goes over, and how
   B.goesOver = function (g) {
-    let x = this.over.get(g);
+    let x = this.walked.get(g);
     if (!x) {
-      const [ from ] = g.a, walks = this.walks(from), base = walks ? from.a[0] : from, how = walks ? from.x.key : null, av = walks ? withFlags(this.av(base), 0) : this.av(base);
-      this.over.set(g, x = { base, how, args: av.f === ARGS, ...kinds(av, how) });
+      const [ from ] = g.a, walks = this.walks(from), base = walks ? from.a[0] : from, how = walks ? from.x.key : null, av = walks ? withFlags(this.av(base), 0) : this.over(g, { av: this.av(base) }).av;
+      this.walked.set(g, x = { base, how, args: av.f === ARGS, ...kinds(av, how) });
     }
     return x;
   };
@@ -317,9 +338,9 @@ export default B => {
     // one pair, its halves are there
     if (this.folded.has(from) && from.op === 'rt') { const it = this.iterOf(from); return { pair: this.halves(it, it.k.typed ? 0 : it.k.array ? 1 : 4) }; }
     if (i.x.name === 'asynciter') return this.iterOn(i.id, OBJECT, null);
-    const place = this.placed(from);
+    const place = this.placed(from) ?? this.placed(i);
     if (place) return { av: BOT, k: NONE, how: null, place };
-    return this.folded.has(from) ? this.iterOn(i.id, withFlags(this.av(from.a[0]), 0), from.x.key) : this.iterOn(i.id, this.av(from), null);
+    return this.folded.has(from) ? this.iterOn(i.id, withFlags(this.av(from.a[0]), 0), from.x.key) : this.iterOn(i.id, this.over(i, { av: this.av(from) }).av, null);
   };
   // iterators and pairs only made to be taken apart
   B.findWalks = function () {
@@ -327,7 +348,9 @@ export default B => {
     for (const i of this.c.ssa.instrs) {
       if (!this.v.reach[i.b.id] || !this.used.has(i)) continue;
       if (this.walks(i)) this.folded.add(i);
-      if (i.op !== 'rt' || i.x.name !== 'itervalue' || i.uses.length !== 1 || this.link.ownArrayIterator() || this.av(i.a[0].a[0]).o.some(x => x.sent) || this.slow && !this.slow.folded.has(i)) continue;
+      if (i.op !== 'rt' || i.x.name !== 'itervalue' || i.uses.length !== 1 || this.link.ownArrayIterator() || this.slow && !this.slow.folded.has(i)) continue;
+      const [ of ] = i.a, from = this.av(of.a[0]);
+      if (from.o.some(x => x.sent) || this.a.opens(this.v, of, from)) continue;
       const [ u ] = i.uses;
       if (u.op !== 'rt' || u.x.name !== 'getiter' || !u.uses.every(x => x.op === 'rt' && (x.x.name === 'iternext' || x.x.name === 'iterclose'))) continue;
       const { k: { typed, array, str, own, record }, how } = this.iterOf(i);
@@ -487,7 +510,9 @@ export default B => {
     switch (name) {
       case 'getiter': {
         const [ x ] = i.a, walked = this.folded.has(x);
-        if (!this.folded.has(i) && !this.placed(x)) this.iterStart(i.id, walked ? this.receiver(x) : v(0), walked ? x.x.key : null);
+        if (this.folded.has(i) || this.placed(x)) return;
+        const from = walked ? this.receiver(x) : this.open(i, v(0));
+        if (!this.placed(i)) this.iterStart(i.id, from, walked ? x.x.key : null);
         return;
       }
       case 'iterstep': {
@@ -618,7 +643,7 @@ export default B => {
       case 'pushall': {
         const [ a, x ] = i.a, walked = this.folded.has(x);
         // the first makes room for all
-        return this.appendAll(i.id, v(0), walked ? this.receiver(x) : v(1), walked ? x.x.key : null, a.a.length || i.b.ins[i.b.ins.indexOf(a) + 1] !== i ? 0 : this.roomOf(a, i));
+        return this.appendAll(i.id, v(0), walked ? this.receiver(x) : this.open(i, v(1)), walked ? x.x.key : null, a.a.length || i.b.ins[i.b.ins.indexOf(a) + 1] !== i ? 0 : this.roomOf(a, i));
       }
       case 'restargs': {
         if (skip || this.c.argc !== null) return;
@@ -769,19 +794,20 @@ export default B => {
   };
   // a generator made for the loop right after it lives in variables here: null, or how it is stepped
   B.placed = function (i) {
-    if (i.uses.length !== 1 || !/^call/.test(i.op) || this.em.main) return null;
+    if (this.em.main || (/^call/.test(i.op) ? i.uses.length !== 1 : !goesOver(i))) return null;
     let p = this.places?.get(i);
     // both versions of a function have the same ones
     if (p === undefined) (this.places ??= new Map()).set(i, p = this.slow ? this.slow.placed(i) : this.place(i));
     return p;
   };
   B.place = function (i) {
-    const [ u ] = i.uses, av = this.av(i), g = av.o[0];
-    if (u.b !== i.b || u.op !== 'yieldstar' && (u.op !== 'rt' || u.x.name !== 'getiter' && (u.x.name !== 'pushall' || u.a[1] !== i))) return null;
+    const made = !/^call/.test(i.op), u = made ? i : i.uses[0], from = made && goesOver(i);
+    const to = made && !isBot(this.av(from)) ? this.a.opens(this.v, i, this.av(from)) : null, av = made ? to?.av : this.av(i), g = av && av.o[0];
+    if (!av || !made && (u.b !== i.b || u.op !== 'yieldstar' && (u.op !== 'rt' || u.x.name !== 'getiter' && (u.x.name !== 'pushall' || u.a[1] !== i)))) return null;
     if (av.f || av.o.length !== 1 || !g.sent || g.leaked || g.loose) return null;
     // others can return one made before
-    const makes = f => !(f.f & ~NIL) && f.o.every(x => x.kind === 'func' && x.fn.generator), o = this.av(i.a[0]);
-    if (i.op === 'callm' ? o.f & O || !this.a.methods(this.v, o, i.x.key).every(([ , f ]) => makes(f)) : !makes(o)) return null;
+    const makes = f => !(f.f & ~NIL) && f.o.every(x => x.kind === 'func' && x.fn.generator), o = made ? withFlags(this.av(from), 0, to.own) : this.av(i.a[0]);
+    if (made || i.op === 'callm' ? o.f & O || !this.a.methods(this.v, o, made ? this.a.ITERATOR : i.x.key).every(([ , f ]) => makes(f)) : !makes(o)) return null;
     const { c } = this, lasts = u.op === 'yieldstar' || c.ssa.instrs.some(x => /^(yield|yieldstar|await)$/.test(x.op) && this.v.reach[x.b.id] && this.liveAt(x, true).some(y => y === u || y === i));
     if (lasts && !c.steps) return null;
     const steps = this.em.stepper(g.owner);
@@ -799,7 +825,7 @@ export default B => {
     const k = (this.points ??= []).length + 1, keep = this.keepAt(i), live = this.liveAt(i, true);
     for (const x of live) {
       if (x.op === 'forinkeys' && this.moreVars?.has(`fi${x.id}`)) keep.push([ `fs${x.id}`, 'u32' ], [ `fi${x.id}`, 'u32' ]);
-      if (x.op === 'rt' && x.x.name === 'getiter' && !this.placed(x.a[0])) for (const [ n, t ] of this.moreVars ?? []) if (/^i[a-z](\d+)/.exec(n)?.[1] === String(x.id)) keep.push([ n, t ]);
+      if (x.op === 'rt' && x.x.name === 'getiter' && !this.placed(x.a[0]) && !this.placed(x)) for (const [ n, t ] of this.moreVars ?? []) if (/^i[a-z](\d+)/.exec(n)?.[1] === String(x.id)) keep.push([ n, t ]);
     }
     for (const x of this.grownOf(live)) if (this.measured(x)) keep.push([ `g${x.id}`, 'u64' ]);
     this.points.push({ k, keep });
@@ -852,7 +878,8 @@ export default B => {
       const give = v => { const { gives } = steps, rep = valueRep(gives.av, !!gives.nz); if (!isBot(gives.av) && !this.layout.isConst(gives.av)) this.line(`tF->value = ${this.em.conv(v, rep, gives.av)};`); this.pause(i); };
       if (i.op === 'genstart') { if (bindsFirst(fn)) this.pause(i); return; }
       if (i.op === 'yield') { give(this.val(i.a[0])); return done(this.em.constV(undefined)); }
-      const from = this.placed(i.a[0]);
+      const from = this.placed(i.a[0]) ?? this.placed(i);
+      if (from === this.placed(i)) this.open(i, this.val(i.a[0]));
       this.line(`Ly${i.id}:;`);
       this.line(`if (!${from.step}) {`);
       give(from.value);
@@ -875,7 +902,7 @@ export default B => {
       }
       case 'yieldstar': {
         const id = i.id, rec = this.variableOf('u64', `yr${id}`), received = this.variableOf('u64', `yv${id}`), mode = this.variableOf('int', `ym${id}`), value = this.variableOf('u64', `yo${id}`);
-        this.line(`${rec} = ${this.builtin(fn.async ? '__Porffor_iterator_getAsync' : '__Porffor_iterator_get', [ this.val(i.a[0]) ]).code}; ${received} = JV_UNDEFINED_BITS; ${mode} = 0;`);
+        this.line(`${rec} = ${this.builtin(fn.async ? '__Porffor_iterator_getAsync' : '__Porffor_iterator_get', [ fn.async ? this.val(i.a[0]) : this.open(i, this.val(i.a[0])) ]).code}; ${received} = JV_UNDEFINED_BITS; ${mode} = 0;`);
         this.line(`Ly${id}:;`);
         const md = piece(C.i32, mode);
         if (fn.async) {
@@ -942,7 +969,7 @@ export default B => {
       const d = Object.assign(Object.create(Object.getPrototypeOf(t)), t, { steps: g, sig: null }), b = new B.constructor(this, d, d, null);
       for (const i of ssa.instrs) {
         if (!t.reach[i.b.id] || i.op !== 'yield' && i.op !== 'yieldstar') continue;
-        if (i.op === 'yieldstar' && !b.placed(i.a[0])) return null;
+        if (i.op === 'yieldstar' && !b.placed(i.a[0]) && !b.placed(i)) return null;
         for (const x of b.liveAt(i, true)) if (x.op === 'rt' && x.x.name === 'getiter') {
           // others have to be closed
           const { k } = b.iterInfo(x);

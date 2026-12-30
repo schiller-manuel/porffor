@@ -285,6 +285,8 @@ const callsOf = ssa => {
   }
   return out;
 };
+// what an instruction iterates
+export const goesOver = i => i.op === 'yieldstar' || i.op === 'rt' && i.x.name === 'getiter' ? i.a[0] : i.op === 'rt' && i.x.name === 'pushall' ? i.a[1] : null;
 // what is the object of the function
 const ownThis = (ssa, fn) => {
   if (ssa.own) return ssa.own;
@@ -1581,12 +1583,12 @@ export class Analysis {
       if (p.f || p.o.length !== 1) this.expose(c); else c.proto = p.o[0];
     }
     for (const c of new Set(this.clones.values())) {
-      for (const i of c.suspects ??= (c.ssa.checked ??= c.ssa.instrs.filter(i => CHECKED.has(i.op) || i.op === 'rt' && i.x.name === 'superget')).filter(i => {
+      for (const i of c.suspects ??= (c.ssa.checked ??= c.ssa.instrs.filter(i => CHECKED.has(i.op) || i.op === 'rt' && i.x.name === 'superget' || goesOver(i))).filter(i => {
         if (!c.reach[i.b.id]) return false;
-        const v = i.a.length ? c.vals[i.a[0].id] : null;
+        const v = i.a.length ? c.vals[(goesOver(i) ?? i.a[0]).id] : null;
         return c.nodes[i.id]?.makes || c.nodes[i.id]?.above || i.op === 'bin' && (i.x === '==' || i.x === '!=') || v instanceof AV && v.o.some(isTyped);
       })) {
-        const v = i.a.length ? c.vals[i.a[0].id] : null, n = c.nodes[i.id];
+        const over = goesOver(i), v = i.a.length ? c.vals[(over ?? i.a[0]).id] : null, n = c.nodes[i.id];
         if (n?.makes && !n.general && n.makes.some(x => x.loose && !x.realm)) { n.general = true; this.push(n); }
         if (n?.above && !n.general) for (const x of n.above) if (isTyped(x) && x.proto && !x.proto.single && !this.link(x, x.proto)) { this.now = n; this.expose(x); }
         if (i.op === 'bin') {
@@ -1598,6 +1600,7 @@ export class Analysis {
         }
         if (!(v instanceof AV) || !v.o.some(isTyped)) continue;
         this.now = this.node(c, i);
+        if (over) { for (const x of v.o) reach(x, this.ITERATOR); continue; }
         switch (i.op) {
           case 'getprop': for (const x of v.o) reach(x, i.x); break;
           case 'callm': for (const x of v.o) reach(x, i.x.key); break;
@@ -2074,7 +2077,7 @@ export class Analysis {
         return r;
       }
       case 'yield': case 'yieldstar': {
-        const v = val(0), [ g ] = this.result(c).o, over = i.op === 'yieldstar', from = over && !v.f && v.o.every(x => x.sent && !x.leaked) ? v.o : null;
+        const over = i.op === 'yieldstar', v = over && !c.fn.async && this.opens(c, i, val(0))?.av || val(0), [ g ] = this.result(c).o, from = over && !v.f && v.o.every(x => x.sent && !x.leaked) ? v.o : null;
         if (isBot(v)) return BOT;
         if (!g || g.leaked || over && !from) {
           this.escape(v);
@@ -3298,6 +3301,20 @@ export class Analysis {
     if (!n.all) this.push(this.node(c, i.a[1]));
     return n.all;
   }
+  // objects with an iterator of their own are iterated by what it makes: which ones and all that is iterated then. null when none are or more has to be known
+  opens(c, i, v) {
+    const own = v.o.filter(x => isTyped(x) && (x.kind !== 'array' || this.has(x, this.ITERATOR)));
+    if (!own.length) return null;
+    let made = BOT;
+    for (const [ o, f ] of this.methods(c, V.withFlags(v, 0, own), this.ITERATOR, i)) {
+      if (f.f & ~NIL || !f.o.every(x => x.kind === 'func')) return null;
+      made = join(made, this.invoke(c, i, f, o, [], []));
+    }
+    if (made.f || !made.o.every(x => x.gives)) return null;
+    const all = own.length === v.o.length && !(v.f & ~NIL);
+    if (all && v.f) this.throws('TypeError');
+    return { own, all, av: all ? made : join(V.withFlags(v, ~0, v.o.filter(x => !own.includes(x))), made) };
+  }
   goneOver(o) {
     const all = this.field(this.clsOf(this.realm.ArrayPrototype), this.ITERATOR);
     this.read(all);
@@ -3318,7 +3335,7 @@ export class Analysis {
           x.owner = c;
           return x;
         });
-        if (name === 'asynciter') { this.escape(v[0]); this.write(cls.over, OBJECT); } else { this.write(cls.over, v[0]); this.iterated(v[0], undefined, c); }
+        if (name === 'asynciter') { this.escape(v[0]); this.write(cls.over, OBJECT); } else { const over = this.opens(c, i, v[0])?.av ?? v[0]; this.write(cls.over, over); this.iterated(over, undefined, c); }
         return objOf(cls);
       }
       case 'iterstep': this.iterated(this.read(v[0].o[0].over), undefined, c); return BOOLEAN;
@@ -3425,7 +3442,7 @@ export class Analysis {
       case 'push': for (const x of v[0].o) this.write(x.elem, v[1]); return;
       case 'gap': if (v[1].o.some(x => x.holed)) for (const x of v[0].o) { x.holed = true; this.expose(x); } return;
       case 'pushhole': for (const x of v[0].o) this.loosen(x); return; // elements written as missing stay missing
-      case 'pushall': { const e = this.iterated(v[1], undefined, c); for (const x of v[0].o) this.write(x.elem, e); return; }
+      case 'pushall': { const e = this.iterated(this.opens(c, i, v[1])?.av ?? v[1], undefined, c); for (const x of v[0].o) this.write(x.elem, e); return; }
       case 'restargs': {
         if (c.argc !== null) return V.ARGUMENTS;
         const cls = this.arrayAt(i.x.node);

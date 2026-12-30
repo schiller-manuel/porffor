@@ -605,7 +605,7 @@ export class Body {
     this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.tests = this.places = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
-    this.over = new Map(); // see ops.js
+    this.walked = new Map(); // see ops.js
     this.near = false; // reads check the shape in place
     this.added = null;
     this.homes = c.fn ? em.homesOf(c) : null; // see local.js
