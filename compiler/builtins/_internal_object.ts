@@ -1369,8 +1369,8 @@ export const __Porffor_object_isInextensible = (obj: any): boolean => {
     if (Porffor.type(obj) == Porffor.TYPES.proxy) return !__Porffor_proxy_isExtensible(obj);
   }
   if (Porffor.type(obj) != Porffor.TYPES.object) {
-    obj = __Porffor_object_underlying(obj);
-    if (Porffor.type(obj) != Porffor.TYPES.object) return false;
+    obj = __Porffor_object_underlyingToRead(obj, Porffor.type(obj));
+    if (Porffor.fastOr(Porffor.type(obj) != Porffor.TYPES.object, Porffor.IR.ptr(obj) == 0)) return false;
   }
 
   return (Porffor.IR.loadU8(obj, 4) & 0b0001) != 0;
@@ -1676,25 +1676,9 @@ export const __Porffor_object_entryIs = (entryPtr: i32, target: any): boolean =>
 };
 
 export const __Porffor_array_propertyKeyIndex = (key: any): i32 => {
-  const keyType: i32 = Porffor.type(key);
-  if (Porffor.fastAnd(keyType != Porffor.TYPES.string, keyType != Porffor.TYPES.bytestring)) return -1;
-
-  const len: i32 = key.length;
-  if (len == 0) return -1;
-
-  let digit: i32 = key.charCodeAt(0) - 48;
-  if (Porffor.fastOr(digit < 0, digit > 9)) return -1;
-  if (Porffor.fastAnd(len > 1, digit == 0)) return -1;
-
-  let out: i32 = digit;
-  for (let i: i32 = 1; i < len; i++) {
-    digit = key.charCodeAt(i) - 48;
-    if (Porffor.fastOr(digit < 0, digit > 9)) return -1;
-    if (Porffor.fastOr(out > 214748364, Porffor.fastAnd(out == 214748364, digit > 6))) return -1;
-
-    out = out * 10 + digit;
-  }
-
+  let out: i32 = -1;
+  if (Porffor.type(key) == Porffor.TYPES.bytestring) Porffor.c`${out} = porf_text_index((u32)${key}.val, 0);`;
+    else if (Porffor.type(key) == Porffor.TYPES.string) Porffor.c`${out} = porf_text_index((u32)${key}.val, 1);`;
   return out;
 };
 
@@ -1833,24 +1817,52 @@ export const __Porffor_object_get = (_obj: any, key: any): any => {
   return __Porffor_object_getWith(_obj, obj, key, hash, seen ? 2 : 1);
 };
 
-// [[Get]] with a receiver
+// whether key is an element or the length of an array or a text, which aren't among their other properties
+export const __Porffor_object_ownElement = (obj: any, key: any): boolean => {
+  if (Porffor.type(obj) == Porffor.TYPES.stringobject) return __Porffor_string_ownGet(obj, key) !== undefined;
+  if (Porffor.type(obj) != Porffor.TYPES.array) return false;
+  const index: i32 = __Porffor_array_propertyKeyIndex(key);
+  if (index != -1) return __Porffor_array_has(obj as any[], index);
+  return __Porffor_array_isLengthKey(key);
+};
+
+// [[Get]] with a receiver, only getters see it
 export const __Porffor_object_getWithReceiver = (obj: any, key: any, receiver: any): any => {
+  let seen: boolean = false;
+  if (Porffor.type(obj) == Porffor.TYPES.object) {
+    const entryPtr: i32 = __Porffor_object_knownEntry(obj, key);
+    if (entryPtr != 0) if ((Porffor.IR.loadU8(entryPtr, 16) & 0b0001) == 0) return __Porffor_object_readValue(entryPtr);
+    const at: i32 = __Porffor_object_keyIndex(obj, key);
+    if (at > 0) return __Porffor_object_slotRead(obj, (at & 0xffff) - 1, receiver);
+    seen = at == 0;
+    if (seen) if (__Porffor_object_knownAbsent(obj)) return undefined;
+  } else if (Porffor.type(obj) == Porffor.TYPES.array) {
+    if (__Porffor_object_owns(obj, key) == 1) return obj[key];
+  }
+
   key = ecma262.ToPropertyKey(key);
   const hash: i32 = __Porffor_object_hash(key);
+  // null throws below
+  let plain: boolean = obj != null && hash != 212292208; // __proto__
   let proto: any = obj;
   while (proto != null) {
     if (Porffor.comptime.flag`hasFunc.Proxy`) {
       if (Porffor.type(proto) == Porffor.TYPES.proxy) return __Porffor_proxy_get(proto, key, receiver);
     }
 
-    const holder: any = __Porffor_object_underlying(proto);
-    const slot: i32 = __Porffor_object_find(holder, key, hash);
-    if (slot != 0) {
-      if ((__Porffor_object_slotFlags(holder, slot - 1) & 0b0001) == 0) break;
-
-      const get: Function = __Porffor_object_slotGetter(holder, slot - 1);
-      if (Porffor.IR.ptr(get) == 0) return undefined;
-      return Porffor.callThis(get, receiver);
+    if (Porffor.type(proto) == Porffor.TYPES.object) {
+      const slot: i32 = __Porffor_object_find(proto, key, hash);
+      if (slot != 0) return __Porffor_object_slotRead(proto, slot - 1, receiver);
+    } else {
+      if (__Porffor_object_ownElement(proto, key)) return proto[key];
+      // values of its own can be elsewhere
+      plain = false;
+      const holder: any = __Porffor_object_underlyingToRead(proto, Porffor.type(proto));
+      const slot: i32 = holder == null ? 0 : __Porffor_object_find(holder, key, hash);
+      if (slot != 0) {
+        if ((__Porffor_object_slotFlags(holder, slot - 1) & 0b0001) == 0) break;
+        return __Porffor_object_slotRead(holder, slot - 1, receiver);
+      }
     }
 
     const next: any = __Porffor_object_getPrototypeWithHidden(proto, Porffor.type(proto));
@@ -1858,7 +1870,9 @@ export const __Porffor_object_getWithReceiver = (obj: any, key: any, receiver: a
     proto = next;
   }
 
-  return obj[key];
+  if (!plain) return obj[key];
+  if (seen) __Porffor_object_learnAbsent(obj, key);
+  return undefined;
 };
 
 // per-site get caches, 16 words, empty words 0 (dictionaries never cache):
@@ -1987,6 +2001,9 @@ export const __Porffor_object_get_icOther = (_obj: any, key: i32, slot: i32): an
         return porf_box(*(const f64*)(v + 8 + (i & ~7u) + i * 8ull), v[i + (i & ~7u) * 8ull]);
       }`;
     } else {
+      if (Porffor.comptime.flag`hasFunc.Proxy`) {
+        if (type == Porffor.TYPES.proxy) if (Porffor.IR.loadI32(_obj, 0) == 2) return __Porffor_proxy_get(_obj, Porffor.as(key, Porffor.TYPES.bytestring), _obj);
+      }
       if (Porffor.fastOr(type == Porffor.TYPES.bytestring, type == Porffor.TYPES.number)) {
         const absent: i32 = Porffor.IR.loadI32(slot, 72);
         if (Porffor.fastAnd((absent >> 2) == icEpoch, (absent & __Porffor_object_icTypeBit(type)) != 0)) return undefined;
@@ -2453,6 +2470,65 @@ export const __Porffor_object_setIndexProto = (_obj: any, key: any, hash: i32, v
   return false;
 };
 
+// what OrdinarySet asks its receiver: 0 no such property, 1 a writable value, 2 anything else
+export const __Porffor_object_ownState = (obj: any, key: any, hash: i32): i32 => {
+  const flags: i32 = __Porffor_object_ownFlags(obj, key, hash);
+  if (flags == -1) return 0;
+  return (flags & 0b1001) == 0b1000 ? 1 : 2;
+};
+
+// what obj's own property key is: 1 accessor, 2 configurable, 4 enumerable, 8 writable, -1 when there is none
+export const __Porffor_object_ownFlags = (obj: any, key: any, hash: i32): i32 => {
+  if (Porffor.type(obj) == Porffor.TYPES.object) {
+    const slot: i32 = __Porffor_object_find(obj, key, hash);
+    return slot == 0 ? -1 : __Porffor_object_slotFlags(obj, slot - 1);
+  }
+  if (Porffor.type(obj) == Porffor.TYPES.array) if (Porffor.IR.loadI32(obj, 12) == 0) {
+    const index: i32 = __Porffor_array_propertyKeyIndex(key);
+    if (index != -1) return __Porffor_array_has(obj as any[], index) ? 0b1110 : -1;
+    return __Porffor_array_isLengthKey(key) ? 0b1000 : -1;
+  }
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (Porffor.type(obj) == Porffor.TYPES.proxy) return __Porffor_proxy_ownFlags(obj, key);
+  }
+  return __Porffor_object_descFlags(__Reflect_getOwnPropertyDescriptor(obj, key));
+};
+
+export const __Porffor_object_descFlags = (desc: any): i32 => {
+  if (desc === undefined) return -1;
+  let flags: i32 = 0;
+  if ('get' in desc) flags = 1;
+    else if (desc.writable) flags = 0b1000;
+  if (desc.configurable) flags |= 0b0010;
+  if (desc.enumerable) flags |= 0b0100;
+  return flags;
+};
+
+// then its [[DefineOwnProperty]]: a new value (state 1), or a new property
+export const __Porffor_object_defineValue = (obj: any, key: any, hash: i32, value: any, state: i32): boolean => {
+  if (Porffor.type(obj) == Porffor.TYPES.object) {
+    let slot: i32 = __Porffor_object_find(obj, key, hash);
+    if (Porffor.fastAnd(slot == 0, state == 0)) if (!__Porffor_object_isInextensible(obj)) slot = __Porffor_object_add(obj, key, hash, 0b1110) + 1;
+    if (slot != 0) if ((__Porffor_object_slotFlags(obj, slot - 1) & 0b1001) == 0b1000) {
+      __Porffor_object_slotWrite(obj, slot - 1, value);
+      return true;
+    }
+  }
+  if (Porffor.type(obj) == Porffor.TYPES.array) if (Porffor.IR.loadI32(obj, 12) == 0) {
+    const index: i32 = __Porffor_array_propertyKeyIndex(key);
+    if (index != -1) {
+      (obj as any[])[index] = value;
+      return true;
+    }
+    if (__Porffor_array_isLengthKey(key)) {
+      __Porffor_array_setLengthValue(obj as any[], value, false);
+      return true;
+    }
+  }
+  if (state == 1) return __Reflect_defineProperty(obj, key, { value });
+  return __Reflect_defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true });
+};
+
 // OrdinarySet with a receiver
 export const __Porffor_object_setWithReceiver = (obj: any, key: any, value: any, receiver: any): boolean => {
   key = ecma262.ToPropertyKey(key);
@@ -2463,9 +2539,21 @@ export const __Porffor_object_setWithReceiver = (obj: any, key: any, value: any,
       if (Porffor.type(proto) == Porffor.TYPES.proxy) return __Porffor_proxy_set(proto, key, value, receiver);
     }
 
-    if (Porffor.type(proto) == Porffor.TYPES.stringobject) if (__Porffor_string_ownGet(proto, key) !== undefined) return false;
-    const holder: any = __Porffor_object_underlying(proto);
-    const slot: i32 = __Porffor_object_find(holder, key, hash);
+    let holder: any = proto;
+    if (Porffor.type(proto) != Porffor.TYPES.object) {
+      if (Porffor.type(proto) == Porffor.TYPES.stringobject) if (__Porffor_string_ownGet(proto, key) !== undefined) return false;
+      if (Porffor.type(proto) == Porffor.TYPES.array) {
+        const index: i32 = __Porffor_array_propertyKeyIndex(key);
+        if (index != -1) {
+          if (__Porffor_array_has(proto as any[], index)) {
+            if (__Porffor_array_fixed(proto as any[]) == 2) return false;
+            break;
+          }
+        } else if (Porffor.IR.loadI32(proto, 12) == 0) if (__Porffor_array_isLengthKey(key)) break;
+      }
+      holder = __Porffor_object_underlyingToRead(proto, Porffor.type(proto));
+    }
+    const slot: i32 = holder == null ? 0 : __Porffor_object_find(holder, key, hash);
     if (slot != 0) {
       const tail: i32 = __Porffor_object_slotFlags(holder, slot - 1);
       if ((tail & 0b0001) == 0) {
@@ -2485,13 +2573,11 @@ export const __Porffor_object_setWithReceiver = (obj: any, key: any, value: any,
   }
 
   if (!Porffor.object.isObject(receiver)) return false;
-  const existing: any = __Reflect_getOwnPropertyDescriptor(receiver, key);
-  if (existing !== undefined) {
-    if (existing.writable !== true) return false;
-    return __Reflect_defineProperty(receiver, key, { value });
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (Porffor.type(receiver) == Porffor.TYPES.proxy) return __Porffor_proxy_setOwn(receiver, key, hash, value);
   }
-
-  return __Reflect_defineProperty(receiver, key, { value, writable: true, enumerable: true, configurable: true });
+  const state: i32 = __Porffor_object_ownState(receiver, key, hash);
+  return state != 2 && __Porffor_object_defineValue(receiver, key, hash, value, state);
 };
 
 // per-site set caches, 14 words, empty words 0:
@@ -2559,6 +2645,12 @@ export const __Porffor_object_set_icArray = (_obj: any, key: any, value: any, sl
 export const __Porffor_object_set_icRest = (_obj: any, key: i32, value: any, slot: i32, strict: i32): any => {
   const k: any = Porffor.as(key, Porffor.TYPES.bytestring);
   if (Porffor.type(_obj) == Porffor.TYPES.array) if (Porffor.IR.loadI32(_obj, 12) != 0) if (__Porffor_object_set_icArray(_obj, k, value, slot)) return value;
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (Porffor.type(_obj) == Porffor.TYPES.proxy) {
+      __Porffor_proxy_put(_obj, k, value, _obj, strict != 0);
+      return value;
+    }
+  }
   let hash: i32 = Porffor.IR.loadI32(slot, 64);
   if (hash == 0) hash = __Porffor_object_icHash(k, slot);
   return __Porffor_object_set_icMiss(_obj, k, value, hash, slot, strict);

@@ -1,4 +1,7 @@
 export const __Porffor_get_at = (o: any, k: any): any => {
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (Porffor.type(o) == Porffor.TYPES.proxy) return __Porffor_proxy_get(o, __Porffor_proxy_key(k), o);
+  }
   if (Porffor.type(k) == Porffor.TYPES.number) {
     if (Porffor.type(o) == Porffor.TYPES.array) {
       const arr: any[] = o as any[];
@@ -39,9 +42,21 @@ export const __Porffor_set_number = (o: any, k: any, v: any): boolean => {
   return false;
 };
 export const __Porffor_set_at = (o: any, k: any, v: any): void => {
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (Porffor.type(o) == Porffor.TYPES.proxy) {
+      __Porffor_proxy_put(o, __Porffor_proxy_key(k), v, o, false);
+      return;
+    }
+  }
   if (!__Porffor_set_number(o, k, v)) __Porffor_object_set(o, k, v);
 };
 export const __Porffor_set_atStrict = (o: any, k: any, v: any): void => {
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (Porffor.type(o) == Porffor.TYPES.proxy) {
+      __Porffor_proxy_put(o, __Porffor_proxy_key(k), v, o, true);
+      return;
+    }
+  }
   if (!__Porffor_set_number(o, k, v)) __Porffor_object_setStrict(o, k, v);
 };
 

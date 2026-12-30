@@ -3,9 +3,8 @@ export const __Reflect_get = (target: any, prop: any, receiver: any = target): a
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(target) == Porffor.TYPES.proxy) return __Porffor_proxy_get(target, ecma262.ToPropertyKey(prop), receiver);
   }
-  if (receiver !== target) return __Porffor_object_getWithReceiver(target, prop, receiver);
-
-  return target[prop];
+  if (Porffor.fastAnd(Porffor.type(receiver) == Porffor.type(target), Porffor.IR.ptr(receiver) == Porffor.IR.ptr(target))) return target[prop];
+  return __Porffor_object_getWithReceiver(target, prop, receiver);
 };
 
 export const __Reflect_set = (target: any, prop: any, value: any, receiver: any = target): boolean => {
@@ -23,14 +22,19 @@ export const __Reflect_set = (target: any, prop: any, value: any, receiver: any 
   )) {
     if (!__Porffor_typedArray_validIndex(target, prop)) return true;
   }
-  if (receiver !== target) return __Porffor_object_setWithReceiver(target, prop, value, receiver);
-
-  try {
-    target[prop] = value;
-    return true;
-  } catch {
-    return false;
+  // these keep properties of their own elsewhere
+  if (Porffor.fastAnd(receiver === target, Porffor.fastOr(
+    Porffor.type(target) == Porffor.TYPES.regexp,
+    Porffor.fastAnd(Porffor.type(target) >= Porffor.TYPES.uint8clampedarray, Porffor.type(target) <= Porffor.TYPES.float64array)
+  ))) {
+    try {
+      target[prop] = value;
+      return true;
+    } catch {
+      return false;
+    }
   }
+  return __Porffor_object_setWithReceiver(target, prop, value, receiver);
 };
 
 export const __Reflect_has = (target: any, prop: any): boolean => {
@@ -61,11 +65,7 @@ export const __Reflect_deleteProperty = (target: any, prop: any): boolean => {
     if (Porffor.type(target) == Porffor.TYPES.proxy) return __Porffor_proxy_delete(target, prop);
   }
 
-  try {
-    return delete target[prop];
-  } catch {
-    return false;
-  }
+  return __Porffor_object_delete(target, prop);
 };
 
 export const __Reflect_getOwnPropertyDescriptor = (target: any, prop: any): object | undefined => {
@@ -121,6 +121,8 @@ export const __Reflect_ownKeys = (target: any): (string | bytestring | symbol)[]
     if (Porffor.type(target) == Porffor.TYPES.proxy) return __Porffor_proxy_ownKeys(target);
   }
 
+  const list: any = __Porffor_object_shapeList(target, 4);
+  if (list !== undefined) return list;
   return __Porffor_object_ownKeys(target, 0b011);
 };
 

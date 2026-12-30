@@ -388,6 +388,9 @@ export const __Porffor_array_hasProperty = (O: any, k: number): boolean => {
   } else if (__Porffor_array_isTyped(O)) {
     return k < O.length;
   }
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (Porffor.type(O) == Porffor.TYPES.proxy) return __Porffor_proxy_has(O, __Porffor_proxy_key(k));
+  }
 
   return __Porffor_object_in(O, ecma262.ToPropertyKey(k));
 };
@@ -397,6 +400,9 @@ export const __Porffor_array_get = (O: any, k: number): any => {
     if (__Porffor_array_has(O as any[], k)) return (O as any[])[k];
     if (__Porffor_array_holeEmpty(O as any[])) return undefined;
     return __Porffor_object_get(O, k);
+  }
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (Porffor.type(O) == Porffor.TYPES.proxy) return __Porffor_proxy_get(O, __Porffor_proxy_key(k), O);
   }
 
   return O[k];
@@ -421,6 +427,12 @@ export const __Porffor_array_set = (O: any, k: number, V: any): void => {
     O[k] = V;
     return;
   }
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (Porffor.type(O) == Porffor.TYPES.proxy) {
+      __Porffor_proxy_put(O, __Porffor_proxy_key(k), V, O, true);
+      return;
+    }
+  }
 
   __Porffor_object_setStrict(O, k, V);
 };
@@ -434,6 +446,12 @@ export const __Porffor_array_deleteProperty = (O: any, k: number): void => {
     }
 
     if (__Porffor_object_underlyingPtr(O) == 0) return;
+  }
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (Porffor.type(O) == Porffor.TYPES.proxy) {
+      if (!__Porffor_proxy_delete(O, __Porffor_proxy_key(k))) throw new TypeError('Cannot delete proxy property');
+      return;
+    }
   }
 
   __Porffor_object_deleteStrict(O, ecma262.ToPropertyKey(k));

@@ -25,11 +25,26 @@ export const __Porffor_proxy_keys = (proxy: any, kind: i32): any[] => {
       continue;
     }
     if (isSymbol) continue;
-    if (kind == 0) {
-      const desc: any = __Porffor_proxy_getOwnPropertyDescriptor(proxy, key);
-      if (desc === undefined || !desc.enumerable) continue;
-    }
+    if (kind == 0) if (!__Porffor_proxy_enumerable(proxy, key)) continue;
     Porffor.array.fastPush(out, key);
+  }
+  return out;
+};
+
+export const __Porffor_proxy_enumerable = (proxy: any, key: any): boolean => {
+  const flags: i32 = __Porffor_proxy_ownFlags(proxy, key);
+  return Porffor.fastAnd(flags != -1, (flags & 0b0100) != 0);
+};
+
+// values (1) or pairs (2), each read before the next key is asked for
+export const __Porffor_proxy_list = (proxy: any, what: i32): any[] => {
+  const out: any[] = Porffor.array.new(4);
+  for (const key of __Porffor_proxy_ownKeys(proxy)) {
+    if (Porffor.type(key) == Porffor.TYPES.symbol) continue;
+    if (!__Porffor_proxy_enumerable(proxy, key)) continue;
+    const value: any = __Porffor_proxy_get(proxy, key, proxy);
+    if (what == 1) Porffor.array.fastPush(out, value);
+      else Porffor.array.fastPush(out, [ key, value ]);
   }
   return out;
 };
@@ -125,23 +140,30 @@ export const __Porffor_object_ownKeys = (_obj: any, kind: i32): any[] => {
   return out;
 };
 
-// straight from the shape: keys (0), values (1) or pairs (2), undefined when getters could run
+// straight from the shape: keys (0), values (1) or pairs (2), or whatever it has: names (3), names and symbols (4).
+// undefined when it isn't as simple as that, or getters could run
 export const __Porffor_object_shapeList = (obj: any, what: i32): any => {
   if (Porffor.type(obj) != Porffor.TYPES.object) return undefined;
   if (Porffor.IR.ptr(obj) == 0) return undefined;
   const shape: i32 = Porffor.IR.loadU16(obj, 6);
   if (shape == 0) return undefined;
   const size: i32 = Porffor.IR.loadU16(obj, 0);
-  if (size != 0) if ((__Porffor_object_shapeKind(shape) & (what == 0 ? 0b001 : 0b011)) != 0) return undefined;
+  const getters: boolean = Porffor.fastOr(what == 1, what == 2);
+  if (size != 0) if ((__Porffor_object_shapeKind(shape) & (getters ? 0b011 : 0b001)) != 0) return undefined;
 
   const out: any[] = Porffor.array.new(size);
+  const wanted: i32 = what > 2 ? 0 : 0b00100;
+  let symbols: i32 = 0;
   for (let n: i32 = 0; n < size; n++) {
     const d: i32 = __Porffor_object_shapeDescriptors(shape) + 8 + n * 12;
     const keyType: i32 = Porffor.IR.loadU8(d, 9);
-    if (keyType == Porffor.TYPES.symbol) continue;
-    if ((Porffor.IR.loadU8(d, 8) & 0b10100) != 0b00100) continue;
+    if (keyType == Porffor.TYPES.symbol) {
+      symbols++;
+      continue;
+    }
+    if ((Porffor.IR.loadU8(d, 8) & (0b10000 | wanted)) != wanted) continue;
     const key: any = Porffor.as(Porffor.IR.loadI32(d, 4), keyType);
-    if (what == 0) Porffor.array.fastPush(out, key);
+    if (!getters) Porffor.array.fastPush(out, key);
       else if (what == 1) Porffor.array.fastPush(out, __Porffor_object_slotValue(obj, n));
       else {
         const entry: any[] = Porffor.array.new(2);
@@ -149,6 +171,10 @@ export const __Porffor_object_shapeList = (obj: any, what: i32): any => {
         Porffor.array.fastPush(entry, __Porffor_object_slotValue(obj, n));
         Porffor.array.fastPush(out, entry);
       }
+  }
+  if (Porffor.fastAnd(what == 4, symbols != 0)) for (let n: i32 = 0; n < size; n++) {
+    const d: i32 = __Porffor_object_shapeDescriptors(shape) + 8 + n * 12;
+    if (Porffor.fastAnd(Porffor.IR.loadU8(d, 9) == Porffor.TYPES.symbol, (Porffor.IR.loadU8(d, 8) & 0b10000) == 0)) Porffor.array.fastPush(out, __Porffor_object_slotKey(obj, n));
   }
   return out;
 };
@@ -168,6 +194,9 @@ export const __Object_values = (obj: any): any[] => {
   const list: any = __Porffor_object_shapeList(obj, 1);
   if (list !== undefined) return list;
   if (obj == null) throw new TypeError('Argument is nullish, expected object');
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (Porffor.type(obj) == Porffor.TYPES.proxy) return __Porffor_proxy_list(obj, 1);
+  }
 
   const keys: any[] = __Object_keys(obj);
   const size: i32 = keys.length;
@@ -181,6 +210,9 @@ export const __Object_values = (obj: any): any[] => {
 export const __Object_entries = (obj: any): [ string | bytestring, any ][] => {
   const list: any = __Porffor_object_shapeList(obj, 2);
   if (list !== undefined) return list;
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (Porffor.type(obj) == Porffor.TYPES.proxy) return __Porffor_proxy_list(obj, 2);
+  }
   const keys: any[] = __Object_keys(obj);
   const size: i32 = keys.length;
   const out: any[] = Porffor.array.new(size);
@@ -224,7 +256,7 @@ export const __Object_prototype_hasOwnProperty = function (this: any, prop: any)
   const p: any = ecma262.ToPropertyKey(prop);
   if (this == null) throw new TypeError('Argument is nullish, expected object');
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
-    if (Porffor.type(this) == Porffor.TYPES.proxy) return __Porffor_proxy_getOwnPropertyDescriptor(this, p) !== undefined;
+    if (Porffor.type(this) == Porffor.TYPES.proxy) return __Porffor_proxy_ownFlags(this, p) != -1;
   }
 
   if (Porffor.type(this) == Porffor.TYPES.object) {
@@ -418,8 +450,7 @@ export const __Object_assign = <T>(target: T, ...sources: any[]): T | NumberObje
     if (Porffor.comptime.flag`hasFunc.Proxy`) {
       if (Porffor.type(src) == Porffor.TYPES.proxy) {
         for (const key of __Porffor_proxy_ownKeys(src)) {
-          const desc: any = __Porffor_proxy_getOwnPropertyDescriptor(src, key);
-          if (desc !== undefined && desc.enumerable) target[key] = __Porffor_proxy_get(src, key, src);
+          if (__Porffor_proxy_enumerable(src, key)) target[key] = __Porffor_proxy_get(src, key, src);
         }
         continue;
       }
@@ -483,10 +514,7 @@ export const __Object_prototype_propertyIsEnumerable = function (this: any, prop
   const p: any = ecma262.ToPropertyKey(prop);
   if (this == null) throw new TypeError('Argument is nullish, expected object');
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
-    if (Porffor.type(this) == Porffor.TYPES.proxy) {
-      const desc: any = __Porffor_proxy_getOwnPropertyDescriptor(this, p);
-      return desc !== undefined && desc.enumerable;
-    }
+    if (Porffor.type(this) == Porffor.TYPES.proxy) return __Porffor_proxy_enumerable(this, p);
   }
   if (Porffor.fastAnd(Porffor.type(this) >= Porffor.TYPES.uint8clampedarray, Porffor.type(this) <= Porffor.TYPES.float64array)) {
     const n: any = __Porffor_typedArray_numericKey(p);
@@ -678,6 +706,8 @@ export const __Object_getOwnPropertyNames = (obj: any): (string | bytestring)[] 
     if (Porffor.type(obj) == Porffor.TYPES.proxy) return __Porffor_proxy_keys(obj, 1);
   }
 
+  const list: any = __Porffor_object_shapeList(obj, 3);
+  if (list !== undefined) return list;
   return __Porffor_object_ownKeys(obj, 0b001);
 };
 
@@ -1147,8 +1177,7 @@ export const __Porffor_object_spread = (dst: object, src: any): object => {
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(src) == Porffor.TYPES.proxy) {
       for (const key of __Porffor_proxy_ownKeys(src)) {
-        const desc: any = __Porffor_proxy_getOwnPropertyDescriptor(src, key);
-        if (desc !== undefined && desc.enumerable) Porffor.object.expr.init(dst, key, __Porffor_proxy_get(src, key, src));
+        if (__Porffor_proxy_enumerable(src, key)) Porffor.object.expr.init(dst, key, __Porffor_proxy_get(src, key, src));
       }
       return dst;
     }
@@ -1193,8 +1222,7 @@ export const __Porffor_object_rest = (dst: object, src: any, ...blocklist: any[]
     if (Porffor.type(src) == Porffor.TYPES.proxy) {
       for (const key of __Porffor_proxy_ownKeys(src)) {
         if (Porffor.callThis(__Array_prototype_includes, blocklist, key)) continue;
-        const desc: any = __Porffor_proxy_getOwnPropertyDescriptor(src, key);
-        if (desc !== undefined && desc.enumerable) Porffor.object.expr.init(dst, key, __Porffor_proxy_get(src, key, src));
+        if (__Porffor_proxy_enumerable(src, key)) Porffor.object.expr.init(dst, key, __Porffor_proxy_get(src, key, src));
       }
       return dst;
     }

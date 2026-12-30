@@ -4366,6 +4366,19 @@ static u8 porf_keys_none;
 static u32 porf_key_entries[32768];
 // of a text or a symbol
 static inline jsbits porf_key_bits(jsval k) { return JV_PATTERN | (u64)(k.type & 0xFF) << 43 | (u32)k.val; }
+// the index a text is, else -1. wide: 2 bytes a char
+static inline i32 porf_text_index(u32 p, i32 wide) {
+  const u8* const s = MEM + p + 4u;
+  const u32 n = *(const u32*)(MEM + p);
+  if (n - 1u > 9u) return -1;
+  u64 v = 0;
+  for (u32 i = 0; i < n; i++) {
+    const u32 d = (wide ? *(const u16*)(s + i * 2u) : s[i]) - 48u;
+    if (d > 9u || (v == 0u && i != 0u)) return -1;
+    v = v * 10u + d;
+  }
+  return v < 2147483647u ? (i32)v : -1;
+}
 // two slots for keys that meet, the second for the one that came first
 static inline porf_key_slot* porf_key_at(jsbits k, u32 shape) { return &porf_key_slots[((u32)k + (shape << 16)) * 2654435769u >> 22 << 1]; }
 static inline u32 porf_key_mix(jsbits k, u32 o) { return ((u32)k + o * 3u) * 2654435769u; }
@@ -6715,6 +6728,15 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_ic_learn(jsval o, i32 key, i32 slot) {
 // o[k] by the key's address. null has shape 0 and no entries
 #define PORF_IS_OBJECT(b) ((b) >> 43 == (JV_PATTERN >> 43 | ${TYPES.object}u))
 #define PORF_IS_BYTES(b) ((b) >> 43 == (JV_PATTERN >> 43 | ${TYPES.bytestring}u))
+#define PORF_IS_ARRAY(b) ((b) >> 43 == (JV_PATTERN >> 43 | ${TYPES.array}u))
+// the element of an array a key stands for, -1 for other keys
+${sti}i32 porf_key_element(jsbits k) {
+  if (PORF_IS_BYTES(k)) return porf_text_index((u32)k, 0);
+  if ((k & JV_PATTERN) == JV_PATTERN) return -1;
+  const f64 d = porf_bits_to_f64(k);
+  return d >= 0 && d < 2147483647.0 && (f64)(i32)d == d ? (i32)d : -1;
+}
+${sti}i32 porf_key_is_length(jsbits k) { return PORF_IS_BYTES(k) && *(const u32*)(MEM + (u32)k) == 6u && memcmp(MEM + (u32)k + 4u, "length", 6) == 0; }
 // see __Porffor_object_hash
 ${sti}u32 porf_key_hash(u32 p) {
   const u8* s = MEM + p + 4u;
@@ -6799,8 +6821,14 @@ ${sti}PORF_ALWAYS_INLINE i32 porf_dict_index(jsbits o, jsbits k, u32* h, u32* at
 }
 // nobody up the prototype chain has a key with this hash
 ${sti}i32 porf_chain_lacks(const u8* p, u32 h) { return *(const u32*)(p + 8) == 0u && (p[5] != 0u || porf_root_lacks(h)); }
+${sti}i32 porf_arr_key_own(u32 a, jsbits k) {
+  const i32 i = porf_key_element(k);
+  if (i < 0) return porf_key_is_length(k) ? 1 : -1;
+  return porf_arr_has_own(a, (u32)i) ? 1 : PORF_ARR_UNDERLYING(a) != 0u ? -1 : porf_index_keys ? 2 : 0;
+}
 // 1: has it, 0: neither it nor its prototypes, 2: not itself, -1: not known here
 ${st}PORF_NOINLINE i32 porf_key_own(jsbits o, jsbits k) {
+  if (PORF_IS_ARRAY(o)) return porf_arr_key_own((u32)o, k);
   if (!PORF_IS_OBJECT(o) || (u32)o == 0u) return -1;
   const u8* const p = MEM + (u32)o;
   const u32 shape = *(const u16*)(p + 6);
@@ -6841,6 +6869,10 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_key_find(jsbits o, jsbits k) {
       const u8* const e = MEM + *(const u32*)(p + 12) + (u32)(i - 1) * 20ull;
       if (!(e[16] & 1u) && e[17] != ${TYPES.__porffor_rope}) return porf_box(porf_load_un_f64(e + 8), e[17]);
     } else if (i == 0 && porf_chain_lacks(p, h)) return JV_UNDEFINED;
+  } else if (PORF_IS_ARRAY(o)) {
+    const i32 i = porf_key_element(k);
+    if (i >= 0) { if (porf_arr_has_own((u32)o, (u32)i)) return porf_arr_get((u32)o, (u32)i); }
+      else if (porf_key_is_length(k)) return porf_box_num((f64)(u32)PORF_ARR_LEN((u32)o));
   }
   return ${getAt}(porf_unpack(o), porf_unpack(k));
 }
@@ -6931,8 +6963,16 @@ ${st}i32 porf_dict_put(jsbits o, jsbits k, jsval v) {
   return 1;
 }
 ` : ''}
-${[ [ setAt, 'porf_key_set' ], [ setAtStrict, 'porf_key_set_strict' ] ].map(([ other, name ]) => other ? `PORF_CC jsval ${other}(jsval, jsval, jsval);
-${st}PORF_NOINLINE PORF_CC void ${name}_other(jsbits o, jsbits k, jsval v) { if (!porf_dict_put(o, k, v)) ${other}(porf_unpack(o), porf_unpack(k), v); }
+${setAt || setAtStrict ? `// an element by its text
+${st}i32 porf_arr_put(jsbits o, jsbits k, jsval v) {
+  if (!PORF_IS_ARRAY(o) || !PORF_IS_BYTES(k) || PORF_ARR_UNDERLYING((u32)o) != 0u) return 0;
+  const i32 i = porf_text_index((u32)k, 0);
+  if (i < 0 || (porf_index_keys && !porf_arr_has_own((u32)o, (u32)i))) return 0;
+  porf_arr_set((u32)o, (u32)i, v);
+  return 1;
+}
+` : ''}${[ [ setAt, 'porf_key_set' ], [ setAtStrict, 'porf_key_set_strict' ] ].map(([ other, name ]) => other ? `PORF_CC jsval ${other}(jsval, jsval, jsval);
+${st}PORF_NOINLINE PORF_CC void ${name}_other(jsbits o, jsbits k, jsval v) { if (!porf_dict_put(o, k, v) && !porf_arr_put(o, k, v)) ${other}(porf_unpack(o), porf_unpack(k), v); }
 ${st}PORF_NOINLINE PORF_CC void ${name}(jsbits o, jsbits k, jsval v) { if (!porf_key_put(o, k, v)) ${name}_other(o, k, v); }
 ` : '').join('')}
 
