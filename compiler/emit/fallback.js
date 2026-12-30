@@ -618,8 +618,9 @@ export default (Body, Emitter) => {
   };
   const box2 = [ { name: '#o', type: C.u64 }, { name: '#k', type: C.u64 } ];
   const key = b => {
-    b.line('if (UNLIKELY(JMAYOBJECT(porf_unpack(tk)))) {');
-    b.line(`tk = ${b.em.conv(b.builtin('__ecma262_ToPrimitive_String', [ { av: ANY, rep: 'box', code: 'tk' } ]), 'box')};`);
+    const big = b.em.link.bigints();
+    b.line(`if (UNLIKELY(JMAYOBJECT(porf_unpack(tk))${big ? ` || (tk >> 43 & 0xFF) == ${TYPES.bigint}` : ''})) {`);
+    b.line(`tk = ${b.em.conv(b.builtin(big ? '__ecma262_ToPropertyKey' : '__ecma262_ToPrimitive_String', [ { av: ANY, rep: 'box', code: 'tk' } ]), 'box')};`);
     b.line('}');
   };
   E.typedHas = function () {
