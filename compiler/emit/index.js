@@ -2375,7 +2375,7 @@ export class Body {
         case 'trypush': {
           const n = i.x.n;
           this.line(`tf${n} = porf_try_depth++;`);
-          this.line(`if (_setjmp(porf_try_ensure()[tf${n}]) == 0) ${this.jump(b, b.succs[0])}`);
+          this.line(`if (porf_try_save(porf_try_ensure()[tf${n}]) == 0) ${this.jump(b, b.succs[0])}`);
           this.line(`Lh${n}:;`);
           this.line(`porf_try_depth = tf${n};`);
           // returning passes by handlers
@@ -2446,7 +2446,7 @@ export class Body {
     for (const { n, p, m, w } of new Set([ ...new Set(this.views.values()) ].flatMap(x => [ ...x.list.values() ]))) out.push(`u32 ${n}; char *${p};${m ?? w ? ` u32 ${m ?? w};` : ''}`);
     for (const [ b, s ] of this.c.mem) if (!isBot(s.av)) {
       const rep = slotRep(s.av, !!s.nz), start = s.av.f & U ? ` = ${this.em.conv(this.em.constV(undefined), rep, s.av)}` : '';
-      out.push(this.wideMem(s) ? `volatile f64 m${b.id}_v = 0; volatile u64 m${b.id}_t = 0;` : `volatile ${CTYPE[rep]} m${b.id}${start};`);
+      out.push(this.wideMem(s) ? `f64 m${b.id}_v = 0; u64 m${b.id}_t = 0; PORF_IN_MEMORY(m${b.id}_v); PORF_IN_MEMORY(m${b.id}_t);` : `${CTYPE[rep]} m${b.id}${start}; PORF_IN_MEMORY(m${b.id});`);
     }
     for (let n = 0; n < this.tries; n++) out.push(`i32 tf${n};`);
     for (const [ i, rep ] of this.results ?? []) out.push(`${CTYPE[rep]} r${i.id};`);
