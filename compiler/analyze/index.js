@@ -1215,14 +1215,14 @@ export class Analysis {
     const given = generic ? '' : this.callbacks(cls, args), lit = generic ? '' : this.literals(cls, lits) + given;
     key += lit;
     let c = this.clones.get(key);
-    const shared = c || generic ? null : this.perFn.get(fn)?.shared;
-    if (shared) return this.frozen ? shared : this.join(shared, cls, argc);
-    if (!c && this.frozen) {
-      // narrower than anything seen, the general version takes it
-      const general = String(cls.id) + (counted ? 'a' + argc : '');
-      c = this.clones.get(general + lit) ?? this.clones.get(general);
+    if (this.frozen && !(c && (generic || this.takes(c, thisv, args)))) {
+      // a fast version knows more about the values than the analysis did, so the key can be that of a version made for other calls
+      const per = this.perFn.get(fn), fits = x => x.cls === cls && !x.generic && (x.argc ?? argc) === argc && (!x.custom || x.custom === custom);
+      c = (generic ? this.clones.get(String(cls.id)) : per && [ ...per.list.filter(fits), per.shared ].find(x => x && this.takes(x, thisv, args))) ?? (this.only ? null : c);
       if (!c) throw new NoClone('no clone for ' + key);
     }
+    const shared = c || generic ? null : this.perFn.get(fn)?.shared;
+    if (shared) return this.join(shared, cls, argc);
     if (!c) {
       const ssa = this.ssaOf(fn);
       let per = this.perFn.get(fn);
@@ -3328,6 +3328,11 @@ export class Analysis {
     if (rest !== null) for (let k = n; k < args.length; k++) this.write(t.rest, args[k]);
     if (t.all && args.length > seen) { for (let k = seen; k < args.length; k++) this.escape(args[k]); this.sees(); }
     return this.result(t);
+  }
+  // whether a version was analyzed for these values
+  takes(t, thisv, args) {
+    const n = t.rest ? +t.fn.rest : t.args.length, has = (s, v) => s.loose || V.covers(s.av, v);
+    return has(t.thisv, this.givenThis(t, thisv)) && t.args.every((s, k) => k >= n || has(s, args[k] ?? UNDEF)) && (!t.rest || args.every((v, k) => k < n || has(t.rest, v)));
   }
   givenThis(t, v) {
     if (t.sloppy && v.f & NIL) v = join(V.without(v, NIL), this.avOf(this.realm.global));

@@ -481,7 +481,11 @@ export class Emitter {
     if (bindsFirst(c.fn)) f.coroInit = true;
     const made = this.main || isWrapper(c) ? null : specialize(this.a, c), fast = made ? new Body(this, c, made, slow) : null;
     if (!fast) return slow.write(f);
-    fast.write(f);
+    this.a.only = made;
+    try { fast.write(f); } catch (e) {
+      if (!(e instanceof NoClone)) throw e;
+      return new Body(this, c, c, null).write(f);
+    } finally { this.a.only = null; }
     if (!fast.exits.length) return;
     slow.writeSlow(fast, c.slowFunc);
   }

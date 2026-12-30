@@ -59,7 +59,7 @@ export default B => {
 
   B.superCall = function (i) {
     const parent = this.val(i.a[0]), target = this.val(i.a[1]), spread = i.op === 'superspread';
-    const self = this.param('this', this.c.thisv), done = r => this.assign(i, r);
+    const own = this.param('this', this.c.thisv), self = { ...own, av: withFlags(own.av, O) }, done = r => this.assign(i, r);
     const result = r => this.constructed(r, self, done);
     const known = (x, f) => {
       if (!x.fn?.constructs) return this.line(this.throwText('TypeError', 'Super constructor is not a constructor'));
