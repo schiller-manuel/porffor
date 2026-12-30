@@ -758,6 +758,12 @@ export class Analysis {
     for (const [ f, p ] of [ [ S, 'String' ], [ NUM, 'Number' ], [ BOOL, 'Boolean' ] ]) if (v.f & f) up(this.clsOf(this.realm[p + 'Prototype']));
     return out;
   }
+  // with all it inherits from, itself first
+  chain(x) {
+    const out = [ x ];
+    for (const p of out) for (const q of this.protosOf(p) ?? EMPTY) if (!out.includes(q)) out.push(q);
+    return out;
+  }
   moved(x) {
     if (x.moved) return;
     x.moved = true;
@@ -2130,8 +2136,7 @@ export class Analysis {
   listing(o) { if (this.now && !this.frozen) (o.enumerated ??= new Set()).add(this.now); return true; }
   finds(o, key) {
     if (key === 'length' && (o.kind === 'array' || o.kind === 'func')) return true;
-    for (let p = o; p; p = p.proto) if (this.field(p, key).exists || p.anything) return true;
-    return false;
+    return this.chain(o).some(p => this.field(p, key).exists || p.anything || p.protoSlot && this.protosOf(p) === null);
   }
 
   memSlot(c, b) {
@@ -2768,7 +2773,7 @@ export class Analysis {
       if (numbered) {
         r = join(r, UNDEF);
         for (const n of numbered) r = join(r, this.lookup(x, n, c, i));
-        for (let p = x; p; p = p.proto) if (p.extra) r = join(r, this.read(p.extra));
+        for (const p of this.chain(x)) if (p.extra) r = join(r, this.read(p.extra));
         if (!(named & ~U)) continue;
       }
       const more = names || this.keyStrings(V.without(k, NUM | NZ));
@@ -2841,7 +2846,7 @@ export class Analysis {
   indexes(x, k) {
     if (!(k.f & NUM) || constOf(V.withFlags(k, NUM | NZ, [])) || x.protoSlot) return null;
     const out = new Set();
-    for (let p = x; p; p = p.proto) {
+    for (const p of this.chain(x)) {
       if (p.instsSeen !== p.insts.length) {
         p.instsSeen = p.insts.length;
         p.instNames = [];
@@ -2887,10 +2892,11 @@ export class Analysis {
       this.write(x.elem, join(v, UNDEF)); this.write(x.extra, v);
       return;
     }
-    for (let p = x; p; p = p.proto) { if (!p.realm) this.asking(p); if (p.anyAccess) { const f = this.read(p.anyAccess.setter); if (!isBot(f)) this.callBack(f, objOf(x, x.single), [ v ]); } }
+    const above = this.chain(x);
+    for (const p of above) { if (!p.realm) this.asking(p); if (p.anyAccess) { const f = this.read(p.anyAccess.setter); if (!isBot(f)) this.callBack(f, objOf(x, x.single), [ v ]); } }
     // the first version already handles the known names
     if (this.frozen && !x.extra) return;
-    for (let p = x; p; p = p.proto) if (!p.realm && p.accessors) {
+    for (const p of above) if (!p.realm && p.accessors) {
       this.expose(x);
       for (const f of [ ...p.fields.values() ]) if (f.accessor && !isPrivate(f.name)) { const g = this.read(f.setter); if (isBot(g)) this.throws('TypeError'); else this.callBack(g, objOf(x, x.single), [ v ]); }
     }
@@ -2911,7 +2917,7 @@ export class Analysis {
     for (const f of x.fields.values()) if (f.exists && !(f.accessor && isBot(f.av)) && this.wild(x, f.name)) this.write(f, v);
   }
   namesOf(x, k) {
-    for (let p = x; p; p = p.proto) if (p.extra && !constOf(k)) return null;
+    if (!constOf(k) && this.chain(x).some(p => p.extra)) return null;
     const numbered = this.indexes(x, k), out = this.keyStrings(numbered === null ? k : V.without(k, NUM | NZ));
     return out && numbered ? [ ...numbered, ...out ] : out;
   }
@@ -2974,7 +2980,7 @@ export class Analysis {
     for (const x of from) {
       (x.enumerated ??= new Set()).add(this.now);
       for (const y of x.insts) for (const n of y.props.keys()) this.field(x, n);
-      if (!list) for (let p = x; p; p = p.proto) for (const f of p.fields.values()) if (f.exists && !isPrivate(f.name) && !isSymbolName(f.name) && (p === x || f.e)) names.add(f.name);
+      if (!list) for (const p of this.chain(x)) for (const f of p.fields.values()) if (f.exists && !isPrivate(f.name) && !isSymbolName(f.name) && (p === x || f.e)) names.add(f.name);
     }
     for (const x of [ ...to, ...from ]) this.anyKey(x);
     let more = rest;
