@@ -74,6 +74,7 @@ export class Cls {
     this.changed = false;
     this.holed = false; // from a literal with holes
     this.anyName = false; // not only names that end in a number
+    this.closed = false; // static ones that take no more properties
     this.anyText = false;
     this.extra = null; // written under names only known at runtime
     this.fn = null;
@@ -198,9 +199,9 @@ const poolsOf = (it, protos, made) => {
     let k = shapes.get(v);
     if (k !== undefined) return k;
     k = null;
-    if (v.kind === 'array') { if (!v.props.size && v.proto === it.realm.ArrayPrototype && !v.elems.includes(HOLE)) k = '[' + v.elems.reduce((r, x) => { const k = kind(x); return k < r ? k : r; }, '~~~'); }
+    if (v.kind === 'array') { if (!v.closed && !v.props.size && v.proto === it.realm.ArrayPrototype && !v.elems.includes(HOLE)) k = '[' + v.elems.reduce((r, x) => { const k = kind(x); return k < r ? k : r; }, '~~~'); }
       else if (v.kind === 'host' && v.data && !v.props.size) k = `<${v.type}`;
-      else if (v.kind === 'object' && [ ...v.props.values() ].every(p => p.e && !p.ro && !p.fixed && !p.get && !p.set)) k = `${v.proto?.id}\0${[ ...v.props.keys() ].join('\0')}`;
+      else if (v.kind === 'object' && [ ...v.props.values() ].every(p => p.e && !p.get && !p.set && !!p.ro === (v.closed === 'freeze') && !!p.fixed === (v.closed === 'freeze' || v.closed === 'seal'))) k = `${v.closed ?? ''}${v.proto?.id}\0${[ ...v.props.keys() ].join('\0')}`;
     shapes.set(v, k);
     return k;
   };
@@ -421,6 +422,7 @@ export class Analysis {
     if (pool) {
       c = this.keyed('pool ' + pool[0].id, () => this.newCls(o.kind, o.proto && this.clsOf(o.proto), o.kind));
       c.insts = pool;
+      c.closed = !!o.closed;
       for (const x of pool) this.byObj.set(x, c);
       if (c.elem) {
         c.least = pool.reduce((n, x) => Math.min(n, x.elems.length), Infinity);
@@ -445,7 +447,8 @@ export class Analysis {
       else if (kind === 'array' && o.elems.includes(HOLE) && (o.holed || o.elems.includes(undefined))) { c.holed = true; this.expose(c); for (const x of o.elems) this.write(c.elem, x === HOLE ? UNDEF : this.avOf(x)); }
       else if (kind === 'array') for (const x of o.elems) this.start(c.elem, x === HOLE ? UNDEF : this.avOf(x));
     if (this.ownLibrary && !c.realm && kind !== 'func') this.loosen(c);
-    if (o.closed) { this.expose(c); this.throws('TypeError'); } // the general form knows what can't be written
+    // the general form knows what can't be written, what nothing writes keeps its layout
+    if (o.closed) if (kind === 'object') c.closed = true; else { this.expose(c); this.throws('TypeError'); }
     return c;
   }
   instanceOf(proto) {
@@ -2412,6 +2415,7 @@ export class Analysis {
       if (x.native === '*') { this.setNative(v, constAV(key)); continue; }
       const own = this.field(x, key);
       this.read(own);
+      if (x.closed && !own.exists) this.expose(x);
       if (own.accessor) { this.callSetter(c, i, own, x, v); continue; }
       if (x.anyAccess && this.wild(x, key)) { const f = this.read(x.anyAccess.setter); if (!isBot(f)) this.callBack(f, objOf(x, x.single), [ v ]); }
       if (x.loose) this.throws('TypeError');
@@ -2477,6 +2481,7 @@ export class Analysis {
     for (const x of o.o) {
       if (x.kind === 'array' && key === 'length' || x.loose && !x.realm && !known(x)) { this.loosen(x); this.escape(v); continue; }
       if (this.now && x.enumerated && !this.field(x, key).exists) for (const n of x.enumerated) this.push(n);
+      if (x.closed) this.expose(x);
       if (x.loose) this.throws('TypeError'); else this.asking(x);
       const f = this.field(x, key);
       if (!f.exists) f.e = e;
@@ -2488,6 +2493,7 @@ export class Analysis {
     if (kind !== 'get' && kind !== 'set') return this.define(o, key, fn, e);
     if (o.f & O) this.escape(fn);
     for (const x of o.o) {
+      if (x.closed) { this.expose(x); this.throws('TypeError'); }
       const f = this.field(x, key);
       this.accessor(f);
       if (!f.exists) { this.there(f); f.e = e; for (const r of f.readers) this.push(r); }
@@ -2671,6 +2677,7 @@ export class Analysis {
     this.write(x.anyAccess.setter, set);
   }
   setAny(x, v, k) {
+    if (x.closed) this.expose(x);
     if (x.loose) this.throws('TypeError'); else this.asking(x);
     if (x.kind === 'array') {
       if (!x.anyText) { x.anyText = true; for (const n of x.extra.readers) this.push(n); }
