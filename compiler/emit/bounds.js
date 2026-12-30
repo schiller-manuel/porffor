@@ -110,7 +110,7 @@ export default B => {
     const length = (v, b, w = false) => {
       let r = views.get(b);
       while (!r.own.has(v.base)) r = r.around;
-      return name(w ? v.w : v.n, { b: r.header, lo: 0, hi: 2 ** 32 });
+      return name(w ? v.w : v.n, { b: r.header, lo: v.hope || this.av(v.base).f ? 0 : this.av(v.base).least, hi: 2 ** 32 });
     };
 
     // from each side of branches

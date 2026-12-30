@@ -984,7 +984,7 @@ export class Analysis {
     this.write(this.nameSlot('*'), v);
   }
 
-  avOf(v) { return v instanceof HObj ? objOf(this.clsOf(v), v) : v instanceof Moment ? V.int(-V.MAX_INT, V.MAX_INT) : constAV(v); }
+  avOf(v) { return v instanceof HObj ? V.atLeast(objOf(this.clsOf(v), v), v.type in V.ELEMENTS ? v.list.length : 0) : v instanceof Moment ? V.int(-V.MAX_INT, V.MAX_INT) : constAV(v); }
 
   field(c, key) {
     let f = c.fields.get(key);
@@ -2816,6 +2816,8 @@ export class Analysis {
       return r;
     }
     for (const x of o.o) r = join(r, this.heldBy(x, o.inst, key) ?? this.lookup(x, key, c, i));
+    // of typed arrays only
+    if (key === 'length' && o.least && !o.f && V.buffers(o)) r = V.int(o.least, r.hi);
     return r;
   }
   owns(x, key) {
@@ -3021,7 +3023,7 @@ export class Analysis {
       let m = x.gives && key === 'next' ? ANY : this.heldBy(x, o.inst, key) ?? this.lookup(x, key, i && c, i);
       if (x.loose && known(x) && this.gotten(x, key)) out.gets = true;
       // functions that aren't typed are called together
-      if (x.loose && known(x) || !isTyped(x) && !m.f && m.o.length === 1 && /^Function\.prototype\.(call|apply)$/.test(m.o[0].native)) { recv = join(recv, objOf(x, o.inst)); f = join(f, m); } else out.push([ objOf(x, o.inst), m ]);
+      if (x.loose && known(x) || !isTyped(x) && !m.f && m.o.length === 1 && /^Function\.prototype\.(call|apply)$/.test(m.o[0].native)) { recv = join(recv, objOf(x, o.inst)); f = join(f, m); } else out.push([ V.withFlags(o, 0, [ x ]), m ]);
     }
     if (recv.o.length) out.push([ recv, f ]);
     return out;
@@ -3083,7 +3085,7 @@ export class Analysis {
           else if (k.f & S) for (const s of k.s) r = join(r, this.lookup(x, s, c, i));
         continue;
       }
-      if (x.kind === 'host' && x.type in V.ELEMENTS && !(k.f & ~(NUM | NZ | U)) && !k.o.length) { r = join(r, join(V.ELEMENTS[x.type].av, UNDEF)); continue; }
+      if (x.kind === 'host' && x.type in V.ELEMENTS && !(k.f & ~(NUM | NZ | U)) && !k.o.length) { r = join(r, join(V.ELEMENTS[x.type].av, V.within(o, k) ? BOT : UNDEF)); continue; }
       if (x.loose && !x.realm && !known(x)) { this.escape(k); this.unknown(); r = join(r, ANY); continue; }
       const numbered = this.indexes(x, k), names = numbered === null && this.keyStrings(k);
       if (names === null) { this.escape(k); r = join(r, this.anyProp(x, k)); continue; }

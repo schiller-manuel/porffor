@@ -3,7 +3,7 @@ import { litOf, NoClone, suspends, WRAPPED, SOME, slicesArgs } from '../analyze/
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst } from './ops.js';
 import { tries } from '../analyze/build.js';
-import { ELEMENTS, C_TYPES, buffers, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolName, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, isStatic, mayTrue, mayFalse } from '../analyze/value.js';
+import { ELEMENTS, C_TYPES, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolName, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, isStatic, mayTrue, mayFalse } from '../analyze/value.js';
 import { valueRep, slotRep, SIZE, CTYPE } from './layout.js';
 import specialize, { intish } from '../analyze/specialize.js';
 import { TYPES } from '../types.js';
@@ -1796,7 +1796,8 @@ export class Body {
     if (!set && (!this.used.has(i) || this.known(i))) return;
     const { c, size } = ELEMENTS[kind], v = set && this.stored(kind, this.val(i.a[2])), at = this.temp('i64', this.index(this.val(i.a[1]))), e = `((struct El_${c}*)(${p} + ${at} * ${size}))->v`;
     const go = () => { if (set) this.line(`${e} = ${v};`); else this.assign(i, this.loaded(kind, e)); };
-    if (this.clean) { if (!this.safe.has(i)) this.line(`if (UNLIKELY((u64)${at} >= ${n})) ${this.fall(i)}`); return go(); }
+    const sure = !hope && !this.av(i.a[0]).f && within(this.av(i.a[0]), this.av(i.a[1]));
+    if (this.clean || sure) { if (!sure && !this.safe.has(i)) this.line(`if (UNLIKELY((u64)${at} >= ${n})) ${this.fall(i)}`); return go(); }
     this.line(`if (LIKELY((u64)${at} < ${n})) {`);
     go();
     this.line('} else {');
@@ -1814,13 +1815,14 @@ export class Body {
   }
   // slow: for typed arrays without a length of their own
   buffered(o, k, what, slow, none) {
-    const kinds = buffers(o.av), b = this.em.conv(o, 'box'), at = this.temp('i64', this.index(k)), p = this.temp('u32', `(u32)${b}`), n = this.temp('i32', `BUFLEN(${p})`);
-    this.line(`if (LIKELY(${at} >= 0 && ${at} < ${n})) {`);
+    const kinds = buffers(o.av), b = this.em.conv(o, 'box'), at = this.temp('i64', this.index(k)), p = this.temp('u32', `(u32)${b}`), sure = within(o.av, k.av), n = sure ? null : this.temp('i32', `BUFLEN(${p})`);
+    if (!sure) this.line(`if (LIKELY(${at} >= 0 && ${at} < ${n})) {`);
     kinds.forEach((kind, x) => {
       if (kinds.length > 1) this.line(`${x ? 'else ' : ''}${x === kinds.length - 1 ? '' : `if (ISTAG(${b}, ${this.em.hostType(kind)})) `}{`);
       what(kind, `M(El_${ELEMENTS[kind].c}, BUFELS(${p}), ${at} * ${ELEMENTS[kind].size})`);
       if (kinds.length > 1) this.line('}');
     });
+    if (sure) return;
     this.line(`} else if (UNLIKELY(${n} < 0)) {`);
     slow();
     this.line('} else {');

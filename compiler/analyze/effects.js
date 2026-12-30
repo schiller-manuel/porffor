@@ -1,7 +1,7 @@
 // what builtins done by the runtime give and do with general objects, others can do anything
 import { hasNames } from '../emit/regex.js';
 import { Slot, known, LISTED } from './index.js';
-import { above, written, GENERAL } from './natives.js';
+import { above, elementsOf, written, GENERAL } from './natives.js';
 import { ERRORS } from '../library/names.js';
 import { ANOTHER, CALLING } from '../library/names.js';
 import * as V from './value.js';
@@ -653,7 +653,7 @@ for (const x in V.ELEMENTS) OTHERS[x] = (a, c, i, t, args, isNew) => {
     expose(a, lists);
     converts(a, e);
   }
-  return objOf(a.host(x));
+  return V.atLeast(objOf(a.host(x)), elementsOf(a, args));
 };
 // these only look at what kind of value they get
 for (const k of [ 'Number.isInteger', 'Number.isSafeInteger', 'Number.isFinite', 'Number.isNaN', 'Object.is' ]) OTHERS[k] = () => BOOLEAN;

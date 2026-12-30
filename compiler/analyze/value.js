@@ -22,6 +22,7 @@ export class AV {
     this.inst = inst; // the one static object, with a single class
     this.text = text; // what is true of all the unknown strings, see factsOf
     this.sym = null; // the one symbol it is
+    this.least = 0; // elements all typed arrays in there have
   }
 }
 
@@ -84,6 +85,16 @@ export const concat = (a, b) => {
   return textOf(r);
 };
 export const objOf = (cls, inst = null) => new AV(0, 0, 0, null, [ cls ], inst);
+const isBuffer = c => c.kind === 'host' && c.type in ELEMENTS;
+export const atLeast = (a, n) => {
+  if (a.least === n) return a;
+  const r = new AV(a.f, a.lo, a.hi, a.s, a.o, a.inst, a.text);
+  r.least = n;
+  return r;
+};
+const leastOf = a => a.least || (a.o.some(isBuffer) ? 0 : Infinity);
+// whether the typed arrays in o have an element k
+export const within = (o, k) => k.hi < o.least && k.lo >= 0 && !(k.f & ~(I | NZ)) && !k.o.length;
 export const isBot = a => a.f === 0 && a.o.length === 0;
 
 export const num = x => {
@@ -201,18 +212,20 @@ export const join = (a, b) => {
     f |= O;
   }
   const inst = o.length !== 1 ? null : a.o.length === 0 ? b.inst : b.o.length === 0 ? a.inst : a.inst === b.inst ? a.inst : null;
-  if (f === a.f && lo === a.lo && hi === a.hi && s === a.s && o === a.o && inst === a.inst && text === a.text) return a;
-  return new AV(f, lo, hi, s, o, inst, text);
+  const least = !(f & O) && (a.least || b.least) ? Math.min(leastOf(a), leastOf(b)) : 0;
+  if (f === a.f && lo === a.lo && hi === a.hi && s === a.s && o === a.o && inst === a.inst && text === a.text && least === a.least) return a;
+  return atLeast(new AV(f, lo, hi, s, o, inst, text), least);
 };
 
 const HIGH = [ 0, 1, 2 ** 8, 2 ** 16, 2 ** 28, 2 ** 30, 2 ** 31 - 1, 2 ** 32 - 1, MAX_INT, Infinity ];
 const LOW = [ 0, -1, -(2 ** 16), -(2 ** 31), -MAX_INT, -Infinity ];
 // jumps to the next of these, so fixpoints end
 export const widen = (old, a) => {
+  if (a.least < old.least) a = atLeast(a, 0);
   if (!(old.f & a.f & (I | D))) return a;
   const lo = a.lo < old.lo ? LOW.find(x => x <= a.lo) : a.lo;
   const hi = a.hi > old.hi ? HIGH.find(x => x >= a.hi) : a.hi;
-  return lo === a.lo && hi === a.hi ? a : new AV(a.f, lo, hi, a.s, a.o, a.inst, a.text);
+  return lo === a.lo && hi === a.hi ? a : atLeast(new AV(a.f, lo, hi, a.s, a.o, a.inst, a.text), a.least);
 };
 
 export const withFlags = (a, keep, objs = a.o) => {
@@ -220,7 +233,7 @@ export const withFlags = (a, keep, objs = a.o) => {
   if (f === a.f && objs === a.o) return a;
   if (f === 0 && objs.length === 0) return BOT;
   const n = f & (I | D);
-  return new AV(f, n ? a.lo : 0, n ? a.hi : 0, f & S ? a.s : null, objs, objs.length === 1 ? a.inst : null, f & S ? a.text : 0);
+  return atLeast(new AV(f, n ? a.lo : 0, n ? a.hi : 0, f & S ? a.s : null, objs, objs.length === 1 ? a.inst : null, f & S ? a.text : 0), objs.length ? a.least : 0);
 };
 const ALL = -1;
 export const without = (a, flags) => withFlags(a, ALL & ~flags);
