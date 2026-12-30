@@ -696,6 +696,9 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
   const inlinable = f => fnParts[f.index] && !needsCoro(f) && !NEVER_INLINE.has(f.name) && !runtimeRefs.includes(f) &&
     (ALWAYS_INLINE.has(f.name) || fnSize(f) <= INLINE_BYTES);
 
+  // the header of a library takes long to compile, so only its own unit has it
+  const heavy = f => feats !== null && (fnParts[f.index].heavy ??= featIncludes(fnParts[f.index].raw?.join('\n') ?? '') !== '');
+
   // split a unit into files of about maxBytes: cluster functions with their callees, smallest first,
   // then give each file c99 inline copies of small callees from other files
   const splitUnit = (u, maxBytes) => {
@@ -761,7 +764,7 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
         Object.assign(parts.fnbases, p.fnbases);
         for (const g of p.refs) {
           refer(parts, g);
-          if (count > 1 && !own[g.index] && !parts.copies[g.index] && unitOf(g) === u && inlinable(g)) {
+          if (!own[g.index] && !parts.copies[g.index] && inlinable(g) && (unitOf(g) === u ? count > 1 : !heavy(g))) {
             parts.copies[g.index] = true;
             add(g);
           }
@@ -818,8 +821,8 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
       Object.assign(parts.fnbases, extra.fnbases);
     }
     groups.forEach((group, i) => addFile({ name: unitName(u).replace(/\.c$/, groups.length > 1 ? `.${i}.c` : '.c'), c: unitText(u, group) }));
-    // nothing else reads this unit's text
-    for (const f of funcsByUnit.get(u) ?? []) fnParts[f.index] = null;
+    // other units read no more of this unit's text
+    for (const f of funcsByUnit.get(u) ?? []) if (u === 'builtins' || !inlinable(f)) fnParts[f.index] = null;
   };
 
   // thunks get files, so main need not be waited for
@@ -1449,7 +1452,7 @@ const declaredNames = text => {
       continue;
     }
     const head = it.replace(/\{[\s\S]*$/, '').replace(/=[\s\S]*$/, '');
-    const fp = head.match(/\(\s*\*\s*([A-Za-z_]\w*)\s*\)\s*\(/);
+    const fp = head.match(/^[\w\s*]+\(\s*\*\s*([A-Za-z_]\w*)\s*\)\s*\(/);
     if (fp) { add(fp[1]); continue; }
     const fn = head.match(/([A-Za-z_]\w*)\s*\(/);
     if (fn) { add(fn[1]); continue; }
