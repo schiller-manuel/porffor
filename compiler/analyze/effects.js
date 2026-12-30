@@ -314,7 +314,7 @@ const OTHERS = {
       if (!f.exists) f.e = has('enumerable') && V.mayTrue(at('enumerable'));
       if (live) {
         a.accessor(f);
-        if (!f.exists) { a.there(f); for (const n of f.readers) a.push(n); }
+        if (!f.exists) { a.there(f); f.absent = true; for (const n of f.readers) a.push(n); } // before this call
         for (const [ name, s ] of [ [ 'get', f.getter ], [ 'set', f.setter ] ]) if (has(name)) a.write(s, withFlags(at(name), 0));
       } else {
         fixed();
