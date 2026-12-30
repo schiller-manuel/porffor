@@ -283,7 +283,7 @@ const OTHERS = {
     if (o.f) { // some unknown object gets it as well
       a.unknown();
       for (const x of live ? [ at('get'), at('set') ] : [ v ]) a.escape(x);
-      if (typeof key === 'string') a.writeName(key, live ? ANY : v); else a.renamed(k, live ? ANY : v);
+      if (typeof key === 'string') a.writeName(key, live ? ANY : v); else { a.renamed(k, live ? ANY : v); a.strew(k, live ? ANY : v); }
       a.renamesFn(o, k);
     }
     if (typeof key !== 'string') {

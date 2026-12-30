@@ -338,11 +338,14 @@ export const generalCall = (a, c, i, name, thisv, args, isNew) => {
   if (/^(Object\.(defineProperty|fromEntries)|Reflect\.(defineProperty|set)|Proxy)$/.test(name)) a.renamed(args.length > 1 && name !== 'Proxy' ? args[1] : STRING, args[2] ?? ANY);
   if (name === 'Reflect.deleteProperty' && args.length > 1) { const k = args[1].sym ? V.symbolName(args[1].sym) : constOf(args[1])?.v; for (const x of args[0].o) a.removes(x, k == null ? null : String(k)); }
   if (/^(Object\.definePropert(y|ies)|Reflect\.(define|delete)Property)$/.test(name) && args.length) a.renamesFn(args[0], name.endsWith('ies') ? null : args[1]);
+  if (/^Object\.prototype\.__define[GS]etter__$/.test(name)) a.strew(args[0] ?? V.STRING, V.ANY);
   if (/^(Object\.(defineProperty|defineProperties|assign)|Reflect\.(defineProperty|set))$/.test(name) && args.length > 1) {
+    const to = name === 'Reflect.set' && args[3] || args[0], own = to.o.filter(x => x.realm), k = /ies$|assign$/.test(name) ? null : args[1].sym ? { v: V.symbolName(args[1].sym) } : constOf(args[1]);
+    const unknown = to.f & O || to.o.some(x => x.kind !== 'object' && !x.realm);
     if (args[1].sym) a.defines(V.symbolName(args[1].sym));
-    const to = name === 'Reflect.set' && args[3] || args[0], own = to.o.filter(x => x.realm), k = /ies$|assign$/.test(name) ? null : constOf(args[1]);
+    if (unknown && typeof k?.v !== 'string') a.strew(k ? args[1] : V.ANY, V.ANY);
     if (typeof k?.v === 'string') {
-      if (to.f & O) a.writeName(k.v, V.ANY);
+      if (unknown) a.writeName(k.v, V.ANY);
       const d = args[2], live = d && (d.f & O || d.o.some(c => c.fields.has('get') || c.fields.has('set')));
       for (const x of own) {
         const f = a.field(x, k.v);

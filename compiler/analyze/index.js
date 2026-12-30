@@ -289,6 +289,8 @@ const NUMBERED_NAME = /(\d|NaN|Infinity)$|^(undefined|null|true|false)$/;
 
 const isDigit = c => c >= 48 && c <= 57;
 const named = key => key !== null && !/^\d|^__proto__$/.test(key);
+// names these can have without the program giving them
+const PLAIN = { __proto__: null, host: /^length$/, array: /^(length|index|input|groups|indices|raw)$/, func: /^(length|name|prototype|arguments|caller)$/ };
 // primitives with an object for them
 export const WRAPPED = S | NUM | NZ | BOOL | BIG | SYM;
 // what an expression of inline C gives, text after the variable
@@ -328,6 +330,8 @@ export class Analysis {
     this.wildSeen = new Slot('realm[?] seen'); // what runtime modules can see of those
     this.wildOn = new Set(); // objects those can be on
     this.strays = new Slot('strays'); // whether unknown objects get other prototypes
+    this.strewn = new Slot('?[?]'); // given to unknown objects under names only known at runtime
+    this.strewnSymbols = new Slot('?[symbol]');
     this.programSize = 0;
     this.converted = new Set(); // classes made primitives
     this.built = new Set(); // known texts that are on the heap
@@ -842,6 +846,13 @@ export class Analysis {
     this.looseSlot(c.ret, true);
     this.looseSlot(c.thrown, true);
   }
+  strew(k, v) {
+    if (V.numberedKey(k)) return;
+    if (k.f & ~SYM || k.o.length) this.write(this.strewn, v);
+    if (k.f & (SYM | O)) this.write(this.strewnSymbols, v);
+  }
+  // what unknown objects got under that name
+  strewnAs(key) { return join(this.read(this.nameSlot(key)), this.read(isSymbolName(key) ? this.strewnSymbols : this.strewn)); }
   nameSlot(key) {
     let s = this.names.get(key);
     if (!s) this.names.set(key, s = new Slot('.' + key));
@@ -2248,7 +2259,7 @@ export class Analysis {
     const f = this.field(o, key);
     this.read(f);
     if ((o.kind === 'array' || o.kind === 'func') && (key === 'length' || key === 'name')) return null;
-    if (o.leaked && !o.realm) return this.plainHost(o, f) && !NUMBERED_NAME.test(key) && isBot(this.read(this.nameSlot(key))) && isBot(this.read(this.wildNames)) && isBot(this.read(this.strays)) ? this.contains(o.proto, key) : null;
+    if (o.leaked && !o.realm) return this.plainHost(o, f) && !NUMBERED_NAME.test(key) && isBot(this.strewnAs(key)) && isBot(this.read(this.strays)) ? this.contains(o.proto, key) : null;
     if (f.exists) return f.absent ? null : true;
     if (o.realm && (o.single?.unknown?.has(key) || isSymbolName(key) && o.single?.ownSymbols?.has(key))) return o.deleted ? null : true;
     if (o.realm && isSymbolName(key) && !o.single?.ownSymbols) return null;
@@ -2398,6 +2409,11 @@ export class Analysis {
         if (p === o && (p.kind === 'host' ? this.plainHost(p, f) : p.kind !== 'object' && p.proto?.realm && !p.protoSlot && !f.exists)) {
           const q = this.find(o, p.proto, key, c, i, recv);
           if (q.o.length === 1 && q.f === 0 && q.o[0].kind === 'native') return join(q, this.read(this.nameSlot(key)));
+          if (PLAIN[p.kind] && !PLAIN[p.kind].test(key) && !NUMBERED_NAME.test(key) && !p.anyName && !p.anyText && isBot(this.read(this.strays))) {
+            const v = this.strewnAs(key);
+            if (v.f & O) this.unknown();
+            return join(q, v);
+          }
         }
         this.unknown();
         return ANY;
@@ -2924,7 +2940,7 @@ export class Analysis {
     if (o.f & NIL) this.throws('TypeError');
     if (o.f & O) {
       this.escape(k); this.escape(v); this.unknown();
-      if (k.f === S && k.s) for (const s of k.s) this.writeName(s, v);
+      if (k.f === S && k.s) for (const s of k.s) this.writeName(s, v); else this.strew(k, v);
       if (!V.numberedKey(k)) this.long(v);
     }
     if (o.f & (S | NUM | BOOL | BIG | SYM)) this.throws('TypeError');
@@ -2953,6 +2969,7 @@ export class Analysis {
         if (x.realm && x !== this.global) this.nameAny(x, v, k);
         if (x.realm && x.kind === 'native') { this.escape(k); this.setNative(v, k); continue; }
         this.loosen(x); this.escape(k); this.escape(v);
+        if (!x.realm) this.strew(k, v);
         continue;
       }
       for (const s of names) this.setProp(c, i, objOf(x), s, v);

@@ -45,7 +45,7 @@ export const MEMBERS = {
   'BigInt.prototype': [ 'constructor toLocaleString toString valueOf', '' ],
   Proxy: [ 'revocable', 'length name' ],
   ArrayBuffer: [ 'isView', 'length name prototype' ],
-  'ArrayBuffer.prototype': [ 'constructor slice resize transfer transferToFixedLength', 'byteLength maxByteLength resizable detached' ],
+  'ArrayBuffer.prototype': [ 'constructor slice sliceToImmutable resize transfer transferToFixedLength transferToImmutable', 'byteLength maxByteLength resizable detached immutable' ],
   SharedArrayBuffer: [ '', 'length name prototype' ],
   'SharedArrayBuffer.prototype': [ 'constructor slice grow', 'byteLength maxByteLength growable' ],
   DataView: [ '', 'length name prototype' ],
