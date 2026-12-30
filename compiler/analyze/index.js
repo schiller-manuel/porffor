@@ -3399,7 +3399,8 @@ export class Analysis {
       if (per.generic?.dropped) per.generic = null;
     }
     if (!dead.size) return;
-    this.replace(av => V.withFlags(av, -1, av.o.filter(x => !dead.has(x))), dead);
+    // a call left with one function calls it directly, which can need a version of its own
+    this.replace(av => V.withFlags(av, -1, av.o.filter(x => !dead.has(x))), dead, true);
     for (const [ k, c ] of this.byKey) if (dead.has(c)) this.byKey.delete(k);
     this.classes = this.classes.filter(c => !dead.has(c));
     for (const c of dead) this.converted.delete(c);
@@ -3944,9 +3945,9 @@ const understand = (a, it, root) => {
   // versions are chosen once, by what was found so far
   if (oneVersion(a, modes)) {
     a.unite(modes.keys());
-    a.settleAll();
-    a.sweep();
-    while (a.alike()) { a.settleAll(); a.sweep(); }
+    const sweep = () => { a.settleAll(); a.sweep(); if (a.work.length) a.settleAll(); };
+    sweep();
+    while (a.alike()) sweep();
   }
   for (;;) {
     const exposed = a.loosenings, found = checkInit(a);
