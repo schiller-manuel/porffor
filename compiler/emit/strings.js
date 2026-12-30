@@ -3,7 +3,7 @@
 import { ARRAY_B } from './index.js';
 import { AV, STRING, S, I, O, BIG, SYM, NUM, NZ, constOf, isTyped } from '../analyze/value.js';
 import { addsTo, COPIES } from '../analyze/index.js';
-import { C, num32 } from './c.js';
+import { C, num32, piece } from './c.js';
 import { hashOf } from './general.js';
 import { TYPES } from '../types.js';
 
@@ -23,6 +23,14 @@ const leftmost = (vals, i) => {
   return l.a[0];
 };
 const uncopied = x => { while (COPIES.has(x.op) && x.uses.length === 1) x = x.a[0]; return x; };
+// what starts as a number hardly becomes a text, even when what's added is unknown
+const startsAsText = (vals, x, seen = new Set()) => {
+  while (COPIES.has(x.op)) x = x.a[0];
+  if (seen.has(x) || !(vals[x.id] instanceof AV)) return false;
+  seen.add(x);
+  if (x.op === 'phi') return x.a.some(y => startsAsText(vals, y, seen));
+  return x.op === 'bin' && x.x === '+' && !isSum(vals, x) ? startsAsText(vals, x.a[0], seen) : (vals[x.id].f & (S | O)) !== 0;
+};
 
 // s += x, found for the whole program first as every other read has to know
 export const findAppends = em => {
@@ -135,10 +143,16 @@ export default (B, E) => {
     if (!this.growing.has(x) || !this.at || LOOKS.has(this.at.op)) return code;
     const info = this.c.appends?.get(this.at);
     if (info && !info.general && info.sum === x) return code;
-    return `str_seal(${code})`;
+    return `${this.wide(x) ? 'porf_' : ''}str_seal(${code})`;
   };
+  B.seal = function (code) { const v = this.wideCode(code); return v ? `porf_pack(porf_str_seal(${v}))` : `str_seal(${code})`; };
+  B.startsAsText = function (i) { return startsAsText(this.v.vals, i); };
   // what is added to when it turns out to be a string, and otherwise
   B.maybeAdd = function (i, other) {
+    if (this.wide(i)) {
+      const [ a, b ] = i.a.map(x => this.hold(this.val(x)).code);
+      return this.assign(i, { av: this.av(i), rep: 'jv', code: `JISNUM(${a}) && JISNUM(${b}) ? porf_box_num(${a}.val + ${b}.val) : ${this.em.addOn()}(${a}, ${b})` });
+    }
     const a = this.em.conv(this.val(i.a[0]), 'box');
     this.line(`if (ISSTR(${a})) {`);
     this.assign(i, this.sumOf(i));
@@ -155,7 +169,7 @@ export default (B, E) => {
       const list = parts.filter(p => !(p.av.s?.length === 1 && p.av.s[0] === '' && p.av.f === S));
       if (list.length === 1) {
         const x = list[0], code = x.av.f === S ? x.code : this.str(x);
-        return { ...x.av.f === S ? x : { rep: 'box' }, av: this.av(i), code: this.growing.has(from[parts.indexOf(x)]) ? `str_seal(${code})` : code };
+        return { ...x.av.f === S ? x : { rep: 'box' }, av: this.av(i), code: this.growing.has(from[parts.indexOf(x)]) ? this.seal(code) : code };
       }
       if (list.length <= 2) return { av: this.av(i), rep: 'box', code: `str_cat(${this.str(list[0] ?? parts[0])}, ${this.str(list[1] ?? parts[1])})` };
       return { av: this.av(i), rep: 'box', code: `str_join(${list.length}, (u64[]){ ${list.map(p => p.av.f & I && !(p.av.f & ~(NUM | NZ)) && !p.av.o.length && !constOf(p.av) ? this.em.conv(p, 'box') : this.str(p)).join(', ')} })` };
@@ -240,6 +254,13 @@ export default (B, E) => {
       b.line('if (ISSTR(tv)) return tv;');
       b.line('if (ISNUM(tv)) return num_str(UD(tv));');
       b.line(`return ${b.builtin('__ecma262_ToString', [ { av: new AV(BIG | SYM | S), rep: 'box', code: 'tv' } ]).code};`);
+    });
+  };
+  // when they aren't both numbers
+  E.addOn = function () {
+    return this.helper('#add_on', [ { name: '#a', type: C.jsval }, { name: '#b', type: C.jsval } ], C.jsval, b => {
+      b.line(`if (JISSTR(ta)) return porf_str_append(ta, up_obj(${this.anyStr()}(porf_pack(tb))));`);
+      b.line(`return ${this.link.call('__Porffor_add', [ piece(C.jsval, 'ta'), piece(C.jsval, 'tb') ]).text};`);
     });
   };
 };

@@ -346,6 +346,13 @@ export class Emitter {
 
   // for parameters
   looked(c, n) { return c.often && paramsOf(c, n).every(i => i.uses.every(u => !c.reach[u.b.id] || looksInto(c, u, i))); }
+  returnsSum(c) {
+    if (c.adds !== undefined) return c.adds;
+    c.adds = false; // of itself
+    if (!(c.ret.av.f & NUM) || slotRep(c.ret.av, !!c.ret.nz) !== 'box') return false;
+    const sums = sumsOf(c, c);
+    return c.adds = c.ssa.instrs.some(i => i.op === 'ret' && c.reach[i.b.id] && sums.has(i.a[0]));
+  }
   signature(c) {
     if (c.sig) return c.sig;
     const { layout, link } = this, { fn } = c;
@@ -371,7 +378,7 @@ export class Emitter {
       const slot = (s, name, kind, n) => {
         if (isBot(s.av) || layout.isConst(s.av)) return;
         const rep = slotRep(s.av, !!s.nz);
-        const wide = (s.av.f & (O | BIG | SYM)) !== 0 && !(kind === 'arg' && c.given?.[n] && this.looked(c, n));
+        const any = (s.av.f & (O | BIG | SYM)) !== 0, wide = kind !== 'arg' ? any : any ? !(c.given?.[n] && this.looked(c, n)) : (s.av.f & NUM) !== 0 && paramsOf(c, n).some(i => summed(c, i));
         p.push({ name, rep, kind, slot: s, n, jsval: rep === 'box' && wide });
       };
       if (has('self')) slot(c.self, '#f', 'self');
@@ -383,7 +390,7 @@ export class Emitter {
       if (fn.rest !== null && this.restOf(c)) p.push({ name: '#rest', rep: isTyped(this.restOf(c)) ? 'ref' : 'box', kind: 'rest' });
       if (c.all) p.push({ name: '#all', rep: 'box', kind: 'all' });
       sig.ret = isBot(c.ret.av) || layout.isConst(c.ret.av) || fn.program ? null : slotRep(c.ret.av, !!c.ret.nz);
-      sig.wide = sig.ret === 'box' && (c.ret.av.f & (O | BIG | SYM)) !== 0;
+      sig.wide = sig.ret === 'box' && ((c.ret.av.f & (O | BIG | SYM)) !== 0 || this.returnsSum(c));
       for (const x of p) x.type = x.jsval ? C.jsval : IRT[x.rep];
     }
     for (const x of p) x.code = x.name[0] === '#' ? 't' + x.name.slice(1) : 'v_' + x.name;
@@ -535,6 +542,17 @@ const looksInto = (v, i, x) => {
   return false;
 };
 const wideArg = (c, n) => c.sig.params.some(p => p.kind === 'arg' && p.n === n && p.jsval);
+const passes = i => i.op === 'phi' || i.op === 'toprim' || i.op === 'refine';
+const unknown = (v, i) => (v.vals[i.id].f & (O | BIG | SYM)) !== 0 || (i.op === 'toprim' || i.op === 'refine') && unknown(v, i.a[0]);
+// sums with something unknown, others it's known for, and what they get to
+const sumsOf = (c, v, more = () => false) => {
+  const sum = i => i.op === 'bin' ? i.x === '+' && i.a.some(x => unknown(v, x)) : (i.op === 'param' || i.op === 'call' || i.op === 'callm') && (v.vals[i.id].f & NUM) !== 0 && more(i);
+  const r = new Set(c.ssa.instrs.filter(i => v.reach[i.b.id] && sum(i)));
+  for (const i of r) for (const u of i.uses) if (passes(u)) r.add(u);
+  return r;
+};
+// something unknown is added to i
+const summed = (v, i, seen = new Set()) => !seen.has(i) && !!seen.add(i) && i.uses.some(u => v.reach[u.b.id] && (u.op === 'bin' ? u.x === '+' && u.a.some(x => x !== i && unknown(v, x)) : passes(u) && summed(v, u, seen)));
 
 export class Body {
   constructor(em, c, v, slow) {
@@ -557,6 +575,7 @@ export class Body {
     this.f = this.first = this.used = this.at = this.out = this.liveIn = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = undefined;
     this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = undefined;
     this.near = false; // reads check the shape in place
+    this.added = null;
     if (this.fast) this.findStarts();
     this.mark();
     this.findFolds();
@@ -621,14 +640,19 @@ export class Body {
     let r = this.wides.get(i);
     if (r !== undefined) return r;
     this.wides.set(i, false); // for itself
-    r = ((this.av(i).f & (O | BIG | SYM)) !== 0 ? !this.held(i) : this.sumsAny(i)) && this.rep(i) === 'box' && !this.growing?.has(i) && !this.c.appends?.has(i);
+    r = ((this.av(i).f & (O | BIG | SYM)) !== 0 ? !this.held(i) : this.sumsAny(i)) && this.rep(i) === 'box' && !(this.growing?.has(i) && this.startsAsText(i)) && !this.c.appends?.has(i);
     this.wides.set(i, r);
     return r;
   }
   // adding something unknown gives this form, and packing it for each round of a loop is slow
   sumsAny(i) {
-    const sum = x => x.op === 'bin' && x.x === '+' && x.a.some(y => (this.av(y).f & (O | BIG | SYM)) !== 0);
-    return (this.av(i).f & NUM) !== 0 && (sum(i) || i.op === 'phi' && i.a.some(sum) || (i.op === 'toprim' || i.op === 'refine') && this.wide(i.a[0]));
+    if (!(this.av(i).f & NUM)) return false;
+    this.added ??= sumsOf(this.c, this.v, i => {
+      if (i.op === 'param') return wideArg(this.c, i.x);
+      const t = this.targetOf(i);
+      return t !== null && this.em.returnsSum(t);
+    });
+    return this.added.has(i);
   }
   // values that are only looked into keep the form they're stored in
   held(i) {
@@ -648,10 +672,11 @@ export class Body {
   }
   // the function a call goes to when there's one
   targetOf(i) {
-    const f = this.av(i.a[0]), given = i.a.slice(2);
-    if (f.f || f.o.length !== 1 || f.o[0].kind !== 'func') return null;
+    const over = i.op === 'callm' && (this.c.general ?? this.c).nodes[i.id]?.over, f = over ? null : i.op === 'call' && this.av(i.a[0]);
+    if (!over && (!f || f.f || f.o.length !== 1 || f.o[0].kind !== 'func')) return null;
+    const given = i.a.slice(over ? 1 : 2, over ? 1 + takes('Array.prototype.' + i.x.key) : undefined);
     try {
-      const t = this.a.cloneFor(f.o[0], this.av(i.a[1]), given.length, given.map(litOf), false, given.map(x => this.av(x)));
+      const t = this.a.cloneFor(over ? over.f : f.o[0], over ? over.on : this.av(i.a[1]), given.length, given.map(litOf), false, given.map(x => this.av(x)));
       return t.generic || t.fn.async || t.fn.generator ? null : t;
     } catch (e) {
       if (!(e instanceof NoClone)) throw e;
@@ -663,7 +688,7 @@ export class Body {
   ctype(i) { return this.wide(i) ? 'jsval' : CTYPE[this.rep(i)]; }
   val(i) {
     const av = this.av(i), rep = this.rep(i);
-    return { av, rep, i, t: i.t, code: rep === 'x' ? '0' : this.isConst(i) ? this.em.literal(av, rep) : this.wide(i) ? `${packer(av)}(v${i.id})` : this.sealed(i, 'v' + i.id) };
+    return { av, rep, i, t: i.t, code: rep === 'x' ? '0' : this.isConst(i) ? this.em.literal(av, rep) : this.wide(i) ? `${packer(av)}(${this.sealed(i, 'v' + i.id)})` : this.sealed(i, 'v' + i.id) };
   }
   set(i, code) {
     if (code.startsWith('porf_pack(') && wrapped(code.slice(9))) code = packer(this.av(i)) + code.slice(9);
@@ -2420,7 +2445,7 @@ export class Body {
       this.at = null;
       let code = this.as(src, this.rep(p), this.av(p));
       const same = x => this.ropeOf(x) === this.ropeOf(src);
-      if (this.growing.has(src) && ([ ...this.liveIn[to.id] ].some(same) || to.phis.some(x => x !== p && this.used.has(x) && same(x.a[k])))) code = `str_seal(${code})`;
+      if (this.growing.has(src) && ([ ...this.liveIn[to.id] ].some(same) || to.phis.some(x => x !== p && this.used.has(x) && same(x.a[k])))) code = this.seal(code);
       if (this.wide(p)) code = unpacked(code, this.av(p));
       if (code !== 'v' + p.id) moves.push([ this.ctype(p), p, code ]);
     }
