@@ -5701,10 +5701,42 @@ ${st}jsval porf_num_to_str(f64 d) {
   return porf_bstr_of((const char*)buf, (u32)(porf_num_write(buf, d) - buf));
 }
 
+static const u64 porf_tens[16] = { ${Array.from({ length: 16 }, (_, i) => '1' + '0'.repeat(i)).join(', ')} };
 ${st}jsval porf_num_to_fixed(f64 d, i32 f) {
-  if (!(fabs(d) < 1e21)) return porf_num_to_str(d);
-  if (d == 0) d = 0;
   char buf[128];
+  const f64 x = fabs(d);
+  if (f < 16 && x * (f64)porf_tens[f] < 4e15) {
+    // x is m / 2^(down + 1), what is in the middle goes up
+    u64 m, low, n = 0;
+    memcpy(&m, &x, 8);
+    const i32 down = 1074 - (i32)(m >> 52);
+    const u64 high = porf_mul64((m & ((1ull << 52) - 1)) | 1ull << 52, porf_tens[f], &low);
+    if (down < 64) n = high << 1 << (63 - down) | low >> down;
+      else if (down < 128) n = high >> (down - 64);
+    n = (n + 1) >> 1;
+
+    u8* p = (u8*)buf;
+    *p = '-';
+    p += d < 0;
+    const u64 whole = n / porf_tens[f];
+    u64 rest = n - whole * porf_tens[f], text;
+    p = porf_write_16(p, whole);
+    if (f) *p++ = '.';
+    if (f > 8) {
+      text = __builtin_bswap64((porf_8_digits(rest / 100000000) | PORF_ZEROS) << (16 - f) * 8);
+      memcpy(p, &text, 8);
+      p += f - 8;
+      rest %= 100000000;
+      f = 8;
+    }
+    if (f) {
+      text = __builtin_bswap64((porf_8_digits(rest) | PORF_ZEROS) << (8 - f) * 8);
+      memcpy(p, &text, 8);
+    }
+    return porf_bstr_of(buf, (u32)(p + f - (u8*)buf));
+  }
+  if (!(x < 1e21)) return porf_num_to_str(d);
+  if (d == 0) d = 0;
   if (!porf_num_tie(d, f)) return porf_bstr_of(buf, (u32)snprintf(buf, sizeof buf, "%.*f", f, d));
 
   i32 n = snprintf(buf, sizeof buf, "%.*f", f + 1, d) - (f == 0 ? 2 : 1);

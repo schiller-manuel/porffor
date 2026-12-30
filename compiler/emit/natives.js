@@ -427,6 +427,11 @@ const table = {
   'Number.isFinite': (b, i, t, args) => bool(`isfinite(${b.f64(onlyNumber(b, args))})`),
   'Number.isInteger': (b, i, t, args) => { const x = b.temp('double', b.f64(onlyNumber(b, args))); return bool(`(isfinite(${x}) && trunc_f64(${x}) == ${x})`); },
   'Number.prototype.toString': (b, i, t, args) => string(missing(args[0]) && !t.av.o.length && !(t.av.f & ~(NUM | NZ)) ? b.str(t) : none()),
+  'Number.prototype.toFixed': (b, i, t, args) => {
+    const f = missing(args[0]) ? 0 : constOf(args[0].av)?.v;
+    if (t.av.o.length || t.av.f & ~(NUM | NZ) || !Number.isInteger(f) || f < 0 || f > 100) none();
+    return string(`porf_pack(porf_num_to_fixed(${b.f64(t)}, ${f}))`);
+  },
   'Array.isArray': (b, i, t, args, isNew, name) => {
     const v = arg(b, args, 0), arrays = b.arrays(v.av);
     if (!v.av.o.some(isTyped) && (v.av.o.length || v.av.f & O)) none();
