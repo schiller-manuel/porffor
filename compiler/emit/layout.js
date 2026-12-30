@@ -1,6 +1,6 @@
 // how values are kept in C variables and in memory
 import { Field } from '../analyze/index.js';
-import { U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, BOT, UNDEF, OBJECT, MAX_INT, join, objOf, isStatic, isTyped, isBot, isPrivate, isSymbolName, symbolName, constOf, unsigned } from '../analyze/value.js';
+import { AV, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, BOT, UNDEF, OBJECT, MAX_INT, join, objOf, isStatic, isTyped, isBot, isPrivate, isSymbolName, symbolName, constOf, unsigned } from '../analyze/value.js';
 
 const OTHER = U | N | T | F | S | ARGS | O | BIG | SYM | TDZ;
 // b: 0 or 1. ref: null 0, undefined 1 or the address of a typed object. box: any value, NaN-boxed
@@ -80,6 +80,78 @@ export const signedZeros = a => {
   }
 };
 
+// whole numbers that are only added up, compared and shown are doubles from the start: nothing to check or convert, no limit
+const READS = new Set([ 'getprop', 'getelem', 'getvar', 'getmem', 'param' ]), THROUGH = /^Math\.(abs|floor|ceil|round|trunc|max|min)$/;
+const DOUBLE = /^(Math\.(a?(sin|cos|tan)h?|atan2|sqrt|cbrt|hypot|pow|exp|expm1|log(2|10|1p)?|fround)|Number\.prototype\.to(Fixed|Precision|Exponential)|Function\.prototype\.(call|apply|bind))$/;
+const asDoubles = (a, layout) => {
+  const all = new Map(), writes = new Map(), reads = new Map(), work = [];
+  const add = (s, result = false) => {
+    const g = s.group ? layout.group(s) : s, { av } = g;
+    if (all.has(g) || slotRep(av, !!g.nz) !== 'ti' || av.lo >= -(2 ** 31) && av.hi < 2 ** 31) return;
+    const x = { slots: g.slots ?? [ s ], g, result, from: [], tests: 0, int: false }, note = (to, n) => { const l = to.get(n); if (!l) to.set(n, [ x ]); else if (!l.includes(x)) l.push(x); };
+    all.set(g, x);
+    for (const s of x.slots) { for (const n of s.writers ?? []) note(writes, n); for (const n of s.readers) note(reads, n); }
+  };
+  for (const c of new Set(a.clones.values())) {
+    if (!c.generic && !c.fn.async && !c.fn.generator) { add(c.ret, true); if (!c.fn.usesArguments) for (const s of c.args) add(s); }
+    for (const s of c.mem.values()) add(s);
+  }
+  for (const e of new Set(a.newEnvs.map(e => a.rootEnv(e)))) for (const s of e.vars.values()) add(s);
+  for (const c of a.classes) if (isTyped(c) && c.kind !== 'array') for (const f of c.fields.values()) if (f.exists && f.stored && !f.accessor) add(f);
+  const whole = x => { if (!x.int) { x.int = true; work.push(x); } };
+  // x is one where t is
+  const like = (x, t) => { if (t.int || t === x && x.result) whole(x); else if (t !== x) t.from.push(x); };
+  const natives = (c, i) => (i.op === 'callm' ? a.methods(c, c.vals[i.a[0].id], i.x.key).flatMap(([ , f ]) => f.o) : c.vals[i.a[0].id].o).filter(x => x.kind === 'native').map(x => x.native);
+  // what becomes of the value of an instruction
+  const follow = (x, c, i) => {
+    const list = [ i ], seen = new Set(list), on = u => { if (!seen.has(u)) { seen.add(u); list.push(u); } }, av = i => c.vals[i.id];
+    const from = i => { while (/^(refine|tdz|toprim)$/.test(i.op)) [ i ] = i.a; return i; };
+    const into = n => { for (const t of writes.get(n) ?? []) like(x, t); };
+    while (list.length && !x.int) {
+      const i = list.pop();
+      for (const u of i.uses) {
+        if (!c.reach[u.b.id]) continue;
+        switch (u.op) {
+          case 'br': case 'typeof': case 'throw': break;
+          case 'toprim': case 'tdz': on(u); break;
+          case 'phi': if (seen.has(u) && from(i).op === 'bin' && isStatic(av(from(i).a[1]))) whole(x); else on(u); break; // counts rounds
+          case 'refine': if (u.a[0] === i) on(u); break;
+          case 'un': if (u.x === '~') whole(x); else if (u.x !== '!') on(u); break;
+          case 'bin': {
+            if (/^[-+*]$/.test(u.x)) { if (av(u).f & NUM) on(u); break; }
+            if (/^(\/|\*\*)$/.test(u.x)) break;
+            const y = u.a[u.a[0] === i ? 1 : 0];
+            // a chain of tests is a switch then
+            if (/^(%|&|\||\^|<<|>>>?)$/.test(u.x) || /^i/.test(valueRep(av(y))) && (!isStatic(av(y)) || av(y).lo !== 0 && ++x.tests > 1)) whole(x);
+            for (const t of reads.get(c.nodes[from(y).id]) ?? []) like(x, t);
+            break;
+          }
+          case 'setprop': case 'defprop': if (u.x === 'length') { whole(x); break; } // falls through
+          case 'setvar': case 'setmem': case 'ret': case 'object': into(c.nodes[u.id]); break;
+          case 'call': case 'callm': case 'new': case 'super': {
+            const names = natives(c, u);
+            if (names.length && names.every(n => THROUGH.test(n))) on(u);
+              else if (!c.nodes[u.id].prints && !names.every(n => DOUBLE.test(n))) whole(x);
+            into(c.nodes[u.id]);
+            break;
+          }
+          default: whole(x);
+        }
+      }
+    }
+  };
+  for (const x of all.values()) for (const s of x.slots) for (const n of s.readers) {
+    if (x.int) break;
+    const { c, i } = n;
+    if (c.dropped || !c.reach[i.b.id] || i.op === 'setprop' || i.op === 'defprop') continue;
+    if (READS.has(i.op) || CALLS.has(i.op) && !natives(c, i).length) follow(x, c, i);
+      else if (i.op === 'rt' && (i.x.name === 'objspread' || i.x.name === 'objrest')) for (const t of writes.get(n) ?? []) like(x, t);
+      else if (!n.prints) whole(x);
+  }
+  while (work.length) work.pop().from.forEach(whole);
+  for (const { g, slots, int } of all.values()) if (!int) for (const s of [ g, ...slots ]) s.av = join(s.av, new AV(D, s.av.lo, s.av.hi));
+};
+
 class Group {
   constructor(slot) {
     this.id = 0;
@@ -100,8 +172,9 @@ export class Layout {
     this.base = base;
     this.first = base ? 1000000 : 0;
     if (!base) signedZeros(a);
-    a.forgetFlow();
     this.collect();
+    if (!base) asDoubles(a, this);
+    a.forgetFlow();
     this.place();
   }
 
