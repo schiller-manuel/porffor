@@ -344,7 +344,9 @@ export default B => {
     });
   };
   B.append = function (arr, v) {
-    this.split(arr, o => this.putelem(o.code, this.arrays(o.av), `LEN(${o.code})`, v, true), o => this.line(`(void)porf_arr_push((u32)${o.code}, porf_unpack(${this.em.conv(v, 'box')}));`));
+    this.split(arr, o => this.putelem(o.code, this.arrays(o.av), `LEN(${o.code})`, v, true), o => {
+      this.line(this.near ? `arr_append((u32)${o.code}, ${this.em.conv(v, 'box')});` : `(void)porf_arr_push((u32)${o.code}, ${this.jv(v)});`);
+    });
   };
 
   B.helperOp = function (i, name) {
@@ -448,7 +450,12 @@ export default B => {
         });
         return;
       }
-      case 'push': return this.append(v(0), v(1));
+      case 'room': {
+        if (skip) return;
+        const av = this.av(i), n = this.temp('u32', `porf_room(${this.f64(v(0))})`);
+        return done(isTyped(av.o[0]) ? { av, rep: 'ref', code: this.typedArray(av.o[0], [], n) } : any(`(${ARRAY_B} | (u64)porf_arr_new(0, ${n}))`, av));
+      }
+      case 'push': this.near = this.often(i); this.append(v(0), v(1)); this.near = false; return;
       case 'pushhole': return this.split(v(0), o => this.append(o, em.constV(undefined)), o => {
         this.append(o, em.constV(undefined));
         this.line(`*(u64*)(MEM + *(u32*)(MEM + (u32)${o.code} + 4) + (SLEN(${o.code}) - 1) * 8) = 0;`);

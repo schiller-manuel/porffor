@@ -533,14 +533,14 @@ const NO_LOOPS = new Uint16Array(0);
 // a whole library in a function
 const isWrapper = c => c.ssa.instrs.length > 4000 && !c.fn.cls && !c.fn.generator && !c.fn.async && !c.ssa.blocks.some(b => b.preds.some(p => p.id >= b.id));
 const paramsOf = (c, n) => c.ssa.instrs.filter(i => i.op === 'param' && i.x === n && c.reach[i.b.id]);
-// i reads something of x or compares it to null
+// i reads something of x, compares it to null or keeps it as it is
 const looksInto = (v, i, x) => {
   const other = i.a.find(y => y !== x), av = other && v.vals[other.id];
   switch (i.op) {
     case 'getprop': return !isPrivate(i.x);
     case 'getelem': return i.a[1] !== x && av instanceof AV && (av.f & NUM) !== 0;
     case 'bin': return /^[!=]==?$/.test(i.x) && av instanceof AV && !(av.f & ~NIL) && !av.o.length;
-    case 'rt': return i.x.name === 'coercible';
+    case 'rt': return i.x.name === 'coercible' || i.x.name === 'push' && i.a[1] === x;
   }
   return false;
 };
@@ -2379,9 +2379,9 @@ export class Body {
     if (rep === 'ti' && values.some(v => !this.whole(v.av))) this.line(`ELKIND(${e}) &= ~INTS;`);
   }
   initMore(c, obj) { if (c.more) this.line(`M(${this.em.struct(c.more)}, ${obj}, ${this.layout.group(c.more).off}) = JV_UNDEFINED_BITS;`); }
-  typedArray(c, values) {
-    const rep = this.em.rep(c.elem), n = values.length;
-    const a = this.temp('u32', `${newArray(c, KIND[rep], n)}`);
+  typedArray(c, values, room = null) {
+    const rep = this.em.rep(c.elem), n = values.length, made = newArray(c, KIND[rep], n);
+    const a = this.temp('u32', room ? `${room} > 4 ? arr_new(${c.cid}, ${c.size}, ${KIND[rep]}, 0, ${room}) : ${made}` : made);
     this.initMore(c, a);
     if (n) this.fill(c, a, values);
     return a;

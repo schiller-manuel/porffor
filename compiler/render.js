@@ -4890,6 +4890,9 @@ ${st}u32 porf_arr_new(i32 len, i32 cap) {
 
 
 
+// for as many elements as another array has, which can be mostly holes
+static inline u32 porf_room(f64 n) { return n > 4 ? n < 1048576 ? (u32)n : 1048576u : 4u; }
+
 // length can exceed capacity (a.length = n doesn't grow): slots past cap are holes
 ${sti}int porf_arr_has_own(u32 a, u32 i) {
   if (i >= (u32)PORF_ARR_LEN(a) || i >= (u32)PORF_ARR_CAP(a)) return 0;
@@ -4916,7 +4919,7 @@ ${st}PORF_NOINLINE u32 porf_arr_grow(u32 a, u32 need) {
   u64 cap = (u32)PORF_ARR_CAP(a);
   if (need <= cap) return PORF_ARR_ENT(a);
   const u32 copy = (u32)PORF_ARR_LEN(a) < cap ? (u32)PORF_ARR_LEN(a) : (u32)cap;
-  while (cap < need) cap += cap >> 1 > 4 ? cap >> 1 : 4;
+  while (cap < need) cap += (cap >> 1) + 8;
   if (cap > (PORF_HEAP_LIMIT >> 3)) {
     if ((u64)need > (PORF_HEAP_LIMIT >> 3)) porf_arr_oom(need);
     cap = need;

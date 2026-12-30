@@ -442,6 +442,15 @@ ${Object.keys(KEPT).filter(x => used.has(TYPES[x]) && x !== 'uint8clampedarray')
 static NOINLINE u64 arr_bits_slow(u32 a, u32 i) { return porf_pack(porf_arr_get(a, i)); }
 static inline __attribute__((always_inline)) u64 arr_bits(u32 a, u32 i) { const u64 b = arr_stored(a, i); return LIKELY(b != 0) ? b : arr_bits_slow(a, i); }
 static inline __attribute__((always_inline)) u64 arr_bits_object(u32 a, u32 i) { const u64 b = arr_object(a, i); return LIKELY(b != 0) ? b : arr_bits_slow(a, i); }
+// at the end of an array only this code has
+static inline __attribute__((always_inline)) void arr_append(u32 a, u64 b) {
+  const u32 n = PORF_ARR_LEN(a);
+  if (UNLIKELY(n >= (u32)PORF_ARR_CAP(a))) porf_arr_grow(a, n + 1);
+  const u32 e = PORF_ARR_ENT(a);
+  *(u64*)(MEM + e + ((u64)n << 3)) = b ? b : JV_ZERO_BITS;
+  PORF_ARR_LEN(a) = n + 1;
+  if (b >= JV_PATTERN) WB(e == a + 16 ? a : e + (n << 3), 0, b);
+}
 static NOINLINE int iter_done(u64 r) { return box_true(arr_bits((u32)r, 2)); }
 static NOINLINE u64 box_add_slow(u64 a, u64 b) { return porf_pack(porf_add(porf_unpack(a), porf_unpack(b))); }
 static inline __attribute__((always_inline)) u64 box_add(u64 a, u64 b) { return LIKELY(ISNUM(a) && ISNUM(b)) ? BDC(UD(a) + UD(b)) : box_add_slow(a, b); }
