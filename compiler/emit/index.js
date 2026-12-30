@@ -1524,6 +1524,7 @@ export class Body {
     return { text: code, v: { av: f.absent ? join(f.av, f.def) : f.av, rep, code } };
   }
   above(cls, to, obj) {
+    if (to.single && cls !== to) return `IMG + ${this.em.image.obj(to.single)}`;
     for (; cls !== to; cls = cls.proto) obj = cls.proto.single ? `IMG + ${this.em.image.obj(cls.proto.single)}` : `M(G${this.layout.group(cls.up).id}, ${obj}, ${this.layout.group(cls.up).off})`;
     return obj;
   }
