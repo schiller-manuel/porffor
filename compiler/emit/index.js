@@ -1,5 +1,5 @@
 // writes analyzed functions as C, one per version
-import { litOf, NoClone, suspends, WRAPPED, SOME } from '../analyze/index.js';
+import { litOf, NoClone, suspends, WRAPPED, SOME, slicesArgs } from '../analyze/index.js';
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst } from './ops.js';
 import { tries } from '../analyze/build.js';
@@ -2068,6 +2068,11 @@ export class Body {
       const own = x.native === 'Function.prototype.bind' ? a.binderFor(this.c, i, thisv.av, args.map(x => x.av)) : a.library(this.c, i, x.native, thisv.av, args.map(x => x.av), !!opts.isNew);
       if (own) return this.callTarget(i, own, em.constV(undefined), thisv, args, done);
       if (x.native === 'Function.prototype.call') return this.callValue(i, thisv, args[0] ?? em.constV(undefined), args.slice(1), done);
+      const from = slicesArgs(x.native, thisv.av, args.map(x => x.av));
+      if (from !== null) {
+        const [ to ] = this.av(i).o, typed = isTyped(to);
+        return done({ av: typed ? objOf(to) : OBJECT, rep: typed ? 'ref' : 'box', code: this.listFrom(to, thisv, from) });
+      }
       if (x.native === 'Function.prototype.apply') {
         const self = args[0] ?? em.constV(undefined), list = args[1];
         return !list || !(list.av.f & ~NIL) && !list.av.o.length ? this.callValue(i, thisv, self, [], done) : this.callList(i, thisv, self, this.applied(list), done);

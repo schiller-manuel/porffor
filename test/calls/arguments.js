@@ -55,6 +55,34 @@ test('applyRun', '2:4', () => { let n = 0; const g = function (...z) { return th
 test('applyMath', '9:2:-Infinity:Infinity', () => { const f = function () { return Math.max.apply(null, arguments) + ':' + Math.min.apply(Math, arguments); }; return f(4, 9, 2) + ':' + f(); });
 test('applyPush', '6', () => { const out = []; const f = function () { Array.prototype.push.apply(out, arguments); [].push.apply(out, arguments); return out.length; }; f(1, 2); return f(3); });
 test('sliceCall', '2,31,2,3', () => { const f = function () { return Array.prototype.slice.call(arguments, 1).join() + [].slice.call(arguments).join(); }; return f(1, 2, 3); });
+test('sliceFrom', '0[],3[1,b,],0[],0[],2[3,4],5[3,4,5,6,7]', () => {
+  const from0 = function () { return [].slice.call(arguments, 0); }, from2 = function (a) { return [].slice.call(arguments, 2); };
+  return [ from0(), from0(1, 'b', null), from2(1), from2(1, 2), from2(1, 2, 3, 4), from2(1, 2, 3, 4, 5, 6, 7) ].map(x => x.length + '[' + x + ']').join();
+});
+test('sliceStart', '2,3:3:3:2,3:2:1,2,3', () => {
+  const from = function (n) { return [].slice.call(arguments, n); }, last = function () { return [].slice.call(arguments, -1); }, until = function () { return [].slice.call(arguments, 1, 3); };
+  const half = function () { return [].slice.call(arguments, 1.5).length; }, unset = function () { return [].slice.call(arguments, undefined); };
+  return [ from(1, 2, 3), last(1, 2, 3), from(2, 9, 3), until(1, 2, 3, 4), half(1, 2, 3), unset(1, 2, 3) ].join(':');
+});
+test('sliceOwn', 'first,3,4,end:2,3,4:first,end:2', () => {
+  const f = function () { const l = [].slice.call(arguments, 1); l.push('end'); l[0] = 'first'; return l + ':' + [].slice.call(arguments, 1); };
+  return f(1, 2, 3, 4) + ':' + f(1, 2);
+});
+test('sliceTree', '900:a0', () => {
+  const h = function (type, props) { return { type, props, children: [].slice.call(arguments, 2) }; }, count = v => v.children.reduce((n, x) => n + (typeof x === 'object' ? count(x) : 1), 1);
+  let n = 0, v;
+  for (let i = 0; i < 100; i++) n += count(v = h('a' + none, { id: i }, h('b', null), h('c', { id: none }, 'text', h('d', null, 'x', 'y', 'z')), 'more'));
+  return n + ':' + v.type;
+});
+test('sliceOther', '2,3:3:own1', () => {
+  const f = function (g) { return g.call(arguments, 1); }, own = { slice(n) { return 'own' + n; } };
+  return [ f([].slice, 2, 3), f(function () { return this.length; }, 2, 3), (function () { return own.slice.call(arguments, 1); })() ].join(':');
+});
+test('sliceUnknown', 'a,b,0:b,0,b', () => {
+  const seen = [];
+  'ab'.replace(/(a)(b)/, function () { seen.push([].slice.call(arguments, 1, -1)); });
+  return seen + ':' + [ 'b' ].map(function () { return [].slice.call(arguments); });
+});
 test('arrayFrom', '1,2,31,2,3', () => { const f = function () { return Array.from(arguments).join() + [ ...arguments ].join(); }; return f(1, 2, 3); });
 test('optCall', 'undefined:3', () => { const f = function (g) { return g?.apply(null, arguments); }; return f(null) + ':' + f(function () { return arguments.length; }, 1, 2); });
 test('notFn', 'TypeError', () => { const f = function (g) { return g.apply(null, arguments); }; try { return f({}); } catch (e) { return e.constructor.name; } });
