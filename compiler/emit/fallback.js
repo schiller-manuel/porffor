@@ -282,9 +282,9 @@ export default (Body, Emitter) => {
   // what the call i spreads. lead: the arguments before the list, over: it still has to be iterated, e: what it can hold
   B.listOf = function (i, at) { return { ...this.val(i.a[at]), lead: this.args(i, at + 1), over: i.x.over, id: i.id, e: this.a.passed(this.v, i)?.e }; };
   // gives all arguments when their number is known, else the list, one of typed arrays or a plain one
-  B.withList = function (list, fn) {
-    const { lead, over, id, e } = list, all = this.a.valuesIn(this.v, list.av, over);
-    if (list.av.f === ARGS) return all ? fn([ ...lead, ...all.map((_, k) => this.param('arg', this.c.args[k])) ]) : fn([], list);
+  B.withList = function (i, list, fn) {
+    const { lead, over, id, e } = list, all = this.a.valuesIn(this.v, i, list.av, over);
+    if (list.av.f === ARGS) return all ? fn([ ...lead, ...all.map((_, k) => this.argAt(k)) ]) : fn([], list);
     if (list.plain) return fn([], list);
     this.split(list, l => {
       l.code = this.temp('u32', l.code);
@@ -328,7 +328,7 @@ export default (Body, Emitter) => {
   B.callList = function (i, f, thisv, list, done) {
     // copies for printing are made when the list was iterated
     const { lead } = list, prints = f.av.o.length === 1 && PRINTS.test(f.av.o[0].native);
-    this.withList(prints ? { ...list, lead: [] } : list, (args, list) => this.callValue(i, f, thisv, prints ? [ ...lead, ...args ] : args, done, list && { list: prints ? { ...list, lead } : list }));
+    this.withList(i, prints ? { ...list, lead: [] } : list, (args, list) => this.callValue(i, f, thisv, prints ? [ ...lead, ...args ] : args, done, list && { list: prints ? { ...list, lead } : list }));
   };
   B.nativeList = function (i, name, f, thisv, list, done, isNew) {
     const push = name === 'Array.prototype.push', to = thisv.av;
@@ -447,7 +447,13 @@ export default (Body, Emitter) => {
     const k = 'x' + this.temps++, end = () => this.line('}');
     if (list.av.f === ARGS) {
       first.forEach(f);
-      return this.c.args.slice(0, this.c.argc).forEach((s, n) => { this.line(`if (targc > ${n}) {`); f(this.param('arg', s)); end(); });
+      // only the version for any number has to ask
+      return this.c.list.forEach((s, n) => {
+        if (n < from) return;
+        if (this.c.argcs) this.line(`if (targc > ${n}) {`);
+        f(this.param('arg', s));
+        if (this.c.argcs) end();
+      });
     }
     const c = list.plain ? null : this.arrays(list.av), a = this.em.conv(list, 'ref'), g = c && this.layout.group(c[0].elem), rep = c ? this.layout.repOf(g) : 'box';
     const e = c ? c.reduce((r, x) => join(r, x.elem.av), c[0].elem.av) : ANY, n = isBot(e) ? null : this.temp('u32', c ? `LEN(${a})` : `PORF_ARR_LEN((u32)${list.code})`);
@@ -461,7 +467,7 @@ export default (Body, Emitter) => {
     const { lead = [] } = list, typed = cls && isTyped(cls), first = lead.slice(from), given = first.length;
     if (list.plain && !list.kept && !from && !lead.length && !typed) return list.code;
     from = Math.max(from - lead.length, 0);
-    if (list.av.f === ARGS) first.push(...this.c.args.slice(from, this.c.argc).map(s => this.param('arg', s)));
+    if (list.av.f === ARGS) first.push(...this.c.list.slice(from).map(s => this.param('arg', s)));
     const to = typed ? { av: objOf(cls), rep: 'ref', code: this.temp('u32', this.typedArray(cls, first)) } : { av: OBJECT, rep: 'box', code: this.temp('u64', this.boxArray(first)) };
     if (list.av.f === ARGS) {
       if (this.c.argcs) this.line(`${typed ? `LEN(${to.code})` : `*(i32*)(MEM + (u32)${to.code})`} = ${given ? given + ' + ' : ''}(targc > ${from} ? targc - ${from} : 0);`);
@@ -1133,7 +1139,7 @@ export default (Body, Emitter) => {
       case 'class': return this.makeClass(i);
       case 'protoof': return this.split(v(0), o => this.dispatch(o.av.o, o.code, c => this.source(c, 'prototype', o.code), r => done(r)), o => give(member(this.operand(o), 'prototype')));
       case 'callspread': return this.callList(i, v(0), v(1), this.listOf(i, 2), done);
-      case 'newspread': return this.withList(this.listOf(i, 1), (args, list) => this.construct(i, args, list && { list }));
+      case 'newspread': return this.withList(i, this.listOf(i, 1), (args, list) => this.construct(i, args, list && { list }));
       case 'super': case 'superspread': return this.superCall(i);
       case 'rt': return this.helperOp(i, i.x.name);
       case 'await': case 'yield': case 'yieldstar': case 'genstart': return this.suspend(i);

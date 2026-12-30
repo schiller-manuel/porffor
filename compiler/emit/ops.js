@@ -1,4 +1,4 @@
-import { AV, BOT, U, S, NUM, NZ, O, SYM, TDZ, NIL, ANY, UNDEF, OBJECT, STRING, BOOLEAN, NULL, LENGTH, ELEMENTS, join, constOf, isBot, isTyped, isWalked, withFlags, objOf, symbolName, MAX_LENGTH } from '../analyze/value.js';
+import { AV, ARGS, BOT, U, S, NUM, NZ, O, SYM, TDZ, NIL, ANY, UNDEF, OBJECT, STRING, BOOLEAN, NULL, LENGTH, ELEMENTS, join, constOf, isBot, isTyped, isWalked, withFlags, objOf, symbolName, MAX_LENGTH } from '../analyze/value.js';
 import { slotRep, SIZE, CTYPE } from './layout.js';
 import { declared, doubles, isInt } from '../library/annotations.js';
 import { known, repOf } from './intrinsics.js';
@@ -76,7 +76,7 @@ export default B => {
         done({ av: OBJECT, rep: 'box', code: `${fix}(${r.code}, ${s.code}, ${b.code})`, effect: true });
       });
     };
-    if (i.op === 'super') call(this.args(i, 2)); else this.withList(this.listOf(i, 2), call);
+    if (i.op === 'super') call(this.args(i, 2)); else this.withList(i, this.listOf(i, 2), call);
   };
   const superResult = function () {
     return this.helper('#super_result', [ { name: '#r', type: C.u64 }, { name: '#s', type: C.u64 }, { name: '#p', type: C.u64 } ], C.u64, b => {
@@ -108,6 +108,7 @@ export default B => {
   B.iterOn = (id, av, how) => ({ k: kinds(av, how), kind: `ik${id}`, of: `io${id}`, at: `ii${id}`, val: `iv${id}`, list: `iq${id}`, half: `iw${id}`, elem: `ie${id}`, how, av });
   B.iterStart = function (id, v, how = null) {
     const it = this.iterOn(id, v.av, how), { typed, array, str, own, record } = it.k, b = it.of, some = own.map((x, n) => [ x, 4 + n ]), only = sole(it.k);
+    if (v.av.f === ARGS) { this.line(`${this.variableOf('u32', it.at)} = 0;`); return it; }
     for (const [ t, n ] of [ [ 'int', it.kind ], [ 'u64', it.of ], [ 'u32', it.at ], [ 'u64', it.val ] ]) this.variableOf(t, n);
     this.line(`${it.at} = 0; ${it.of} = ${this.em.conv(v, 'box')};`);
     if (only) this.line(`${it.kind} = ${typed ? 0 : array ? 1 : str ? 2 : 4};`);
@@ -132,6 +133,7 @@ export default B => {
   // loop: nothing asks again after the last one
   B.iterStep = function (it, loop = true, bits = 'arr_bits') {
     const t = 'x' + this.temps++, { typed, array, str, own, record } = it.k, both = it.how === 'entries', p = `(u32)${it.of}`;
+    if (it.av.f === ARGS) { this.line(`int ${t} = ${it.at} >= ${this.countOf(it)}; if (!${t}) ${it.at}++;`); return t; }
     this.line(`int ${t};`);
     const parts = [];
     if (typed) parts.push([ 0, () => {
@@ -184,6 +186,7 @@ export default B => {
     return [ any(it.val, of('held')), any(howOf(it, type) === 'entries' ? it.half : it.val, of(type === 'Map' ? 'kept' : 'held')) ];
   };
   B.iterValue = function (it, done) {
+    if (it.av.f === ARGS) return this.anyArgAt(`${it.at} - 1`, done);
     const parts = [], { typed, array, str, own, record } = it.k;
     const one = (kind, how) => {
       const l = this.halves(it, kind);
@@ -228,6 +231,7 @@ export default B => {
   // at most how many there are to go over, 0 when only that tells
   const count = (b, kind, type) => kind === 0 ? `LEN((u32)${b})` : kind < 3 ? `SLEN(${b})` : type in ELEMENTS ? `(BUFLEN((u32)${b}) > 0 ? BUFLEN((u32)${b}) : 0)` : `(PORF_ARR_LEN(*(u32*)(MEM + (u32)${b})) - *(i32*)(MEM + (u32)${b} + 16))`;
   B.countOf = function (v, how) {
+    if (v.av.f === ARGS) return this.c.argcs ? 'targc' : String(this.c.list.length);
     if (v.av.o.some(x => isTyped(x) && x.kind !== 'array')) return '0';
     const k = kinds(v.av, how), only = sole(k), b = only ? this.em.conv(v, 'box') : this.temp('u64', this.em.conv(v, 'box')), list = tests(this.em, b, k).map(([ t, n ]) => [ t, count(b, n, k.own[n - 4]) ]);
     return only ? list[0][1] : `(${list.map(([ t, n ]) => `${t} ? ${n} : `).join('')}0)`;
@@ -269,6 +273,7 @@ export default B => {
   };
   // all of it at once, unless something has to be asked for the next one
   B.appendAll = function (id, arr, v, how, room = 0) {
+    if (v.av.f === ARGS) return this.eachListed(v, 0, x => this.append(arr, x));
     const it = this.iterStart(id, v, how), { typed, array, str, own, record } = it.k, none = { typed: false, array: false, str: false, own: [], record: false }, parts = [];
     const add = (kind, k) => parts.push([ kind, () => {
       const type = own[kind - 4], one = { ...it, elem: `${it.elem}_${kind}`, k: { ...none, ...k } };
@@ -382,6 +387,7 @@ export default B => {
       case 'iternext': {
         const it = this.iterOf(i);
         if (it.pair) return skip ? undefined : done(it.pair[i.x.at] ?? em.constV(undefined));
+        if (it.av.f === ARGS) return skip ? undefined : done(this.argAt(i.x.at));
         // one that is done stays so
         const t = 'x' + this.temps++, over = this.iterOver(it);
         this.line(`int ${t} = 1;`);
@@ -398,6 +404,7 @@ export default B => {
       }
       case 'iterrest': {
         const it = this.iterOf(i), c = this.av(i).o[0], arr = isTyped(c) ? { av: objOf(c), rep: 'ref', code: this.typedArray(c, []) } : any(this.boxArray([]), objOf(c));
+        if (it.av.f === ARGS) { this.eachListed(it, i.x.at, x => this.append(arr, x)); return done(arr); }
         this.line(it.k.own.length ? `while (!(${this.iterOver(it)})) {` : 'for (;;) {');
         this.line(`if (${this.iterStep(it, false)}) break;`);
         this.iterValue(it, x => this.append(arr, x));
@@ -497,7 +504,7 @@ export default B => {
         return this.appendAll(i.id, v(0), walked ? this.receiver(x) : v(1), walked ? x.x.key : null, a.a.length || i.b.ins[i.b.ins.indexOf(a) + 1] !== i ? 0 : this.roomOf(a, i));
       }
       case 'restargs': {
-        if (skip) return;
+        if (skip || this.c.argc !== null) return;
         const c = this.av(i).o[0], p = this.c.sig.params.find(p => p.kind === 'rest');
         if (!isTyped(c)) return done(any(p.jsval ? `porf_pack(${p.code})` : p.code, this.av(i)));
         if (!p.jsval) return done({ av: this.av(i), rep: 'ref', code: p.code });

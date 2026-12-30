@@ -193,6 +193,8 @@ export class Clone {
     this.locals = this.lents = this.lent = this.filled = this.whole = undefined; // see emit/local.js
     this.open = this.awake = this.all = this.sloppy = this.argcs = this.large = this.often = this.adopts = false;
   }
+  // what the arguments object or the rest array has, when it isn't made
+  get list() { return this.args.slice(+(this.fn.rest ?? 0), this.argc); }
 }
 
 const LIBRARY = new Set([ 'cast', 'rawbin', 'rawlen', 'setrawlen', 'rawelem', 'anyelem', 'setrawelem', 'rawdyn', 'libget', 'libset', 'libcall', 'intrinsic', 'flag' ]);
@@ -267,6 +269,9 @@ const poolsOf = (it, protos, made) => {
   for (const l of work) { work.delete(l); inside(l); }
   return pools;
 };
+// uses of a list of arguments that need no object: length, an index, what a call spreads, going over it
+const onlyRead = i => i.uses.every(u => u.op === 'getprop' ? u.x === 'length' : u.op === 'getelem' ? u.a[1] !== i : u.op === 'rt' ? u.x.name === 'getiter' || u.x.name === 'pushall' && u.a[0] !== i :
+  u.a.every((x, n) => x !== i || n === (u.op === 'callm' && u.x.key === 'apply' ? 2 : LISTS[u.op])));
 // the parameters a function calls, or a function in it can
 const callsOf = ssa => {
   const out = [];
@@ -301,6 +306,8 @@ const unsets = (ssa, fn) => {
   return out;
 };
 const SMALL_CALLER = 150, CALLBACKS = 60;
+// functions with a rest parameter up to COUNTED instructions get a version for each of COUNTS numbers of arguments
+const COUNTED = 200, COUNTS = 4;
 const MAX_VERSIONS = 64, MOST = 20000, CONTEXTS = 32, MANY = 24, URGENT = 34;
 const superArgs = (c, i) => ({ args: i.a.slice(2).map(x => c.vals[x.id]), lits: i.a.slice(2).map(litOf) });
 export class NoClone extends Error {}
@@ -340,6 +347,7 @@ export class Analysis {
     slots = [];
     this.split = split; // constructors whose objects are told apart by where they are made
     this.contexts = new Map(); // how many places each has
+    this.counts = new Map(); // see counted
     this.modes = new Map(); // functions with one version for all calls
     this.it = it;
     this.realm = it.realm;
@@ -1225,8 +1233,8 @@ export class Analysis {
       if (!s) CODE.set(fn, s = build(fn, body, this.root.scope));
       this.ssas.set(fn, s);
       this.programSize += s.instrs.length;
-      fn.argsObject ??= s.ops.has('arguments') && (fn.rest !== null || fn.async || fn.generator || s.instrs.some(i => i.op === 'arguments' && i.uses.some(u => !(u.op === 'getprop' && u.x === 'length' || u.op === 'getelem' && u.a[1] !== i ||
-        u.op === 'callm' && u.x.key === 'apply' && u.a[2] === i && u.a[0] !== i && u.a[1] !== i || u.a[LISTS[u.op]] === i && u.a.every((x, n) => x !== i || n === LISTS[u.op])))));
+      fn.argsObject ??= fn.usesArguments ? s.ops.has('arguments') && (fn.rest !== null || fn.async || fn.generator || !s.instrs.every(i => i.op !== 'arguments' || onlyRead(i))) :
+        fn.rest !== null && (fn.async || fn.generator || s.instrs.length > COUNTED || !s.instrs.some(i => i.op === 'rt' && i.x.name === 'restargs' && i.uses.length && onlyRead(i)));
     }
     return s;
   }
@@ -1237,10 +1245,11 @@ export class Analysis {
   }
   literals(cls, lits) {
     const { fn } = cls;
-    if (!lits || !lits.some((x, n) => x && n < fn.params.length)) return '';
+    const named = fn.rest ?? fn.params.length;
+    if (!lits || !lits.some((x, n) => x && n < named)) return '';
     fn.loops ??= this.ssaOf(fn).blocks.some(b => b.preds.some(p => p.id >= b.id));
     if (!fn.loops || fn.usesArguments) return '';
-    const key = 'l' + lits.slice(0, fn.params.length).map(x => x ?? '').join();
+    const key = 'l' + lits.slice(0, named).map(x => x ?? '').join();
     let seen = this.versions.get(cls);
     if (!seen) this.versions.set(cls, seen = new Set());
     if (!seen.has(key)) {
@@ -1283,6 +1292,17 @@ export class Analysis {
     } else c.rooted = true;
     return c;
   }
+  // whether each number of arguments has a version, that reads them where they are. argc is null when unknown
+  counted(fn, argc, generic) {
+    if (!fn.usesArguments && fn.rest === null) return false;
+    this.ssaOf(fn);
+    if (fn.argsObject || fn.usesArguments) return !fn.argsObject;
+    if (generic || argc === null) return false;
+    let seen = this.counts.get(fn);
+    if (!seen) this.counts.set(fn, seen = new Set());
+    if (seen.size < COUNTS && !this.frozen) seen.add(argc);
+    return seen.has(argc);
+  }
   versionFor(cls, thisv, argc, lits, generic, args) {
     const fn = cls.fn, mode = generic ? null : this.modes.get(fn);
     if (mode === 'general') {
@@ -1296,7 +1316,7 @@ export class Analysis {
       const per = this.perFn.get(fn);
       if (per?.shared) return this.frozen ? per.shared : this.join(per.shared, cls, argc);
     }
-    const counted = fn.usesArguments && !fn.argsObject;
+    const counted = this.counted(fn, argc, generic);
     let key = String(cls.id), custom = null;
     if (generic) {
       key += 'g';
@@ -1320,21 +1340,16 @@ export class Analysis {
       const ssa = this.ssaOf(fn);
       let per = this.perFn.get(fn);
       if (!per) this.perFn.set(fn, per = { list: [], shared: null });
-      if (counted && fn.argsObject) return this.cloneFor(cls, thisv, argc, lits, generic);
-      if (mode === 'shared') {
-        per.shared = this.make(`s${fn.id}`, cls, ssa, null, argc, false);
-        return this.join(per.shared, cls, argc);
-      }
+      // those with a rest parameter share one that gets an array
+      const all = () => this.join(per.shared = this.make(`s${fn.id}`, cls, ssa, null, counted && fn.rest === null ? argc : null, false), cls, argc);
+      if (mode === 'shared') return all();
       // past this much code or this many versions, one takes the rest
       if (per.list.length && (per.list.length >= MAX_VERSIONS && per.list.length * ssa.instrs.length > MOST || this.cloned + ssa.instrs.length > this.programSize * 3 + 200000)) {
-        if (!generic) {
-          per.shared = this.make(`s${fn.id}`, cls, ssa, null, argc, false);
-          return this.join(per.shared, cls, argc);
-        }
+        if (!generic) return all();
         const g = per.generic;
         if (g) { this.join(g, cls, 0); this.clones.set(key, g); return g; }
       }
-      c = this.make(key, cls, ssa, custom, argc, generic, given !== '');
+      c = this.make(key, cls, ssa, custom, counted ? argc : null, generic, given !== '');
       per.list.push(c);
       if (generic) per.generic ??= c;
     }
@@ -1356,11 +1371,10 @@ export class Analysis {
     c.custom = custom;
     c.generic = generic;
     c.self.av = objOf(cls, cls.single);
-    const counted = fn.usesArguments && !fn.argsObject && !generic;
-    if (counted) c.argc = argc;
-    const n = Math.max(fn.params.length, fn.node.params.length, counted ? argc : 0);
+    c.argc = argc;
+    const n = argc !== null && fn.rest !== null ? Math.max(+fn.rest, argc) : Math.max(fn.params.length, fn.node.params.length, argc);
     for (let i = 0; i < n; i++) { const s = new Slot('arg' + i); s.given = true; c.args.push(s); }
-    if (fn.rest !== null) c.rest = c.args[+fn.rest];
+    if (fn.rest !== null && argc === null) c.rest = c.args[+fn.rest];
     if (fn.usesArguments && fn.argsObject) {
       c.all = true;
       for (const s of c.args) this.looseSlot(s, true);
@@ -1398,7 +1412,10 @@ export class Analysis {
       for (let i = Math.min(c.argc, argc); i < c.args.length; i++) this.write(c.args[i], UNDEF);
       if (!known || c.argc < argc) {
         c.argc = Math.max(c.argc, argc);
-        for (const i of c.ssa.instrs) if (i.a.some(x => c.vals[x.id] instanceof AV && c.vals[x.id].f & ARGS)) this.push(this.node(c, i));
+        for (const i of c.ssa.instrs) if (i.a.some(x => c.vals[x.id] instanceof AV && c.vals[x.id].f & ARGS)) {
+          this.push(this.node(c, i));
+          if (i.op === 'rt' && i.x.name === 'getiter') for (const u of i.uses) this.push(this.node(c, u));
+        }
       }
     }
     return c;
@@ -2095,8 +2112,11 @@ export class Analysis {
           r = all.reduce((x, y) => join(x, y), r);
           list = list.filter(x => !rest.includes(x));
         }
-        // only the native apply takes arguments without an object
-        if (args[1]?.f === ARGS && !args[1].o.length && list.some(([ , f ]) => f.o.some(x => x.native !== 'Function.prototype.apply'))) { this.argsObject(c.fn); return BOT; }
+        // only the native apply takes arguments without an object. what others do to an array has to be seen
+        if (args[1]?.f === ARGS && (list.some(([ , f ]) => f.o.some(x => x.native !== 'Function.prototype.apply')) || c.fn.rest !== null && general(o) && !this.onlyLanguage('apply', /\.apply$/))) {
+          this.argsObject(c.fn);
+          return BOT;
+        }
         for (const [ recv, f ] of list) r = join(r, this.invoke(c, i, f, recv, args, i.a.slice(1).map(litOf)));
         return o.f & O || o.o.some(x => x.leaked && x.kind === 'array') ? join(r, this.overSome(c, i, i.x.key, o, args)) : r;
       }
@@ -2133,7 +2153,7 @@ export class Analysis {
           }
           if (x.kind === 'native') { this.callUnknown(args); leak(); r = join(r, made); continue; }
           if (x.kind !== 'func' || !x.fn.constructs) { this.throws('TypeError'); continue; }
-          const own = l.of?.(x.fn) ?? l, ret = this.invoke(c, i, objOf(x, x.single), made, own.args, own.lits, this.read(c.newt));
+          const own = l.of?.(x.fn) ?? l, ret = this.invoke(c, i, objOf(x, x.single), made, own.args, own.lits, this.read(c.newt), l.of ? null : own.args.length);
           if (ret.f & ~O) r = join(r, made);
           // it can have its fields already, derived constructors handle that themselves
           if (x.fn.kind !== 'derived') for (const y of ret.o) this.expose(y);
@@ -2184,7 +2204,7 @@ export class Analysis {
     this.sees();
     for (const x of args) {
       this.escape(x);
-      if (x.f === ARGS && !this.frozen) for (const s of this.now.c.args) this.escape(this.read(s));
+      if (x.f === ARGS && !this.frozen) for (const s of this.now.c.list) this.escape(this.read(s));
     }
     this.unknown();
     return ANY;
@@ -2260,7 +2280,7 @@ export class Analysis {
       if (x.kind === 'host') { r = join(r, OBJECT); this.callUnknown([ objOf(x), ...args ]); continue; }
       if (x.kind !== 'func' || !x.fn.constructs) { this.throws('TypeError'); continue; }
       const cls = this.constructed(x, c, i), own = of?.(x.fn);
-      const ret = this.invoke(c, i, objOf(x, x.single), objOf(cls), own?.args ?? args, own?.lits ?? lits, objOf(x, x.single));
+      const ret = this.invoke(c, i, objOf(x, x.single), objOf(cls), own?.args ?? args, own?.lits ?? lits, objOf(x, x.single), own ? null : args.length);
       if (ret.f & ~O) r = join(r, objOf(cls));
       if (ret.o.length || ret.f & O) r = join(r, V.withFlags(ret, O));
     }
@@ -2575,7 +2595,7 @@ export class Analysis {
     if (this.given.has(key) && general(o)) this.giveOut(key, null, this.realm.global);
     let r = BOT;
     if (o.f & O) { this.unknown(); r = this.anything(key); }
-    if (o.f & ARGS) r = join(r, c.argcs ? LENGTH : constAV(c.argc));
+    if (o.f & ARGS) r = join(r, c.argcs ? LENGTH : constAV(c.list.length));
     if (o.f & S && key === 'length') {
       if (o.s) for (const s of o.s) r = join(r, constAV(s.length));
         else r = join(r, LENGTH);
@@ -2808,9 +2828,11 @@ export class Analysis {
     if (o.f & NIL) this.throws('TypeError');
     const numeric = k.f & (NUM | U), other = k.f & (O | SYM | BIG) || k.o.length, named = k.f & ~(NUM | NZ) || k.o.length;
     if (o.f & ARGS) {
-      if (k.f & ~(I | D | NAN | NZ) || k.o.length) return ANY;
-      c.args.forEach((s, n) => { if (n < c.argc && n >= k.lo && n <= k.hi) r = join(r, this.read(s)); });
-      if (k.f & (D | NAN) || k.lo < 0 || k.hi >= c.argc) r = join(r, UNDEF);
+      const { list } = c;
+      // other names and what arrays inherit are looked up in an object
+      if (k.f & ~(NUM | NZ | U) || k.o.length || this.above.length) { this.argsObject(c.fn); return BOT; }
+      list.forEach((s, n) => { if (n >= k.lo && n <= k.hi) r = join(r, this.read(s)); });
+      if (k.f & (D | NAN | U) || k.lo < 0 || k.hi >= list.length) r = join(r, UNDEF);
     }
     if (o.f & S) {
       r = join(r, join(numeric || k.f & S || other ? STRING : BOT, UNDEF));
@@ -3172,8 +3194,15 @@ export class Analysis {
     return r;
   }
 
-  iterated(v, at) {
+  // c: whose list it is when it isn't made
+  iterated(v, at, c) {
     let r = BOT;
+    if (v.f & ARGS) {
+      // arguments have an iterator of their own
+      if (c.fn.rest !== null && this.goneOver()) { this.argsObject(c.fn); return BOT; }
+      if (at !== undefined) return at < c.list.length ? this.read(c.list[at]) : UNDEF;
+      return c.list.reduce((r, s) => join(r, this.read(s)), BOT);
+    }
     if (at !== undefined && !(v.f & ~NIL) && v.o.length && v.o.every(x => x.at && !this.goneOver(x))) {
       if (v.f) this.throws('TypeError');
       return v.o.reduce((r, x) => join(r, this.nth(x, constAV(at))), BOT);
@@ -3232,7 +3261,7 @@ export class Analysis {
   goneOver(o) {
     const all = this.field(this.clsOf(this.realm.ArrayPrototype), this.ITERATOR);
     this.read(all);
-    if (!this.has(o, this.ITERATOR) && !all.exists && !this.noIterator) return false;
+    if (!(o && this.has(o, this.ITERATOR)) && !all.exists && !this.noIterator) return false;
     this.ownIterators = true;
     this.escape(all.av);
     return true;
@@ -3249,15 +3278,15 @@ export class Analysis {
           x.owner = c;
           return x;
         });
-        if (name === 'asynciter') { this.escape(v[0]); this.write(cls.over, OBJECT); } else { this.write(cls.over, v[0]); this.iterated(v[0]); }
+        if (name === 'asynciter') { this.escape(v[0]); this.write(cls.over, OBJECT); } else { this.write(cls.over, v[0]); this.iterated(v[0], undefined, c); }
         return objOf(cls);
       }
-      case 'iterstep': this.iterated(this.read(v[0].o[0].over)); return BOOLEAN;
-      case 'itervalue': return this.iterated(this.read(v[0].o[0].over));
-      case 'iternext': return this.iterated(this.read(v[0].o[0].over), i.x.at);
+      case 'iterstep': this.iterated(this.read(v[0].o[0].over), undefined, c); return BOOLEAN;
+      case 'itervalue': return this.iterated(this.read(v[0].o[0].over), undefined, c);
+      case 'iternext': return this.iterated(this.read(v[0].o[0].over), i.x.at, c);
       case 'iterrest': {
         const cls = this.arrayAt(this.nodeOf(i));
-        this.write(cls.elem, this.iterated(this.read(v[0].o[0].over)));
+        this.write(cls.elem, this.iterated(this.read(v[0].o[0].over), undefined, c));
         return objOf(cls);
       }
       case 'iterclose': return;
@@ -3349,8 +3378,9 @@ export class Analysis {
       case 'push': for (const x of v[0].o) this.write(x.elem, v[1]); return;
       case 'gap': if (v[1].o.some(x => x.holed)) for (const x of v[0].o) { x.holed = true; this.expose(x); } return;
       case 'pushhole': for (const x of v[0].o) this.loosen(x); return; // elements written as missing stay missing
-      case 'pushall': { const e = this.iterated(v[1]); for (const x of v[0].o) this.write(x.elem, e); return; }
+      case 'pushall': { const e = this.iterated(v[1], undefined, c); for (const x of v[0].o) this.write(x.elem, e); return; }
       case 'restargs': {
+        if (c.argc !== null) return V.ARGUMENTS;
         const cls = this.arrayAt(i.x.node);
         this.write(cls.elem, this.read(c.rest));
         return objOf(cls);
@@ -3532,7 +3562,8 @@ export class Analysis {
     const rest = f.o.filter(x => !isTyped(x) && !(known(x) && x.kind !== 'func'));
     return rest.length > 1 || rest.some(x => x.kind !== 'func' && x.kind !== 'native' || x.some);
   }
-  invoke(c, i, f, thisv, args, lits, newt = UNDEF) {
+  // argc: null when nobody knows how many there are
+  invoke(c, i, f, thisv, args, lits, newt = UNDEF, argc = args.length) {
     if (args.some(isBot) || (isBot(thisv))) return BOT;
     let r = BOT;
     const any = this.callsAny(f);
@@ -3551,18 +3582,18 @@ export class Analysis {
       if (x.kind !== 'func') { this.throws('TypeError'); continue; }
       if (any && !isTyped(x)) continue;
       if (newt === UNDEF && x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) { this.throws('TypeError'); continue; }
-      const t = this.cloneFor(x, thisv, args.length, lits, false, args);
+      const t = this.cloneFor(x, thisv, argc, lits, false, args);
       r = join(r, this.calledWith(t, thisv, args, newt, +(x.fn.rest ?? t.args.length)));
     }
     return r;
   }
   // seen: how many arguments it has by name
   calledWith(t, thisv, args, newt, seen) {
-    const { rest } = t.fn, n = +(rest ?? t.args.length);
+    const n = t.rest ? +t.fn.rest : t.args.length;
     this.write(t.thisv, this.givenThis(t, thisv));
     this.write(t.newt, newt);
     for (let k = 0; k < n; k++) this.write(t.args[k], args[k] ?? UNDEF);
-    if (rest !== null) for (let k = n; k < args.length; k++) this.write(t.rest, args[k]);
+    if (t.rest) for (let k = n; k < args.length; k++) this.write(t.rest, args[k]);
     if (t.all && args.length > seen) { for (let k = seen; k < args.length; k++) this.escape(args[k]); this.sees(); }
     return this.result(t);
   }
@@ -3823,7 +3854,7 @@ export class Analysis {
       else if (/^(en|de)codeURI/.test(name)) this.throws('URIError');
     if (name === 'Function.prototype.call') return this.invoke(c, i, thisv, args[0] ?? UNDEF, args.slice(1), lits?.slice(1));
     if (name === 'Function.prototype.apply') {
-      const a = args[1] ?? UNDEF, all = this.valuesIn(c, a, false);
+      const a = args[1] ?? UNDEF, all = this.valuesIn(c, i, a, false);
       return all ? this.invoke(c, i, thisv, args[0] ?? UNDEF, all) : this.applyTo(c, i, thisv, args[0] ?? UNDEF, a);
     }
     if (name === 'Function.prototype.bind') {
@@ -3911,20 +3942,23 @@ export class Analysis {
     own.retired = false;
     return own;
   }
-  // the values of a list when their number is known, else null. over: they are iterated
-  valuesIn(c, { f, o }, over) {
-    if (f === ARGS && !o.length) return c.argcs ? null : c.args.slice(0, c.argc).map(s => this.read(s));
+  // the values of the list the call i passes on when their number is known, else null. over: they are iterated
+  valuesIn(c, i, { f, o }, over) {
+    // the fast version calls the same versions
+    if ((c.general ?? c).nodes[i.id]?.many) return null;
+    if (f === ARGS && !c.argcs) return c.list.map(s => this.read(s));
     // apply can go without a list
     if (!over && !(f & ~NIL) && !o.length) return EMPTY;
     for (const x of o) this.asking(x);
     const n = f ? 0 : o[0]?.at?.length;
-    if (!n || !o.every(x => x.at?.length === n && isTyped(x) && !(over && this.goneOver(x)))) return null;
-    return Array.from({ length: n }, (_, k) => o.reduce((r, x) => join(r, this.nth(x, constAV(k))), BOT));
+    if (n && o.every(x => x.at?.length === n && isTyped(x) && !(over && this.goneOver(x)))) return Array.from({ length: n }, (_, k) => o.reduce((r, x) => join(r, this.nth(x, constAV(k))), BOT));
+    if (this.now && !this.frozen) this.node(c, i).many = true;
+    return null;
   }
   // any of them
   elementsOf(c, { f, o }) {
     let r = f & O ? ANY : BOT;
-    if (f & ARGS) for (const s of c.args) r = join(r, this.read(s));
+    if (f & ARGS) for (const s of c.list) r = join(r, this.read(s));
     for (const x of o) if (x.kind === 'array') r = join(r, this.read(x.elem)); else { this.loosen(x); r = ANY; }
     return r;
   }
@@ -3932,9 +3966,12 @@ export class Analysis {
   passed(c, i) {
     const at = LISTS[i.op], list = c.vals[i.a[at].id], first = i.a.slice(at + 1), lead = first.map(x => c.vals[x.id]), lits = first.map(litOf);
     if (isBot(list) || lead.some(isBot)) return null;
-    const all = this.valuesIn(c, list, i.x.over);
+    const e = i.x.over ? this.iterated(list, undefined, c) : BOT;
+    // going over it can need the object
+    if (list.f === ARGS && c.fn.argsObject) return null;
+    const all = this.valuesIn(c, i, list, i.x.over);
     if (all) return { args: [ ...lead, ...all ], lits: [ ...lits, ...all.map(() => null) ] };
-    return this.many(i.x.over && !(list.f & ARGS) ? this.iterated(list) : this.elementsOf(c, list), lead, lits);
+    return this.many(i.x.over ? e : this.elementsOf(c, list), lead, lits);
   }
   // any number of e after the lead. of: what a function gets of them
   many(e, lead = EMPTY, lits = EMPTY) {
@@ -3972,7 +4009,7 @@ export class Analysis {
       const one = objOf(x, x.single);
       if (x.kind === 'func') {
         const own = of(x.fn);
-        r = join(r, (any || n.blind) && !isTyped(x) ? this.callKnown([ x ], thisv, own.args) : this.invoke(c, i, one, thisv, own.args, own.lits));
+        r = join(r, (any || n.blind) && !isTyped(x) ? this.callKnown([ x ], thisv, own.args) : this.invoke(c, i, one, thisv, own.args, own.lits, UNDEF, null));
       } else if (x.some && x.native !== '*') r = join(r, generalCall(this, c, i, x.native, thisv, [ 0, 1, 2, 3 ].map(k => join(args[k] ?? UNDEF, UNDEF)), false));
         else if (SPREADS.has(x.native) || !any && !f.f && f.o.length === 1 && PRINTS.test(x.native)) for (const l of [ lead, args ]) r = join(r, (any ? generalCall : nativeCall)(this, c, i, x.native, thisv, l, false));
         else if (known(x) && !x.bound) this.throws('TypeError');
@@ -4165,7 +4202,7 @@ const checkInit = a => {
             const parent = c.vals[x.a[0].id], made = c.vals[x.id], l = x.op === 'superspread' ? a.passed(c, x) : superArgs(c, x);
             if (x.a.some(y => holds(s, y))) escape(cls, s);
             if (parent.f || made.f || made.o.length !== 1 || made.o[0] !== cls || !parent.o.every(f => f.kind === 'func' && f.fn.constructs) || !l) { escape(cls, s); continue; }
-            s = construct(parent.o.map(f => { const { args, lits } = l.of?.(f.fn) ?? l; return a.versionFor(f, made, args.length, lits, false, args); }), cls, s);
+            s = construct(parent.o.map(f => { const { args, lits } = l.of?.(f.fn) ?? l; return a.versionFor(f, made, l.of ? null : args.length, lits, false, args); }), cls, s);
             continue;
           }
           if (!made && x.op === 'closure' && (kept || x.x.arrow && x.x.usesThis)) { s = share(s); continue; }
@@ -4234,15 +4271,15 @@ const checkInit = a => {
               let targets = [], ok = !(from && holds(s, x.a[0])) && (isThis.has(x.a[from]) || !holds(s, x.a[from]));
               const args = x.a.slice(from + 1).map(y => c.vals[y.id]);
               const passed = x.a.slice(from + 1).map(y => holds(s, y)), literal = x.a.slice(from + 1).map(litOf);
-              const add = (f, thisv, own, args, passed, lits) => {
+              const add = (f, thisv, own, args, passed, lits, argc = args.length) => {
                 for (const t of f.o) {
                   if (t.kind === 'native') {
                     if (t.native === 'Function.prototype.call') add(thisv, args[0] ?? UNDEF, passed[0], args.slice(1), passed.slice(1), lits.slice(1));
                       else if (t.native === 'Function.prototype.apply') {
                         if (passed[1]) ok = false;
                         const list = args[1] ?? UNDEF;
-                        const all = a.valuesIn(c, list, false);
-                        for (const f of thisv.o) add(objOf(f), args[0] ?? UNDEF, passed[0], all ?? (f.fn ? a.manyArgs(f.fn, [], ANY) : []), [], []);
+                        const all = a.valuesIn(c, x, list, false);
+                        for (const f of thisv.o) add(objOf(f), args[0] ?? UNDEF, passed[0], all ?? (f.fn ? a.manyArgs(f.fn, [], a.elementsOf(c, list)) : []), [], [], all ? all.length : null);
                       } else if (t.native === 'Function.prototype.bind' && a.binderFor(c, x, thisv, args)) { if (passed.includes(true)) s = share(s); }
                         else if (own || passed.includes(true)) ok = false;
                     continue;
@@ -4251,7 +4288,7 @@ const checkInit = a => {
                   if (passed.includes(true)) ok = false;
                   if (own) {
                     if (thisv.o.length !== 1 || thisv.f || s !== all && !s.get(ALONE) && inside(t.fn, cls)) ok = false;
-                      else targets.push(a.versionFor(t, thisv, args.length, lits, false, args));
+                      else targets.push(a.versionFor(t, thisv, argc, lits, false, args));
                   }
                 }
               };
@@ -4416,7 +4453,7 @@ const oneVersion = (a, modes) => {
     if (!wide && (!own.size || size <= SMALL && own.size < 3)) continue;
     let mode;
     if (wide) mode = 'general';
-    else if ([ ...own ].some(c => given(c).some(s => knows(s.av)))) {
+    else if ([ ...own ].some(c => c.argc !== null && fn.rest !== null || given(c).some(s => knows(s.av)))) {
       if (own.size === 1 || size * (own.size - 1) <= ([ ...own ].some(c => c.within !== null) ? 4 * MUCH : MUCH)) continue;
       mode = 'shared';
     } else if (open) {

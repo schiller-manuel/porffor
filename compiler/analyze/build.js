@@ -407,7 +407,7 @@ export default (fn, body, rootScope) => {
         for (const [ at, x ] of p.elements.entries()) {
           if (!x) rt('iternext', [ it ], { at });
             else if (x.type === 'RestElement') {
-              place(x.argument, () => rt('iterrest', [ it ]), binds);
+              place(x.argument, () => rt('iterrest', [ it ], { at }), binds);
             } else place(x, () => rt('iternext', [ it ], { at }), binds);
         }
         targets.pop();

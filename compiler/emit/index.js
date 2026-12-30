@@ -395,7 +395,7 @@ export class Emitter {
       if (has('newtarget') || has('super') || has('superspread')) slot(c.newt, '#n', 'newt');
       if (fn.usesThis || fn.kind === 'derived') slot(c.thisv, '#t', 'this');
       if (c.argcs) p.push({ name: '#argc', rep: 'i32', kind: 'argc' });
-      const n = fn.rest ?? c.args.length;
+      const n = c.argc === null ? fn.rest ?? c.args.length : c.args.length;
       for (let k = 0; k < n; k++) slot(c.args[k], '#a' + k, 'arg', k);
       if (fn.rest !== null && this.restOf(c)) p.push({ name: '#rest', rep: isTyped(this.restOf(c)) ? 'ref' : 'box', kind: 'rest' });
       if (c.all) p.push({ name: '#all', rep: 'box', kind: 'all' });
@@ -1555,7 +1555,7 @@ export class Body {
     return { ...o, av: withFlags(o.av, O | (o.av.f & NIL), o.av.o.filter(x => !isTyped(x) || this.a.owns(x, key))) };
   }
   restProp(i, o, key) {
-    if (o.av.f === ARGS && !o.av.o.length) return this.assign(i, this.c.argcs ? { av: LENGTH, rep: 'i32', code: 'targc' } : this.em.constV(this.c.argc));
+    if (o.av.f === ARGS && !o.av.o.length) return this.assign(i, this.c.argcs ? { av: LENGTH, rep: 'i32', code: 'targc' } : this.em.constV(this.c.list.length));
     const plain = !(o.av.f & O) && !o.av.o.length;
     const skip = !this.used.has(i) || this.known(i);
     if (plain && skip) return;
@@ -1811,14 +1811,20 @@ export class Body {
   }
   argument(i, k) {
     if (!this.used.has(i) || this.known(i)) return;
-    const n = this.c.argc, at = constOf(k.av);
-    const get = x => this.param('arg', this.c.args[x]);
-    if (at) return this.assign(i, at.v >= 0 && at.v < n ? get(+at.v) : this.em.constV(undefined));
-    const t = this.temp('i64', this.index(k));
-    this.line(`switch (${t}) {`);
-    for (let x = 0; x < n; x++) { this.line(`case ${x}: {`); this.assign(i, get(x)); this.line('break; }'); }
+    const at = constOf(k.av);
+    if (at) return this.assign(i, this.argAt(at.v));
+    this.anyArgAt(this.temp('i64', this.index(k)), v => this.assign(i, v), !this.sure(i));
+  }
+  // what the function was given at a place of its list
+  argAt(n) {
+    const s = typeof n === 'number' ? this.c.list[n] : undefined;
+    return s ? this.param('arg', s) : this.em.constV(undefined);
+  }
+  anyArgAt(at, done, past) {
+    this.line(`switch (${at}) {`);
+    this.c.list.forEach((s, n) => { this.line(`case ${n}: {`); done(this.param('arg', s)); this.line('break; }'); });
     this.line('default: {');
-    this.missing(i);
+    if (past) done(this.em.constV(undefined)); else this.line('__builtin_unreachable();');
     this.line('} }');
   }
   setelem(i) {
@@ -1988,7 +1994,7 @@ export class Body {
     if (x.kind !== 'func') { this.line(this.throwText('TypeError', 'value is not a function')); return; }
     if (opts.list) args = this.spread(opts.list, x.fn);
     if (!opts.isNew && !opts.isSuper && x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) { this.line(this.throwText('TypeError', `Class constructor ${x.fn.jsName} cannot be invoked without 'new'`)); return; }
-    const t = opts.list && !isTyped(x) && (this.c.general ?? this.c).nodes[i.id]?.blind ? a.cloneFor(x, ANY, 0, null, true) : this.versionOf(x, thisv, args, i);
+    const t = opts.list && !isTyped(x) && (this.c.general ?? this.c).nodes[i.id]?.blind ? a.cloneFor(x, ANY, 0, null, true) : this.versionOf(x, thisv, args, i, opts.list ? null : args.length);
     if (t.fn.async || t.fn.generator) return this.callCoroutine(t, fv, thisv, args, done, opts);
     if (this.often(i)) t.often = true;
     if (!t.sig) t.given = args.map(x => x.rep === 'box' && !this.wideCode(x.code));
@@ -2051,7 +2057,7 @@ export class Body {
   nthOf(list, k, av) {
     const { em } = this;
     if (list.plain) return { av, rep: 'box', code: `porf_pack(${this.temp('jsval', `porf_arr_get((u32)${list.code}, ${k})`)})` };
-    if (list.av.f === ARGS) return k < this.c.argc ? this.param('arg', this.c.args[k]) : em.constV(undefined);
+    if (list.av.f === ARGS) return this.argAt(k);
     const arrays = this.arrays(list.av), g = this.layout.group(arrays[0].elem), rep = this.layout.repOf(g), to = slotRep(av);
     const e = arrays.reduce((r, x) => join(r, x.elem.av), arrays[0].elem.av), none = em.conv(em.constV(undefined), to, av);
     return { av, rep: to, code: isBot(e) ? none : this.temp(CTYPE[to], `LEN(${list.code}) > ${k} ? ${em.conv({ av: e, rep, code: `M(G${g.id}, ELS(${list.code}), ${8 + k * SIZE[rep]})` }, to, av)} : ${none}`) };
