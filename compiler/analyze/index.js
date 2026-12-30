@@ -3352,9 +3352,15 @@ const checkInit = a => {
     return list.map(t => t.custom === cls ? analyze(t, cls, before) : before).reduce(meet);
   };
 
+  // a constructor returning another object, nobody gets this then
+  const replaces = (c, v) => {
+    const av = c.vals[(v.op === 'rt' && v.x.name === 'ctorret' ? v.a[0] : v).id];
+    return !(av.f & ~O) && (av.f !== 0 || av.o.length > 0);
+  };
+
   // made: an object literal to follow instead of this
   const body = (c, cls, before, made = null) => {
-    const ssa = c.ssa, out = new Array(ssa.blocks.length).fill(undefined), start = made ? made.b : ssa.blocks[0];
+    const ssa = c.ssa, out = new Array(ssa.blocks.length).fill(undefined), start = made ? made.b : ssa.blocks[0], ctor = !made && c.fn.cls && (c.fn.kind === 'constructor' || c.fn.kind === 'derived');
     let after = all, parts = null;
     const isThis = new Set();
     if (made) {
@@ -3393,7 +3399,7 @@ const checkInit = a => {
             s = construct(parent.o.map(f => a.cloneFor(f, made, args.length, null, false, args)), cls, s);
             continue;
           }
-          if (x.op === 'ret') { after = meet(after, s); if (uses && !made) continue; }
+          if (x.op === 'ret' && !(ctor && !isThis.has(x.a[0]) && replaces(c, x.a[0]))) { after = meet(after, s); if (uses && !made) continue; }
           if (!uses) continue;
           switch (x.op) {
             case 'refine': case 'tdz': case 'typeof': case 'instanceof': case 'br': case 'un': continue;
