@@ -32,4 +32,11 @@ if ('undefined'.indexOf() !== 0) fail('no argument', 'undefined'.indexOf(), 0);
 if ('a1b'.indexOf(1) !== 1) fail('number', 'a1b'.indexOf(1), 1);
 if (!'x null'.includes(null)) fail('null', false, true);
 
+// characters known at compile time
+for (const text of texts) for (let from = -1; from <= text.length + 1; from++) {
+  const got = [ text.indexOf('e', from), text.indexOf('-', from), text.indexOf('\u0416', from), text.indexOf('\u0016', from) ];
+  const want = [ 'e', '-', '\u0416', '\u0016' ].map(c => find(text, c, Math.max(from, 0)));
+  if (got.join() !== want.join()) fail('a character of ' + JSON.stringify([ text, from ]), got, want);
+}
+
 console.log('ok');

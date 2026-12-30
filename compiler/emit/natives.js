@@ -167,8 +167,9 @@ const table = {
     return string(`str_slice(${s}, ${missing(args[0]) ? '0' : b.f64(args[0])}, ${upTo(b, args[1], `SLEN(${s})`)})`);
   },
   'String.prototype.indexOf': (b, i, t, args) => {
-    const s = b.temp('u64', b.str(t));
-    return i32(`str_index(${s}, ${b.str(arg(b, args, 0))}, ${missing(args[1]) ? '0' : `clampi(${b.f64(args[1])}, SLEN(${s}))`})`, int(-1, 2 ** 30));
+    const s = b.temp('u64', b.str(t)), k = args[0] && constOf(args[0].av)?.v, at = missing(args[1]) ? '0' : whole(args[1]);
+    const one = typeof k === 'string' && k.length === 1;
+    return i32(`str_index${one ? '_unit' : ''}(${s}, ${one ? k.charCodeAt(0) : b.str(arg(b, args, 0))}, ${at === '0' ? at : at ? `clampw(${at}, SLEN(${s}))` : `clampi(${b.f64(args[1])}, SLEN(${s}))`})`, int(-1, 2 ** 30));
   },
   'String.prototype.localeCompare': (b, i, t, args, isNew, name) => {
     const locale = args.length > 1 ? constOf(args[1].av) : { v: undefined };

@@ -475,14 +475,25 @@ static inline __attribute__((always_inline)) int str_look(u64 s, u64 t, u32 i, i
   }
   return -1;
 }
-static int str_index(u64 s, u64 t, u32 from) {
-  const u32 n = SLEN(s), m = SLEN(t), c = m ? str_unit(t, 0) : 0, wide = SWIDE(s);
-  if (m == 0) return from < n ? from : n;
-  if (m > n || from > n - m || (!wide && c > 255)) return -1;
-  if (m > 1) return wide ? str_look(s, t, from, 1) : str_look(s, t, from, 0);
+static int str_index_unit(u64 s, u32 c, u32 from) {
+  const u32 n = SLEN(s), wide = SWIDE(s), step = 8 >> wide;
+  if (from >= n || (!wide && c > 255)) return -1;
+  for (u32 k = 0; k < 4; k++, from += step) {
+    const u64 x = unit_marks(SCHARS(s) + ((size_t)from << wide), c, wide);
+    if (x) from += (u32)__builtin_ctzll(x) >> (3 + wide);
+    if (x || n - from <= step) return x && from < n ? (int)from : -1;
+  }
   from = str_skip(s, from, c);
   while (wide && from < n && ((const u16*)SCHARS(s))[from] != c) from++;
   return from < n ? (int)from : -1;
+}
+static int str_index(u64 s, u64 t, u32 from) {
+  const u32 n = SLEN(s), m = SLEN(t);
+  if (m == 0) return from < n ? from : n;
+  const u32 c = str_unit(t, 0), wide = SWIDE(s);
+  if (m == 1) return str_index_unit(s, c, from);
+  if (m > n || from > n - m || (!wide && c > 255)) return -1;
+  return wide ? str_look(s, t, from, 1) : str_look(s, t, from, 0);
 }
 
 static u64 num_str(double d) { return porf_pack(porf_num_to_str(d)); }
