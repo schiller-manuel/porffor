@@ -2653,7 +2653,7 @@ export class Analysis {
     if (isBot(s)) this.throws('TypeError'); else if (x.loose && known(x)) this.callBack(s, objOf(x, x.single), [ v ]); else this.invoke(c, i, s, objOf(x, x.single), [ v ]);
   }
   // sets: the ones a write to x can reach. true when it always is one of them, null when unknown
-  settersFor(x, key, sets, seen = new Set()) {
+  settersFor(x, key, sets, seen = new Set(), o = x) {
     // a class can stand for several objects of one chain
     if (seen.has(x)) return false;
     seen.add(x);
@@ -2669,8 +2669,9 @@ export class Analysis {
       const any = p.anyAccess && this.wild(p, key) ? p.anyAccess : null;
       if (f.accessor) sets.add(f);
       if (any) sets.add(any);
+      if ((f.accessor || any) && p.loose && !p.realm && !o.realm) this.expose(o);
       if (f.exists && !f.absent) { sure &&= f.accessor && isBot(f.av); continue; }
-      const above = this.settersFor(p, key, sets, seen);
+      const above = this.settersFor(p, key, sets, seen, o);
       if (above === null) return null;
       sure &&= above;
     }
