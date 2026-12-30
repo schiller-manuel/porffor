@@ -357,7 +357,7 @@ export const generalCall = (a, c, i, name, thisv, args, isNew) => {
   if (!isNew && name === 'Function.prototype.call') return a.callBack(thisv, args[0] ?? UNDEF, args.slice(1));
   if (!isNew) reparents(a, name, args);
   const known = !isNew && name === 'Function.prototype.apply' ? a.applyBack(c, i, thisv, args[0] ?? UNDEF, args[1] ?? UNDEF) : !isNew && name === 'Reflect.apply' && args.length > 2 ? a.applyBack(c, i, ...args) :
-    !isNew || name === 'RegExp' || name === 'Array' || ERRORS.includes(name) ? (isNew ? null : holding(a, c, i, name, thisv, args)) ?? effects(a, c, i, name, thisv, args, isNew) : null;
+    !isNew || name === 'RegExp' || name === 'Array' || name === 'Promise' || ERRORS.includes(name) ? (isNew ? null : holding(a, c, i, name, thisv, args)) ?? effects(a, c, i, name, thisv, args, isNew) : null;
   if (known) return known;
   a.callUnknown(STATIC.test(name) ? args : [ thisv, ...args ]);
   if (/^(Object\.(defineProperty|fromEntries)|Reflect\.(defineProperty|set)|Proxy)$/.test(name)) a.renamed(args.length > 1 && name !== 'Proxy' ? args[1] : STRING, args[2] ?? ANY);
