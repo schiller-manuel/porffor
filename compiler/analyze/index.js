@@ -2024,6 +2024,7 @@ export class Analysis {
         const parent = val(0);
         if (isBot(parent)) return BOT;
         let args = i.a.slice(2).map(x => c.vals[x.id]), given = args;
+        const lits = i.op === 'super' ? i.a.slice(2).map(litOf) : null;
         if (args.some(isBot)) return BOT;
         if (i.op === 'superspread') {
           if (this.callsAny(parent) || parent.o.some(x => x.kind === 'native')) this.escape(args[0]);
@@ -2053,7 +2054,7 @@ export class Analysis {
           if (list && this.now) for (const y of list.o) (y.askers ??= new Set()).add(this.now);
           const general = list && !list.o.every(isTyped);
           if (general) this.expose(x);
-          const ret = general ? this.callKnown([ x ], made, args, this.read(c.newt)) : this.invoke(c, i, objOf(x, x.single), made, args, null, this.read(c.newt));
+          const ret = general ? this.callKnown([ x ], made, args, this.read(c.newt)) : this.invoke(c, i, objOf(x, x.single), made, args, lits, this.read(c.newt));
           if (ret.f & ~O) r = join(r, made);
           // it can have its fields already, derived constructors handle that themselves
           if (x.fn.kind !== 'derived') for (const y of ret.o) this.expose(y);
@@ -3891,7 +3892,7 @@ const checkInit = a => {
             if (x.a.some(y => holds(s, y))) escape(cls, s);
             if (parent.f || made.f || made.o.length !== 1 || made.o[0] !== cls || !parent.o.every(f => f.kind === 'func' && f.fn.constructs) || list && !list.o.every(isTyped)) { escape(cls, s); continue; }
             const args = list ? a.manyArgs(parent, list.o.reduce((r, y) => join(r, a.read(y.elem)), UNDEF)) : x.a.slice(2).map(y => c.vals[y.id]);
-            s = construct(parent.o.map(f => a.versionFor(f, made, args.length, null, false, args)), cls, s);
+            s = construct(parent.o.map(f => a.versionFor(f, made, args.length, list ? null : x.a.slice(2).map(litOf), false, args)), cls, s);
             continue;
           }
           if (!made && x.op === 'closure' && (kept || x.x.arrow && x.x.usesThis)) { s = share(s); continue; }
