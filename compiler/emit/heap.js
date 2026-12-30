@@ -169,7 +169,13 @@ static inline __attribute__((always_inline)) u32 clampi(double x, u32 n) { retur
 #define WBE WB
 #else
 static NOINLINE u32 alloc_large(u32 size) { return porf_alloc_slow(size, ${TYPES.__porffor_typed}); }
-static inline __attribute__((always_inline)) u32 ALLOC(u32 size) { return size > PORF_GC_MAX_SMALL ? alloc_large(size) : porf_alloc_window(porf_gc_cls_lut[(size + 7u) >> 3], ${TYPES.__porffor_typed}); }
+static inline __attribute__((always_inline)) u32 ALLOC(u32 size) {
+  if (size > PORF_GC_MAX_SMALL) return alloc_large(size);
+  // the first classes are 16 bytes apart, other files don't see what the tables hold
+  if (__builtin_constant_p(size) && size <= 256) return porf_alloc_window((size - 1) >> 4, (size + 15) & ~15u, ${TYPES.__porffor_typed});
+  const u32 ci = porf_gc_cls_lut[(size + 7u) >> 3];
+  return porf_alloc_window(ci, porf_gc_cls_size[ci], ${TYPES.__porffor_typed});
+}
 // a new block's card would only rescan its old neighbours
 #define WB(o, off, x) do { const u32 _o = (u32)(o); if (porf_gc_old_block(_o)) porf_gc_cards[(_o + (u32)(off)) >> 9] = 1; } while (0)
 // elements moved by shift don't start with their block

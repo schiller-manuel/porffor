@@ -1765,7 +1765,8 @@ static u32 porf_gc_free_page_count = 0;
 #define porf_gc_bit_set(plane, g) (porf_gc_meta[porf_gc_widx(g) + (plane)] |= 1ull << ((g) & 63u))
 #define porf_gc_bit_clear(plane, g) (porf_gc_meta[porf_gc_widx(g) + (plane)] &= ~(1ull << ((g) & 63u)))
 
-struct porf_gc_window { u32 cur, end, lo; };
+// cur and end apart: loaded as a pair they would have to wait for the store to cur before
+struct porf_gc_window { u32 cur, lo, end; };
 static struct porf_gc_window porf_gc_active[PORF_GC_NCLASSES];
 static u32 porf_gc_partial[PORF_GC_NCLASSES];
 
@@ -2283,23 +2284,23 @@ static int porf_gc_refill_window(i32 ci) {
 }
 
 ${st}u32 porf_alloc_slow(u32 bytes, u32 typeId);
-${sti}u32 porf_alloc_window(u32 ci, u32 typeId) {
+${sti}u32 porf_alloc_window(u32 ci, u32 size, u32 typeId) {
   struct porf_gc_window* w = &porf_gc_active[ci];
   const u32 cur = w->cur;
   if (cur < w->end) {
-    w->cur = cur + porf_gc_cls_size[ci];
+    w->cur = cur + size;
     porf_gc_kinds[cur >> 4] = porf_gc_kind_for_type(typeId);
-    if (typeId == 0u) porf_zero(MEM + cur, porf_gc_cls_size[ci]);
+    if (typeId == 0u) porf_zero(MEM + cur, size);
     return cur;
   }
-  return porf_alloc_slow(porf_gc_cls_size[ci], typeId);
+  return porf_alloc_slow(size, typeId);
 }
-${st}PORF_NOINLINE u32 porf_alloc_cls(u32 ci, u32 typeId) { return porf_alloc_window(ci, typeId); }
+${st}PORF_NOINLINE u32 porf_alloc_cls(u32 ci, u32 typeId) { return porf_alloc_window(ci, porf_gc_cls_size[ci], typeId); }
 ${sti}u32 porf_alloc(u32 bytes, u32 typeId) {
   if (bytes > PORF_GC_MAX_SMALL) return porf_alloc_slow(bytes, typeId);
   const u32 ci = porf_gc_cls_lut[(bytes + 7u) >> 3];
   // a constant size calls its class's allocator instead of inlining it at every site
-  return __builtin_constant_p(bytes) ? porf_alloc_cls(ci, typeId) : porf_alloc_window(ci, typeId);
+  return __builtin_constant_p(bytes) ? porf_alloc_cls(ci, typeId) : porf_alloc_window(ci, porf_gc_cls_size[ci], typeId);
 }
 
 static void porf_gc_cycle(i64 allocated);
