@@ -328,7 +328,7 @@ for (const x in V.ELEMENTS) heap[x] = (a, c, i, t, args, isNew) => {
 
 export const hintOf = (name, k) => /^Number\.is/.test(name) ? null : k > 0 && /^(String|Array)\.prototype\.(indexOf|lastIndexOf|includes|startsWith|endsWith|fill)$/.test(name) ? 'number' : /^Math\.|^Number|charCodeAt|charAt|substr|String.prototype.slice|isNaN|isFinite|fromCharCode|^Date\.(UTC|prototype\.set)/.test(name) ? 'number' :
   /^Array\.prototype\.(slice|splice|flat|with|at)$/.test(name) && k < (/slice?$/.test(name) ? 2 : 1) ? 'number' : name === 'Array.prototype.join' && k === 0 ||
-  name === 'String' || name === 'parseFloat' || name === 'parseInt' && k === 0 || name === 'Object.hasOwn' && k === 1 || k === 0 && /^Date\.parse$|^Object\.prototype\.hasOwnProperty$|^RegExp\.prototype\.(test|exec)$|^String\.prototype\.(startsWith|endsWith|includes)$/.test(name) || /indexOf|String.prototype.concat/.test(name) && !name.startsWith('Array') ? 'string' : null;
+  name === 'String' || name === 'parseFloat' || name === 'parseInt' && k === 0 || name === 'Object.hasOwn' && k === 1 || k === 0 && /^Date\.parse$|^Object\.prototype\.hasOwnProperty$|^RegExp\.prototype\.(test|exec)$|^String\.prototype\.(startsWith|endsWith|includes|lastIndexOf)$/.test(name) || /indexOf|String.prototype.concat/.test(name) && !name.startsWith('Array') ? 'string' : null;
 
 export const SPREADS = new Set([ 'Array.prototype.push', 'Array.prototype.unshift', 'Math.max', 'Math.min', 'String.fromCharCode' ]);
 

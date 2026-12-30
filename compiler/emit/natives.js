@@ -165,6 +165,74 @@ static NOINLINE u64 str_cased(u64 s, int upper) {
   memcpy(out + (n > 8 ? n - 8 : 0), &x, 8);
   return seen & high ? 0 : STR_B(r, 0);
 }`;
+// whether t is in s at a place where there is room for it
+const THERE = `
+static NOINLINE int str_there_slow(u64 s, u32 at, u64 t) {
+  const u32 m = SLEN(t);
+  if (SWIDE(s) == SWIDE(t)) return !memcmp(SCHARS(s) + ((size_t)at << SWIDE(s)), SCHARS(t), (size_t)m << SWIDE(s));
+  for (u32 i = 0; i < m; i++) if (str_unit(s, at + i) != str_unit(t, i)) return 0;
+  return 1;
+}
+static inline __attribute__((always_inline)) int str_there(u64 s, u32 at, u64 t) {
+  const u32 m = SLEN(t);
+  if (UNLIKELY(SWIDE(s & t))) return str_there_slow(s, at, t);
+  if ((str_word(s, at) ^ str_word(t, 0)) & (m < 8 ? (1ull << m * 8) - 1 : ~0ull)) return 0;
+  return m <= 8 || str_there_slow(s, at, t);
+}
+// up to 16 characters: the first and the last eight of t
+static inline __attribute__((always_inline)) int str_there_known(u64 s, u32 at, u64 t, u32 m, u64 first, u64 last) {
+  if (UNLIKELY(SWIDE(s))) return str_there_slow(s, at, t);
+  if (m <= 8) return ((str_word(s, at) ^ first) << (64 - m * 8)) == 0;
+  return ((str_word(s, at) ^ first) | (str_word(s, at + m - 8) ^ last)) == 0;
+}`;
+const LAST = `
+static inline __attribute__((always_inline)) int str_look_back(u64 s, u64 t, u32 i, int wide) {
+  const u32 c = str_unit(t, 0), one = SLEN(t) == 1, step = 8 >> wide;
+  if (!wide && c > 255) return -1;
+  for (; i >= step - 1; i -= step) {
+    const u32 at = i + 1 - step;
+    for (u64 x = unit_marks(SCHARS(s) + ((size_t)at << wide), c, wide); x;) {
+      const u32 bit = 63 - __builtin_clzll(x), k = at + (bit >> (3 + wide));
+      if (one || str_has(s, t, k)) return k;
+      x ^= 1ull << bit;
+    }
+    if (!at) return -1;
+  }
+  for (;; i--) {
+    if (str_unit(s, i) == c && (one || str_has(s, t, i))) return i;
+    if (!i) return -1;
+  }
+}
+static NOINLINE int str_last(u64 s, u64 t, u32 from) {
+  const u32 n = SLEN(s), m = SLEN(t);
+  if (m > n) return -1;
+  if (from > n - m) from = n - m;
+  if (!m) return from;
+  return SWIDE(s) ? str_look_back(s, t, from, 1) : str_look_back(s, t, from, 0);
+}`;
+// what a text is looked for with: not an object that may be a regex
+const sought = (b, args) => args[0] && !(args[0].av.f & (O | SYM | BIG)) && args[0].av.o.every(isTyped) ? args[0] : none();
+const between = (b, v, n) => { const at = whole(v); return at ? `clampw(${at}, ${n})` : `clampi(${b.f64(v)}, ${n})`; };
+const found = (b, t, args) => {
+  const s = b.temp('u64', b.str(t)), k = args[0] && constOf(args[0].av)?.v, one = typeof k === 'string' && k.length === 1;
+  return `str_index${one ? '_unit' : ''}(${s}, ${one ? k.charCodeAt(0) : b.str(arg(b, args, 0))}, ${missing(args[1]) ? 0 : between(b, args[1], `SLEN(${s})`)})`;
+};
+const beside = end => (b, i, t, args) => {
+  const x = sought(b, args), k = constOf(x.av)?.v, m = typeof k === 'string' && k.length < 17 && !/[^\0-\xff]/.test(k) ? k.length : null;
+  const v = t.slice, s = v ? `${v}.s` : b.temp('u64', b.str(t)), n = v ? `${v}.n` : `SLEN(${s})`, text = m === null ? b.temp('u64', b.str(x)) : b.str(x), size = m ?? `SLEN(${text})`;
+  const word = at => `0x${[ ...k.slice(at, at + 8) ].reverse().map(c => c.charCodeAt(0).toString(16).padStart(2, '0')).join('') || 0}ull`;
+  let at = '0';
+  if (end) at = missing(args[1]) ? n : b.temp('u32', `clampi(${upTo(b, args[1], n)}, ${n})`); else if (!missing(args[1])) at = b.temp('u32', between(b, args[1], n));
+  if (m === 0) return bool('1');
+  extra(b, THERE);
+  const place = `${v ? `${v}.at + ` : ''}${end ? `${at} - ${size}` : at}`;
+  return bool(`(${end ? `${at} >= ${size}` : at === '0' ? `${n} >= ${size}` : `${n} - ${at} >= ${size}`} && ${m === null ? `str_there(${s}, ${place}, ${text})` : `str_there_known(${s}, ${place}, ${text}, ${m}, ${word(0)}, ${m > 8 ? word(m - 8) : 0})`})`);
+};
+const cased = upper => (b, i, t, args, isNew, name) => {
+  if (args.length) none();
+  extra(b, CASED);
+  return orLibrary(b, i, name, x => `str_cased(${x}, ${upper})`, t, args);
+};
 // code gives 0 when the library has to do it
 const orLibrary = (b, i, name, code, t, args) => {
   const s = string(b.temp('u64', b.str(t)));
@@ -174,11 +242,6 @@ const orLibrary = (b, i, name, code, t, args) => {
   b.genericNative(i, name, s, args, false, v => b.line(`${r} = ${b.em.conv(v, 'box')};`));
   b.line('}');
   return string(r);
-};
-const cased = upper => (b, i, t, args, isNew, name) => {
-  if (args.length) none();
-  extra(b, CASED);
-  return orLibrary(b, i, name, x => `str_cased(${x}, ${upper})`, t, args);
 };
 const reads = (b, v) => {
   extra(b, READS);
@@ -261,11 +324,15 @@ const table = {
   'String.prototype.trim': trimmed(3),
   'String.prototype.trimStart': trimmed(1),
   'String.prototype.trimEnd': trimmed(2),
-  'String.prototype.indexOf': (b, i, t, args) => {
-    const s = b.temp('u64', b.str(t)), k = args[0] && constOf(args[0].av)?.v, at = missing(args[1]) ? '0' : whole(args[1]);
-    const one = typeof k === 'string' && k.length === 1;
-    return i32(`str_index${one ? '_unit' : ''}(${s}, ${one ? k.charCodeAt(0) : b.str(arg(b, args, 0))}, ${at === '0' ? at : at ? `clampw(${at}, SLEN(${s}))` : `clampi(${b.f64(args[1])}, SLEN(${s}))`})`, int(-1, 2 ** 30));
+  'String.prototype.indexOf': (b, i, t, args) => i32(found(b, t, args), int(-1, 2 ** 30)),
+  'String.prototype.includes': (b, i, t, args) => { sought(b, args); return bool(`(${found(b, t, args)} >= 0)`); },
+  'String.prototype.lastIndexOf': (b, i, t, args) => {
+    extra(b, LAST);
+    const s = b.temp('u64', b.str(t)), x = b.temp('u64', b.str(arg(b, args, 0))), at = missing(args[1]) ? null : whole(args[1]) ?? b.temp('double', b.f64(args[1]));
+    return i32(`str_last(${s}, ${x}, ${!at ? `SLEN(${s})` : whole(args[1]) ? `clampw(${at}, SLEN(${s}))` : `${at} != ${at} ? SLEN(${s}) : clampi(${at}, SLEN(${s}))`})`, int(-1, 2 ** 30));
   },
+  'String.prototype.startsWith': beside(false),
+  'String.prototype.endsWith': beside(true),
   'String.prototype.toUpperCase': cased(1),
   'String.prototype.toLowerCase': cased(0),
   'String.prototype.localeCompare': (b, i, t, args, isNew, name) => {

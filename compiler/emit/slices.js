@@ -130,7 +130,11 @@ export default B => {
       case 'un': return i.x === '!' || i.x === '+' || i.x === '-' || i.x === '~';
       case 'getprop': return i.x === 'length';
       case 'getelem': return i.a[0] === x && i.a[1] !== x && only(this.av(i.a[1]), NUM | NZ) && !this.isGeneral(i);
-      case 'callm': return i.a[0] === x && !i.a.includes(x, 1) && !this.isGeneral(i) && (this.cutsText(i) || /^char(Code)?At$|^codePointAt$/.test(i.x.key) && this.ofText(i, this.av(x)) && i.a.every((y, n) => !n || only(this.av(y), NUM | NZ | U)));
+      case 'callm': {
+        if (i.a[0] !== x || i.a.includes(x, 1) || this.isGeneral(i)) return false;
+        const text = /^(starts|ends)With$/.test(i.x.key);
+        return this.cutsText(i) || (text || /^(char(Code)?At|codePointAt)$/.test(i.x.key)) && this.ofText(i, this.av(x)) && i.a.every((y, n) => !n || only(this.av(y), text && n === 1 ? S : NUM | NZ | U));
+      }
       case 'call': {
         const f = this.av(i.a[0]);
         return i.a.indexOf(x) === 2 && !f.f && f.o.length === 1 && /^(Number|parseInt|parseFloat)$/.test(f.o[0].native);
