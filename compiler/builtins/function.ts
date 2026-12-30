@@ -22,7 +22,9 @@ export const __Porffor_function_setName = (fn: any, key: any, prefix: any): void
 
 export const __Function_prototype_toString = function (this: Function): bytestring {
   let name: bytestring = '';
-  if (Porffor.type(this as any) == Porffor.TYPES.function) name = __Porffor_funcLut_name(this);
+  if (Porffor.type(this as any) == Porffor.TYPES.function) {
+    if ((__Porffor_funcLut_flags(this) & 0b100) == 0) name = __Porffor_funcLut_name(this);
+  }
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(this as any) == Porffor.TYPES.proxy) if (!__Porffor_proxy_isCallable(this)) throw new TypeError("Function.prototype.toString expects 'this' to be a Function");
   }

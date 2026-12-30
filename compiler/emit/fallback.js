@@ -1,6 +1,6 @@
 // operations the analysis knows too little about, as syntax over values that exist
 import { HObj, HOLE } from '../analyze/interp.js';
-import { LENGTH, AV, ARGS, U, S, I, NZ, O, BIG, SYM, BOOL, NUM, NIL, ANY, OBJECT, STRING, NUMBER, BOOLEAN, PRIMITIVE, SYMBOL, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolOf, symbolName, withFlags, objOf, isStatic, TDZ } from '../analyze/value.js';
+import { LENGTH, AV, ARGS, U, S, I, NZ, O, BIG, SYM, BOOL, NUM, NIL, ANY, OBJECT, STRING, NUMBER, BOOLEAN, PRIMITIVE, SYMBOL, BIGINT, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolOf, symbolName, withFlags, objOf, isStatic, TDZ } from '../analyze/value.js';
 import { valueRep, SIZE, CTYPE } from './layout.js';
 import { TYPES } from '../types.js';
 import { C, piece, num32 } from './c.js';
@@ -838,9 +838,9 @@ export default (Body, Emitter) => {
       st.fill ??= open('#statics_fill');
       st.link ??= open('#statics_link');
       const first = slots[0];
-      if (typeof o === 'symbol') {
+      if (!(o instanceof HObj)) {
         const { realm } = this.a, own = realm.globals.get('Symbol').props, name = [ ...own.keys() ].find(k => own.get(k).v === o), shared = [ ...this.a.it.symbols ].find(x => x[1] === o);
-        if (n === 0) st.make.line(`${first} = ${st.make.gen(name ? member(ident('Symbol'), name) : shared ? callOf(member(ident('Symbol'), 'for'), [ literal(shared[0]) ]) : callOf(ident('Symbol'), o.description === undefined ? [] : [ literal(o.description) ])).code};`);
+        if (n === 0) st.make.line(`${first} = ${st.make.gen(typeof o === 'bigint' ? { type: 'Literal', value: o, bigint: String(o), raw: `${o}n` } : name ? member(ident('Symbol'), name) : shared ? callOf(member(ident('Symbol'), 'for'), [ literal(shared[0]) ]) : callOf(ident('Symbol'), o.description === undefined ? [] : [ literal(o.description) ])).code};`);
         for (const s of slots.slice(Math.max(n, 1))) st.link.line(`${s} = ${first};`);
         st.done.set(o, slots.length);
         continue;
@@ -890,6 +890,7 @@ export default (Body, Emitter) => {
   };
   B.staticV = function (v) {
     if (Object.is(v, -0) || typeof v === 'number' && !Number.isFinite(v)) return { av: constAV(v), rep: 'f64', code: cnum(v) };
+    if (typeof v === 'bigint') return { av: BIGINT, rep: 'box', code: this.em.static(v) };
     const av = this.a.avOf(v === HOLE ? undefined : v), rep = valueRep(av);
     return { av, rep, code: this.em.literal(av, rep) };
   };
@@ -899,12 +900,13 @@ export default (Body, Emitter) => {
     return false;
   };
   E.plainStatic = function (o) {
-    const { realm } = this.a;
-    if (o.kind === 'array') return o.props.size || o.proto !== realm.ArrayPrototype || o.elems.includes(HOLE) ? null : 'array';
+    const { realm } = this.a, { closed } = o;
+    if (o.kind === 'array') return o.props.size || o.proto !== realm.ArrayPrototype || o.elems.includes(HOLE) ? null : closed + ' array';
     if (o.kind !== 'object' || !o.props.size || o.props.size > 32) return null;
-    for (const [ k, p ] of o.props) if (p.get || p.set || !p.e || p.ro || p.fixed || k === '__proto__' || this.guarded(o, k)) return null;
-    return `${o.proto === realm.ObjectPrototype ? '' : o.proto?.id ?? null} ${JSON.stringify([ ...o.props.keys() ])}`;
+    for (const [ k, p ] of o.props) if (p.get || p.set || !p.e || !(closed === 'freeze' ? p.ro && p.fixed : !p.ro && !p.fixed) || k === '__proto__' || this.guarded(o, k)) return null;
+    return `${closed} ${o.proto === realm.ObjectPrototype ? '' : o.proto?.id ?? null} ${JSON.stringify([ ...o.props.keys() ])}`;
   };
+  B.close = function ({ closed }, o) { if (closed) this.builtinVoid('__Object_' + closed, [ o ]); };
   E.makeStaticArrays = function (list, make, fill) {
     const { image } = this, table = image.alloc(list.length * 16);
     list.forEach(([ o, at ], n) => {
@@ -916,7 +918,9 @@ export default (Body, Emitter) => {
     make.line(loop);
     make.line(`${slot} = ${make.gen({ type: 'ArrayExpression', elements: [] }).code};`);
     make.line('}');
-    fill.line(`${loop} const u32 n = M(Raw, ${row}, 4), e = M(Raw, ${row}, 8);\nfor (u32 i = 0; i < n; i++) (void)porf_arr_push((u32)${slot}, porf_unpack(M(Raw8, IMG + e + i * 8, 0)));\n}`);
+    fill.line(`${loop} const u32 n = M(Raw, ${row}, 4), e = M(Raw, ${row}, 8);\nfor (u32 i = 0; i < n; i++) (void)porf_arr_push((u32)${slot}, porf_unpack(M(Raw8, IMG + e + i * 8, 0)));`);
+    fill.close(list[0][0], { av: objOf(this.a.clsOf(list[0][0]), null), rep: 'box', code: slot });
+    fill.line('}');
   };
   // made from a table: where each is kept, then its values
   E.makeStatics = function (list, make, fill) {
@@ -937,6 +941,7 @@ export default (Body, Emitter) => {
       fill.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(fill.operand(self), k), right: fill.operand({ av: ANY, rep: 'box', code: `M(Raw8, ${row}, ${8 + j * 8})` }) });
       fill.line('}');
     });
+    fill.close(list[0][0], self);
     fill.line('}');
   };
   E.makeStatic = function (o, at, make, fill) {
@@ -991,10 +996,11 @@ export default (Body, Emitter) => {
       if (isPrivate(k)) {
         for (const x of [ 'get', 'set' ]) if (p[x]) fill.builtinVoid('__Porffor_private_accessor', [ self, this.constV(k), fill.staticV(p[x]), this.constV(x === 'set') ]);
         if (!p.get && !p.set) fill.builtinVoid('__Porffor_private_define', [ self, this.constV(k), fill.staticV(p.v) ]);
-      } else if (o.fn?.constructs && k === 'prototype') fill.builtinVoid('__Porffor_object_givePrototype', [ self, fill.staticV(p.v), this.constV(!!p.ro) ]);
-        else fill.define(fill.operand(self), k, p, o);
+      } else if (o.fn?.prototyped && k === 'prototype') fill.builtinVoid('__Porffor_object_givePrototype', [ self, fill.staticV(p.v), this.constV(!!p.ro) ]);
+        else fill.define(fill.operand(self), k, o.closed === 'freeze' && p.e && !p.get && !p.set ? { ...p, ro: false, fixed: false } : p, o);
       fill.line('}');
     }
+    fill.close(o, self);
     make.line('}');
     fill.line('}');
   };

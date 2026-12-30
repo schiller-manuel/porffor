@@ -257,14 +257,14 @@ export default ({ funcs, data = [], dataUnits = [], variables = [], entry = null
   for (const f of linkFuncs) fnSym(f);
 
   // flags are derived here (only consumer), no stored func.flags. coroFlags = FN_* kind, fnFlags byte:
-  // bits 0-2 coroutine kind, 3 callable (has return type), 4 constructor, 5 generator init suspension, 6 sloppy ordinary function
+  // bits 0-2 coroutine kind, 3 callable (has return type), 4 constructor, 5 generator init suspension or bound, 6 sloppy ordinary function
   const FN_CORO_INIT = 1 << 5;
   const coroKind = f => f?.async && f?.generator ? ASYNC_GENERATOR : (f?.async ? ASYNC : 0) | (f?.generator ? GENERATOR : 0);
   const coroFlags = f => coroKind(f) | (f?.coroInit ? FN_CORO_INIT : 0);
   const isCoro = f => !!(f && (f.async || f.generator));
   const needsCoro = f => !!(f && (f.generator || (f.async && f.hasAwait)));
   const isSyncAsync = f => !!(f && f.async && !f.generator && !needsCoro(f));
-  const fnFlags = f => f ? (coroFlags(f) | (f.returnType != null ? 1 << 3 : 0) | (f.constr ? 1 << 4 : 0) | (f.constr && !f.strict && !f.internal ? 1 << 6 : 0) | (f.onlyConstr ? 1 << 7 : 0)) : 0;
+  const fnFlags = f => f ? (coroFlags(f) | (f.returnType != null ? 1 << 3 : 0) | (f.constr ? 1 << 4 : 0) | (f.constr && !f.strict && !f.internal ? 1 << 6 : 0) | (f.onlyConstr ? 1 << 7 : 0) | (f.bound ? 1 << 5 : 0)) : 0;
   // dynamic calls with few args pass them in registers to a per-func thunk, found through a table
   // callee, argument count and this fill the rest of the argument registers
   const DYN_REGS = REGISTERS;
@@ -1078,7 +1078,7 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
 
   // per-function metadata tables, emitted before bodies so __Porffor_funcLut_* can read them.
   // porf_fnflags: bits 0-2 coroutine dispatch (masked off in porf_call_dynamic), bit 3 callable,
-  // bit 4 constructor, funcLut.flags is flags >> 3: callable, constructor, sloppy (8) and class (16)
+  // bit 4 constructor, funcLut.flags is flags >> 3: callable, constructor, bound (4), sloppy (8) and class (16)
   link.push(`${st}const u8 porf_fnflags[] = { ${linkFuncs.map(fnFlags).join(', ') || '0'} };\n`);
   if (usesSyncAsync) link.push(`${st}const u8 porf_fnneeds_coro[] = { ${linkFuncs.map(f => needsCoro(f) ? 1 : 0).join(', ') || '0'} };\n`);
   link.push(`${st}const u16 porf_fnlen[] = { ${linkFuncs.map(f => f.jsLength ?? 0).join(', ') || '0'} };\n`);

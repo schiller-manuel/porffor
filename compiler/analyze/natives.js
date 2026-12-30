@@ -1,6 +1,6 @@
 // what builtins return and do to the abstract heap
 import { SHARED } from '../syntax/scope.js';
-import { ERRORS } from './realm.js';
+import { ERRORS } from '../library/names.js';
 import { hasNames } from '../emit/regex.js';
 import * as V from './value.js';
 import { effects, iterator, pairs, converts, arr, CUSTOM, refuses } from './effects.js';

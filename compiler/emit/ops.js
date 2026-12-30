@@ -317,7 +317,7 @@ export default B => {
       case 'superset': {
         const p = any(this.temp('u64', em.conv(this.builtin('__Object_getPrototypeOf', [ v(0) ]), 'box'))), key = constOf(v(2).av) ? v(2) : any(this.temp('u64', em.conv(this.builtin('__ecma262_ToPropertyKey', [ v(2) ]), 'box')));
         const ok = this.builtin('__Porffor_object_setWithReceiver', [ p, key, v(3), v(1) ], BOOLEAN);
-        if (!this.c.fn.strict) return this.line(`(void)${em.conv(ok, 'b')};`);
+        if (!this.f.strict) return this.line(`(void)${em.conv(ok, 'b')};`);
         return this.line(`if (!${em.conv(ok, 'b')}) ${this.throwText('TypeError', 'Cannot assign to read only property')}`);
       }
       case 'protoget': {

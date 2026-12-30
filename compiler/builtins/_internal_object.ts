@@ -1222,7 +1222,7 @@ export const __Porffor_object_underlying = (_obj: any): any => {
       __Porffor_object_fastAdd(underlying, 'name', __Porffor_funcLut_name(obj), 0b0010);
 
       if (underlyingBound != 0) underlyingBound = 0;
-        else if (ecma262.IsConstructor(_obj)) { // constructor
+        else if (Porffor.fastAnd(ecma262.IsConstructor(_obj), (__Porffor_funcLut_flags(_obj) & 0b100) == 0)) { // constructor
         const proto: object = __Porffor_object_new(1);
         __Porffor_object_fastAdd(underlying, 'prototype', proto, (__Porffor_funcLut_flags(_obj) & 0b10000) != 0 ? 0 : 0b1000);
         __Porffor_object_fastAdd(proto, 'constructor', _obj, 0b1010);

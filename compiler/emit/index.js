@@ -81,7 +81,7 @@ class Image {
       if (seg === null) this.set8(at, boxBits(type)); else this.relocs.push([ at, type, seg ]);
       return;
     }
-    if (typeof v === 'symbol') { this.em.later(v, `M(Raw8, IMG + ${at}, 0)`); this.set8(at, boxBits(TYPES.undefined)); return; }
+    if (typeof v === 'symbol' || typeof v === 'bigint') { this.em.later(v, `M(Raw8, IMG + ${at}, 0)`); this.set8(at, boxBits(TYPES.undefined)); return; }
     if (!(v instanceof HObj)) return this.set8(at, v === undefined ? boxBits(TYPES.undefined) : v === null ? boxBits(TYPES.object) : boxBits(TYPES.boolean, v ? 1 : 0));
     const c = this.em.a.clsOf(v);
     if (isTyped(c)) return this.relocs.push([ at, TYPES.__porffor_typed, this.seg, false, this.obj(v) ]);
@@ -194,7 +194,7 @@ export class Emitter {
       this.staticSlots.set(o, at = this.image.alloc(8));
       this.image.put(at, o, 'box');
       // a function finds its prototype by itself
-      const f = typeof o === 'symbol' ? null : o.props.get('constructor')?.v;
+      const f = o instanceof HObj ? o.props.get('constructor')?.v : null;
       if (f instanceof HObj && f.fn && f.props.get('prototype')?.v === o) this.static(f);
     }
     return `M(Raw8, IMG + ${at}, 0)`;
@@ -218,7 +218,7 @@ export class Emitter {
       if (c.kind === 'func') {
         const f = this.genericOf(c);
         const p = o.props.get('prototype')?.v, own = k => k !== 'prototype';
-        if (o.proto !== this.a.realm.FunctionPrototype || [ ...o.props.keys() ].some(own) || o.props.has('prototype') && !(p instanceof HObj) || p instanceof HObj && (p.protoOf !== o || p.props.size > 1 || p.proto !== this.a.realm.ObjectPrototype) || c.env && this.layout.dynamic(c.env)) this.static(o);
+        if (o.closed || o.proto !== this.a.realm.FunctionPrototype || [ ...o.props.keys() ].some(own) || o.props.has('prototype') && !(p instanceof HObj) || p instanceof HObj && (p.protoOf !== o || p.props.size > 1 || p.proto !== this.a.realm.ObjectPrototype) || c.env && this.layout.dynamic(c.env)) this.static(o);
         // the first closure uses the record its code comes with
         return this.recorded(f, o) ? `(${FUNC_B} | \x01R${f.index}\x01)` : this.static(o);
       }
@@ -384,7 +384,7 @@ export class Emitter {
     const f = sig.f = link.newFunc({
       name: fn.program ? null : `${name}${c.id}`, params: p.map(x => ({ name: x.name, type: x.type })), retType: sig.generic || sig.wide ? C.jsval : sig.ret ? IRT[sig.ret] : C.none,
       jsName: fn.jsName, jsLength: fn.length, strict: fn.strict, internal: !!this.main, async: !!fn.async, generator: !!fn.generator, arrow: !!fn.arrow || fn.kind === 'method',
-      constr: !!sig.constructs, method: !!sig.method, program: !!fn.program, unit: fn.unit ?? null, onlyConstr: !!fn.cls && sig.constructs
+      constr: !!sig.constructs, method: !!sig.method, program: !!fn.program, unit: fn.unit ?? null, onlyConstr: !!fn.cls && sig.constructs, bound: !!fn.bound
     });
     sig.call = `\x01F${f.index}\x01`;
     this.queue.push(c);
@@ -1441,7 +1441,7 @@ export class Body {
       return { text: 'g' + this.layout.group(f).id, v: f };
     }, (f, classes) => {
       if (!f) return;
-      if (f === 'ro') { if (this.c.fn.strict) this.line(this.throwText('TypeError', `Cannot assign to read only property '${key}'`)); return; }
+      if (f === 'ro') { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot assign to read only property '${key}'`)); return; }
       if (f.sets) {
         if (isBot(f.sets)) return this.line(this.throwText('TypeError', `Cannot set property ${key} which has only a getter`));
         return this.callValue(i, this.constSource(f.sets).v, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, [ v ], () => {});
@@ -1792,7 +1792,7 @@ export class Body {
   envCode(i) {
     const d = this.av(i);
     if (d && !this.layout.dynamic(d)) return '0';
-    if (i.op === 'env' && this.c.fn.program) return `(IMG + ${this.em.image.env(d)})`;
+    if (i.op === 'env' && this.c.fn.program) return `(IMG + ${this.em.image.env(i.x ? this.a.envOf(i.x) : d)})`;
     return i.op === 'env' ? this.c.sig.generic ? 'tenv' : 'te' : 'v' + i.id;
   }
 
@@ -2047,7 +2047,7 @@ export class Body {
       const layout = x => { const p = isTyped(x) && this.a.lookup(x, 'prototype'); return p && !p.f && p.o.every(isTyped); };
       if (!f.f && f.o.every(layout) || !(o.av.f & O) && o.av.o.every(x => this.a.isInstance(x, f) === false)) return this.assign(i, this.em.constV(false));
       const right = this.val(i.a[1]);
-      this.split(right, r => this.dispatch(r.av.o, r.code, c => c.kind !== 'func' ? { text: 'no', v: null } : c.fn.constructs || !isBot(this.a.field(c, 'prototype').av) ? this.source(c, 'prototype', r.code) : { text: 'none', v: { none: true } }, p => {
+      this.split(right, r => this.dispatch(r.av.o, r.code, c => c.kind !== 'func' ? { text: 'no', v: null } : c.fn.prototyped || !isBot(this.a.field(c, 'prototype').av) ? this.source(c, 'prototype', r.code) : { text: 'none', v: { none: true } }, p => {
         // arrow functions and methods have no prototype unless given one
         if (p?.none) {
           this.line(`if (ISOBJECT(${this.em.conv(o, 'box')})) ${this.throwText('TypeError', "Function has non-object prototype in instanceof check")}`);
@@ -2264,7 +2264,7 @@ export class Body {
     this.line(`v${i.id} = ALLOC(${c.size}); CID(v${i.id}) = ${c.cid}; M(Env, v${i.id}, 4) = ${env};`);
     for (const f of this.layout.fieldsOf(c)) {
       const g = this.layout.group(f), rep = this.layout.repOf(g);
-      if (f.name === 'prototype' && f !== c.more && c.fn.constructs) {
+      if (f.name === 'prototype' && f !== c.more && c.fn.prototyped) {
         const p = this.a.protoOf(c);
         const t = this.temp('u32', `${this.em.allocator(p)}()`), k = this.a.field(p, 'constructor');
         for (const x of this.layout.fieldsOf(p)) if (x.absent && x.def.o.some(o => o.realm)) this.store(x, t, this.layout.group(x).off, this.constSource(x.def).v);
@@ -2349,8 +2349,10 @@ export class Body {
     if (this.passes(b)) return;
     this.f.loops = this.depths === NO_LOOPS ? 0 : this.depths[b.id];
     this.label(b);
+    const { strict } = b.left?.fn ?? this.c.fn;
+    this.f.strict = strict;
     for (const i of b.ins) {
-      if (this.cuts?.has(i)) this.cut(i, this.cuts.get(i));
+      if (this.cuts?.has(i)) { this.cut(i, this.cuts.get(i)); this.f.strict = strict; }
       switch (i.op) {
         case 'jmp': this.line(this.jump(b, b.succs[0])); break;
         case 'br': {

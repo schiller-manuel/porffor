@@ -38,6 +38,7 @@ export class Block {
     this.incomplete = null;
     this.places = null; // see edge
     this.first = 0; // of its edges among all
+    this.left = null; // the statement it is for, when that belongs to another function
   }
   // how it ends
   last() { return this.ins.at(-1); }
@@ -140,6 +141,7 @@ export default (fn, body, rootScope) => {
     b.incomplete = null;
   };
 
+  let { strict } = fn;
   const envs = []; // innermost last
   const env = () => envs.length ? read(envs.at(-1)) : read('env');
   const enterScope = scope => {
@@ -158,7 +160,7 @@ export default (fn, body, rootScope) => {
     i.t = b.type ? declared(b.type) : null;
     return i;
   };
-  const inEnv = b => b.captured || top(b.scope);
+  const inEnv = b => b.captured || b.kept || top(b.scope);
   // what a captured variable was just given, while nothing else could change it
   const given = b => {
     for (let n = cur.ins.length - 1; n >= 0; n--) {
@@ -310,14 +312,14 @@ export default (fn, body, rootScope) => {
     if (left.type === 'Identifier') {
       const plain = v => {
         const b = left._b;
-        if (!b) return void rt('setglobal', [ v ], { key: left.name, strict: fn.strict });
-        if (b.kind === 'self') { if (fn.strict) rt('constwrite', [], { key: b.name }); return; }
+        if (!b) return void rt('setglobal', [ v ], { key: left.name, strict });
+        if (b.kind === 'self') { if (strict) rt('constwrite', [], { key: b.name }); return; }
         if (left._early) emit('tdz', [ readBinding(b) ], b.name);
         if (b.kind === 'const') rt('constwrite', [], { key: b.name });
           else writeBinding(b, v);
       };
       // strict: stays missing even when the right side adds it
-      if (!left._with && !left._b && fn.strict) {
+      if (!left._with && !left._b && strict) {
         const there = emit('in', [ constant(left.name), emit('global', [], 'globalThis') ]);
         return { get: () => readIdent(left), set: v => {
           const gone = block(), found = block();
@@ -541,8 +543,9 @@ export default (fn, body, rootScope) => {
     tag.type === 'MemberExpression' && tag.object.type === 'MemberExpression' && tag.object.object.type === 'Identifier' && tag.object.object.name === 'Porffor' && !tag.object.object._b;
 
   const internal = (node, c) => {
-    if (!isIntrinsic(c) || spreads(node.arguments)) return null;
+    if (!isIntrinsic(c)) return null;
     const path = c.type === 'MemberExpression' ? pathOf(c) : c.name.slice(10).replace('_', '.'), args = node.arguments;
+    if (spreads(args)) return path === 'callThis' ? emit('callspread', [ expr(args[0]), expr(args[1]), arrayOf(args.slice(2), node) ], { node }) : null;
     if (c.type !== 'MemberExpression' && !isBuiltin(path)) return null;
     if (path === 'callThis' || path === 'invoke') return emit('call', exprs(args), { node });
     if (path === 'get') return emit('intrinsic', [ expr(args[0]) ], { path, key: args[1].value });
@@ -740,7 +743,7 @@ export default (fn, body, rootScope) => {
             chain = saved;
             return emit('bin', [ read(t), constant(false) ], '!==');
           }
-          if (arg.type === 'Identifier' && arg._with) return inWith(arg, o => emit('delete', [ o, constant(arg.name) ], { strict: fn.strict }), () => expr({ ...node, argument: { ...arg, _with: null } }));
+          if (arg.type === 'Identifier' && arg._with) return inWith(arg, o => emit('delete', [ o, constant(arg.name) ], { strict }), () => expr({ ...node, argument: { ...arg, _with: null } }));
           if (arg.type === 'Identifier') return arg._b || arg._arguments ? constant(false) : rt('delglobal', [], { key: arg.name });
           if (arg.type !== 'MemberExpression') { expr(arg); return constant(true); }
           if (arg.object.type === 'Super') {
@@ -752,7 +755,7 @@ export default (fn, body, rootScope) => {
           }
           const o = expr(arg.object);
           optional(arg, o);
-          return emit('delete', [ o, arg.computed ? expr(arg.property) : constant(arg.property.name) ], { strict: fn.strict });
+          return emit('delete', [ o, arg.computed ? expr(arg.property) : constant(arg.property.name) ], { strict });
         }
         if (op === 'typeof') {
           if (arg.type === 'Identifier' && !arg._b && !arg._arguments && !arg._with) return emit('typeof', [ arg.name === 'undefined' ? undef() : emit('global', [], { name: arg.name, typeof: true }) ]);
@@ -1306,8 +1309,21 @@ export default (fn, body, rootScope) => {
   entry.sealed = true;
   start(entry);
   write('env', emit('env'));
+  // a statement of a function evaluated at compile time, with the variables that had then
+  const left = x => {
+    const next = () => { const b = block(); jump(b); b.sealed = true; start(b); return b.id; }, from = next(), key = {};
+    write(key, emit('env', NONE, x.env));
+    envs.push(key);
+    ({ strict } = x.fn);
+    stmt(x.node);
+    if (!cur) dead();
+    envs.pop();
+    ({ strict } = fn);
+    const to = next();
+    for (let i = from; i < to; i++) blocks[i].left = x;
+  };
   if (fn.program) {
-    for (const x of body) { stmt(x); if (!cur) dead(); }
+    for (const x of body) { if (x.type === 'Left') left(x); else stmt(x); if (!cur) dead(); }
   } else {
     if (fn.selfBinding) {
       const s = fn.selfBinding.scope;
@@ -1350,7 +1366,8 @@ export default (fn, body, rootScope) => {
   if (!lib && !ssa.ops.has('rawc')) {
     if (fn.program) node.body = node.body.filter(x => x._builtinShadow); else node.body = BUILT;
     // nodes left in it only tell places apart
-    for (const { x } of ssa.instrs) {
+    for (const { x, b } of ssa.instrs) {
+      if (b.left) continue; // could run again
       const n = x?.node ?? x;
       if (n?.type === 'CallExpression' || n?.type === 'NewExpression') n.callee = n.arguments = null;
         else if (n?.type === 'ObjectExpression') n.properties = null;

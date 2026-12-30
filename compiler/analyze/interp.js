@@ -1,7 +1,8 @@
 // evaluates top-level code at compile time, a statement that reaches anything impure is undone and left for runtime
 
-import { SHARED, makesFunctions } from '../syntax/scope.js';
-import { Later, RUNTIME, PROGRAM } from './later.js';
+import { SHARED, makesFunctions, isFunc, isClass } from '../syntax/scope.js';
+import { children } from '../syntax/walk.js';
+import { Later } from './later.js';
 import { symbolName, isSymbolName, isPrivate, nameOf, fold } from './value.js';
 
 const NO_CONSTRUCTOR = /\.prototype\b|^(Math|JSON|Reflect|Object|Array|Number|String|Symbol|Date|Promise)\.|^(Symbol|BigInt|parseInt|parseFloat|isNaN|isFinite)$/;
@@ -16,8 +17,9 @@ export class HObj {
     this.site = site;
     this.props = new Map();
     this.elems = kind === 'array' ? [] : undefined;
+    this.changes = 0; // to a collection
     // all are set here so objects have one shape
-    this.ownSymbols = this.native = this.unknown = this.methods = this.arity = this.under = this.fn = this.env = this.protoOf = this.type = this.data = this._site = this.holed = this.source = this.flags = this.made = undefined;
+    this.ownSymbols = this.native = this.unknown = this.methods = this.arity = this.under = this.fn = this.env = this.protoOf = this.type = this.data = this._site = this.holed = this.source = this.flags = this.made = this.closed = undefined;
   }
 }
 // e: enumerable, ro: can't be written, fixed: can't be deleted or defined again
@@ -48,6 +50,51 @@ class Thrown extends Error { constructor(value) { super('thrown'); this.value = 
 const stop = why => { throw new Stop(why); };
 
 const BREAK = 1, CONTINUE = 2, RETURN = 3;
+
+// modules and other functions that set things up: what stops one of their statements does not keep the others from being evaluated
+const isModule = fn => fn.params.some(b => b.name === 'exports' || b.name === 'module');
+const setsUp = fn => fn.setsUp ??= fn.node.body.type === 'BlockStatement' && (fn.kind === '' || fn.kind === 'method') && (isModule(fn) || fn.node.body.body.some(makes));
+const ALL = 2, SMALL = 1;
+const isSmall = x => x.type === 'ExpressionStatement' && x.end - x.start < 200;
+const isLoop = x => /^(For|While|DoWhile)\w*Statement$/.test(x.type);
+// these are slower outside of functions, and could be what a program is about
+const loops = x => {
+  if (isFunc(x) || isClass(x)) return false;
+  if (isLoop(x) && !(x.type === 'ForStatement' && x.test?.type === 'BinaryExpression' && x.test.right.type === 'Literal' && x.test.right.value <= 1000)) return true;
+  let r = false;
+  children(x, y => { r ||= loops(y); });
+  return r;
+};
+const makes = x => {
+  if (x.type === 'VariableDeclaration') return x.declarations.some(d => d.init && (isFunc(d.init) || isClass(d.init)));
+  let v = x.type === 'ExpressionStatement' ? x.expression : x;
+  while (v.type === 'AssignmentExpression') v = v.right;
+  return isFunc(v) || isClass(v);
+};
+// what can be left on its own
+const parts = x => x._parts ??= x.type === 'VariableDeclaration' && x.declarations.length > 1 && !x.declare ? x.declarations.map(d => ({ ...x, declarations: [ d ], start: d.start, end: d.end })) :
+  x.type === 'ExpressionStatement' && x.expression.type === 'SequenceExpression' ? x.expression.expressions.map(e => ({ ...x, expression: e, start: e.start, end: e.end })) : [ x ];
+const isCallThis = c => c.type === 'MemberExpression' && c.object.type === 'Identifier' && c.object.name === 'Porffor' && !c.object._b && !c.computed && c.property.name === 'callThis';
+// whether a statement means the same outside of the function it is in, whose variables it can still use
+const movable = x => x._movable ??= moves(x, false, false, []);
+const moves = (x, loop, leaves, labels) => {
+  switch (x.type) {
+    case 'ReturnStatement': case 'Super': case 'AwaitExpression': case 'YieldExpression': case 'TaggedTemplateExpression': case 'EvalCode': case 'WithStatement': return false;
+    case 'BreakStatement': return x.label ? labels.includes(x.label.name) : leaves;
+    case 'ContinueStatement': return x.label ? labels.includes(x.label.name) : loop;
+    case 'ThisExpression': return !!x._b;
+    case 'MetaProperty': return x.meta.name !== 'new' || !!x._b;
+    case 'Identifier': return !x._arguments && !x._with;
+    case 'LabeledStatement': labels = [ ...labels, x.label.name ]; break;
+    case 'SwitchStatement': leaves = true; break;
+    case 'ForStatement': case 'ForInStatement': case 'ForOfStatement': case 'WhileStatement': case 'DoWhileStatement': loop = leaves = true; break;
+    case 'ClassDeclaration': case 'ClassExpression': return [ x.superClass, ...x.body.body.filter(y => y.computed).map(y => y.key) ].every(y => !y || moves(y, loop, leaves, labels));
+  }
+  if (isFunc(x)) return true;
+  let ok = true;
+  children(x, y => { ok &&= moves(y, loop, leaves, labels); });
+  return ok;
+};
 export const FLAGS = { __proto__: null, global: 'g', ignoreCase: 'i', multiline: 'm', sticky: 'y', unicode: 'u', dotAll: 's', hasIndices: 'd', unicodeSets: 'v' };
 const MISSING = { missing: true }; // leaves an optional chain
 export const keyOf = p => p.key.type === 'Identifier' ? p.key.name : p.key.type === 'PrivateIdentifier' ? p._priv.key : String(p.key.value);
@@ -57,21 +104,29 @@ export class Interp {
     this.realm = realm;
     this.root = root;
     this.undo = [];
+    this.copies = null; // collections `undo` has the old content of
     this.firstNew = 0;
     this.steps = 0;
     this.depth = 0;
     this.allocated = [];
     this.later = null; // what statements left for runtime do
-    this.giving = null; // writes to language objects replayed between those
     this.late = new Map(); // names they add, with the old values
     this.symbols = new Map(); // made by Symbol.for
-    this.runtime = new Set(); // runtime module units
     this.watched = null; // program variables the global object is not to be asked for
     this.language = nextId; // objects from before are the language's own
     this.touched = new Map(); // given to those by the program, done again at startup
+    this.installing = false; // in a statement of the runtime, nothing of the program ran yet
+    this.left = []; // for runtime, those of functions with the variables around them
+    this.times = new Map(); // how often those were
+    this.done = new Set(); // statements of functions evaluated before
+    this.open = true; // nothing catches what is thrown
+    this.size = 0; // of all that was made
+    this.wasted = 0; // steps of what was undone
+    this.limit = 5000000;
   }
 
   record(owner, fn) {
+    if (owner?.closed) stop('frozen');
     if (owner === null || owner.id < this.firstNew) this.undo.push(fn);
   }
 
@@ -111,10 +166,12 @@ export class Interp {
       if (this.later?.readsProp(o, key)) stop('changed later: ' + key);
       const p = o.props.get(key);
       if (p) return p;
+      const own = !setting && o.id < this.language && this.realm.symbols.get(o)?.get(key);
+      if (own) return own;
       if (o.unknown?.has(key) && !(setting && o.methods?.has(key)) || !setting && o.id < this.language && isSymbolName(key) && (!o.ownSymbols || o.ownSymbols.has(key))) stop('unknown ' + key);
       if (o === this.realm.global) {
         if (this.realm.globals.has(key)) return prop(this.realm.globals.get(key), false);
-        if (this.realm.lacks(key)) stop('global ' + key);
+        if (this.realm.later(key)) stop('global ' + key);
       }
       o = o.proto;
     }
@@ -174,7 +231,6 @@ export class Interp {
   set(o, key, v) {
     if (o === undefined || o === null) this.throwError('TypeError', `Cannot set properties of ${o} (setting '${String(key)}')`);
     if (!(o instanceof HObj) || key === '__proto__') stop('set on primitive');
-    if (o.frozen) stop('frozen');
     if (o.kind === 'array') {
       if (this.later?.writesProp(o, key)) stop('seen later: ' + key);
       const i = typeof key === 'number' ? key : /^(0|[1-9]\d*)$/.test(key) ? +key : -1;
@@ -210,8 +266,9 @@ export class Interp {
     this.define(o, key, old ? { ...old, v } : prop(v));
   }
   define(o, key, p) {
-    if (o === this.realm.global && this.realm.holds(key)) stop('global write ' + key);
-    if (this.later?.writesProp(o, key)) stop('seen later: ' + key);
+    const { global, globals } = this.realm, own = this.installing && o.id < this.language;
+    if (o === global && (own ? globals.has(key) && globals.get(key) !== p.v : this.realm.holds(key))) stop('global write ' + key);
+    if (own ? this.later?.readsProp(o, key) : this.later?.writesProp(o, key)) stop('seen later: ' + key);
     if (this.watched && o === this.realm.global && this.watched.has(key)) throw SHARED;
     const old = o.props.get(key);
     if (!old && this.later?.addsTo(o)) stop('order: ' + key);
@@ -219,12 +276,18 @@ export class Interp {
     o.props.set(key, p);
     if (o.id < this.language) {
       const l = this.touched.get(o);
-      if (this.later?.runtime() && old?.at !== (p.at = this.giving)) {
-        if (l?.has(key)) stop('order: ' + key);
-        const { list } = this.giving;
-        list.push([ o, key ]);
-        this.late.set(key, old?.v);
-        this.record(null, () => list.pop());
+      if (!own && this.later?.runtime()) {
+        // done again between the statements left
+        const { left } = this, last = left.at(-1)?.type === 'Given' ? left.at(-1) : null;
+        if (last && old?.at === last) p.at = last;
+          else {
+            if (l?.has(key)) stop('order: ' + key);
+            const { list } = p.at = last ?? { type: 'Given', list: [] };
+            if (!last) left.push(p.at);
+            list.push([ o, key ]);
+            this.late.set(key, old?.v);
+            this.record(null, () => list.pop());
+          }
       }
       if (l) l.add(key); else this.touched.set(o, new Set([ key ]));
     }
@@ -239,8 +302,26 @@ export class Interp {
   }
   data(o, changes = false) {
     if (this.later?.objects.has(o)) stop('collection seen later');
-    if (changes) { const old = o.data; this.record(o, () => { o.data = old; }); o.data = new Map(old); }
+    if (changes) {
+      o.changes++;
+      // one copy for each statement
+      if (o.id < this.firstNew && !this.copies?.has(o)) {
+        const old = o.data;
+        (this.copies ??= new Set()).add(o);
+        this.record(o, () => { o.data = old; });
+        o.data = new Map(old);
+      }
+    }
     return o.data;
+  }
+  // while something goes through a list or collection, functions can change it or leave that for runtime
+  live(o) {
+    if (this.later?.readsProp(o, 0) || this.later?.readsProp(o, 'length')) stop('changed later');
+    return o.elems;
+  }
+  unchanged(o, since) {
+    this.data(o);
+    if (o.changes !== since) stop('collection changed while it is gone through');
   }
   siteOf(what) {
     const s = this.site ??= { type: 'Made', start: 0 };
@@ -278,16 +359,22 @@ export class Interp {
     this.throwError('TypeError', 'Cannot convert object to primitive value');
   }
   toStr(v) { v = this.toPrim(v, 'string'); if (typeof v === 'symbol') stop('symbol to string'); return String(v); }
-  toNum(v) { v = this.toPrim(v, 'number'); if (typeof v === 'symbol') stop('symbol to number'); return Number(v); }
+  toNum(v) { v = this.toPrim(v, 'number'); if (typeof v === 'symbol' || typeof v === 'bigint') stop(typeof v + ' to number'); return Number(v); }
 
   call(f, thisv, args, newTarget = undefined) {
     if (!(f instanceof HObj) || f.kind !== 'function') this.throwError('TypeError', 'value is not a function');
-    if (++this.steps > 5000000) stop('too long');
+    if (++this.steps > this.limit) stop('too long');
     if (f.native) {
       const impl = this.realm.natives[f.native];
       if (!impl) stop(f.native);
       if (this.later) for (const x of [ thisv, ...args ]) if (x instanceof HObj && x.kind === 'array' && this.later.objects.has(x)) stop('array seen later');
-      return impl(this, thisv, args, newTarget);
+      try {
+        return impl(this, thisv, args, newTarget);
+      } catch (e) {
+        // what the host doesn't take either: a symbol as text, too many digits
+        if (e instanceof TypeError || e instanceof RangeError || e instanceof SyntaxError) stop(`${f.native}: ${e.message}`);
+        throw e;
+      }
     }
     const fn = f.fn, node = fn.node;
     if (fn.async || fn.generator) stop('async function or generator');
@@ -301,7 +388,7 @@ export class Interp {
         env.cells.set(fn.selfBinding, new Cell(fn.selfBinding, f));
       }
       env = this.enter(fn.scope, env);
-      const frame = { env, thisv: fn.arrow || thisv !== undefined && thisv !== null || fn.strict ? thisv : this.realm.global, args, fn, value: undefined, newTarget };
+      const frame = { env, thisv: fn.arrow || thisv !== undefined && thisv !== null || fn.strict ? thisv : this.realm.global, args, fn, value: undefined, newTarget, leaves: this.open && node.body.type === 'BlockStatement' && (setsUp(fn) ? ALL : SMALL) };
       if (fn.usesThis && !fn.strict && !fn.arrow && !(frame.thisv instanceof HObj)) stop('sloppy this');
       if (fn.kind === 'derived') { const c = env.cells.get(fn.thisBinding); c.tdz = true; frame.self = c; }
         else if (fn.thisBinding) { const c = env.cells.get(fn.thisBinding); c.value = frame.thisv; c.tdz = false; }
@@ -371,10 +458,13 @@ export class Interp {
         this.bind(p.left, v, env, frame, init);
         return;
       case 'ArrayPattern': {
-        const list = this.iterate(v);
+        const copy = this.iterate(v), list = () => v instanceof HObj && v.kind === 'array' ? this.live(v) : copy, value = x => x === HOLE ? undefined : x;
+        let done = false;
         p.elements.forEach((x, i) => {
-          if (!x) return;
-          if (x.type === 'RestElement') this.place(x.argument, () => this.array(list.slice(i), x), env, frame, init); else this.place(x, () => list[i], env, frame, init);
+          const next = () => { const l = list(); done ||= i >= l.length; return done ? undefined : value(l[i]); };
+          if (!x) next();
+            else if (x.type === 'RestElement') this.place(x.argument, () => this.array(done ? [] : list().slice(i).map(value), x), env, frame, init);
+            else this.place(x, next, env, frame, init);
         });
         return;
       }
@@ -474,6 +564,7 @@ export class Interp {
     if (f.native) { if (newTarget !== f) stop('subclass of ' + f.native); return this.call(f, undefined, args, f); }
     if (!f.fn.constructs) this.throwError('TypeError', 'value is not a constructor');
     if (f.fn.kind === 'derived') return this.call(f, undefined, args, newTarget);
+    if (!newTarget.fn) stop('new.target');
     const proto = this.get(newTarget, 'prototype');
     const o = this.obj('object', proto instanceof HObj ? proto : this.realm.ObjectPrototype, newTarget.fn.node);
     o.made = true;
@@ -527,15 +618,73 @@ export class Interp {
   }
 
   block(body, env, frame) {
-    for (const x of body) {
-      const r = this.stmt(x, env, frame);
+    for (const x of body) for (const y of frame.leaves ? parts(x) : [ x ]) {
+      const r = frame.leaves && (frame.leaves === ALL || isSmall(y)) && movable(y) && (isModule(frame.fn) || !loops(y)) ? this.attempt(y, env, frame) : this.stmt(y, env, frame);
       if (r) return r;
     }
     return 0;
   }
+  // leaves the statement for runtime when it can't be evaluated
+  attempt(node, env, frame) {
+    const { firstNew, steps, size, copies } = this, undone = this.undo.length, made = this.allocated.length, left = this.left.length;
+    this.firstNew = nextId;
+    this.copies = null;
+    let r = 0;
+    try {
+      r = this.stmt(node, env, frame);
+      if (this.deep(made)) stop('nested too deep');
+      // a loop can make far more than is worth writing down
+      const now = this.steps - steps > 4096 ? this.sizeOf(0) : size + this.sizeOf(made);
+      if (now - this.size > 16384 + node.end - node.start) stop('makes too much');
+      // what is made again counts for what is around it
+      if (!this.done.has(node)) this.size = now;
+      this.done.add(node);
+      if (copies) for (const o of this.copies ?? []) copies.add(o);
+      this.copies = copies ?? this.copies;
+    } catch (e) {
+      if (!(e instanceof Stop) && !(e instanceof Thrown) && !(e instanceof RangeError)) throw e;
+      while (this.undo.length > undone) this.undo.pop()();
+      this.allocated.length = made;
+      this.left.length = left;
+      this.size = size;
+      this.copies = copies;
+      this.wasted += this.steps - steps;
+      this.limit = Math.max(500000, Math.min(5000000, 20000000 - this.wasted));
+      this.steps = steps;
+      const inside = env !== this.rootEnv;
+      if (inside) {
+        const n = this.times.get(node) ?? 0;
+        if (n === (isSmall(node) ? 64 : 8)) stop('left too often');
+        this.times.set(node, n + 1);
+        for (let x = env; x.parent; x = x.parent) for (const b of x.scope.bindings) if (!b.kept) { b.kept = true; this.undo.push(() => { b.kept = false; }); }
+      }
+      this.later ??= new Later(this);
+      const place = this.later.placeFor(node, env);
+      this.later.add(node, env, !frame.fn.strict, frame.fn === this.root ? this.installing : this.root.ours.has(frame.fn.unit));
+      this.left.push(inside ? { type: 'Left', node, env, fn: frame.fn } : node);
+      this.firstNew = firstNew;
+      if (place && !this.later.sees(...place)) {
+        const [ o, key ] = place;
+        this.record(o, () => o.props.delete(key));
+        o.props.set(key, prop(undefined));
+      }
+    }
+    this.firstNew = firstNew;
+    return r;
+  }
+  sizeOf(from) {
+    let n = 0;
+    for (let i = from; i < this.allocated.length; i++) { const o = this.allocated[i]; n += 2 + o.props.size + (o.elems?.length ?? 0); }
+    return n;
+  }
 
   stmt(node, env, frame, labels = []) {
-    if (++this.steps > 5000000) stop('too long');
+    if (++this.steps > this.limit) stop('too long');
+    if (frame.leaves && (isLoop(node) || node.type === 'TryStatement')) {
+      const { leaves } = frame;
+      frame.leaves = 0;
+      try { return this.stmt(node, env, frame, labels); } finally { frame.leaves = leaves; }
+    }
     switch (node.type) {
       case 'ExpressionStatement': this.expr(node.expression, env, frame); return 0;
       case 'EmptyStatement': case 'TSTypeAliasDeclaration': case 'TSInterfaceDeclaration': case 'TSDeclareFunction': return 0;
@@ -626,7 +775,8 @@ export class Interp {
           for (const k of p.props.keys()) seen.add(k);
         }
         for (const [ p, k ] of keys) {
-          if (p.kind !== 'array' && !p.props.has(k)) continue;
+          if (this.later?.readsProp(p, k)) stop('changed later: ' + k);
+          if (!p.props.has(k) && !(p.kind === 'array' && k < this.live(p).length && p.elems[k] !== HOLE)) continue;
           const e = node._scope.bindings.length ? this.enter(node._scope, env) : env;
           this.bind(left, k, e, frame, node.left.type === 'VariableDeclaration');
           const r = this.loopHit(this.stmt(node.body, e, frame), frame, labels);
@@ -637,16 +787,16 @@ export class Interp {
       case 'ForOfStatement': {
         if (node.await) stop('for await');
         const declares = node.left.type === 'VariableDeclaration', left = declares ? node.left.declarations[0].id : node.left;
-        const list = this.expr(node.right, env, frame), live = list instanceof HObj && list.kind === 'array' ? list : null, copy = this.iterate(list);
-        const going = list instanceof HObj && list.kind === 'host' ? list.data : null;
-        for (let i = 0; i < (live ? live.elems.length : copy.length); i++) {
-          if (going && list.data !== going) stop('collection changed while it is gone through');
-          const e = node._scope.bindings.length ? this.enter(node._scope, env) : env, v = live ? live.elems[i] : copy[i];
+        const list = this.expr(node.right, env, frame), array = list instanceof HObj && list.kind === 'array', copy = this.iterate(list);
+        const going = list instanceof HObj && list.kind === 'host' ? list.changes : null;
+        for (let i = 0; i < (array ? this.live(list) : copy).length; i++) {
+          if (going !== null) this.unchanged(list, going);
+          const e = node._scope.bindings.length ? this.enter(node._scope, env) : env, v = array ? list.elems[i] : copy[i];
           this.bind(left, v === HOLE ? undefined : v, e, frame, declares);
           const r = this.loopHit(this.stmt(node.body, e, frame), frame, labels);
           if (r >= 0) return r;
         }
-        if (going && list.data !== going) stop('collection changed while it is gone through');
+        if (going !== null) this.unchanged(list, going);
         return 0;
       }
       case 'SwitchStatement': {
@@ -664,6 +814,10 @@ export class Interp {
         return 0;
       }
       case 'TryStatement': {
+        if (this.open) {
+          this.open = false;
+          try { return this.stmt(node, env, frame, labels); } finally { this.open = true; }
+        }
         let r = 0, thrown = null;
         try {
           r = this.stmt(node.block, env, frame);
@@ -696,7 +850,7 @@ export class Interp {
   }
 
   setCell(c, v, init = false) {
-    if (this.later?.writesCell(c) && !(init && !c.later && c.binding.writes <= 1 && !c.binding.early)) stop('used later: ' + c.binding.name);
+    if (this.later?.writesCell(c) && !(init && !c.later && c.binding.writes <= 1 && !c.binding.early && !c.binding.before)) stop('used later: ' + c.binding.name);
     if (c.tdz && !init) stop('tdz');
     const old = c.value, tdz = c.tdz;
     if (c.id < this.firstNew) this.undo.push(() => { c.value = old; c.tdz = tdz; });
@@ -718,13 +872,12 @@ export class Interp {
   }
 
   expr(node, env, frame, name = null) {
-    if (++this.steps > 5000000) stop('too long');
+    if (++this.steps > this.limit) stop('too long');
     switch (node.type) {
       case 'Literal':
         if (node.regex && this.root.matches) stop('last match');
         if (node.regex) return this.realm.regexp(this, node.regex.pattern, node.regex.flags, node);
-        if (node.bigint != null) stop('bigint');
-        return node.value;
+        return node.bigint != null ? BigInt(node.bigint) : node.value;
       case 'TemplateLiteral': {
         let s = node.quasis[0].value.cooked;
         for (let i = 0; i < node.expressions.length; i++) s += this.toStr(this.expr(node.expressions[i], env, frame)) + node.quasis[i + 1].value.cooked;
@@ -828,7 +981,7 @@ export class Interp {
         const v = this.expr(arg, env, frame);
         switch (op) {
           case '!': return !this.truthy(v);
-          case '-': return -this.toNum(v);
+          case '-': return typeof v === 'bigint' ? -v : -this.toNum(v);
           case '+': return this.toNum(v);
           case '~': return ~this.toNum(v);
           case 'void': return undefined;
@@ -872,6 +1025,11 @@ export class Interp {
         let f, thisv;
         if (c.type === 'Super') return this.superCall(node, env, frame);
         if (c.type === 'ChainExpression') stop('call of a chain');
+        if (isCallThis(c)) {
+          const [ g, self, ...args ] = this.args(node.arguments, env, frame);
+          this.site = node;
+          return this.call(g, self, args);
+        }
         if (c.type === 'MemberExpression') {
           const r = this.ref(c, env, frame);
           thisv = r.thisv;
@@ -938,6 +1096,16 @@ export class Interp {
     return { thisv: o, get: () => this.get(o, key()), set: v => this.set(o, key(), v) };
   }
 
+  // nothing says what its instances are
+  plainly(f) {
+    const { FunctionPrototype } = this.realm, k = this.known('hasInstance');
+    for (let o = f; o; o = o.proto) {
+      if (this.later?.readsProp(o, k)) stop('changed later: ' + k);
+      if (o.props.has(k)) return false;
+      if (o === FunctionPrototype) return true;
+    }
+    return false;
+  }
   binary(op, l, r) {
     switch (op) {
       case '===': return l === r;
@@ -951,7 +1119,7 @@ export class Interp {
         return op === '==' ? eq : !eq;
       }
       case 'instanceof': {
-        const own = r instanceof HObj && this.get(r, this.known('hasInstance'));
+        const own = r instanceof HObj && !this.plainly(r) && this.get(r, this.known('hasInstance'));
         if (own) return this.truthy(this.call(own, r, [ l ]));
         if (!(r instanceof HObj) || r.kind !== 'function') this.throwError('TypeError', "Right-hand side of 'instanceof' is not callable");
         if (!(l instanceof HObj)) return false;
@@ -962,7 +1130,10 @@ export class Interp {
       case 'in': {
         if (!(r instanceof HObj)) this.throwError('TypeError', "Cannot use 'in' operator");
         const k = this.key(l);
-        if (r.kind === 'array') stop('in array');
+        if (r.kind === 'array' && (k === 'length' || /^(0|[1-9]\d*)$/.test(k))) {
+          if (this.later?.readsProp(r, k)) stop('changed later: ' + k);
+          if (k === 'length' || k < r.elems.length && r.elems[k] !== HOLE) return true;
+        }
         if (r.kind === 'function' && (k === 'name' || k === 'length')) return true;
         return this.findProp(r, k) !== null;
       }
@@ -971,6 +1142,10 @@ export class Interp {
     r = this.toPrim(r, 'default');
     if (typeof l === 'symbol' || typeof r === 'symbol') stop('symbol ' + op);
     if (op === '+' && (typeof l === 'string' && l.length > 1e6 || typeof r === 'string' && r.length > 1e6)) stop('long text');
+    if (typeof l === 'bigint' || typeof r === 'bigint') {
+      const small = v => typeof v === 'bigint' && v < 1n << 1000n && v > -(1n << 1000n);
+      if (!/^[<>]=?$/.test(op) && !(op === '+' && (typeof l === 'string' || typeof r === 'string')) && !(/^[-+*&|^]$/.test(op) && small(l) && small(r))) stop('bigint ' + op);
+    }
     return fold(op, l, r);
   }
 
@@ -1011,33 +1186,12 @@ export class Interp {
     if (!root.module) for (const [ b, c ] of this.rootEnv.cells) if (b.kind === 'var' && root.scope.names.get(b.name) === b && this.realm.globals.has(b.name)) c.value = this.realm.globals.get(b.name);
     this.hoist(program.body, this.rootEnv);
     const frame = { env: this.rootEnv, thisv: root.module ? undefined : this.realm.global, args: [], fn: root, value: undefined };
-    const left = [];
-    for (const x of program._units ?? []) if (x.runtime) this.runtime.add(x.id);
-    // a loop can make far more than is worth writing down
-    const sizeOf = (from = 0) => { let n = 0; for (let i = from; i < this.allocated.length; i++) { const o = this.allocated[i]; n += 2 + o.props.size + (o.elems?.length ?? 0); } return n; };
-    let size = 0;
-    for (let i = 0; i < program.body.length; i++) {
-      this.firstNew = nextId;
-      this.undo.length = 0;
-      this.steps = 0;
-      const mark = this.allocated.length;
-      this.giving = left.at(-1)?.type === 'Given' ? left.at(-1) : { type: 'Given', list: [] };
-      try {
-        this.stmt(program.body[i], this.rootEnv, frame);
-        if (this.deep(mark)) stop('nested too deep');
-        const now = this.steps > 4096 ? sizeOf() : size + sizeOf(mark);
-        if (now - size > 16384 + (program.body[i].end - program.body[i].start)) stop('makes too much');
-        size = now;
-        if (this.giving.list.length && this.giving !== left.at(-1)) left.push(this.giving);
-      } catch (e) {
-        if (!(e instanceof Stop) && !(e instanceof Thrown) && !(e instanceof RangeError)) throw e;
-        while (this.undo.length) this.undo.pop()();
-        this.allocated.length = mark;
-        const x = program.body[i];
-        left.push(x);
-        (this.later ??= new Later(this)).add(x, this.rootEnv, this.runtime.has(x._unit) ? RUNTIME : PROGRAM);
-      }
+    for (const y of program.body) for (const x of parts(y)) {
+      this.undo.length = this.steps = 0;
+      this.copies = null;
+      this.installing = root.ours.has(y._unit ?? y._hoistedUnit);
+      this.attempt(x, this.rootEnv, frame);
     }
-    return left;
+    return this.left;
   }
 }

@@ -120,7 +120,7 @@ const table = {
   'Function.prototype.toString': (b, i, t) => {
     if (!t.av.o.every(isTyped)) none();
     const r = b.temp('u64', 'EMPTY_B');
-    b.dispatch(t.av.o, b.em.conv(t, 'ref'), c => ({ text: String(c.fn.jsName), v: String(c.fn.jsName) }), name => b.line(`${r} = ${b.em.str(`function ${name}() { [native code] }`)};`));
+    b.dispatch(t.av.o, b.em.conv(t, 'ref'), c => { const v = c.fn.bound ? '' : String(c.fn.jsName); return { text: v, v }; }, name => b.line(`${r} = ${b.em.str(`function ${name}() { [native code] }`)};`));
     return string(r);
   },
   'Object.prototype.toString': (b, i, t, args, isNew, name) => {

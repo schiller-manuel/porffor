@@ -1,9 +1,9 @@
 // builtins at compile time, ones without an implementation here only run at runtime
-import { MEMBERS, LENGTHS, GLOBALS, libraryName } from '../library/names.js';
+import { MEMBERS, LENGTHS, GLOBALS, ERRORS, libraryName } from '../library/names.js';
 import { HObj, HOLE, prop, Stop } from './interp.js';
 import { symbolName, symbolOf, isSymbolName, isPrivate } from './value.js';
+import { binder, caller } from './inline.js';
 
-export const ERRORS = [ 'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'EvalError', 'URIError' ];
 const MATH_PURE = [ 'abs', 'acos', 'acosh', 'asin', 'asinh', 'atan', 'atan2', 'atanh', 'cbrt', 'ceil', 'clz32', 'cos', 'cosh', 'exp', 'expm1', 'floor', 'fround', 'hypot', 'imul', 'log', 'log10', 'log1p', 'log2', 'max', 'min', 'pow', 'round', 'sign', 'sin', 'sinh', 'sqrt', 'tan', 'tanh', 'trunc' ];
 
 // can't be changed at all
@@ -72,6 +72,22 @@ natives['Number'] = (it, _, a, nt) => {
   if (nt) throw new Stop('new Number');
   return !a.length ? 0 : it.toNum(a[0]);
 };
+natives['BigInt'] = (it, _, a, nt) => {
+  const v = nt ? undefined : it.toPrim(a[0], 'number'), type = typeof v;
+  if (type === 'bigint') return v;
+  if (type === 'number' && !Number.isInteger(v)) it.throwError('RangeError', `The number ${v} cannot be converted to a BigInt because it is not an integer`);
+  if (type !== 'number' && type !== 'boolean' && type !== 'string') it.throwError('TypeError', nt ? 'BigInt is not a constructor' : `Cannot convert ${v === null || v === undefined ? v : 'a symbol'} to a BigInt`);
+  try { return BigInt(v); } catch { it.throwError('SyntaxError', `Cannot convert ${v} to a BigInt`); }
+};
+for (const x of [ 'asIntN', 'asUintN' ]) natives['BigInt.' + x] = (it, _, a) => {
+  const n = it.toNum(a[0]);
+  if (typeof a[1] !== 'bigint' || !(n >= 0 && n <= 1000)) throw new Stop('BigInt.' + x);
+  return BigInt[x](n, a[1]);
+};
+for (const x of [ 'toString', 'valueOf' ]) natives['BigInt.prototype.' + x] = (it, t, a) => {
+  if (typeof t !== 'bigint' || a[0] !== undefined && !(a[0] >= 2 && a[0] <= 36)) throw new Stop('BigInt method');
+  return x === 'valueOf' ? t : t.toString(a[0]);
+};
 natives['Boolean'] = (it, _, a, nt) => {
   if (nt) throw new Stop('new Boolean');
   return it.truthy(a[0]);
@@ -120,8 +136,8 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
   } else natives[type + '.prototype.add'] = (it, t, a) => { if (!held(it, t, type).has(a[0])) { keep(it, type, a[0]); held(it, t, type, true).set(a[0], a[0]); } return t; };
   if (type.startsWith('Weak')) continue;
   natives[type + '.prototype.forEach'] = (it, t, a) => {
-    const list = held(it, t, type);
-    for (const [ k, v ] of list) { it.call(a[0], a[1], [ v, k, t ]); if (t.data !== list) throw new Stop('collection changed while it is gone through'); }
+    const list = held(it, t, type), going = t.changes;
+    for (const [ k, v ] of list) { it.call(a[0], a[1], [ v, k, t ]); it.unchanged(t, going); }
   };
 }
 natives.__Porffor_AsyncLocalStorage = (it, _, a, isNew) => {
@@ -187,28 +203,46 @@ const ownNames = (it, o) => {
   const names = [ ...o.props.keys() ].filter(k => !isPrivate(k) && !isSymbolName(k)), isInt = k => /^(0|[1-9]\d*)$/.test(k);
   return [ ...names.filter(isInt).sort((x, y) => x - y), ...names.filter(k => !isInt(k)) ];
 };
-natives['Object.getOwnPropertyNames'] = (it, _, a) => {
-  if (!(a[0] instanceof HObj) || a[0].kind !== 'object' || a[0].id < it.language) throw new Stop('getOwnPropertyNames');
-  return it.array(ownNames(it, a[0]), it.site);
+const ownSymbols = o => [ ...o.props.keys() ].filter(k => !isPrivate(k) && isSymbolName(k));
+natives['Object.getOwnPropertyNames'] = (it, _, [ o ]) => {
+  if (!(o instanceof HObj) || o.id < it.language) throw new Stop('getOwnPropertyNames');
+  const names = ownNames(it, o);
+  if (o.kind === 'function') {
+    if (!o.fn || o.props.has('name') || o.props.has('length')) throw new Stop('getOwnPropertyNames');
+    const own = names.filter(k => k !== 'prototype');
+    return it.array([ 'length', 'name', ...(own.length < names.length ? [ 'prototype' ] : []), ...own ], it.site);
+  }
+  if (o.kind !== 'object') throw new Stop('getOwnPropertyNames');
+  return it.array(names, it.site);
 };
-natives['Object.getOwnPropertyDescriptor'] = (it, _, a) => {
-  const [ o, key ] = a;
-  if (!(o instanceof HObj) || o.id < it.language || o.kind !== 'object') throw new Stop('getOwnPropertyDescriptor');
-  const k = it.key(key);
-  it.findProp(o, k); // stops when it is not known yet
-  const p = o.props.get(k);
-  if (!p) return undefined;
-  const d = it.obj('object', it.realm.ObjectPrototype, it.site), give = (x, v) => it.set(d, x, v);
+const described = (it, p, site) => {
+  const d = it.obj('object', it.realm.ObjectPrototype, site), give = (x, v) => it.set(d, x, v);
   if (p.get || p.set) { give('get', p.get); give('set', p.set); } else { give('value', p.v); give('writable', !p.ro); }
   give('enumerable', !!p.e);
   give('configurable', !p.fixed);
   return d;
 };
+natives['Object.getOwnPropertyDescriptor'] = (it, _, [ o, key ]) => {
+  if (!(o instanceof HObj) || o.id < it.language || o.kind !== 'object') throw new Stop('getOwnPropertyDescriptor');
+  const k = it.key(key);
+  it.findProp(o, k); // stops when it is not known yet
+  const p = o.props.get(k);
+  return p && described(it, p, it.site);
+};
+natives['Object.getOwnPropertyDescriptors'] = (it, _, [ o ]) => {
+  if (!(o instanceof HObj) || o.id < it.language || o.kind !== 'object') throw new Stop('getOwnPropertyDescriptors');
+  const all = it.obj('object', it.realm.ObjectPrototype, it.site);
+  for (const k of [ ...ownNames(it, o), ...ownSymbols(o) ]) {
+    it.findProp(o, k);
+    it.define(all, k, prop(described(it, o.props.get(k), it.siteOf('descriptor'))));
+  }
+  return all;
+};
 natives['Reflect.ownKeys'] = (it, _, a) => {
   if (!(a[0] instanceof HObj) || a[0].id < it.language || a[0].kind !== 'object' && a[0].kind !== 'function') throw new Stop('Reflect.ownKeys');
   // which of these there are depends on the kind of function
   if (a[0].kind === 'function') throw new Stop('Reflect.ownKeys of a function');
-  return it.array([ ...ownNames(it, a[0]), ...[ ...a[0].props.keys() ].filter(k => !isPrivate(k) && isSymbolName(k)).map(symbolOf) ], it.site);
+  return it.array([ ...ownNames(it, a[0]), ...ownSymbols(a[0]).map(symbolOf) ], it.site);
 };
 natives['Object.hasOwn'] = (it, _, a) => natives['Object.prototype.hasOwnProperty'](it, a[0], a.slice(1));
 natives['Object.getPrototypeOf'] = (it, _, a) => {
@@ -216,8 +250,10 @@ natives['Object.getPrototypeOf'] = (it, _, a) => {
   return a[0].proto;
 };
 natives['Object.defineProperty'] = (it, _, [ o, key, d ]) => {
-  if (!(o instanceof HObj) || !(d instanceof HObj) || o.kind === 'array') throw new Stop('defineProperty');
-  const k = it.key(key), old = o.props.get(k) ?? (o.kind === 'function' && (k === 'name' || k === 'length') ? { ...prop(it.get(o, k), false), ro: true } : undefined), has = x => !!it.findProp(d, x);
+  if (!(o instanceof HObj) || !(d instanceof HObj)) throw new Stop('defineProperty');
+  const k = it.key(key);
+  if (o.kind === 'array' && (o.isArguments || k === 'length' || /^\d+$/.test(k))) throw new Stop('defineProperty');
+  const old = o.props.get(k) ?? (o.kind === 'function' && (k === 'name' || k === 'length') ? { ...prop(it.get(o, k), false), ro: true } : undefined), has = x => !!it.findProp(d, x);
   if (o.kind === 'regexp' && k === 'lastIndex') throw new Stop('lastIndex');
   if (o === it.realm.global && !old && ![ 'value', 'get', 'set' ].some(has)) it.findProp(o, k); // stops when it is not known yet
   const pick = (x, was) => has(x) ? it.get(d, x) : was;
@@ -231,16 +267,46 @@ natives['Object.defineProperty'] = (it, _, [ o, key, d ]) => {
   it.define(o, k, p);
   return o;
 };
+// from here on nothing about it changes, what tries to is left for runtime
+const checkClosed = (it, o) => {
+  if (o.kind !== 'object' && o.kind !== 'array' && !o.fn || o.isArguments || o.id < it.language) throw new Stop('freeze');
+  if (it.later && (it.later.lists(o) || it.later.whole.has(o))) throw new Stop('changed later');
+};
+const closing = how => (it, _, [ o ]) => {
+  if (!(o instanceof HObj)) return o;
+  checkClosed(it, o);
+  if (o.closed === how) return o;
+  const old = o.props;
+  it.record(o, () => { o.props = old; o.closed = undefined; });
+  o.closed = how;
+  if (how === 'preventExtensions') return o;
+  o.props = new Map([ ...old ].map(([ k, p ]) => [ k, isPrivate(k) ? p : { ...p, fixed: true, ro: p.ro || how === 'freeze' && !p.get && !p.set } ]));
+  return o;
+};
+const isClosed = (all, names) => (it, _, [ o ]) => {
+  if (!(o instanceof HObj)) return true;
+  checkClosed(it, o);
+  return !!o.closed && (names.includes(o.closed) || !o.fn && !o.elems?.length && [ ...o.props ].every(([ k, p ]) => isPrivate(k) || all(p)));
+};
+for (const x of [ 'freeze', 'seal', 'preventExtensions' ]) natives['Object.' + x] = closing(x);
+natives['Object.isFrozen'] = isClosed(p => p.fixed && (p.ro || p.get || p.set), [ 'freeze' ]);
+natives['Object.isSealed'] = isClosed(p => p.fixed, [ 'freeze', 'seal' ]);
+natives['Object.isExtensible'] = (it, _, [ o ]) => { if (!(o instanceof HObj)) return false; checkClosed(it, o); return !o.closed; };
 natives['Object.prototype.hasOwnProperty'] = (it, t, a) => {
   if (!(t instanceof HObj)) throw new Stop('hasOwnProperty');
   const k = it.key(a[0]);
   if (t.unknown?.has(k) || t === it.realm.global && it.realm.holds(k)) throw new Stop('hasOwnProperty');
   return t.kind === 'function' && (k === 'name' || k === 'length') || t.kind === 'array' && k === 'length' || it.keys(t).includes(k) || t.props.has(k);
 };
+const SHOWN = { __proto__: null, error: 'Error', regexp: 'RegExp', string: 'String', number: 'Number', boolean: 'Boolean' };
 natives['Object.prototype.toString'] = (it, t) => {
-  if (t instanceof HObj && t.kind === 'object') { const tag = it.get(t, it.known('toStringTag')); return `[object ${typeof tag === 'string' ? tag : 'Object'}]`; }
-  throw new Stop('Object.prototype.toString');
+  if (t === undefined || t === null) return t === null ? '[object Null]' : '[object Undefined]';
+  if (t === it.realm.global || t === it.realm.globals.get('console') || t === it.realm.globals.get('performance') || t === it.realm.globals.get('navigator')) throw new Stop('Object.prototype.toString');
+  if (t instanceof HObj && t.fn && (t.fn.async || t.fn.generator)) throw new Stop('Object.prototype.toString');
+  const own = [ 'Array', 'String', 'Number', 'Boolean' ].find(x => t === it.realm[x + 'Prototype']), tag = it.get(t, it.known('toStringTag'));
+  return `[object ${typeof tag === 'string' ? tag : own ?? (t.kind === 'array' ? t.isArguments ? 'Arguments' : 'Array' : t.kind === 'function' ? 'Function' : SHOWN[t.kind ?? typeof t] ?? 'Object')}]`;
 };
+natives['Function'] = (it, _, a) => { if (!a.length) throw new Stop('Function'); it.throwError('SyntaxError', 'Dynamic code evaluation is not supported'); };
 natives['Function.prototype.toString'] = (it, t) => {
   if (t instanceof HObj && t.kind === 'function') return `function ${t.bound || t.under ? '' : it.get(t, 'name')}() { [native code] }`;
   throw new Stop('Function.prototype.toString');
@@ -282,6 +348,30 @@ natives['Function.prototype.apply'] = (it, t, a) => {
   if (a[1] === undefined || a[1] === null) return it.call(t, a[0], []);
   return it.call(t, a[0], arr(a[1]).elems.map(x => x === HOLE ? undefined : x));
 };
+const listed = v => arr(v).elems.map(x => x === HOLE ? undefined : x);
+natives['Reflect.apply'] = (it, _, [ f, t, list ]) => it.call(f, t, listed(list));
+natives['Reflect.construct'] = (it, _, a) => it.construct(a[0], listed(a[1]), a.length > 2 ? a[2] : a[0]);
+// how many arguments these look at, and say they do
+const TAKES = { __proto__: null };
+for (const [ n, length, type, names ] of [
+  [ 0, 0, 'Object.prototype', 'toString valueOf' ], [ 0, 0, 'Function.prototype', 'toString' ], [ 0, 0, 'Array.prototype', 'pop shift reverse' ], [ 0, 0, 'RegExp.prototype', 'toString' ], [ 0, 0, 'Date.prototype', 'getTime toISOString' ],
+  [ 0, 0, 'String.prototype', 'trim trimStart trimEnd toLowerCase toUpperCase toString' ], [ 1, 1, 'String.prototype', 'charCodeAt charAt codePointAt match search' ], [ 2, 1, 'String.prototype', 'indexOf lastIndexOf includes startsWith endsWith padStart padEnd' ],
+  [ 2, 2, 'String.prototype', 'slice substring replace replaceAll split' ], [ 1, 1, 'Object.prototype', 'hasOwnProperty propertyIsEnumerable isPrototypeOf' ], [ 1, 1, 'RegExp.prototype', 'exec test' ], [ 1, 1, 'Number.prototype', 'toString toFixed' ],
+  [ 1, 1, 'Array.prototype', 'join' ], [ 2, 1, 'Array.prototype', 'indexOf forEach map filter some every find findIndex' ], [ 2, 2, 'Array.prototype', 'slice' ], [ Infinity, 1, 'Array.prototype', 'push unshift concat' ], [ Infinity, 2, 'Array.prototype', 'splice' ],
+  [ 2, 2, 'Function.prototype', 'apply' ], [ Infinity, 1, 'Function.prototype', 'call' ], [ 1, 1, 'Math', 'abs ceil floor round trunc sign sqrt cbrt exp log log2 log10 sin cos tan atan fround clz32' ], [ 2, 2, 'Math', 'atan2 imul pow' ], [ Infinity, 2, 'Math', 'max min hypot' ]
+]) for (const x of names.split(' ')) TAKES[`${type}.${x}`] = { n, length };
+const takes = fn => fn.usesArguments || fn.rest !== null ? Infinity : fn.node.params.length;
+natives['Function.prototype.bind'] = (it, t, [ self, ...given ]) => {
+  if (!(t instanceof HObj) || t.kind !== 'function') it.throwError('TypeError', 'Bind must be called on a function');
+  const { fn, native } = t;
+  if (t.props.has('name') || t.props.has('length') || native && !(native in TAKES)) throw new Stop('bind');
+  let f;
+  if (native === 'Function.prototype.call' && !given.length && self instanceof HObj && self.kind === 'function') f = caller(self.fn ? takes(self.fn) : TAKES[self.native]?.n ?? Infinity);
+    else f = binder(fn ?? { usesArguments: TAKES[native].n === Infinity, rest: null, node: { params: { length: TAKES[native].n } }, constructs: false, jsName: it.get(t, 'name'), length: TAKES[native].length }, given.length, fn?.unit);
+  const r = it.call(it.closure(f.node, null), t, [ self, ...given ]);
+  r.props.delete('prototype');
+  return r;
+};
 natives['Function.prototype'] = () => undefined;
 
 natives['Array'] = (it, _, a) => {
@@ -306,8 +396,12 @@ natives['Array.prototype.pop'] = (it, t) => {
   return v;
 };
 natives['Array.prototype.join'] = (it, t, a) => {
-  const { elems } = arr(t), by = a[0] === undefined ? ',' : it.toStr(a[0]);
-  return elems.map(x => x === HOLE || x === undefined || x === null ? '' : it.toStr(x)).join(by);
+  const n = arr(t).elems.length, by = a[0] === undefined ? ',' : it.toStr(a[0]), out = [];
+  for (let i = 0; i < n; i++) {
+    const x = it.live(t)[i]; // text of the ones before can have changed it
+    out.push(x === HOLE || x === undefined || x === null ? '' : it.toStr(x));
+  }
+  return out.join(by);
 };
 natives['Array.prototype.toString'] = (it, t) => {
   if (it.get(arr(t), 'join')?.native !== 'Array.prototype.join') throw new Stop('another join');
@@ -331,9 +425,9 @@ for (const name of ERRORS) natives[name] = (it, _, a) => {
 const each = (name, fn) => {
   natives['Array.prototype.' + name] = (it, t, [ f, self ]) => {
     // the function can change the array, its length is only read once
-    const n = arr(t).elems.length, at = i => t.elems[i];
+    const n = arr(t).elems.length, at = i => it.live(t)[i];
     if (!(f instanceof HObj) || f.kind !== 'function') it.throwError('TypeError', 'callback is not a function');
-    return fn(it, i => it.call(f, self, [ at(i), i, t ]), at, n, i => i < t.elems.length && at(i) !== HOLE);
+    return fn(it, i => it.call(f, self, [ at(i), i, t ]), at, n, i => i < it.live(t).length && at(i) !== HOLE);
   };
 };
 each('forEach', (it, f, l, n, there) => { for (let i = 0; i < n; i++) if (there(i)) f(i); });
@@ -349,11 +443,11 @@ natives['Array.prototype.reduce'] = (it, t, a) => {
   const n = whole(arr(t).elems).length;
   let i = 0, r = a[1];
   if (a.length < 2) { if (!n) it.throwError('TypeError', 'Reduce of empty array with no initial value'); r = t.elems[i++]; }
-  for (; i < n; i++) if (i < t.elems.length) r = it.call(a[0], undefined, [ r, solid(t.elems[i]), i, t ]);
+  for (; i < n; i++) if (i < it.live(t).length) r = it.call(a[0], undefined, [ r, solid(t.elems[i]), i, t ]);
   return r;
 };
 natives['Array.prototype.includes'] = (it, t, a) => { if (a.length > 1) throw new Stop('includes'); return whole(arr(t).elems).includes(a[0]); };
-const replace = (it, t, list) => { const old = t.elems; it.record(t, () => { t.elems = old; }); t.elems = list; };
+const replace = (it, t, list) => { if (it.later?.objects.has(t)) throw new Stop('array seen later'); const old = t.elems; it.record(t, () => { t.elems = old; }); t.elems = list; };
 natives['Array.prototype.shift'] = (it, t) => { const l = whole(arr(t).elems); replace(it, t, l.slice(1)); return l[0]; };
 natives['Array.prototype.unshift'] = (it, t, a) => { replace(it, t, [ ...a, ...whole(arr(t).elems) ]); return t.elems.length; };
 natives['Array.prototype.reverse'] = (it, t) => { replace(it, t, whole(arr(t).elems).slice().reverse()); return t; };
@@ -373,8 +467,12 @@ natives['Array.prototype.sort'] = (it, t, a) => {
 const usual = (it, t) => { if (t instanceof HObj && t !== it.realm.globals.get('Array')) throw new Stop('another kind of array'); };
 natives['Array.from'] = (it, t, a) => {
   usual(it, t);
-  const site = it.site, list = typeof a[0] === 'string' ? [ ...a[0] ] : arr(a[0]).elems.map(v => v === HOLE ? undefined : v);
-  return it.array(a[1] === undefined ? list.slice() : list.map((v, i) => it.call(a[1], a[2], [ v, i ])), site);
+  const site = it.site, text = typeof a[0] === 'string' ? [ ...a[0] ] : !arr(a[0]), out = [];
+  for (let i = 0; i < (text || it.live(a[0])).length; i++) {
+    const x = (text || a[0].elems)[i], v = x === HOLE ? undefined : x;
+    out.push(a[1] === undefined ? v : it.call(a[1], a[2], [ v, i ]));
+  }
+  return it.array(out, site);
 };
 natives['Array.of'] = (it, t, a) => { usual(it, t); return it.array(a.slice(), it.site); };
 natives['Error.prototype.toString'] = (it, t) => {
@@ -400,14 +498,17 @@ const OTHERS = [
   'encodeURIComponent', 'encodeURI', 'decodeURIComponent', 'decodeURI', 'escape', 'unescape'
 ];
 const SYMBOLS = [ 'asyncDispose', 'asyncIterator', 'dispose', 'hasInstance', 'isConcatSpreadable', 'iterator', 'match', 'matchAll', 'metadata', 'replace', 'search', 'species', 'split', 'toPrimitive', 'toStringTag', 'unscopables' ];
+const TAGGED = [ 'WeakMap', 'WeakSet', 'WeakRef', 'FinalizationRegistry', 'Promise', 'BigInt', 'ArrayBuffer', 'SharedArrayBuffer', 'DataView' ];
 const NAMED = {
   __proto__: null,
   'Object.prototype': '', 'Function.prototype': 'hasInstance', 'Array.prototype': 'iterator unscopables', 'String.prototype': 'iterator', 'Number.prototype': '',
-  'Boolean.prototype': '', 'Date.prototype': 'toPrimitive', 'RegExp.prototype': 'match matchAll replace search split',
-  Object: '', Function: '', Array: 'species', String: '', Number: '', Boolean: '', Date: '', RegExp: 'species', Math: 'toStringTag', Map: 'species', Set: 'species', Promise: 'species',
-  ...Object.fromEntries(ERRORS.flatMap(x => [ [ x, '' ], [ x + '.prototype', '' ] ]))
+  'Boolean.prototype': '', 'Date.prototype': 'toPrimitive', 'RegExp.prototype': 'match matchAll replace search split', 'Map.prototype': 'iterator toStringTag', 'Set.prototype': 'iterator toStringTag', 'Symbol.prototype': 'toPrimitive toStringTag',
+  ...Object.fromEntries(TAGGED.map(x => [ x + '.prototype', 'toStringTag' ])),
+  Array: 'species', RegExp: 'species', Map: 'species', Set: 'species', Promise: 'species', ArrayBuffer: 'species', SharedArrayBuffer: 'species', Math: 'toStringTag', JSON: 'toStringTag', Reflect: 'toStringTag', Atomics: 'toStringTag',
+  ...Object.fromEntries(ERRORS.map(x => [ x + '.prototype', '' ]))
 };
 const NAMESPACES = [ 'JSON', 'Reflect', 'Atomics' ];
+const NONE = new Set();
 const HOST = new Set([ ...GLOBALS, 'require', 'module', 'exports', '__filename', '__dirname', 'Porffor' ]);
 
 export const createRealm = (knows = null, builtins = []) => {
@@ -424,6 +525,7 @@ export const createRealm = (knows = null, builtins = []) => {
     f.native = name;
     f.arity = arity;
     f.unknown = new Set([ 'name', 'length' ]);
+    f.ownSymbols = NONE;
     if (!r.functions.has(name)) r.functions.set(name, f);
     return f;
   };
@@ -432,7 +534,8 @@ export const createRealm = (knows = null, builtins = []) => {
 
   for (const name of [ 'Array', 'String', 'Number', 'Boolean', 'Date', 'RegExp', ...ERRORS ])
     r[name + 'Prototype'] = obj(name !== 'Error' && ERRORS.includes(name) ? r.ErrorPrototype : r.ObjectPrototype);
-  const owners = { Math: obj(r.ObjectPrototype), console: obj(r.ObjectPrototype), performance: obj(r.ObjectPrototype) };
+  const owners = { Math: obj(r.ObjectPrototype), console: obj(r.ObjectPrototype), performance: obj(r.ObjectPrototype), navigator: obj(r.ObjectPrototype) };
+  owners.navigator.props.set('userAgent', { ...prop(`Porffor/${globalThis.version}`), ro: true, fixed: true });
   for (const x in owners) globals.set(x, owners[x]);
   for (const x of [ 'Object', 'Function', 'Array', 'String', 'Number', 'Boolean', 'Date', 'RegExp', ...ERRORS, 'parseInt', 'parseFloat', 'isNaN', 'isFinite' ]) {
     if (x === 'Function') continue;
@@ -447,7 +550,7 @@ export const createRealm = (knows = null, builtins = []) => {
   }
   for (const x of [ ...Object.keys(natives), ...RUNTIME ]) {
     const parts = x.split('.');
-    if (parts.length === 1 || x === 'Function.prototype' || /^(Symbol|Reflect|(Weak)?(Map|Set)|__Porffor_AsyncLocalStorage)$/.test(parts[0])) continue;
+    if (parts.length === 1 || x === 'Function.prototype' || /^(Symbol|BigInt|Reflect|(Weak)?(Map|Set)|__Porffor_AsyncLocalStorage)$/.test(parts[0])) continue;
     const target = parts[1] === 'prototype' ? r[parts[0] + 'Prototype'] : owners[parts[0]];
     if (!target.props.has(parts.at(-1))) target.props.set(parts.at(-1), prop(fn(x), false));
   }
@@ -491,8 +594,12 @@ export const createRealm = (knows = null, builtins = []) => {
   }
   for (const x in owners) for (const [ o, path ] of [ [ owners[x], x ], [ r[x + 'Prototype'], x + '.prototype' ] ])
     if (o && path in NAMED) o.ownSymbols = new Set(NAMED[path].split(' ').filter(y => y).map(y => symbolName(owners.Symbol.props.get(y).v)));
+  const tag = symbolName(owners.Symbol.props.get('toStringTag').v);
+  r.symbols = new Map(); // values of those
+  for (const path in NAMED) if (NAMED[path].includes('toStringTag')) { const x = path.replace('.prototype', ''); r.symbols.set(x === path ? owners[x] : r[x + 'Prototype'], new Map([ [ tag, { ...prop(x, false), ro: true } ] ])); }
   r.holds = name => globals.has(name) || !!knows?.(name);
   r.lacks = name => (HOST.has(name) || !!knows?.(name)) && !globals.has(name);
+  r.later = name => !!knows?.(name) && !globals.has(name); // there, but not known here
   for (const x of [ 'E', 'LN10', 'LN2', 'LOG10E', 'LOG2E', 'PI', 'SQRT1_2', 'SQRT2' ]) owners.Math.props.set(x, fixed(Math[x]));
   for (const x of [ 'MAX_VALUE', 'MIN_VALUE', 'NaN', 'NEGATIVE_INFINITY', 'POSITIVE_INFINITY', 'MAX_SAFE_INTEGER', 'MIN_SAFE_INTEGER', 'EPSILON' ]) owners.Number.props.set(x, fixed(Number[x]));
   for (const x of ERRORS) {
@@ -500,6 +607,8 @@ export const createRealm = (knows = null, builtins = []) => {
     r[x + 'Prototype'].props.set('message', prop('', false));
   }
   for (const o of Object.values(owners)) if (o.unknown) for (const x of o.props.keys()) o.unknown.delete(x);
+  // only there once something sets them
+  for (const x of ERRORS) for (const y of [ 'captureStackTrace', 'prepareStackTrace', 'stackTraceLimit' ]) owners[x].unknown.delete(y);
   r.regexp = (it, source, flags, site) => {
     const o = it.obj('regexp', r.RegExpPrototype, site);
     o.source = source;
