@@ -282,7 +282,8 @@ export default (B, E) => {
   const METHODS = new Set([ 'charCodeAt', 'codePointAt', 'charAt', 'at', 'indexOf', 'lastIndexOf', 'includes', 'startsWith', 'endsWith', 'localeCompare' ]);
   B.looks = function (i) {
     switch (i.op) {
-      case 'bin': return i.x !== '+' || this.extended.has(i) || isSum(this.v.vals, i) && !i.a.some(x => this.av(x).o.length || this.av(x).f & (O | ARGS));
+      // a rope gives what is added to an empty text itself
+      case 'bin': return i.x !== '+' || this.extended.has(i) || !this.c.appends?.has(i) && isSum(this.v.vals, i) && !i.a.some(x => this.av(x).o.length || this.av(x).f & (O | ARGS));
       case 'getprop': return i.x === 'length';
       case 'rt': return i.x.name === 'coercible';
       case 'setmem': return this.tried.has(i.a[0]);

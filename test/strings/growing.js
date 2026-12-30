@@ -156,6 +156,12 @@ const upTo = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join('');
   eq(both(8, 5), '2x,2x2.5[object Object]1,21,2x2.5[object Object]1,213xt2.52.5 2x2.5[object Object]1,213xt2.52.5null', 'and the other way round');
 }
 
+// added to an empty one, in an array and in an object
+{
+  const stored = (p, n) => { const list = [ '', p, 1 ], o = { s: p }; let s = String(n); for (const c of s + 'xy') { s += c; list[1] += s; o.s += s; list[n & 1] += s; } return list.join() + ' ' + o.s; };
+  eq(stored(none, 12 + none.length), '12112121212x1212xy,12112121212x1212xy,1 12112121212x1212xy', 'what others have stays as it was');
+}
+
 // functions that stop and go on
 {
   const steps = function* (n) { let s = none + ''; for (let i = 0; i < n; i++) { s += 'a' + i; yield s; s += '.'; } return s; };
