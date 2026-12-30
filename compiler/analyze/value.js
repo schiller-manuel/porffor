@@ -142,6 +142,8 @@ export const isSymbolName = key => typeof key === 'string' && key[0] === '\0' &&
 export const nameOf = key => !isSymbolName(key) ? key : symbolOf(key).description ? `[${symbolOf(key).description}]` : '';
 export const symbolOf = key => namedSymbols.get(key);
 export const isTyped = c => !c.loose && !c.realm && c.kind !== 'native' && c.kind !== 'host' && c.kind !== 'error';
+// general objects of none of the language's own kinds, nearly always plain ones
+export const isPlain = av => !av.f && av.o.length > 0 && av.o.every(x => x.kind === 'object' && !isTyped(x));
 const unseen = c => !c.leaked && !c.realm;
 const apart = o => o.every(unseen) ? o : o.filter(unseen);
 

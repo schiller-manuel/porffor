@@ -1,6 +1,6 @@
 // operations the analysis knows too little about, as syntax over values that exist
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
-import { LENGTH, AV, ARGS, U, S, I, NZ, O, BIG, SYM, BOOL, NUM, NIL, ANY, OBJECT, STRING, NUMBER, BOOLEAN, PRIMITIVE, BIGINT, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolOf, symbolName, withFlags, objOf, isStatic, TDZ, canBe } from '../analyze/value.js';
+import { LENGTH, AV, ARGS, U, S, I, NZ, O, BIG, SYM, BOOL, NUM, NIL, ANY, OBJECT, STRING, NUMBER, BOOLEAN, PRIMITIVE, BIGINT, join, constAV, constOf, isBot, isTyped, isPlain, isPrivate, isSymbolName, symbolOf, symbolName, withFlags, objOf, isStatic, TDZ, canBe } from '../analyze/value.js';
 import { valueRep, SIZE, CTYPE } from './layout.js';
 import { TYPES } from '../types.js';
 import { C, piece, num32 } from './c.js';
@@ -181,11 +181,13 @@ export default (Body, Emitter) => {
     this.give(i, member(this.operand(o), key));
     this.near = false;
   };
+  // instead of a shape, for objects that are one
+  const DICTIONARY = 0x20000;
   const nameOf = k => { const x = constOf(k.av); return x && typeof x.v === 'string' && String(Number(x.v)) !== x.v ? x.v : null; };
   B.genericElem = function (i, o, k) {
     const name = nameOf(k);
     if (name !== null) return this.genericGet(i, o, name);
-    if (!(k.av.f & NUM) || !this.used.has(i) || this.known(i) || !this.repeats(i)) return this.otherElem(i, o, k);
+    if (!(k.av.f & NUM) || !this.used.has(i) || this.known(i) || !this.repeats(i) || isPlain(o.av)) return this.otherElem(i, o, k, isPlain(o.av));
     const b = this.temp('u64', this.em.conv(o, 'box')), box = k.av.f & ~(NUM | NZ) || k.av.o.length ? this.temp('u64', this.em.conv(k, 'box')) : null;
     const at = box ? `ISNUM(${box}) ? d2idx(UD(${box})) : -1` : this.index(k);
     const array = !o.av.f && o.av.o.every(x => x.kind === 'array'), stored = `${this.held(i) ? 'arr_object' : 'arr_stored'}((u32)${b}, (u64)(${at}))`;
@@ -200,19 +202,20 @@ export default (Body, Emitter) => {
     } else this.line('} else { {');
     const { loops } = this.f;
     this.f.loops = 0;
-    this.otherElem(i, { ...o, rep: 'box', code: b }, box ? { ...k, rep: 'box', code: box } : k);
+    this.otherElem(i, { ...o, rep: 'box', code: b }, box ? { ...k, rep: 'box', code: box } : k, true);
     this.f.loops = loops;
     this.line('} }');
   };
-  E.elemAt = function () {
-    return this.helper('#elem_at', [ { name: '#o', type: C.u64 }, { name: '#k', type: C.f64 } ], C.u64, b => {
-      b.line(`const i64 i = d2idx(tk); const u64 x = (to >> 43) == (${ARRAY_B} >> 43) ? arr_stored((u32)to, (u64)i) : 0; if (LIKELY(x != 0)) return x;`);
+  E.elemAt = function (int) {
+    return this.helper('#elem_at' + (int ? '_int' : ''), [ { name: '#o', type: C.u64 }, { name: '#k', type: int ? C.i64 : C.f64 } ], C.u64, b => {
+      b.line(`const i64 i = ${int ? 'tk' : 'd2idx(tk)'}; const u64 x = (to >> 43) == (${ARRAY_B} >> 43) ? arr_stored((u32)to, (u64)i) : 0; if (LIKELY(x != 0)) return x;`);
       b.line('double d; if (ISBUFFER(to) && typed_elem(to, (u64)i, &d)) return BDC(d);');
-      b.line(`return ${b.em.conv(b.getAny({ av: ANY, rep: 'box', code: 'to' }, { av: NUMBER, rep: 'f64', code: 'tk' }), 'box')};`);
+      b.line(`return ${b.em.conv(b.getAny({ av: ANY, rep: 'box', code: 'to' }, { av: NUMBER, rep: int ? 'i64' : 'f64', code: 'tk' }), 'box')};`);
     });
   };
-  B.otherElem = function (i, o, k) {
-    const number = !(k.av.f & ~(NUM | NZ)) && !k.av.o.length && k.rep !== 'box', node = number ? { type: 'Value', v: { av: this.full(i), rep: 'box', code: `${this.em.elemAt()}(${this.em.conv(o, 'box')}, ${this.f64(k)})`, effect: true } } : memberAt(this.operand(o), this.operand(k)), hidden = this.a.unasked().filter(c => !this.full(i).o.includes(c));
+  // looked: it isn't an element of an array or a buffer
+  B.otherElem = function (i, o, k, looked = false) {
+    const int = k.rep === 'i32' || k.rep === 'i64', number = !(k.av.f & ~(NUM | NZ)) && !k.av.o.length && k.rep !== 'box' && !looked, node = number ? { type: 'Value', v: { av: this.full(i), rep: 'box', code: `${this.em.elemAt(int)}(${this.em.conv(o, 'box')}, ${int ? this.em.conv(k, 'i64') : this.f64(k)})`, effect: true } } : memberAt(this.operand(o), this.operand(k)), hidden = this.a.unasked().filter(c => !this.full(i).o.includes(c));
     if (!hidden.length || !this.used.has(i) || this.known(i)) return number && (!this.used.has(i) || this.known(i)) ? this.line(`(void)${node.v.code};`) : this.give(i, node);
     // nothing says the program makes such a name, calling the result says so
     const r = this.gen(node, this.full(i)), b = this.temp('u64', this.em.conv(r, 'box')), text = 'Function on a builtin object was looked up by a name made at runtime';
@@ -233,9 +236,9 @@ export default (Body, Emitter) => {
   };
   B.methodOf = function (o, key, av) { return this.gen(member(this.operand(o), key), av); };
   B.genericMethod = function (i, o, key, args, done) {
-    const own = key === 'hasOwnProperty' && args.length === 1 ? this.loopKey(o.i, args[0].i) : null;
-    if (!own) return this.finishCall(i, callOf(member(this.operand(o), key), this.operands(args)), done);
-    const f = { av: ANY, rep: 'box', code: this.temp('u64', this.em.conv(this.methodOf(o, key, ANY), 'box')) };
+    if (key !== 'hasOwnProperty' || args.length !== 1 || !this.loopList(o.i, args[0].i)) return this.finishCall(i, callOf(member(this.operand(o), key), this.operands(args)), done);
+    // reading the method can run a getter
+    const f = { av: ANY, rep: 'box', code: this.temp('u64', this.em.conv(this.methodOf(o, key, ANY), 'box')) }, own = this.loopKey(o.i, args[0].i);
     this.line(`if (${own.test} && ${f.code} == ${this.em.conv({ av: ANY, rep: 'jv', code: this.link.functionValue('__Object_prototype_hasOwnProperty').text }, 'box')}) {`);
     done({ av: BOOLEAN, rep: 'b', code: '1' });
     this.line('} else {');
@@ -539,7 +542,7 @@ export default (Body, Emitter) => {
     found(`(u32)${m}`);
     this.line('} else {');
     const list = make(o);
-    this.line(`if (${shape}) (void)${em.keyMemo()}(${o.code}, ${site}u, ${shape}, ${list});`);
+    this.line(`if ((u16)${shape}) (void)${em.keyMemo()}(${o.code}, ${site}u, ${shape}, ${list});`);
     this.line('}');
   };
   E.keyMemo = function () {
@@ -555,15 +558,33 @@ export default (Body, Emitter) => {
   const alike = (x, y) => (x = origin(x)) === (y = origin(y)) || x.op === y.op && x.x === y.x && /^(getvar|getprop|env|this)$/.test(x.op) && x.a.every((v, n) => alike(v, y.a[n]));
   // the for in k is a key of
   const loopOf = k => k && (k = origin(k)).op === 'getelem' && k.a[0].op === 'forinkeys' ? k.a[0] : null;
+  // the keys of o that k is from, or with same = false of one like it
+  B.loopList = function (o, k, same = true) {
+    const list = loopOf(k);
+    if (!o || !this.moreVars?.has(`fi${list?.id}`)) return null;
+    return (same ? alike(list.a[0], o) : origin(list.a[0]) === origin(o) || this.av(o).f & O || this.av(o).o.some(x => x.kind === 'object' && !isTyped(x))) ? list : null;
+  };
   // o[k] with k from for in over o: the property is where the key is
-  B.loopKey = function (o, k) {
-    const loop = loopOf(k), shape = `fs${loop?.id}`, at = `fi${loop?.id}`;
-    if (!o || !this.moreVars?.has(at) || !alike(loop.a[0], o)) return null;
-    const box = this.em.conv(this.val(o), 'box'), p = `(u32)${box}`, plain = origin(loop.a[0]) === origin(o) ? '' : `(${box} >> 43) == (NULL_B >> 43) && ${p} && `;
-    return { test: `${shape} > 0xffffu && ${plain}*(u16*)(MEM + ${p} + 6) == (u16)${shape}`, get: () => {
-      const v = this.temp('u32', `*(u32*)(MEM + ${p} + 12)`), n = `(${at} >> 3)`;
-      return { av: ANY, rep: 'box', code: `porf_pack(porf_box(*(f64*)(MEM + ${v} + 8 + ${at} * 8ull + ${n} * 8ull), MEM[${v} + ${at} + ${n} * 64ull]))` };
-    } };
+  B.loopKey = function (o, k, same = true) {
+    const list = this.loopList(o, k, same);
+    if (!list) return null;
+    const at = this.temp('u64', this.loopAt(list, this.em.conv(this.val(o), 'box'), this.val(k)));
+    return { test: `${at} != 0`, get: () => ({ av: ANY, rep: 'box', code: `porf_pack(porf_box(porf_load_un_f64(MEM + (u32)${at}), MEM[${at} >> 32]))` }) };
+  };
+  B.loopAt = function (list, o, k) { return `${this.em.loopAt()}(${o}, fs${list.id}, fi${list.id}, (u32)${this.em.conv(k, 'box')})`; };
+  // where the value and its type are (above it), 0 when it isn't as when the keys were listed
+  E.loopAt = function () {
+    const u32 = name => ({ name, type: C.i32 });
+    return this.helper('#loop_at', [ { name: '#o', type: C.u64 }, u32('#shape'), u32('#i'), u32('#k') ], C.u64, b => {
+      b.line('const u8* const p = MEM + (u32)to; const u32 shape = (u32)tshape, i = (u32)ti;');
+      b.line('if (shape <= 0xffffu || (to >> 43) != (NULL_B >> 43) || (u32)to == 0 || *(const u16*)(p + 6) != (u16)shape) return 0;');
+      b.line(`if (LIKELY(shape != ${DICTIONARY}u)) { const u32 v = *(const u32*)(p + 12) + (i >> 3) * 8u + i; return (u64)(v + (i >> 3) * 56u) << 32 | (v + 8u + i * 7u); }`);
+      b.line('const u32 e = *(const u32*)(p + 12) + i * 20u;');
+      b.line('if (i >= *(const u32*)p || *(const u32*)(MEM + e + 4) != (u32)tk) return 0;');
+      // a number as the key isn't this text
+      b.line('const u32 w = *(const u32*)(MEM + e + 16);');
+      b.line(`return (w & 0x7f0001u) == ${TYPES.string << 16}u && (w >> 8 & 255u) != ${TYPES.__porffor_rope} ? (u64)(e + 17u) << 32 | (e + 8u) : 0;`);
+    });
   };
   // every object of the class has all of them
   B.ownsLoopKey = function (o, k) {
@@ -580,8 +601,7 @@ export default (Body, Emitter) => {
     return this.helper('#forin_list', [ { name: '#o', type: C.u64 }, { name: '#shape', type: C.u64 } ], C.u64, b => {
       const o = { av: ANY, rep: 'box', code: 'to' }, i32 = code => ({ av: NUMBER, rep: 'i32', code });
       const call = (name, args) => { const t = b.builtin(name, args); return `(u32)${b.em.conv(t, 'f64')}`; };
-      b.line(`if ((to >> 43) == (NULL_B >> 43) && (u32)to) {`);
-      b.line('const u32 shape = *(u16*)(MEM + (u32)to + 6);');
+      b.line('const u32 plain = (to >> 43) == (NULL_B >> 43) && (u32)to != 0, shape = plain ? *(u16*)(MEM + (u32)to + 6) : 0;');
       b.line('if (shape) {');
       b.line(`if (!${call('__Porffor_object_hasInheritedEnumerable', [ o ])}) {`);
       b.line(`if ((${call('__Porffor_object_shapeKind', [ i32('(int)shape') ])} & 1u) == 0) {`);
@@ -594,8 +614,8 @@ export default (Body, Emitter) => {
       // more than the shape when each key is where its property is
       b.line(`if (tshape) { u32 all = m == n; for (u32 k = 0; k < n && all; k++) all = (MEM[d + k * 12 + 8] & 1) == 0; *(u32*)(uintptr_t)tshape = shape | all << 16; }`);
       b.line(`return porf_pack(porf_box((f64)r, ${TYPES.array}));`);
-      b.line('} } } }');
-      b.line('if (tshape) *(u32*)(uintptr_t)tshape = 0;');
+      b.line('} } }');
+      b.line(`if (tshape) *(u32*)(uintptr_t)tshape = plain && !shape ? ${DICTIONARY}u : 0;`);
       b.line(`return ${b.gen({ type: 'CallExpression', optional: false, callee: ident('__Porffor_object_forInKeys'), arguments: [ b.operand(o) ] }).code};`);
     });
   };
@@ -609,7 +629,7 @@ export default (Body, Emitter) => {
     }, v => {
       if (!(v.av.f & O) && !v.av.o.length) return;
       const b = this.em.conv(v, 'box'), shape = `fs${i.list.id}`, plain = this.moreVars?.has(shape);
-      this.line(`if (${plain ? `!((${b} >> 43) == (NULL_B >> 43) && ${shape} && *(u16*)(MEM + (u32)${b} + 6) == (u16)${shape}) && ` : ''}ISOBJECT(${b}) && (${b} >> 43) != (PROXY_B >> 43)) {`);
+      this.line(`if (${plain ? `!((${b} >> 43) == (NULL_B >> 43) && ${shape} && *(u16*)(MEM + (u32)${b} + 6) == (u16)${shape} && (${shape} != ${DICTIONARY}u || ${this.loopAt(i.list, b, k)})) && ` : ''}ISOBJECT(${b}) && (${b} >> 43) != (PROXY_B >> 43)) {`);
       const r = this.gen({ type: 'BinaryExpression', operator: 'in', left: this.operand(k), right: this.operand({ ...v, av: withFlags(v.av, O) }) }, BOOLEAN);
       this.line(`${t} = ${this.em.conv(r, 'b')};`);
       this.line('}');

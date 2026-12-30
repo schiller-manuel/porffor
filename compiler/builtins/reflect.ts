@@ -121,7 +121,7 @@ export const __Reflect_ownKeys = (target: any): (string | bytestring | symbol)[]
     if (Porffor.type(target) == Porffor.TYPES.proxy) return __Porffor_proxy_ownKeys(target);
   }
 
-  const list: any = __Porffor_object_shapeList(target, 4);
+  const list: any = __Porffor_object_list(target, 4);
   if (list !== undefined) return list;
   return __Porffor_object_ownKeys(target, 0b011);
 };

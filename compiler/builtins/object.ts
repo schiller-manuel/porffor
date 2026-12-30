@@ -140,47 +140,20 @@ export const __Porffor_object_ownKeys = (_obj: any, kind: i32): any[] => {
   return out;
 };
 
-// straight from the shape: keys (0), values (1) or pairs (2), or whatever it has: names (3), names and symbols (4).
-// undefined when it isn't as simple as that, or getters could run
-export const __Porffor_object_shapeList = (obj: any, what: i32): any => {
+// keys (0), values (1) or pairs (2) of a plain object, its names (3), names and symbols (4), see porf_own_list.
+// undefined when it isn't one or getters could run
+export const __Porffor_object_list = (obj: any, what: i32): any => {
   if (Porffor.type(obj) != Porffor.TYPES.object) return undefined;
-  if (Porffor.IR.ptr(obj) == 0) return undefined;
-  const shape: i32 = Porffor.IR.loadU16(obj, 6);
-  if (shape == 0) return undefined;
-  const size: i32 = Porffor.IR.loadU16(obj, 0);
-  const getters: boolean = Porffor.fastOr(what == 1, what == 2);
-  if (size != 0) if ((__Porffor_object_shapeKind(shape) & (getters ? 0b011 : 0b001)) != 0) return undefined;
-
-  const out: any[] = Porffor.array.new(size);
-  const wanted: i32 = what > 2 ? 0 : 0b00100;
-  let symbols: i32 = 0;
-  for (let n: i32 = 0; n < size; n++) {
-    const d: i32 = __Porffor_object_shapeDescriptors(shape) + 8 + n * 12;
-    const keyType: i32 = Porffor.IR.loadU8(d, 9);
-    if (keyType == Porffor.TYPES.symbol) {
-      symbols++;
-      continue;
-    }
-    if ((Porffor.IR.loadU8(d, 8) & (0b10000 | wanted)) != wanted) continue;
-    const key: any = Porffor.as(Porffor.IR.loadI32(d, 4), keyType);
-    if (!getters) Porffor.array.fastPush(out, key);
-      else if (what == 1) Porffor.array.fastPush(out, __Porffor_object_slotValue(obj, n));
-      else {
-        const entry: any[] = Porffor.array.new(2);
-        Porffor.array.fastPush(entry, key);
-        Porffor.array.fastPush(entry, __Porffor_object_slotValue(obj, n));
-        Porffor.array.fastPush(out, entry);
-      }
-  }
-  if (Porffor.fastAnd(what == 4, symbols != 0)) for (let n: i32 = 0; n < size; n++) {
-    const d: i32 = __Porffor_object_shapeDescriptors(shape) + 8 + n * 12;
-    if (Porffor.fastAnd(Porffor.IR.loadU8(d, 9) == Porffor.TYPES.symbol, (Porffor.IR.loadU8(d, 8) & 0b10000) == 0)) Porffor.array.fastPush(out, __Porffor_object_slotKey(obj, n));
-  }
-  return out;
+  const p: i32 = Porffor.IR.ptr(obj);
+  if (p == 0) return undefined;
+  let list: i32 = 0;
+  Porffor.c`${list} = (i32)porf_own_list((u32)${p}, (u32)${what});`;
+  if (list == 0) return undefined;
+  return Porffor.as(list, Porffor.TYPES.array);
 };
 
 export const __Object_keys = (obj: any): (string | bytestring)[] => {
-  const list: any = __Porffor_object_shapeList(obj, 0);
+  const list: any = __Porffor_object_list(obj, 0);
   if (list !== undefined) return list;
   if (obj == null) throw new TypeError('Argument is nullish, expected object');
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
@@ -201,7 +174,7 @@ export const __Porffor_object_stillListed = (obj: any, key: any): boolean => {
 };
 
 export const __Object_values = (obj: any): any[] => {
-  const list: any = __Porffor_object_shapeList(obj, 1);
+  const list: any = __Porffor_object_list(obj, 1);
   if (list !== undefined) return list;
   if (obj == null) throw new TypeError('Argument is nullish, expected object');
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
@@ -223,7 +196,7 @@ export const __Object_values = (obj: any): any[] => {
 };
 
 export const __Object_entries = (obj: any): [ string | bytestring, any ][] => {
-  const list: any = __Porffor_object_shapeList(obj, 2);
+  const list: any = __Porffor_object_list(obj, 2);
   if (list !== undefined) return list;
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(obj) == Porffor.TYPES.proxy) return __Porffor_proxy_list(obj, 2);
@@ -539,7 +512,7 @@ export const __Object_assign = <T>(target: T, ...sources: any[]): T | NumberObje
         const key: any = __Porffor_object_slotKey(src, n);
         const hash: i32 = __Porffor_object_slotHash(src, n);
         const value: any = __Porffor_object_slotRead(src, n, src);
-        if (Porffor.fastAnd(plain, hash != 212292208)) __Porffor_object_setStrict_withHash(target, key, value, hash);
+        if (Porffor.fastAnd(plain, hash != 1852231000)) __Porffor_object_setStrict_withHash(target, key, value, hash);
           else target[key] = value;
       }
       if (from != 0) __Porffor_object_mergeLearn(target, src, from, had);
@@ -759,7 +732,7 @@ export const __Object_getOwnPropertyNames = (obj: any): (string | bytestring)[] 
     if (Porffor.type(obj) == Porffor.TYPES.proxy) return __Porffor_proxy_keys(obj, 1);
   }
 
-  const list: any = __Porffor_object_shapeList(obj, 3);
+  const list: any = __Porffor_object_list(obj, 3);
   if (list !== undefined) return list;
   return __Porffor_object_ownKeys(obj, 0b001);
 };
@@ -1011,7 +984,7 @@ export const __Porffor_object_forInKeys = (obj: any): any[] => {
     if (Porffor.type(obj) == Porffor.TYPES.proxy) none = false;
   }
   if (none) {
-    const list: any = __Porffor_object_shapeList(obj, 0);
+    const list: any = __Porffor_object_list(obj, 0);
     if (list !== undefined) return list;
   }
   const out: any[] = __Object_keys(obj);

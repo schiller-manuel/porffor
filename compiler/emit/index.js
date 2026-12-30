@@ -1734,7 +1734,7 @@ export class Body {
     const view = this.viewOf(i);
     if (view?.kind) return this.viewed(i, view);
     if (i.a[0].op === 'forinkeys' && this.moreVars?.has(`fi${i.a[0].id}`)) this.line(`fi${i.a[0].id} = (u32)${this.index(this.val(i.a[1]))};`);
-    const own = !view && this.used.has(i) && !this.known(i) && !(this.fast && this.v.checks.has(i)) && !this.appendOf(i) ? this.loopKey(i.a[0], i.a[1]) : null;
+    const own = !view && this.used.has(i) && !this.known(i) && !(this.fast && this.v.checks.has(i)) && !this.appendOf(i) ? this.loopKey(i.a[0], i.a[1], false) : null;
     if (own) {
       this.line(`if (${own.test}) {`);
       this.assign(i, own.get());
