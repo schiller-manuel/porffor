@@ -6977,6 +6977,18 @@ static void porf_index_sort(u64* a, u32 n) {
   if (from != a) memcpy(a, from, (size_t)n * 8u);
   free(other);
 }
+// [ a, b ]
+${sti}PORF_ALWAYS_INLINE jsbits porf_arr_pair(jsbits a, jsbits b) {
+#if PORF_GC_ENABLED
+  const u32 p = porf_alloc_window(2u, 48u, ${TYPES.array});
+#else
+  const u32 p = porf_alloc(48u, ${TYPES.array});
+#endif
+  PORF_ARR_LEN(p) = 2; PORF_ARR_ENT(p) = p + 16u; PORF_ARR_CAP(p) = 4; PORF_ARR_UNDERLYING(p) = 0;
+  jsbits* const to = (jsbits*)(MEM + p + 16u);
+  to[0] = a; to[1] = b; to[2] = 0; to[3] = 0;
+  return JV_PATTERN | (u64)${TYPES.array} << 43 | p;
+}
 typedef struct { u8* keys; const u8* values; u32 o, what, dict, out; } porf_listing;
 // those of the groups 1 (indexes), 2 (other texts) and 4 (symbols) from (at) on, or the count ones in order
 static u32 porf_list_run(const porf_listing* l, u32 at, u32 groups, u32 count, const u64* order) {
@@ -7008,68 +7020,86 @@ static u32 porf_list_run(const porf_listing* l, u32 at, u32 groups, u32 count, c
       v = porf_rope_flat(v);
       porf_gc_card_fast(out);
     }
-    if (what == 1u) {
-      to[at++] = porf_arr_pack(v);
-      continue;
-    }
-    const u32 pair = porf_alloc(48u, ${TYPES.array});
-    PORF_ARR_LEN(pair) = 2; PORF_ARR_ENT(pair) = pair + 16u; PORF_ARR_CAP(pair) = 4; PORF_ARR_UNDERLYING(pair) = 0;
-    jsbits* const both = (jsbits*)(MEM + pair + 16u);
-    both[0] = key; both[1] = porf_arr_pack(v); both[2] = 0; both[3] = 0;
-    to[at++] = JV_PATTERN | (u64)${TYPES.array} << 43 | pair;
-    porf_gc_card_fast(out);
+    const jsbits value = porf_arr_pack(v);
+    to[at++] = what == 1u ? value : porf_arr_pair(key, value);
+    if (what == 2u || v.type == ${TYPES.bigint}) porf_gc_card_fast(out);
   }
   return at;
 }
-// an array of its enumerable keys (0), values (1) or pairs (2), all names (3) or keys (4). 0 when getters would run in between
-${st}u32 porf_own_list(u32 o, u32 what) {
+// indexes in ascending order
+${st}PORF_NOINLINE u32 porf_list_sorted(const porf_listing* l, u32 indexes) {
+  u64 few[64];
+  u64* const order = indexes <= 64u ? few : (u64*)malloc((size_t)indexes * 8u);
+  const u32 step = l->dict ? 20u : 12u, meta = l->dict ? 16u : 8u, mask = l->what > 2u ? 16u : 20u, wanted = mask & 4u;
+  for (u32 i = 0, k = 0; k < indexes; i++) {
+    const u8* const e = l->keys + i * (u64)step;
+    if (*(const i32*)e < 0 && (e[meta] & mask) == wanted) order[k++] = (u64)*(const u32*)e << 32 | i;
+  }
+  porf_index_sort(order, indexes);
+  const u32 at = porf_list_run(l, 0u, 1u, indexes, order);
+  if (order != few) free(order);
+  return at;
+}
+${st}PORF_NOINLINE u32 porf_list_any(u32 o, u32 what) {
   const u8* const p = MEM + o;
   const u32 shape = *(const u16*)(p + 6), dict = shape == 0u, n = dict ? *(const u32*)p : *(const u16*)p, node = porf_shapes + shape * 24u;
   porf_listing l = { MEM + (dict ? *(const u32*)(p + 12) : *(const u32*)(MEM + node + 8u) + 8u), MEM + *(const u32*)(p + 12), o, what, dict, 0u };
-  // without indexes, hidden ones and getters there is nothing to count
-  const u32 counted = dict || MEM[node + 22u] & 3u;
-  u32 names = n, indexes = 0, symbols = what == 4u, sorted = 1;
-  if (counted) {
-    const u32 step = dict ? 20u : 12u, meta = dict ? 16u : 8u, mask = what > 2u ? 16u : 20u, wanted = mask & 4u;
-    const u8* e = l.keys;
-    u32 last = 0, all = 0;
-    names = symbols = 0;
-    for (u32 i = 0; i < n; i++, e += step) {
-      if ((e[meta] & mask) != wanted) continue;
-      const u32 h = *(const u32*)e;
-      if ((i32)h < 0) {
-        sorted &= h >= last;
-        last = h;
-        indexes++;
-      } else if (e[dict ? 18 : 9] == ${TYPES.symbol}) {
-        symbols++;
-        continue;
-      } else names++;
-      all |= e[meta];
-    }
-    if (all & 1u && what - 1u < 2u) return 0;
-    if (what != 4u) symbols = 0;
+  const u32 step = dict ? 20u : 12u, meta = dict ? 16u : 8u, mask = what > 2u ? 16u : 20u, wanted = mask & 4u;
+  const u8* e = l.keys;
+  u32 names = 0, indexes = 0, symbols = 0, sorted = 1, last = 0, all = 0;
+  for (u32 i = 0; i < n; i++, e += step) {
+    if ((e[meta] & mask) != wanted) continue;
+    const u32 h = *(const u32*)e;
+    if ((i32)h < 0) {
+      sorted &= h >= last;
+      last = h;
+      indexes++;
+    } else if (e[dict ? 18 : 9] == ${TYPES.symbol}) {
+      symbols++;
+      continue;
+    } else names++;
+    all |= e[meta];
   }
-  const u32 total = counted ? names + indexes + symbols : n;
-  u32 at = 0;
+  if (all & 1u && what - 1u < 2u) return 0;
+  if (what != 4u) symbols = 0;
+  const u32 total = names + indexes + symbols;
   l.out = porf_arr_new((i32)total, (i32)total);
-  if (indexes != 0u && sorted) at = porf_list_run(&l, at, 1u, n, NULL);
-  else if (indexes != 0u) {
-    u64 few[64];
-    u64* const order = indexes <= 64u ? few : (u64*)malloc((size_t)indexes * 8u);
-    const u32 step = dict ? 20u : 12u, meta = dict ? 16u : 8u, mask = what > 2u ? 16u : 20u, wanted = mask & 4u;
-    for (u32 i = 0, k = 0; k < indexes; i++) {
-      const u8* const e = l.keys + i * (u64)step;
-      if (*(const i32*)e < 0 && (e[meta] & mask) == wanted) order[k++] = (u64)*(const u32*)e << 32 | i;
-    }
-    porf_index_sort(order, indexes);
-    at = porf_list_run(&l, at, 1u, indexes, order);
-    if (order != few) free(order);
-  }
+  u32 at = indexes == 0u ? 0u : sorted ? porf_list_run(&l, 0u, 1u, n, NULL) : porf_list_sorted(&l, indexes);
   if (names != 0u) at = porf_list_run(&l, at, 2u, n, NULL);
   if (symbols != 0u) at = porf_list_run(&l, at, 4u, n, NULL);
   PORF_ARR_LEN(l.out) = (i32)at;
   return l.out;
+}
+// of a shape without indexes, hidden ones and getters
+${st}PORF_NOINLINE u32 porf_list_plain(const u8* d, const u8* values, u32 what, u32 n) {
+  const u32 out = porf_arr_new((i32)n, (i32)n), count = porf_gc_count;
+  jsbits* const to = (jsbits*)(MEM + out + 16u);
+  u32 at = 0;
+  if (what - 1u > 1u) {
+    for (u32 i = 0; i < n; i++) {
+      const u32 type = d[i * 12u + 9u];
+      to[at] = JV_PATTERN | (u64)type << 43 | *(const u32*)(d + i * 12u + 4u);
+      at += type != ${TYPES.symbol};
+    }
+    if (at < n) to[at] = 0;
+    if (what == 4u) for (u32 i = 0; at < n; i++) if (d[i * 12u + 9u] == ${TYPES.symbol}) to[at++] = JV_PATTERN | ${TYPES.symbol}ull << 43 | *(const u32*)(d + i * 12u + 4u);
+  } else for (u32 i = 0; i < n; i++, d += 12) {
+    if (d[9] == ${TYPES.symbol}) continue;
+    // both can collect
+    const jsbits value = porf_arr_pack(porf_box(((const f64*)values)[i + (i >> 3) + 1u], values[i + (i >> 3) * 64u]));
+    to[at++] = what == 1u ? value : porf_arr_pair(JV_PATTERN | (u64)d[9] << 43 | *(const u32*)(d + 4), value);
+    if (count != porf_gc_count) porf_gc_card_fast(out);
+  }
+  PORF_ARR_LEN(out) = (i32)at;
+  return out;
+}
+// an array of its enumerable keys (0), values (1) or pairs (2), all names (3) or keys (4). 0 when getters would run in between
+${st}u32 porf_own_list(u32 o, u32 what) {
+  const u8* const p = MEM + o;
+  const u32 shape = *(const u16*)(p + 6);
+  const u8* const node = MEM + porf_shapes + shape * 24u;
+  if (shape == 0u || node[22] & 3u) return porf_list_any(o, what);
+  return porf_list_plain(MEM + *(const u32*)(node + 8) + 8u, MEM + *(const u32*)(p + 12), what, *(const u16*)p);
 }
 // 1: gone or never there, see __Porffor_object_removeEntry
 ${st}PORF_NOINLINE i32 porf_key_delete(jsbits o, jsbits k) {
