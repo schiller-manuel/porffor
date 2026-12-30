@@ -626,7 +626,7 @@ class Matcher {
   }
 }
 
-export const hasNames = source => /\(\?<[\w$]/.test(source);
+export const hasNames = source => /\(\?<(?![=!])/.test(source);
 const compilable = new Map();
 // false, or its groups
 export const canMatch = (source, flags) => {
