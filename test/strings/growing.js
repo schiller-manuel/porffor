@@ -162,6 +162,38 @@ const upTo = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join('');
   eq(stored(none, 12 + none.length), '12112121212x1212xy,12112121212x1212xy,1 12112121212x1212xy', 'what others have stays as it was');
 }
 
+// what is added to later is made with room, and with the last addition as long as it has to be
+{
+  const long = 'l'.repeat(90) + none, texts = [ 'one' + none, '', 'жé' + none, long, 'two' + none, 'é' + none ];
+  const item = (x, k) => { let s = '<' + x + '>'; if (k & 1) s += k; if (k & 2) s += ' ' + x; s += '</' + k + '>'; return s; };
+  const items = texts.flatMap(x => [ 0, 1, 2, 3 ].map(k => item(x, k)));
+  junk();
+  eq(items.join(), texts.flatMap(x => [ 0, 1, 2, 3 ].map(k => [ '<', x, '>', k & 1 ? k : '', k & 2 ? ' ' : '', k & 2 ? x : '', '</', k, '>' ].join(''))).join(), 'some of it left out');
+
+  const ends = (x, y) => { let s = x + '|'; for (let i = 0; i < 2; i++) s += '-'; s += y + long; return s; };
+  const ended = [ 'ж', 'b' ].flatMap(x => texts.map(y => ends(x + none, y)));
+  eq(ended.join(), [ 'ж', 'b' ].flatMap(x => texts.map(y => [ x, '|--', y, long ].join(''))).join(), 'its end needs more');
+
+  const lists = n => { let out = none + ''; for (let i = 0; i < n; i++) { let s = '[' + i; for (let k = 0; k < i; k++) s += ',' + texts[k % 6]; s += ']'; out += s; } return out; };
+  eq(lists(20), upTo(20, i => '[' + i + upTo(i, k => ',' + texts[k % 6]) + ']'), 'a loop in a loop');
+
+  const first = n => { const all = []; for (let i = 0; i < n; i++) { let s = none + ''; for (let k = i; k < i + 3; k++) s += texts[k % 6]; all.push(s); } return all; };
+  first(12).forEach((x, i) => eq(x, upTo(3, k => texts[(i + k) % 6]), 'begins as another one ' + i));
+  eq(texts.join(), [ 'one', '', 'жé', long, 'two', 'é' ].join(), 'the others stay as they were');
+
+  const two = n => { let out = none + ''; for (let i = 0; i < n; i++) { let a = none + 'a' + i, b = none + ''; b += a; a += '1'; b += '2'; a += '3'; out += a + b; } return out; };
+  eq(two(3), 'a013a02a113a12a213a22', 'one begins as the other');
+
+  const looked = n => { let out = none + ''; for (let i = 0; i < n; i++) { let s = i + ':' + (i + .5); if (s.length > 3 && s.endsWith('5')) s += s.charAt(0); if (i % 3 === 1) { out += s; continue; } s += texts[i % 6]; s += s.length; out += s; } return out; };
+  eq(looked(8), upTo(8, i => { const s = `${i}:${i + .5}${i}`; return i % 3 === 1 ? s : s + texts[i % 6] + (s.length + texts[i % 6].length); }), 'looked at in between');
+
+  const held = n => { const all = []; for (let i = 0; i < n; i++) { let s = '(' + i; const t = s; for (let k = 0; k < 2; k++) s += k; all.push(t, s); s += ')'; all.push(s); } return all.join(); };
+  eq(held(2), '(0,(001,(001),(1,(101,(101)', 'its start is handed out');
+
+  const tries = n => { let out = none + ''; for (let i = 0; i < n; i++) { let s = '{' + i; try { s += texts[i % 6]; if (i % 4 === 3) throw 'x'; s += '-'; } catch (e) { s += e; } s += '}'; out += s; } return out; };
+  eq(tries(6), `{0one-}{1-}{2жé-}{3${long}x}{4two-}{5é-}`, 'try in it');
+}
+
 // functions that stop and go on
 {
   const steps = function* (n) { let s = none + ''; for (let i = 0; i < n; i++) { s += 'a' + i; yield s; s += '.'; } return s; };

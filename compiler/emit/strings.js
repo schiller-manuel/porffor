@@ -25,6 +25,11 @@ const leftmost = (vals, i) => {
   while (folds(vals, l.a[0], l)) l = l.a[0];
   return l.a[0];
 };
+const namesOf = x => {
+  const all = [ x ];
+  for (const y of all) for (const u of y.uses) if (COPIES.has(u.op) && !all.includes(u)) all.push(u);
+  return all;
+};
 const uncopied = (x, any = false) => { while (COPIES.has(x.op) && (any || x.uses.length === 1)) x = x.a[0]; return x; };
 // what starts as a number hardly becomes a text, even when what's added is unknown
 const startsAsText = (vals, x, seen = new Set()) => {
@@ -65,6 +70,7 @@ static NOINLINE u8 *put_num(u8 *o, double d) {
 // a string that grows in a variable has its room next to it: how many characters fit << 32 | its length,
 // or how many fit in all if they are two bytes wide. 16 more bytes are free after them.
 // without room it is copied before anything is added, as what others have too must not change
+const START = 128; // bytes of a text more is added to
 const ROOM = `
 static u64 str_room;
 static inline __attribute__((always_inline)) u64 str_shared(u64 s, u64 *room) { *room = 0; return s; }
@@ -74,7 +80,7 @@ static inline __attribute__((always_inline)) u8 *put_short(u8 *o, u64 s) {
   if (UNLIKELY(n > 16)) memcpy(o + 16, SCHARS(s) + 16, n - 16);
   return o + n;
 }
-static NOINLINE u64 str_more(u64 s, u64 room, u32 n, u64 *parts) {
+static NOINLINE u64 str_more(u64 s, u64 room, u32 n, u64 *parts, int last) {
   const u32 had = SLEN(s);
   u32 fits = (u32)room + (u32)(room >> 32);
   int wide = SWIDE(s);
@@ -89,8 +95,8 @@ static NOINLINE u64 str_more(u64 s, u64 room, u32 n, u64 *parts) {
   str_room = room;
   if (len == had) return s;
   if (len > fits || wide != SWIDE(s)) {
-    const u64 size = ((len + (len < 1u << 28 ? len : 1u << 28) + 16) << wide) + 35;
-    const u32 bytes = size < 0xffffe000u ? (u32)size & ~15u : 0xffffe000u, p = porf_alloc(bytes, wide ? ${TYPES.string} : ${TYPES.bytestring});
+    const u64 size = last ? (len << wide) + 4 : (((len + (len < 1u << 28 ? len : 1u << 28) + 16) << wide) + 35) & ~15u;
+    const u32 bytes = size < 0xffffe000u ? (u32)size : 0xffffe000u, p = porf_alloc(bytes, wide ? ${TYPES.string} : ${TYPES.bytestring});
     put_text(MEM + p + 4, s, wide);
     if (room) porf_gc_free_large((u32)s);
     s = STR_B(p, wide);
@@ -101,6 +107,13 @@ static NOINLINE u64 str_more(u64 s, u64 room, u32 n, u64 *parts) {
   SLEN(s) = (u32)len;
   str_room = wide ? fits : (u64)(fits - (u32)len) << 32 | len;
   return s;
+}`;
+// a text added to nothing is taken as it is
+const FIRST = `
+static NOINLINE u64 str_first(u64 s, u64 room, u64 x, int last) {
+  if (SLEN(s)) return str_more(s, room, 1, &x, last);
+  str_room = 0;
+  return x;
 }`;
 // one character more
 const MORE = `
@@ -113,7 +126,7 @@ static NOINLINE u64 chr_more(u64 s, u64 room, int c) {
     SLEN(s) = n + 1 + two; str_room = room;
     return s;
   }
-  return str_more(s, room, 1, (u64[]){ box_str(chr_text(c)) });
+  return str_more(s, room, 1, (u64[]){ box_str(chr_text(c)) }, 0);
 }`;
 
 // a sum is what handlers read from then on
@@ -231,8 +244,7 @@ export default (B, E) => {
       let base = a;
       while (COPIES.has(base.op)) base = base.a[0];
       if (base.op !== 'phi' && base.op !== 'getmem' && !isSum(vals, base) && !this.isMaybe(base)) continue;
-      const names = [ base ];
-      for (let k = 0; k < names.length; k++) for (const u of names[k].uses) if (COPIES.has(u.op) && !names.includes(u)) names.push(u);
+      const names = namesOf(base);
       // what goes into a larger sum is read when that is made, what is split at the join
       const read = u => this.folded.has(u) && (u.op === 'bin' || u.op === 'callm') ? read(u.uses[0]) : u;
       const held = this.caught(i), later = x => out[i.b.id].has(x) || held.has(x) || x.uses.some(u => this.used.has(u) && u.b === i.b && read(u) !== i && read(u).id > i.id);
@@ -267,7 +279,14 @@ export default (B, E) => {
       return chain.delete(i) && false;
     });
     // room to grow only pays off when repeated
-    const before = x => chain.has(x) ? [ chain.get(x), ...chain.get(x).op === 'phi' ? chain.get(x).a : [] ].map(y => { while (COPIES.has(y.op)) y = y.a[0]; return y; }).filter(y => y !== x && chain.has(y)) : [];
+    const seen = new Map(), before = x => {
+      if (!seen.has(x)) {
+        const all = new Set(chain.has(x) ? [ this.ropeOf(chain.get(x)) ] : []);
+        for (const y of all) if (y.op === 'phi') for (const z of y.a) all.add(this.ropeOf(z));
+        seen.set(x, [ ...all ].filter(y => y !== x && chain.has(y)));
+      }
+      return seen.get(x);
+    };
     const once = [ ...chain.keys() ].filter(x => !this.repeats(x) && !before(x).some(y => before(y).length || this.repeats(y)) && ![ ...chain.keys() ].some(y => before(y).includes(x) && (before(x).length || this.repeats(y) || [ ...chain.keys() ].some(z => before(z).includes(y)))));
     for (const x of once) { this.extended.delete(x); chain.delete(x); }
     const work = [ ...this.extended ];
@@ -284,11 +303,12 @@ export default (B, E) => {
       n = this.tabled.size;
       for (const x of this.growing) for (const y of from(x)) if (this.growing.has(y) && this.tabled.has(x) !== this.tabled.has(y)) this.tabled.add(x).add(y);
     }
-    // only what something is added to later has room
+    // only what something is added to later has room, also what it starts as
     const bases = [ ...chain.keys() ].flatMap(from);
+    const starts = x => sums.includes(x) && !this.folded.has(x) && !this.checked(x) && isSum(vals, x) && this.rep(x) === 'box' && !this.c.appends?.has(x) && namesOf(x).every(y => y.uses.every(u => COPIES.has(u.op) || u.op === 'phi' || this.extended.has(u) || !this.used.has(u) || this.looks(u)));
     while (bases.length) {
       const x = bases.pop();
-      if (!this.growing.has(x) || this.spares.has(x) || this.tabled.has(x)) continue;
+      if (this.spares.has(x) || this.tabled.has(x) || !this.growing.has(x) && !starts(x)) continue;
       this.spares.add(x);
       if (x.op === 'phi' || x.op === 'getmem') bases.push(...from(x));
     }
@@ -415,9 +435,12 @@ export default (B, E) => {
     const list = [], from = [], visit = x => { for (const y of x.a) if (this.folded.has(y)) visit(y); else { from.push(y); list.push(this.val(y)); } };
     visit(i);
     const info = this.c.appends?.get(i), extra = text => { if (!this.em.extra.some(x => x.text === text)) this.em.extra.push({ text }); };
-    if (!this.extended.has(i)) {
-      const empty = p => p.av.s?.length === 1 && p.av.s[0] === '' && p.av.f === S;
-      const some = list.filter(p => !empty(p)), shared = p => {
+    // what nothing is added to later is as long as it has to be, otherwise it's made with room for that
+    const grows = this.spares.has(i), added = this.extended.has(i) && (info || this.tabled.has(i) || this.isMaybe(i) || this.spareOf(from[0]) !== null);
+    const some = added ? list.slice(1) : list.filter(p => !(p.av.s?.length === 1 && p.av.s[0] === '' && p.av.f === S));
+    if (!added && (!grows || some.length < 2)) {
+      if (grows) this.line(`spare${i.id} = 0;`);
+      const shared = p => {
         const x = from[list.indexOf(p)];
         for (const room of this.roomsOf(x)) this.line(`${room} = 0;`);
         return this.inTable(x) ? { ...p, code: this.seal(p.code) } : p;
@@ -449,36 +472,38 @@ export default (B, E) => {
       this.line(chars.length ? `} else ${t} = str_join(${parts.length}, ${this.boxesOf(parts)});` : '}');
       return { av: this.av(i), rep: 'box', code: t };
     }
-    const s = this.temp('u64', this.str(list[0]));
-    if (info || this.tabled.has(i)) {
+    const s = this.temp('u64', added ? this.str(list[0]) : this.em.str(''));
+    if (added && (info || this.tabled.has(i))) {
       const g = info && `g${info.get.id}`;
       // it can have grown since it was read
       if (g) this.line(`if (${g} >> 32) porf_str_unpin(up_obj(${s}), (i32)(${g} >> 32));`);
       if (g) this.line(`if (UNLIKELY(SLEN(${s}) != (u32)${g} && (u32)${g} != 0xffffffffu)) ${s} = str_sub(${s}, 0, (u32)${g});`);
-      for (const p of list.slice(1)) this.line(`${s} = str_append(${s}, ${this.str(p)});`);
+      for (const p of some) this.line(`${s} = str_append(${s}, ${this.str(p)});`);
       return { av: this.av(i), rep: 'box', code: s };
     }
     extra(PARTS);
     extra(ROOM);
-    const parts = this.partsOf(list.slice(1)), room = this.temp('u64', this.spareOf(from[0]) ?? '0');
+    const parts = this.partsOf(some), room = this.temp('u64', added && this.spareOf(from[0]) || '0');
     if (parts.length) {
       const strs = parts.filter(p => p.str), exact = parts.every(p => !p.most), wide = parts.some(p => LONG.test(p.text));
       if (!wide) {
-        const size = this.temp('const u64', this.sizeOf(parts, true)), texts = [ ...parts.length === strs.length ? [ s ] : [], ...strs.map(p => p.str) ].join(' & ');
-        this.line(`if (LIKELY(${[ ...narrow(parts), strs.length > 1 ? `${room} >> 32 > ${size}` : `${room} > ${size} << 32`, ...texts ? [ `(${texts}) >> 50 & 1` ] : [] ].join(' && ')})) {`);
+        const size = this.temp('const u64', this.sizeOf(parts, true)), texts = [ ...added && parts.length === strs.length ? [ s ] : [], ...strs.map(p => p.str) ].join(' & ');
+        this.line(`if (LIKELY(${[ ...narrow(parts), !added ? `${size} <= ${START - 20}` : strs.length > 1 ? `${room} >> 32 > ${size}` : `${room} > ${size} << 32`, ...texts ? [ `(${texts}) >> 50 & 1` ] : [] ].join(' && ')})) {`);
+        if (!added) this.line(`${s} = STR_B(porf_alloc(${START}, ${TYPES.bytestring}), 0);`);
         this.line(`u8 *o = (u8*)SCHARS(${s}) + (u32)${room};`);
         this.putParts(parts, true);
         const n = exact ? size : this.temp('const u64', `(u64)(o - SCHARS(${s})) - (u32)${room}`);
-        this.line(`${room} += ${n} - (${n} << 32);`);
+        this.line(`${room} += ${added ? '' : `(${START - 20}ull << 32) + `}${n} - (${n} << 32);`);
         this.line(`SLEN(${s}) = (u32)${room};`);
         this.line('} else {');
       }
-      if (parts.length === 1 && parts[0].chr) extra(MORE);
-      this.line(`${s} = ${parts.length === 1 && parts[0].chr ? `chr_more(${s}, ${room}, ${parts[0].chr})` : `str_more(${s}, ${room}, ${parts.length}, ${this.boxesOf(parts)})`};`);
+      const last = grows ? 0 : 1, one = parts.length === 1 && parts[0], whole = one?.str && !one.part && !from.slice(1).some(x => this.roomsOf(x).length || this.inTable(x));
+      if (one?.chr) extra(MORE); else if (whole) extra(FIRST);
+      this.line(`${s} = ${one?.chr ? `chr_more(${s}, ${room}, ${one.chr})` : whole ? `str_first(${s}, ${room}, ${one.str}, ${last})` : `str_more(${s}, ${room}, ${parts.length}, ${this.boxesOf(parts)}, ${last})`};`);
       this.line(`${room} = str_room;`);
       if (!wide) this.line('}');
     }
-    if (this.spares.has(i)) this.line(`spare${i.id} = ${room};`);
+    if (grows) this.line(`spare${i.id} = ${room};`);
     return { av: this.av(i), rep: 'box', code: s };
   };
 
