@@ -117,6 +117,14 @@ const table = {
     b.f.strict = strict;
     return own;
   },
+  'Object.getPrototypeOf': (b, i, t, [ x ]) => {
+    const { o } = x.av, one = !x.av.f && o.every(isTyped) && new Set(o.map(c => b.parent(c, '').text)).size === 1;
+    if (one) return b.parent(o[0], b.em.conv(x, 'ref')).v;
+    const out = b.temp('u64', '0'), give = v => b.line(`${out} = ${b.em.conv(v, 'box')};`);
+    b.split(keep(b, x), y => b.dispatch(y.av.o, y.code, c => b.parent(c, y.code), give), y => give(b.builtin('__Object_getPrototypeOf', [ y ])));
+    return { av: b.full(i), rep: 'box', code: out };
+  },
+  'Reflect.getPrototypeOf': (...x) => table['Object.getPrototypeOf'](...x),
   'Object.hasOwn': (b, i, t, args) => owns(b, args[0], arg(b, args, 1)),
   'Object.prototype.hasOwnProperty': (b, i, t, args) => owns(b, t, arg(b, args, 0)),
   'Math.floor': rounding('floor', x => Math.floor(x)), 'Math.ceil': rounding('ceil', x => Math.ceil(x)), 'Math.round': rounding('round', x => Math.round(x)), 'Math.trunc': rounding('trunc', x => Math.trunc(x)),

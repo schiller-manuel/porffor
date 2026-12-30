@@ -1,10 +1,11 @@
 // what builtins done by the runtime give and do with general objects, others can do anything
 import { hasNames } from '../emit/regex.js';
 import { Slot, known, LISTED } from './index.js';
+import { above, written, GENERAL } from './natives.js';
 import { ERRORS } from '../library/names.js';
 import { CALLING } from '../library/names.js';
 import * as V from './value.js';
-import { isBot, isPrivate, OBJECT, symbolName, constAV, SYMBOL, AV, BOT, U, S, I, NAN, O, TDZ, NIL, N, ANY, UNDEF, NULL, STRING, NUMBER, BOOLEAN, LENGTH, join, objOf, constOf, int, withFlags } from './value.js';
+import { ARGS, isBot, isPrivate, OBJECT, symbolName, constAV, SYMBOL, AV, BOT, U, S, I, NAN, O, TDZ, NIL, N, ANY, UNDEF, NULL, STRING, NUMBER, BOOLEAN, LENGTH, join, objOf, constOf, int, withFlags } from './value.js';
 
 const MAYBE_STRING = join(STRING, UNDEF), INDEX = int(-1, 2 ** 30);
 export const expose = (a, ...list) => { for (const v of list) if (v) for (const x of v.o) if (!x.realm) a.expose(x); };
@@ -172,7 +173,7 @@ const ownNames = (a, x) => {
 };
 // what property descriptors tell about k of these, or about all they have, null when that can be anything
 const described = (a, i, o, k) => {
-  if (o.f & ~N || !o.o.every(x => known(x) && (x.kind === 'object' || x.kind === 'func' || x.kind === 'array') && !x.wraps)) return null;
+  if (o.f & ~NIL || !o.o.every(x => known(x) && (x.kind === 'object' || x.kind === 'func' || x.kind === 'array') && !x.wraps)) return null;
   if (o.f) a.throws('TypeError');
   const keys = k && (k.sym ? [ symbolName(k.sym) ] : a.keyStrings(k)), sure = keys?.every(x => !/^\d/.test(x)), d = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'descriptor'), put = (k, v) => a.writeField(a.field(d, k), v, true);
   const data = v => { if (!isBot(v)) { put('value', v); put('writable', BOOLEAN); } };
@@ -286,12 +287,8 @@ export const OTHERS = {
     a.throws('TypeError');
     return args[0];
   },
-  'Object.getPrototypeOf': (a, c, i, t, [ x ]) => {
-    // the ones of primitives can be changed from here on
-    if (x && !(x.f & O) && !x.o.length) for (const p of a.primitiveProto(x.f)) { a.loosen(p); a.escape(objOf(p)); }
-    if (!x || x.f || !x.o.length) return null;
-    let r = BOT;
-    for (const y of x.o) { const l = known(y) && !y.fn?.async && !y.fn?.generator && !y.single?.under ? a.protosOf(y) : null; if (!l?.length) return null; for (const p of l) r = join(r, objOf(p, p.single)); if (y.protoSlot?.av.f & N) r = join(r, NULL); }
+  'Object.getPrototypeOf': (a, c, i, t, [ x = UNDEF ]) => {
+    const r = above(a, x);
     expose(a, x, r);
     return r;
   },
@@ -392,6 +389,21 @@ export const OTHERS = {
     }
     return objOf(all);
   },
+  'Object.fromEntries': (a, c, i, t, [ x = UNDEF ]) => {
+    if (x.f & ~NIL || !x.o.every(y => y.kind === 'array' ? known(y) : y.kind === 'host' && !y.leaked)) return null;
+    const e = a.iterated(x);
+    if (e.f & O || !e.o.every(y => y.kind === 'array' && known(y))) return null;
+    if (e.f) a.throws('TypeError');
+    const made = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'entries');
+    a.expose(made);
+    for (const y of e.o) {
+      const [ k, v ] = [ 0, 1 ].map(n => a.nth(y, constAV(n)) ?? join(a.read(y.elem), a.gapOf()));
+      plain(a, [ k ]);
+      a.setAny(made, v, k);
+    }
+    expose(a, x, e);
+    return objOf(made);
+  },
   Boolean: asks, String: text(STRING), Number: text(NUMBER), parseInt: text(NUMBER), parseFloat: text(NUMBER), isNaN: text(BOOLEAN), isFinite: text(BOOLEAN),
   'Function.prototype.bind': (a, c, i, t, args) => {
     if (t.f || !t.o.length || t.o.some(x => x.kind !== 'func' && x.kind !== 'native' || x.accessors)) return null;
@@ -423,9 +435,31 @@ export const OTHERS = {
     moves(a, x);
     return isNew || !args.length || args.length > 1 && !(args[1].f & U) ? objOf(x) : join(objOf(x), withFlags(args[0], 0, args[0].o.filter(y => y.kind === 'regexp')));
   },
+  'JSON.stringify': (a, c, i, t, [ v = UNDEF, by = UNDEF, space = UNDEF ]) => {
+    const f = by.o.filter(x => x.kind === 'func' || x.kind === 'native' || x.bound), names = by.o.filter(x => !f.includes(x));
+    // wrapped texts and numbers have methods of their own
+    if (by.f & O || (v.f | by.f) & ARGS || space.o.length || space.f & O || names.some(x => !known(x)) || v.o.some(x => x.realm && x.kind !== 'native')) return null;
+    for (const x of names) { a.open(x); if (x.elem && a.read(x.elem).o.length) return null; }
+    try { return written(a, c, i, v, withFlags(by, 0, f)); } catch (e) { if (e !== GENERAL) throw e; return null; }
+  },
   'JSON.parse': (a, c, i, t, args) => { if (args.length > 1) return null; plain(a, args); a.unknown(); return ANY; }
 };
-OTHERS['Reflect.getOwnPropertyDescriptor'] = OTHERS['Object.getOwnPropertyDescriptor'];
+// the ones of Reflect tell whether it worked, and take nothing but objects
+for (const [ x, gives ] of [ [ 'getOwnPropertyDescriptor' ], [ 'getPrototypeOf' ], [ 'defineProperty', BOOLEAN ], [ 'setPrototypeOf', BOOLEAN ] ]) OTHERS['Reflect.' + x] = (a, c, i, t, args) => {
+  if (args[0]?.f & ~O) a.throws('TypeError');
+  const r = OTHERS['Object.' + x](a, c, i, t, args.length ? [ withFlags(args[0], x === 'setPrototypeOf' ? O | NIL : O), ...args.slice(1) ] : args);
+  return r && (gives ?? r);
+};
+const about = give => (a, c, i, t, [ x = UNDEF, ...args ]) => {
+  if (x.f & O) a.unknown(); // traps of proxies
+  if (x.f & ~O) a.throws('TypeError');
+  plain(a, args);
+  expose(a, x);
+  return give(a, i, x);
+};
+for (const x of [ 'has', 'isExtensible', 'preventExtensions' ]) OTHERS['Reflect.' + x] = about(() => BOOLEAN);
+OTHERS['Reflect.ownKeys'] = about((a, i, x) => list(a, i, join(V.textOf(a.namesIn(x, true)), SYMBOL)));
+OTHERS['Object.getOwnPropertySymbols'] = about((a, i) => list(a, i, SYMBOL));
 OTHERS['Object.prototype.valueOf'] = (a, c, i, t) => { if (t.f) return null; expose(a, t); return t; };
 // a tag can be found by running something
 OTHERS['Object.prototype.toString'] = (a, c, i, t) => { if (t.f & O) a.unknown(); expose(a, t); for (const x of t.o) if (known(x) && a.has(x, a.TAG)) a.lookup(x, a.TAG, c, i); return STRING; };

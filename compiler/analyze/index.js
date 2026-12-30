@@ -635,7 +635,8 @@ export class Analysis {
       if (!c.realm) for (const o of c.insts) for (const k of o.props.keys()) this.field(c, k);
       if (!c.realm) for (const f of c.fields.values()) if (f.exists && !implicit(f)) this.defines(f.name);
       if (!c.realm) for (const f of c.fields.values()) this.looseSlot(f, c.fn?.cls && f.name === 'prototype');
-      if (c.elem) { this.mix(c); this.looseSlot(c.elem); this.looseSlot(c.extra); }
+      if (c.elem) this.mix(c);
+      for (const s of [ c.elem, c.extra ]) if (s) this.looseSlot(s);
       if (c.value) this.looseSlot(c.value, true);
       if (c.anyAccess) for (const s of [ c.anyAccess.getter, c.anyAccess.setter ]) this.looseSlot(s, true);
       if (c.kept) this.looseSlot(c.kept);
@@ -1522,10 +1523,11 @@ export class Analysis {
       for (const i of c.suspects ??= (c.ssa.checked ??= c.ssa.instrs.filter(i => CHECKED.has(i.op) || i.op === 'rt' && i.x.name === 'superget')).filter(i => {
         if (!c.reach[i.b.id]) return false;
         const v = i.a.length ? c.vals[i.a[0].id] : null;
-        return c.nodes[i.id]?.makes || i.op === 'bin' && (i.x === '==' || i.x === '!=') || v instanceof AV && v.o.some(isTyped);
+        return c.nodes[i.id]?.makes || c.nodes[i.id]?.above || i.op === 'bin' && (i.x === '==' || i.x === '!=') || v instanceof AV && v.o.some(isTyped);
       })) {
         const v = i.a.length ? c.vals[i.a[0].id] : null, n = c.nodes[i.id];
         if (n?.makes && !n.general && n.makes.some(x => x.loose && !x.realm)) { n.general = true; this.push(n); }
+        if (n?.above && !n.general) for (const x of n.above) if (isTyped(x) && x.proto && !x.proto.single && !this.link(x, x.proto)) { this.now = n; this.expose(x); }
         if (i.op === 'bin') {
           if (i.x !== '==' && i.x !== '!=') continue;
           const w = c.vals[i.a[1].id];
@@ -2951,6 +2953,7 @@ export class Analysis {
       if (!x.extra) {
         x.extra = new Slot(x.name + '[?]');
         x.extra.cls = x;
+        if (x.leaked) this.looseSlot(x.extra);
         for (const n of x.numbered ?? []) this.push(n);
       }
       x.facts = facts;
@@ -3645,7 +3648,7 @@ export class Analysis {
     for (const [ k, x ] of this.byKey) if (same.has(x)) this.byKey.set(k, same.get(x));
     for (const c of new Set(this.clones.values())) {
       if (same.has(c.custom)) { c.dropped = true; for (const n of c.callers) if (!n.c.dropped) this.push(n); }
-      for (const n of c.nodes) if (n?.makes?.some(x => same.has(x))) n.makes = n.makes.map(x => same.get(x) ?? x);
+      for (const n of c.nodes) for (const k of [ 'makes', 'above' ]) if (n?.[k]?.some(x => same.has(x))) n[k] = n[k].map(x => same.get(x) ?? x);
     }
     this.replace(av => av.o.reduce((r, x) => join(r, objOf(same.get(x) ?? x)), V.withFlags(av, -1, [])), same, true);
     this.classes = this.classes.filter(c => !same.has(c));
