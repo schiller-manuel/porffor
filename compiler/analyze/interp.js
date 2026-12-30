@@ -191,6 +191,15 @@ export class Interp {
     if (typeof v === 'symbol') return symbolName(v);
     return this.toStr(v);
   }
+  // whether __proto__ is the language's accessor there
+  asksProto(o) {
+    for (; o; o = this.protoOf(o)) {
+      if (o === this.realm.ObjectPrototype) return true;
+      if (this.later?.readsProp(o, '__proto__')) stop('changed later: __proto__');
+      if (o.props.has('__proto__')) return false;
+    }
+    return false;
+  }
   known(name) { return symbolName(this.realm.globals.get('Symbol').props.get(name).v); }
   protoOfPrimitive(v) {
     switch (typeof v) {
@@ -226,7 +235,7 @@ export class Interp {
     } else if (o.kind === 'function' && key === 'name' && !o.props.has(key)) {
       return o.fn ? o.fn.jsName : o.native.slice(o.native.lastIndexOf('.') + 1);
     }
-    if (key === '__proto__') stop('__proto__');
+    if (key === '__proto__' && this.asksProto(holder)) return this.realm.natives['Object.getPrototypeOf'](this, undefined, [ o ]);
     if (o.kind === 'regexp' && !o.props.has(key)) {
       if (key === 'source' || key === 'flags') return o[key];
       if (FLAGS[key]) return o.flags.includes(FLAGS[key]);
@@ -245,7 +254,11 @@ export class Interp {
   // strict: null when that is not known
   set(o, key, v, strict = null) {
     if (o === undefined || o === null) this.throwError('TypeError', `Cannot set properties of ${o} (setting '${String(key)}')`);
-    if (!(o instanceof HObj) || key === '__proto__') stop('set on primitive');
+    if (!(o instanceof HObj)) stop('set on primitive');
+    if (key === '__proto__' && this.asksProto(o)) {
+      if (v === null || v instanceof HObj) this.realm.natives['Object.setPrototypeOf'](this, undefined, [ o, v ]);
+      return;
+    }
     if (o.kind === 'array') {
       if (this.later?.writesProp(o, key)) stop('seen later: ' + key);
       const i = typeof key === 'number' ? key : /^(0|[1-9]\d*)$/.test(key) ? +key : -1;
@@ -435,6 +448,10 @@ export class Interp {
       }
     }
     const fn = f.fn, node = fn.node;
+    if (args.length === 1 && fn.jsName in this.realm.ours && this.root.ours.has(fn.unit)) {
+      const r = this.realm.ours[fn.jsName](args[0]);
+      if (r !== undefined) return r;
+    }
     if (fn.async || fn.generator) stop('async function or generator');
     if (fn.cls && (fn.kind === 'constructor' || fn.kind === 'derived') && !newTarget) this.throwError('TypeError', `Class constructor ${fn.jsName} cannot be invoked without 'new'`);
     if (this.depth > 400) stop('too deep');

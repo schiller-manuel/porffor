@@ -240,9 +240,12 @@ const ownNames = (it, o) => {
   return [ ...names.filter(isInt).sort((x, y) => x - y), ...names.filter(k => !isInt(k)) ];
 };
 const ownSymbols = o => [ ...o.props.keys() ].filter(k => !isPrivate(k) && isSymbolName(k));
+// Symbol is the one of the language's own that is asked for them: to find all known symbols
+const OF_SYMBOL = 'length name prototype for keyFor asyncIterator hasInstance isConcatSpreadable iterator match matchAll replace search species split toPrimitive toStringTag unscopables dispose asyncDispose metadata'.split(' ');
 natives['Object.getOwnPropertyNames'] = (it, _, [ o ]) => {
-  if (!(o instanceof HObj) || o.id < it.language) throw new Stop('getOwnPropertyNames');
+  if (!(o instanceof HObj) || o.id < it.language && o !== it.realm.globals.get('Symbol')) throw new Stop('getOwnPropertyNames');
   const names = ownNames(it, o);
+  if (o.id < it.language) return it.array([ ...OF_SYMBOL.filter(k => names.includes(k) || o.unknown.has(k)), ...names.filter(k => !OF_SYMBOL.includes(k)) ], it.site);
   if (o.kind === 'function') {
     if (!o.fn || o.props.has('name') || o.props.has('length')) throw new Stop('getOwnPropertyNames');
     const own = names.filter(k => k !== 'prototype');
@@ -250,6 +253,11 @@ natives['Object.getOwnPropertyNames'] = (it, _, [ o ]) => {
   }
   if (o.kind !== 'object') throw new Stop('getOwnPropertyNames');
   return it.array(names, it.site);
+};
+natives['Object.getOwnPropertySymbols'] = (it, _, [ o ]) => {
+  if (!(o instanceof HObj) || o.id < it.language || o.kind === 'host') throw new Stop('getOwnPropertySymbols');
+  it.keys(o);
+  return it.array(ownSymbols(o).map(symbolOf), it.site);
 };
 const described = (it, p, site) => {
   const d = it.obj('object', it.realm.ObjectPrototype, site), give = (x, v) => it.set(d, x, v);
@@ -520,6 +528,13 @@ natives['Error.prototype.toString'] = (it, t) => {
 };
 natives['RegExp.prototype.toString'] = (it, t) => { if (!(t instanceof HObj) || t.kind !== 'regexp') throw new Stop('not a regular expression'); return `/${t.source}/${t.flags}`; };
 
+// functions of the runtime that take long or are written in C, undefined for what is left to them
+const OURS = {
+  __proto__: null,
+  atob: s => typeof s === 'string' && s.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(s) ? Buffer.from(s, 'base64').toString('latin1') : undefined,
+  btoa: s => typeof s === 'string' && !/[^\x00-\xff]/.test(s) ? Buffer.from(s, 'latin1').toString('base64') : undefined
+};
+
 // only run at runtime
 const RUNTIME = [
   'console.log', 'Date', 'Date.prototype.getTime', 'Date.prototype.valueOf', 'performance.now', 'Math.random',
@@ -552,7 +567,7 @@ const HOST = new Set([ ...GLOBALS, 'require', 'module', 'exports', '__filename',
 export const createRealm = (knows = null, builtins = []) => {
   // node has more than there is here
   const exists = path => !knows || knows(libraryName(path)) || /Array\.prototype\./.test(path) && knows('__TypedArray_prototype_' + path.slice(path.lastIndexOf('.') + 1));
-  const r = { natives };
+  const r = { natives, ours: OURS };
   const obj = proto => new HObj('object', proto);
   r.ObjectPrototype = obj(null);
   r.FunctionPrototype = new HObj('function', r.ObjectPrototype);
