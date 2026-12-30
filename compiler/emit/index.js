@@ -20,6 +20,7 @@ import local, { localOf } from './local.js';
 import strings, { findAppends } from './strings.js';
 import chars from './chars.js';
 import bounds from './bounds.js';
+import narrow from './narrow.js';
 
 export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL4', i64: 'EL8', f64: 'EL8', ti: 'EL8' };
 const IRT = { __proto__: null, b: C.i32, i32: C.i32, ref: C.u32, i64: C.i64, f64: C.f64, ti: C.u64, box: C.u64 };
@@ -413,7 +414,7 @@ export class Emitter {
     }
     for (const x of p) x.code = x.name[0] === '#' ? 't' + x.name.slice(1) : 'v_' + x.name;
     const f = sig.f = link.newFunc({
-      name: fn.program ? null : `${name}${c.id}${c.lent ? `_${c.lent.join('_')}` : ''}`, params: p.map(x => ({ name: x.name, type: x.type })), retType: sig.generic || sig.wide ? C.jsval : sig.ret ? IRT[sig.ret] : C.none,
+      name: fn.program ? null : `${name}${c.id}${c.lent ? `_${c.lent.join('_')}` : ''}${c.suffix ?? ''}`, params: p.map(x => ({ name: x.name, type: x.type })), retType: sig.generic || sig.wide ? C.jsval : sig.ret ? IRT[sig.ret] : C.none,
       jsName: fn.jsName, jsLength: fn.length, strict: fn.strict, internal: !!this.main, async: !!fn.async, generator: !!fn.generator, arrow: !!fn.arrow || fn.kind === 'method',
       constr: !!sig.constructs, method: !!sig.method, program: !!fn.program, unit: fn.unit ?? null, onlyConstr: !!fn.cls && sig.constructs, bound: !!fn.bound
     });
@@ -2904,3 +2905,4 @@ local(Body, Emitter);
 strings(Body.prototype, Emitter.prototype);
 chars(Body.prototype);
 bounds(Body.prototype);
+narrow(Emitter);

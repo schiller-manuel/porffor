@@ -110,30 +110,50 @@ const inLoop = ssa => {
   }
   return all;
 };
+const copyOf = c => {
+  const f = new Clone(c.id, c.cls, c.fn, c.ssa);
+  f.thisv = c.thisv; f.args = c.args; f.argc = c.argc; f.ret = c.ret; f.env = c.env; f.custom = c.custom;
+  f.mem = c.mem; f.sloppy = c.sloppy; f.wraps = c.wraps; f.nz = c.nz; f.self = c.self; f.newt = c.newt;
+  f.rest = c.rest; f.all = c.all; f.argcs = c.argcs; f.generic = c.generic; f.merged = c.merged; f.within = c.within;
+  return f;
+};
+// finds the values of a copy, with nothing else changed. false if it isn't one of c's kind then
+const evaluated = (a, f, c) => {
+  a.frozen = true;
+  a.only = f;
+  a.work = [];
+  a.at = f;
+  a.enter(f);
+  a.run();
+  if (f.reach.some((x, k) => x && !c.reach[k])) return false;
+  if (f.vals.some(v => v instanceof AV && v.o.some(x => isTyped(x) && x.cid === undefined))) return false;
+  // too many classes are just some object
+  return !f.vals.some((v, k) => v instanceof AV && v.f & O && !(c.vals[k].f & O));
+};
+// a version of c for other arguments, while the code of a function is written
+export const narrow = (a, c, args) => {
+  const { only, assume, work, at, now } = a, f = copyOf(c);
+  f.args = args;
+  f.appends = c.appends;
+  for (const n of c.nodes) if (n) f.nodes[n.i.id] = { ...n, c: f, queued: false, last: null };
+  a.assume = null;
+  try { return evaluated(a, f, c) ? f : null; } catch (e) {
+    if (!(e instanceof NoClone)) throw e;
+    return null;
+  } finally { a.only = only; a.assume = assume; a.work = work; a.at = at; a.now = now; }
+};
 const repeated = c => { for (const n of c.callers) if (n.c !== c && inLoop(n.c.ssa).has(n.i.b)) return true; return false; };
 const specialize = (a, c) => {
   if (c.fn.program || c.fn.hasTry || c.fn.async || c.fn.generator) return null;
   // compiled for size, and as fast without
   if (c.fn.unit === 'temporal') return null;
   if (c.ssa.instrs.length > (repeated(c) ? 3 * LARGE : LARGE) && !inLoop(c.ssa).size) return null;
-  const f = new Clone(c.id, c.cls, c.fn, c.ssa);
-  f.thisv = c.thisv; f.args = c.args; f.argc = c.argc; f.ret = c.ret; f.env = c.env; f.custom = c.custom;
-  f.mem = c.mem; f.sloppy = c.sloppy; f.wraps = c.wraps; f.nz = c.nz; f.self = c.self; f.newt = c.newt;
-  f.rest = c.rest; f.all = c.all; f.argcs = c.argcs; f.generic = c.generic; f.merged = c.merged; f.within = c.within;
+  const f = copyOf(c);
   for (const n of c.nodes) if (n?.general) f.nodes[n.i.id] = { c: f, i: n.i, queued: false, general: true, last: null };
   f.general = c;
   f.large = c.ssa.instrs.length > (inLoop(c.ssa).size || !repeated(c) ? LARGE : 3 * LARGE);
-  a.frozen = true;
   a.assume = assume(a);
-  a.only = f;
-  a.work = [];
-  a.at = f;
-  a.enter(f);
-  a.run();
-  if (f.reach.some((x, k) => x && !c.reach[k])) return null;
-  if (f.vals.some(v => v instanceof AV && v.o.some(x => isTyped(x) && x.cid === undefined))) return null;
-  // too many classes are just some object
-  if (f.vals.some((v, k) => v instanceof AV && v.f & O && !(c.vals[k].f & O))) return null;
+  if (!evaluated(a, f, c)) return null;
   f.checks = new Set();
   for (const i of c.ssa.instrs) {
     if (!f.reach[i.b.id]) continue;
