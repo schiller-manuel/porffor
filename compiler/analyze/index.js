@@ -2975,7 +2975,7 @@ export class Analysis {
     return out && numbered ? [ ...numbered, ...out ] : out;
   }
   keyStrings(k) {
-    if (k.f & (O | SYM | BIG) || k.o.length && !(k.f & NUM)) return null;
+    if (k.f & (O | SYM | BIG | ARGS) || k.o.length) return null;
     const out = k.f & S && k.s ? k.s.slice() : [];
     if (k.f & S && !k.s) return null;
     if (k.f & NUM) {
@@ -3441,14 +3441,12 @@ export class Analysis {
       case '+': {
         if ((a.f | b.f) & (S | ARGS)) {
           let r = BOT;
-          if (a.s && b.s && a.f === S && b.f === S && a.s.length * b.s.length <= 32) {
-            const all = [];
-            for (const x of a.s) for (const y of b.s) all.push(x + y);
+          const as = (a.f === S || b.f === S) && this.keyStrings(a), bs = as && this.keyStrings(b);
+          if (bs && as.length * bs.length <= 32) {
+            const all = as.flatMap(x => bs.map(y => x + y));
             if (all.length > 1) for (const x of all) this.built.add(x);
             return V.strings(all);
           }
-          const ka = constOf(a), kb = constOf(b);
-          if (ka && kb) return constAV(ka.v + kb.v);
           r = V.concat(a, b);
           const na = V.withFlags(a, ~(S | ARGS), []), nb = V.withFlags(b, ~(S | ARGS), []);
           if (!isBot(na) && !isBot(nb)) r = join(r, V.arith('+', V.toNumber(na), V.toNumber(nb)));
