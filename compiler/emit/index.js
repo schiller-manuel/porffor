@@ -405,6 +405,7 @@ export class Emitter {
       constr: !!sig.constructs, method: !!sig.method, program: !!fn.program, unit: fn.unit ?? null, onlyConstr: !!fn.cls && sig.constructs, bound: !!fn.bound
     });
     sig.call = `\x01F${f.index}\x01`;
+    if (fn.bound && sig.generic) link.include('__Porffor_function_isBound');
     this.queue.push(c);
     return sig;
   }
@@ -1950,7 +1951,7 @@ export class Body {
         }
       }
       args = (args.length > takes(x.native) ? args.slice(0, takes(x.native)) : args);
-      const own = opts.list ? null : a.library(this.c, i, x.native, thisv.av, args.map(x => x.av), !!opts.isNew);
+      const own = opts.list ? null : x.native === 'Function.prototype.bind' ? a.binderFor(this.c, i, thisv.av, args.map(x => x.av)) : a.library(this.c, i, x.native, thisv.av, args.map(x => x.av), !!opts.isNew);
       if (own) return this.callTarget(i, own, em.constV(undefined), thisv, args, done);
       if (x.native === 'Function.prototype.call') return this.callValue(i, thisv, args[0] ?? em.constV(undefined), args.slice(1), done);
       if (x.native === 'Function.prototype.apply') {

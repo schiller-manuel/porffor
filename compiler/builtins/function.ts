@@ -20,10 +20,15 @@ export const __Porffor_function_setName = (fn: any, key: any, prefix: any): void
   __Porffor_object_define(__Porffor_object_underlying(fn), 'name', prefix + name, 0b0010);
 };
 
+// only there when the compiler wrote out a bound function
+export const __Porffor_function_isBound = (f: any): boolean =>
+  Porffor.fastAnd((__Porffor_funcLut_flags(f) & 0b100) != 0, __Porffor_funcLut_coroKind(f) == 0);
+
 export const __Function_prototype_toString = function (this: Function): bytestring {
   let name: bytestring = '';
-  if (Porffor.type(this as any) == Porffor.TYPES.function) {
-    if ((__Porffor_funcLut_flags(this) & 0b100) == 0) name = __Porffor_funcLut_name(this);
+  if (Porffor.type(this as any) == Porffor.TYPES.function) name = __Porffor_funcLut_name(this);
+  if (Porffor.comptime.flag`hasFunc.__Porffor_function_isBound`) {
+    if (Porffor.type(this as any) == Porffor.TYPES.function) if (__Porffor_function_isBound(this)) name = '';
   }
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(this as any) == Porffor.TYPES.proxy) if (!__Porffor_proxy_isCallable(this)) throw new TypeError("Function.prototype.toString expects 'this' to be a Function");

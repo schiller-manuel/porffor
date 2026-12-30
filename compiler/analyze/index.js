@@ -5,7 +5,7 @@ import build, { TDZ as UNSET, reaching, tries } from './build.js';
 import * as V from './value.js';
 import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, NIL, ANY, OBJECT, PRIMITIVE, UNDEF, NULL, STRING, BOOLEAN, LENGTH, join, objOf, constAV, constOf, isBot, isPrivate, isSymbolName, symbolName } from './value.js';
 import { nativeCall, generalCall, SPREADS, PRINTS } from './natives.js';
-import { COLLECTIONS, covers, looks, instance } from './inline.js';
+import { COLLECTIONS, covers, looks, instance, binds, binder } from './inline.js';
 import { methodOfAny, fails, pairs, iterator, quiet, converts, taken } from './effects.js';
 import { ERRORS } from '../library/names.js';
 import { canMatch } from '../emit/regex.js';
@@ -348,6 +348,7 @@ export class Analysis {
     this.renames = false; // functions are stored under names only known at runtime
     this.reached = false; // see checkIterators
     this.walkers = new Set(); // instructions that count on plainIterators
+    this.fnNames = new Slot('fn[name]'); // some function nothing is known of got another name or length
     this.methodUsers = new Map();
     for (const keys of it.touched.values()) for (const k of keys) this.defined.add(k);
     // static objects by how they were made
@@ -986,6 +987,10 @@ export class Analysis {
       }
       return true;
     });
+  }
+  renamesFn(o, k = null) {
+    const key = k && constOf(k)?.v;
+    if ((!key || key === 'name' || key === 'length') && (o.f & O || o.o.some(x => x.kind === 'func'))) this.write(this.fnNames, V.TRUE);
   }
   onlyLanguage(name, on) {
     const l = this.methodUsers.get(name);
@@ -1785,6 +1790,7 @@ export class Analysis {
         const key = k.sym ? symbolName(k.sym) : constOf(k) ? String(constOf(k).v) : null;
         this.escape(k);
         if (o.f & O) { this.unknown(); if (key !== null) this.gone(this.global, key); }
+        if (o.f & O || o.o.some(x => !known(x))) this.renamesFn(o, k);
         if (o.f & (NIL | S) || o.o.some(x => x.kind !== 'object' || !known(x) || x.loose)) this.throws('TypeError');
         for (const x of o.o) if (known(x)) {
           this.asking(x);
@@ -2314,6 +2320,7 @@ export class Analysis {
     if (o.kind === 'func' && (key === 'name' || key === 'length')) {
       const f = this.field(o, key), own = key === 'name' ? STRING : constAV(o.fn.length);
       this.read(f);
+      if (o.leaked && !isBot(this.read(this.fnNames))) return ANY;
       if (!f.exists) return own;
       if (f.late) return join(own, this.find(o, o, key, c, i, recv));
     }
@@ -3563,6 +3570,10 @@ export class Analysis {
       if (a.f === ARGS) { for (const s of c.args) this.escape(this.read(s)); return this.callUnknown([ thisv, args[0] ]); }
       return this.applyTo(c, i, thisv, args[0] ?? UNDEF, a);
     }
+    if (name === 'Function.prototype.bind') {
+      const own = this.binderFor(c, i, thisv, args);
+      if (own) return this.invoke(c, i, objOf(own), thisv, args, lits);
+    }
     const own = this.library(c, i, name, thisv, args, isNew);
     return own ? this.invoke(c, i, objOf(own), thisv, args, lits) : nativeCall(this, c, i, name, thisv, args, isNew);
   }
@@ -3619,6 +3630,30 @@ export class Analysis {
     const r = this.invoke(c, i, objOf(n.over.f), n.over.on, args);
     for (const x of r.o) this.expose(x);
     return V.withFlags(r, -1, r.o.filter(x => !x.leaked));
+  }
+  // the function that makes the bound ones of one place, null when left to the runtime
+  binderFor(c, i, f, args) {
+    if (!c.fn || !i || f.o.length !== 1) return null;
+    const [ x ] = f.o, given = Math.max(args.length - 1, 0), key = `bind ${x.id} ${given} ${c.fn.id} ${i.id}${this.within(c)}`;
+    let own = this.byKey.get(key);
+    if (this.frozen) return c.nodes[i.id]?.general ? null : own ?? null;
+    const n = this.node(c, i), all = i.op === 'callm' && i.x.key === 'bind' ? c.vals[i.a[0].id].o : f.o;
+    for (const y of [ x, ...all ]) if (!y.realm) (y.askers ??= new Set()).add(n);
+    // only those with a layout can be told apart
+    if (n.general || f.f || all.filter(y => !isTyped(y)).length > 1 || !binds(this, x)) {
+      if (own?.callers.delete(n) && !own.callers.size) own.retired = true;
+      return null;
+    }
+    own ??= this.keyed(key, () => {
+      const own = this.newCls('func', this.clsOf(this.realm.FunctionPrototype), 'func_bind');
+      own.fn = binder(x.fn, given, c.fn.unit);
+      own.ctx = this.context(c);
+      own.callers = new Set();
+      return own;
+    });
+    own.callers.add(n);
+    own.retired = false;
+    return own;
   }
   manyArgs(f, e) {
     let n = 0;
@@ -3772,6 +3807,7 @@ const checkInit = a => {
   // made where the object is known
   const has = (t, cls) => t.custom === cls || !t.custom && ((t.thisv.av.f & O) !== 0 || t.thisv.av.o.includes(cls));
   const inside = (fn, cls) => {
+    if (fn.bound) return true;
     for (let f = fn.parent; f; f = f.parent) if (!f.arrow && (f.usesThis || f.kind === 'derived')) {
       const per = a.perFn.get(f);
       if (per && (per.list.some(t => has(t, cls)) || per.shared && has(per.shared, cls))) return true;
@@ -3932,7 +3968,8 @@ const checkInit = a => {
                         if (passed[1]) ok = false;
                         const list = args[1] ?? UNDEF;
                         add(thisv, args[0] ?? UNDEF, passed[0], list.f === ARGS ? c.args.slice(0, c.argc).map(s => s.av) : a.manyArgs(thisv, UNDEF), [], []);
-                      } else if (own || passed.includes(true)) ok = false;
+                      } else if (t.native === 'Function.prototype.bind' && a.binderFor(c, x, thisv, args)) { if (passed.includes(true)) s = share(s); }
+                        else if (own || passed.includes(true)) ok = false;
                     continue;
                   }
                   if (t.kind !== 'func') { ok = false; continue; }
