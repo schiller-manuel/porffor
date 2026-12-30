@@ -248,7 +248,7 @@ const OTHERS = {
   'Object.setPrototypeOf': (a, c, i, t, args) => {
     if (args.length < 2 || !a.reparent(args[0], args[1])) {
       for (const x of args[0]?.o ?? []) a.moved(x);
-      if (args[0]?.f & O) for (const p of a.primitiveProto(-1)) if (p.leaked) a.moved(p);
+      if (args[0]?.f & O) { a.write(a.strays, V.ANY); for (const p of a.primitiveProto(-1)) if (p.leaked) a.moved(p); }
       return null;
     }
     a.throws('TypeError');

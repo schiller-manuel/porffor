@@ -8,7 +8,7 @@ const TYPED_ARRAYS = [ 'uint8array', 'int8array', 'uint8clampedarray', 'uint16ar
 const ERRORS = Object.keys(TYPES).filter(x => TYPES[x] >= TYPES.error && TYPES[x] <= TYPES.suppressederror);
 const OBJECTS = { __proto__: null, [TYPES.boolean]: 'booleanobject', [TYPES.number]: 'numberobject', [TYPES.string]: 'stringobject' };
 // objects with own properties, which can hide methods
-const HIDING = new Set([ 'Array', 'RegExp', 'TypedArray', 'Map', 'Set', 'Function', 'Porffor_Generator', 'Porffor_AsyncGenerator' ]);
+const PRIMITIVES = new Set([ 'String', 'ByteString', 'Number', 'Boolean', 'BigInt', 'Symbol' ]);
 const GOTTEN = new Set([ 'size', 'description', 'byteLength', 'byteOffset', 'buffer', 'detached', 'resizable', 'growable', 'maxByteLength', 'name', 'message', 'constructor', 'source', 'flags', 'global', 'ignoreCase', 'multiline', 'dotAll', 'unicode', 'sticky', 'hasIndices', 'unicodeSets', 'lastIndex', 'disposed' ]);
 const OPS = { __proto__: null, '+': 0, '-': 1, '*': 2, '/': 3, '%': 4, '**': 5, '&': 6, '|': 7, '^': 8, '<<': 9, '>>': 10, '>>>': 11 };
 const ORDER = { __proto__: null, '<': 'porf_lt_js', '>': 'porf_gt_js', '<=': 'porf_le_js', '>=': 'porf_ge_js' };
@@ -275,10 +275,10 @@ ${cases.map(([ types, f ]) => `    ${types.map(x => `case ${T(x)}:`).join(' ')} 
       fresh.forEach(t => taken.add(t));
       if (!fresh.length) continue;
       const call = x === '__Function_prototype_call' ? `Porffor.invoke(r${args.map(a => ', ' + a).join('') || ', undefined'})` : `Porffor.callThis(${[ x, 'r', ...args ].join(', ')})`;
-      const own = !hides ? '' : owner === 'Array' ? 'Porffor.IR.loadI32(r, 12) == 0' : HIDING.has(owner) || other ? '__Porffor_object_hasUnderlying(r) == 0' : '';
+      const own = !hides ? '' : owner === 'Array' ? 'Porffor.IR.loadI32(r, 12) == 0' : !PRIMITIVES.has(owner) || other ? '__Porffor_object_hasUnderlying(r) == 0' : '';
       const plain = fresh.filter(t => t !== other), boxed = hides ? fresh.filter(t => t === other) : [];
       if (!hides) plain.push(...fresh.filter(t => t === other));
-      if (plain.length) cases += `    ${plain.map(t => `case ${T(t)}:`).join(' ')} ${own && HIDING.has(owner) ? `if (${own}) return ${call}; break;` : `return ${call};`}\n`;
+      if (plain.length) cases += `    ${plain.map(t => `case ${T(t)}:`).join(' ')} ${own && !PRIMITIVES.has(owner) ? `if (${own}) return ${call}; break;` : `return ${call};`}\n`;
       if (boxed.length) cases += `    case ${T(other)}: if (__Porffor_object_hasUnderlying(r) == 0) return ${call}; break;\n`;
     }
     if (!cases) return null;
@@ -375,7 +375,7 @@ ${cases}  }
       const names = t === TYPES.bytestring ? [ 'ByteString', 'String' ] : [ TYPE_NAMES[t]?.replace(/^__porffor_/, 'Porffor_') ];
       if (TYPED_ARRAYS.some(x => TYPES[x] === t)) names.push('TypedArray');
       const own = link.prototypeFunctions(k).find(x => names.includes(ownerOf(x)));
-      if (own && !this.replaced(own) && !(link.definesKey(k) && HIDING.has(ownerOf(own)))) {
+      if (own && !this.replaced(own) && !(link.definesKey(k) && !PRIMITIVES.has(ownerOf(own)))) {
         if (own === '__Function_prototype_call') return this.callValueAny(o, args[0] ?? this.em.constV(undefined), args.slice(1), av);
         return this.callBuiltin(own, o, args, av);
       }

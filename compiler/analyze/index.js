@@ -314,6 +314,7 @@ export class Analysis {
     this.wilds = new Map(); // the same by known name, '1' for numbered ones, '' for all
     this.wildSeen = new Slot('realm[?] seen'); // what runtime modules can see of those
     this.wildOn = new Set(); // objects those can be on
+    this.strays = new Slot('strays'); // whether unknown objects get other prototypes
     this.programSize = 0;
     this.converted = new Set(); // classes made primitives
     this.built = new Set(); // known texts that are on the heap
@@ -927,6 +928,12 @@ export class Analysis {
     this.defined.add(name);
     for (const n of this.methodUsers.get(name) ?? []) this.push(n);
   }
+  // whether the program can have put something of that name where it isn't followed
+  givenTo(name) {
+    const l = this.methodUsers.get(name);
+    if (this.now) if (l) l.add(this.now); else this.methodUsers.set(name, new Set([ this.now ]));
+    return this.defined.has(name) || this.renames && this.texts.has(name);
+  }
   // named after one of the language's symbols
   customizes(v, symbol) {
     const names = [ symbolName(this.realm.globals.get('Symbol').props.get(symbol).v), 'exec', 'flags' ];
@@ -995,9 +1002,7 @@ export class Analysis {
     if ((!key || key === 'name' || key === 'length') && (o.f & O || o.o.some(x => x.kind === 'func'))) this.write(this.fnNames, V.TRUE);
   }
   onlyLanguage(name, on) {
-    const l = this.methodUsers.get(name);
-    if (this.now) if (l) l.add(this.now); else this.methodUsers.set(name, new Set([ this.now ]));
-    if (this.defined.has(name) || this.renames && this.texts.has(name)) return false;
+    if (this.givenTo(name)) return false;
     if (!this.natives) {
       this.natives = new Map();
       const seen = new Set(), visit = (o, depth) => {
@@ -2223,11 +2228,14 @@ export class Analysis {
     }
     return any ?? false;
   }
+  // one of the language's objects that has nothing but what these have. f: what is asked for
+  plainHost(o, f) { return o.kind === 'host' && o.proto?.realm && !o.protoSlot && !o.moved && !f.exists && !this.givenTo(f.name); }
   // null when it depends
   contains(o, key) {
     const f = this.field(o, key);
     this.read(f);
-    if (o.leaked && !o.realm || (o.kind === 'array' || o.kind === 'func') && (key === 'length' || key === 'name')) return null;
+    if ((o.kind === 'array' || o.kind === 'func') && (key === 'length' || key === 'name')) return null;
+    if (o.leaked && !o.realm) return this.plainHost(o, f) && !NUMBERED_NAME.test(key) && isBot(this.read(this.nameSlot(key))) && isBot(this.read(this.wildNames)) && isBot(this.read(this.strays)) ? this.contains(o.proto, key) : null;
     if (f.exists) return f.absent ? null : true;
     if (o.realm && (o.single?.unknown?.has(key) || isSymbolName(key) && o.single?.ownSymbols?.has(key))) return o.deleted ? null : true;
     if (o.realm && isSymbolName(key) && !o.single?.ownSymbols) return null;
@@ -2374,7 +2382,7 @@ export class Analysis {
         if (!f.exists && !isBot(n)) r = join(n, UNDEF);
           else r = join(r, n);
       } else {
-        if (p === o && p.kind !== 'object' && p.proto?.realm && !p.protoSlot && !f.exists) {
+        if (p === o && (p.kind === 'host' ? this.plainHost(p, f) : p.kind !== 'object' && p.proto?.realm && !p.protoSlot && !f.exists)) {
           const q = this.find(o, p.proto, key, c, i, recv);
           if (q.o.length === 1 && q.f === 0 && q.o[0].kind === 'native') return join(q, this.read(this.nameSlot(key)));
         }
@@ -2502,7 +2510,7 @@ export class Analysis {
       if (list.length < o.o.length) o = V.withFlags(o, -1, list);
     }
     if (o.f & NIL) this.throws('TypeError');
-    if (o.f & O) { this.escape(v); this.writeName(key, v); this.unknown(); if (key === 'length') this.long(v); }
+    if (o.f & O) { this.escape(v); this.writeName(key, v); this.unknown(); if (key === 'length') this.long(v); if (key === '__proto__') this.write(this.strays, ANY); }
     if (o.f & (S | NUM | BOOL | BIG | SYM)) this.throws('TypeError');
     for (const x of o.o) if (x.kind === 'host' && !x.realm) this.loosen(x);
     for (const x of o.o) {
@@ -2510,7 +2518,7 @@ export class Analysis {
       if (x.kind === 'array' && key === 'length') {
         this.stretch(x, v);
         x.resized = true; this.write(x.elem, UNDEF); this.escape(v); continue; }
-      if (key === '__proto__') this.loosen(x);
+      if (key === '__proto__') { this.loosen(x); this.moved(x); }
       if (this.now && x.enumerated && !this.field(x, key).exists) for (const n of x.enumerated) this.push(n);
       if (x.loose && !x.realm && !known(x)) {
         const f = this.field(x, key);
