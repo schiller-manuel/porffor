@@ -32,6 +32,10 @@ const startsAsText = (vals, x, seen = new Set()) => {
   return x.op === 'bin' && x.x === '+' && !isSum(vals, x) ? startsAsText(vals, x.a[0], seen) : (vals[x.id].f & (S | O)) !== 0;
 };
 
+// a sum made in place has to be stored at once, reading the old text again would show it with what was added
+const storedNext = (sum, set) => set.b === sum.b && sum.b.ins.slice(sum.b.ins.indexOf(sum) + 1, sum.b.ins.indexOf(set))
+  .every(x => x.op === 'tdz' || x.op === 'getvar' && x.uses.every(u => u.op === 'tdz' && !u.uses.length));
+
 // s += x, found for the whole program first as every other read has to know
 export const findAppends = em => {
   const { a, layout } = em;
@@ -40,7 +44,7 @@ export const findAppends = em => {
       if (!c.reach[i.b.id] || i.op !== 'bin' || i.x !== '+') continue;
       const uses = usesOf(i), to = uses[0];
       if (uses.length !== 1) continue;
-      if (!/^set(var|prop|elem)$/.test(to.op) || to.a.at(-1) !== i) continue;
+      if (!/^set(var|prop|elem)$/.test(to.op) || to.a.at(-1) !== i || !storedNext(i, to)) continue;
       const from = uncopied(leftmost(c.vals, i));
       if (from.uses.length !== 1 || from.op !== to.op.replace('set', 'get') || !sameAs(from.a[0], to.a[0])) continue;
       if (to.op === 'setelem') {
