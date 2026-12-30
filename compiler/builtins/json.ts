@@ -170,9 +170,7 @@ export const __Porffor_json_internalize = (holder: any, name: any, reviver: any,
     const len: number = isArray ? __Porffor_array_lengthOf(val) : keys.length;
     for (let i: number = 0; i < len; i++) {
       const k: any = isArray ? ecma262.ToString(i) : keys[i];
-      const v: any = __Porffor_json_internalize(val, k, reviver, recs === undefined ? undefined : recs[k]);
-      if (v === undefined) __Reflect_deleteProperty(val, k);
-        else __Reflect_defineProperty(val, k, { value: v, writable: true, enumerable: true, configurable: true });
+      __Porffor_json_put(val, k, __Porffor_json_internalize(val, k, reviver, recs === undefined ? undefined : recs[k]));
     }
   } else if (recs !== undefined) __Porffor_object_fastAdd(context, 'source', recs, 0b1110);
 
@@ -186,15 +184,60 @@ export const __JSON_parse = (_: any, reviver: any): any => {
   if (what != 0) __Porffor_json_error(what);
 
   if (Porffor.comptime.flag`hasFunc.__Porffor_json_reviverUsed`) {
-    if (Porffor.type(reviver) == Porffor.TYPES.function) {
-      let sources: any = undefined;
-      Porffor.c`${sources} = porf_json_parse(${text}, 1);`;
+    if (__Porffor_json_callable(reviver)) {
       const root: object = {};
       __Porffor_object_fastAdd(root, '', value, 0b1110);
-      return __Porffor_json_internalize(root, '', reviver, __Porffor_json_record(value, sources));
+      if (Porffor.comptime.flag`hasFunc.__Porffor_json_sourcesUsed`) {
+        if (Porffor.fastOr(Porffor.type(reviver) != Porffor.TYPES.function, __Porffor_funcLut_takes(reviver) > 2)) {
+          let sources: any = undefined;
+          Porffor.c`${sources} = porf_json_parse(${text}, 1);`;
+          return __Porffor_json_internalize(root, '', reviver, __Porffor_json_record(value, sources));
+        }
+      }
+      const name: any = '';
+      let out: any = undefined;
+      Porffor.c`${out} = porf_json_revive(${root}, ${name}, ${value}, ${reviver});`;
+      return out;
     }
   }
   return value;
 };
 
+export const __Porffor_json_callable = (f: any): boolean => {
+  if (Porffor.comptime.flag`hasFunc.Proxy`) if (Porffor.type(f) == Porffor.TYPES.proxy) return __Porffor_proxy_isCallable(f);
+  return Porffor.type(f) == Porffor.TYPES.function;
+};
+
+// what a reviver gave back
+export const __Porffor_json_put = (of: any, key: any, value: any): void => {
+  if (value === undefined) {
+    __Reflect_deleteProperty(of, key);
+    return;
+  }
+  if (Porffor.type(of) == Porffor.TYPES.object) {
+    const slot: i32 = __Porffor_object_find(of, key, __Porffor_object_hash(key));
+    if (slot != 0) if (__Porffor_object_slotFlags(of, slot - 1) == 0b1110) {
+      __Porffor_object_slotWrite(of, slot - 1, value);
+      return;
+    }
+  }
+  __Reflect_defineProperty(of, key, { value, writable: true, enumerable: true, configurable: true });
+};
+
+export const __Porffor_json_reviveProxy = (of: any, reviver: any): void => {
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    const isArray: boolean = Array.isArray(of);
+    const keys: any = isArray ? undefined : __Object_keys(of);
+    const len: number = isArray ? __Porffor_array_lengthOf(of) : keys.length;
+    for (let i: number = 0; i < len; i++) {
+      const key: any = isArray ? ecma262.ToString(i) : keys[i];
+      let value: any = of[key];
+      Porffor.c`${value} = porf_json_revive(${of}, ${key}, ${value}, ${reviver});`;
+      __Porffor_json_put(of, key, value);
+    }
+  }
+};
+
+// there is a reviver, and one that can look at a third argument
 export const __Porffor_json_reviverUsed = (): void => {};
+export const __Porffor_json_sourcesUsed = (): void => {};

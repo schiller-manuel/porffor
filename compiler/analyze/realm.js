@@ -392,7 +392,7 @@ for (const [ n, length, type, names ] of [
   [ 1, 1, 'Array.prototype', 'join' ], [ 2, 1, 'Array.prototype', 'indexOf forEach map filter some every find findIndex' ], [ 2, 2, 'Array.prototype', 'slice' ], [ Infinity, 1, 'Array.prototype', 'push unshift concat' ], [ Infinity, 2, 'Array.prototype', 'splice' ],
   [ 2, 2, 'Function.prototype', 'apply' ], [ Infinity, 1, 'Function.prototype', 'call' ], [ 1, 1, 'Math', 'abs ceil floor round trunc sign sqrt cbrt exp log log2 log10 sin cos tan atan fround clz32' ], [ 2, 2, 'Math', 'atan2 imul pow' ], [ Infinity, 2, 'Math', 'max min hypot' ]
 ]) for (const x of names.split(' ')) TAKES[`${type}.${x}`] = { n, length };
-const takes = fn => fn.usesArguments || fn.rest !== null ? Infinity : fn.node.params.length;
+export const takes = fn => fn.usesArguments || fn.rest !== null ? Infinity : fn.node.params.length;
 natives['Function.prototype.bind'] = (it, t, [ self, ...given ]) => {
   if (!(t instanceof HObj) || t.kind !== 'function') it.throwError('TypeError', 'Bind must be called on a function');
   const { fn, native } = t;

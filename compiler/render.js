@@ -2,7 +2,7 @@
 import { TYPES, TYPE_NAMES, ITERATOR_TYPES, TYPED_ARRAY_TYPES } from './types.js';
 import { C, REGISTERS, written } from './emit/c.js';
 import JSON_RUNTIME, { JSON_CALLS } from './json.js';
-import JSON_PARSE_RUNTIME, { JSON_PARSE_CALLS } from './json-parse.js';
+import JSON_PARSE_RUNTIME, { JSON_PARSE_CALLS, JSON_REVIVE_CALLS } from './json-parse.js';
 import { numbersOf } from './numbers.js';
 
 // ieee 754 binary64
@@ -712,8 +712,8 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
 
   // runtime prelude: porf.h + porf_runtime.c in split mode
   const jsonCalls = funcByName.has(JSON_CALLS[1]) ? JSON_CALLS : funcByName.has(JSON_CALLS[0]) ? JSON_CALLS.slice(0, 1) : [];
-  const parses = funcByName.has('__JSON_parse');
-  const runtimeRefs = [ ...promiseResolveFunc ? PROMISE_CALLS : [], ...combining ? COMBINE_CALLS : [], ...jsonCalls, ...parses ? JSON_PARSE_CALLS : [] ].map(x => funcByName.get(x));
+  const parses = funcByName.has('__JSON_parse'), revive = funcByName.has('__Porffor_json_reviverUsed');
+  const runtimeRefs = [ ...promiseResolveFunc ? PROMISE_CALLS : [], ...combining ? COMBINE_CALLS : [], ...jsonCalls, ...parses ? JSON_PARSE_CALLS : [], ...revive ? JSON_REVIVE_CALLS : [] ].map(x => funcByName.get(x));
   const runtimeSyms = { parses };
   for (const [ key, name ] of Object.entries(RUNTIME_BUILTINS)) {
     const f = funcByName.get(name);
@@ -731,7 +731,7 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
     if (usesCoro) prelude.push(CORO_RUNTIME(runtimeSyms.promises));
     if (runtimeSyms.dates) prelude.push(DATE_RUNTIME);
     if (jsonCalls.length) prelude.push(JSON_RUNTIME(x => fnSym(funcByName.get(x)), jsonCalls.length > 1));
-    if (parses) prelude.push(JSON_PARSE_RUNTIME(x => fnSym(funcByName.get(x)), prefs.gc !== false, funcByName.has('__Porffor_json_reviverUsed')));
+    if (parses) prelude.push(JSON_PARSE_RUNTIME(x => fnSym(funcByName.get(x)), { gc: prefs.gc !== false, split, revive, sources: funcByName.has('__Porffor_json_sourcesUsed') }));
     return prelude;
   };
 
@@ -960,7 +960,7 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
     if (users) parts = rt.keep([ ...outside, ...users.map(x => x.c), ...matching.map(x => x.header + x.impl), ...heavy.map(f => f.header + f.impl) ], parts);
     // hidden: addressed without going through the GOT
     const header = `#ifdef __clang__\n#pragma clang diagnostic ignored "-Wstatic-in-inline"\n#endif\n#ifdef __TINYC__\n#define PORF_HIDDEN\n#else\n#define PORF_HIDDEN __attribute__((visibility("hidden")))\n#endif\n` + rt.header +
-      `PORF_HIDDEN extern const u8 porf_fnflags[];\n${usesSyncAsync ? 'PORF_HIDDEN extern const u8 porf_fnneeds_coro[];\n' : ''}PORF_HIDDEN extern const u16 porf_fnlen[];\nPORF_HIDDEN extern const u32 porf_fnname[];\n` +
+      `PORF_HIDDEN extern const u8 porf_fnflags[];\n${usesSyncAsync ? 'PORF_HIDDEN extern const u8 porf_fnneeds_coro[];\n' : ''}PORF_HIDDEN extern const u16 porf_fnlen[];\n${funcByName.has('__Porffor_funcLut_takes') ? 'PORF_HIDDEN extern const u8 porf_fntakes[];\n' : ''}PORF_HIDDEN extern const u32 porf_fnname[];\n` +
       linkProtos.join('');
     // take long to compile, so they get files of their own
     const matchers = [];
@@ -1264,6 +1264,8 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
   link.push(`${st}const u8 porf_fnflags[] = { ${linkFuncs.map(fnFlags).join(', ') || '0'} };\n`);
   if (usesSyncAsync) link.push(`${st}const u8 porf_fnneeds_coro[] = { ${linkFuncs.map(f => needsCoro(f) ? 1 : 0).join(', ') || '0'} };\n`);
   link.push(`${st}const u16 porf_fnlen[] = { ${linkFuncs.map(f => f.jsLength ?? 0).join(', ') || '0'} };\n`);
+  // how many arguments a function can look at
+  if (funcByName.has('__Porffor_funcLut_takes')) link.push(`${st}const u8 porf_fntakes[] = { ${linkFuncs.map(f => dynRegThunk(f) ? Math.min(f.params.filter(p => p.name[0] !== '#').length, 255) : 255).join(', ')} };\n`);
   link.push(`${st}const u32 porf_fnname[] = { ${fnNameOff.join(', ') || '0'} };\n`);
   link.push(`const u32 porf_static_end = ${staticEnd}u;\n`);
   link.push(`const u32 porf_num_strs = ${numStrs}u;\nconst u32 porf_char_strs = ${charStrs}u;\nconst u32 porf_stack_text = ${stackText}u;\n`);

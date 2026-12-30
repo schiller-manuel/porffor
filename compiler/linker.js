@@ -7,7 +7,7 @@ import { TYPES, TYPE_NAMES, TYPED_ARRAY_TYPES, ITERATOR_TYPES } from './types.js
 import { hashOf, ownerOf, oneByte } from './emit/general.js';
 import { PROMISE_CALLS, COMBINE_CALLS } from './render.js';
 import { JSON_CALLS } from './json.js';
-import { JSON_PARSE_CALLS } from './json-parse.js';
+import { JSON_PARSE_CALLS, JSON_REVIVE_CALLS } from './json-parse.js';
 import { declared } from './library/annotations.js';
 import './prefs.js';
 
@@ -238,7 +238,7 @@ export class Linker {
   }
 
   value(f, name) {
-    if (name === '__JSON_parse') this.include('__Porffor_json_reviverUsed');
+    if (name === '__JSON_parse') for (const x of [ '__Porffor_json_reviverUsed', '__Porffor_json_sourcesUsed' ]) this.include(x);
     if (this.objects.has(name)) {
       const o = this.objects.get(name);
       // only a program can ask for names it does not say
@@ -398,6 +398,7 @@ export class Linker {
       }
       if (this.included.has('__JSON_stringify')) for (const x of JSON_CALLS) this.include(x);
       if (this.included.has('__JSON_parse')) for (const x of JSON_PARSE_CALLS) this.include(x);
+      if (this.included.has('__Porffor_json_reviverUsed')) for (const x of JSON_REVIVE_CALLS) this.include(x);
       this.writeLibrary();
       if (this.funcs.length + this.types.size === before) break;
     }

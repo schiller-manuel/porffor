@@ -2,8 +2,9 @@
 // between two values of an object is compared with what stood there in the last one, so known keys aren't looked at
 import { TYPES } from './types.js';
 
-// what it calls
+// what it calls, and with a reviver
 export const JSON_PARSE_CALLS = [ '__Porffor_object_define', '__Porffor_object_hash', '__Porffor_object_shapeTransition', '__Porffor_object_shapeDescriptors' ];
+export const JSON_REVIVE_CALLS = [ '__Porffor_object_shapeKind', '__Porffor_object_get', '__Object_keys', '__Porffor_json_put', '__Porffor_json_reviveProxy' ];
 
 const bytes = f => Array.from({ length: 256 }, (_, i) => f(String.fromCharCode(i))).join(',');
 const hex = c => /[0-9a-fA-F]/.test(c) ? parseInt(c, 16) : -1;
@@ -214,7 +215,102 @@ array_end:
   goto members;
 }`;
 
-export default (call, gc, reviver) => `
+// calls a function for every value in what was parsed, the innermost first
+const REVIVE = (call, split) => `
+PORF_CC i32 ${call('__Porffor_object_shapeKind')}(i32);
+PORF_CC jsval ${call('__Porffor_object_get')}(jsval, jsval);
+PORF_CC jsval ${call('__Object_keys')}(jsval);
+PORF_CC jsval ${call('__Porffor_json_put')}(jsval, jsval, jsval);
+PORF_CC jsval ${call('__Porffor_json_reviveProxy')}(jsval, jsval);
+${split ? '' : 'static inline '}PORF_CC jsval porf_call2(jsval, jsval, jsval, jsval);
+static PORF_NOINLINE void revive_inside(jsval of, jsval fn);
+#define REVIVE_INSIDE(v) if (v.type >= ${TYPES.function} && (v.type & 127) != ${TYPES.string & 127} && (v.type != ${TYPES.object} || v.val != 0)) revive_inside(v, fn);
+#define REVIVE_OTHER(v, r) (v.type != r.type || porf_f64_to_bits(v.val) != porf_f64_to_bits(r.val))
+static jsval porf_json_revive(jsval of, jsval name, jsval v, jsval fn) {
+  REVIVE_INSIDE(v)
+  return porf_call2(fn, of, name, v);
+}
+static inline jsval revive_index(u32 i) {
+  if (i < 10) return porf_box((f64)porf_char_str('0' + i), ${TYPES.bytestring});
+  const u32 n = porf_digits(i), s = porf_alloc(4 + n, ${TYPES.bytestring});
+  *(u32*)(MEM + s) = n;
+  porf_write_u32(MEM + s + 4, i);
+  return porf_box((f64)s, ${TYPES.bytestring});
+}
+// a member of a dictionary, as long as it is where it was
+static inline u8* revive_entry(jsval of, jsval name, u32 i) {
+  const u8* const o = MEM + (u32)of.val;
+  if (of.type != ${TYPES.object} || *(const u16*)(o + 6) || i >= *(const u32*)o) return NULL;
+  u8* const e = MEM + *(const u32*)(o + 12) + i * 20ull;
+  return *(const u32*)(e + 4) == (u32)name.val && e[18] == name.type && e[16] == 14 && e[17] != ${TYPES.__porffor_rope} ? e : NULL;
+}
+static PORF_NOINLINE jsval revive_get(jsval of, jsval name, u32 i) {
+  const u8* const e = revive_entry(of, name, i);
+  if (!e) return ${call('__Porffor_object_get')}(of, name);
+  f64 v;
+  memcpy(&v, e + 8, 8);
+  return porf_box(v, e[17]);
+}
+static PORF_NOINLINE void revive_put(jsval of, jsval name, u32 i, jsval v) {
+  u8* const e = v.type ? revive_entry(of, name, i) : NULL;
+  if (!e) { ${call('__Porffor_json_put')}(of, name, v); return; }
+  memcpy(e + 8, &v.val, 8);
+  e[17] = (u8)v.type;
+  if (porf_gc_type_can_reference(v.type)) porf_gc_card_fast((u32)of.val);
+}
+static void revive_array(jsval of, jsval fn) {
+  const u32 a = (u32)of.val, n = (u32)PORF_ARR_LEN(a);
+  for (u32 i = 0; i < n; i++) {
+    const jsval name = revive_index(i), v = !PORF_ARR_UNDERLYING(a) && porf_arr_has_own(a, i) ? porf_arr_get(a, i) : ${call('__Porffor_object_get')}(of, name);
+    REVIVE_INSIDE(v)
+    const jsval r = porf_call2(fn, of, name, v);
+    if (!r.type || PORF_ARR_UNDERLYING(a) || !porf_arr_has_own(a, i)) ${call('__Porffor_json_put')}(of, name, r);
+      else if (REVIVE_OTHER(v, r)) porf_arr_set(a, i, r);
+  }
+}
+// the keys of a shape stay even if the object gets another one
+static void revive_members(jsval of, u32 shape, jsval fn) {
+  const u32 o = (u32)of.val, n = *(const u16*)(MEM + o);
+  const u8* d = MEM + (u32)${call('__Porffor_object_shapeDescriptors')}((i32)shape) + 8;
+#define REVIVE_SAME() (*(const u16*)(MEM + o + 6) == shape)
+#define REVIVE_VALUES() (MEM + *(const u32*)(MEM + o + 12) + (i >> 3) * 72)
+  for (u32 i = 0; i < n; i++, d += 12) {
+    if (d[9] == ${TYPES.symbol}) continue;
+    const jsval name = porf_box((f64)*(const u32*)(d + 4), d[9]);
+    jsval v;
+    if (__builtin_expect(REVIVE_SAME(), 1)) {
+      const u8* const at = REVIVE_VALUES();
+      v = porf_box(((const f64*)at)[(i & 7) + 1], at[i & 7]);
+    } else v = revive_get(of, name, i);
+    REVIVE_INSIDE(v)
+    const jsval r = porf_call2(fn, of, name, v);
+    if (!r.type || !REVIVE_SAME()) revive_put(of, name, i, r);
+    else if (REVIVE_OTHER(v, r)) {
+      u8* const at = REVIVE_VALUES();
+      ((f64*)at)[(i & 7) + 1] = r.val;
+      at[i & 7] = (u8)r.type;
+      if (porf_gc_type_can_reference(r.type)) porf_gc_card_fast(o);
+    }
+  }
+}
+static PORF_NOINLINE void revive_inside(jsval of, jsval fn) {
+  PORF_STACK();
+  if (of.type == ${TYPES.array}) { revive_array(of, fn); return; }
+  if (of.type == ${TYPES.object}) {
+    const u32 shape = *(const u16*)(MEM + (u32)of.val + 6);
+    if (shape && !${call('__Porffor_object_shapeKind')}((i32)shape)) { revive_members(of, shape, fn); return; }
+  }
+  if (of.type == ${TYPES.proxy}) { ${call('__Porffor_json_reviveProxy')}(of, fn); return; }
+  const volatile u32 keys = (u32)${call('__Object_keys')}(of).val;
+  for (u32 i = 0; i < (u32)PORF_ARR_LEN(keys); i++) {
+    const jsval name = porf_arr_get(keys, i);
+    revive_put(of, name, i, porf_json_revive(of, name, revive_get(of, name, i), fn));
+  }
+}
+`;
+
+// revive: with a function, sources: that can ask for the text of a value
+export default (call, { gc, split, revive, sources }) => `
 // @file json_parse
 PORF_CC jsval ${call('__Porffor_object_define')}(jsval, jsval, jsval, i32);
 PORF_CC i32 ${call('__Porffor_object_hash')}(jsval);
@@ -741,7 +837,7 @@ static PORF_NOINLINE parse_key* parse_find(const u8* at, parse_key* k, u64* from
 } while (0)
 #define PARSE_ROOM() if (__builtin_expect(v >= parse.limit, 0)) { const i64 by = parse_grow(v); v = (u64*)((u8*)v + by); from = (u64*)((u8*)from + by); }
 ${NESTED(false)}
-${reviver ? `// the text of a value that is no object or array
+${sources ? `// the text of a value that is no object or array
 static PORF_NOINLINE u64 parse_source(const u8* p, u64* v) {
   const u8* e = p;
   if (*p == '"') {
@@ -917,7 +1013,7 @@ static PORF_NOINLINE jsval porf_json_parse(jsval text, int sources) {
     }
   }
   if (!bare) p += i;
-  u64 x = ${reviver ? 'sources ? parse_sources(p) : ' : ''}parse_nested(p);
+  u64 x = ${sources ? 'sources ? parse_sources(p) : ' : ''}parse_nested(p);
   if (x && (parse.p > parse.end || parse_space(parse.p) < parse.end)) x = 0;
   jsval out = porf_unpack(x);
   if (x && bare) {
@@ -938,4 +1034,4 @@ static PORF_NOINLINE jsval porf_json_parse(jsval text, int sources) {
   }
   return out;
 }
-`;
+${revive ? REVIVE(call, split) : ''}`;
