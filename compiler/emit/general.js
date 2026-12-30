@@ -166,6 +166,15 @@ export default (Body, Emitter, typeOfAV) => {
       return { av: LENGTH, rep: 'i32', code: `(*(i32*)(MEM + *(u32*)(MEM + ${p})) - *(i32*)(MEM + ${p} + 16))` };
     }
     this.asked(k, o, t);
+    // in the header until a regexp has own props
+    if (k === 'lastIndex' && !this.em.main && (t == null || t === TYPES.regexp)) {
+      const r = this.hold(o), out = this.temp('jsval', 'JV_UNDEFINED');
+      this.line(`if (porf_jv_type(${r.code}) == ${TYPES.regexp} && MEM[(u32)${r.code}.val + 20] == 0) ${out} = porf_box_num((double)*(i32*)(MEM + (u32)${r.code}.val + 8));`);
+      this.line('else {');
+      this.line(`${out} = ${this.jv(this.getNamed(r, k, t))};`);
+      this.line('}');
+      return jv(out, av);
+    }
     if (GOTTEN.has(k)) {
       const gets = this.link.prototypeGetters(k);
       const own = t == null ? null : gets.find(x => typesOf(ownerOf(x)).some(y => TYPES[y] === t));
@@ -189,7 +198,7 @@ export default (Body, Emitter, typeOfAV) => {
     if (k === '__proto__') return;
     this.link.demand(k, !this.em.main && t == null && !!o.maybeGlobal, !this.em.main && (t == null || t === TYPES.proxy || t === TYPES.object || t === TYPES.__porffor_generator));
   };
-  const REMEMBERED = new Set([ 'object', 'function', 'promise', 'map', 'set', 'date', 'arraybuffer', 'weakmap', '__porffor_iteratorhelper', '__porffor_asynciterator' ].map(x => TYPES[x]));
+  const REMEMBERED = new Set([ 'object', 'array', 'function', 'promise', 'map', 'set', 'date', 'arraybuffer', 'weakmap', '__porffor_iteratorhelper', '__porffor_asynciterator' ].map(x => TYPES[x]));
   B.getNamed = function (o, k, t = null, av = ANY) {
     const key = this.em.constV(k), hash = hashOf(k);
     if (hash === null) return this.lib('__Porffor_object_get', [ o, key ], av);
@@ -251,9 +260,18 @@ export default (Body, Emitter, typeOfAV) => {
     if (k === 'length' && (t == null || t === TYPES.array)) return void this.lib(strict ? '__Porffor_set_lengthStrict' : '__Porffor_set_length', [ o, v ]);
     const key = this.em.constV(k), hash = hashOf(k), set = strict ? '__Porffor_object_setStrict' : '__Porffor_object_set';
     if (hash === null) return void this.lib(set, [ o, key, v ]);
-    const site = !this.once() && (t == null || t === TYPES.object) ? this.link.site(this.f) : null;
-    if (!site) return void this.lib(set + '_withHash', [ o, key, v, num32(hash) ]);
-    this.lib('__Porffor_object_set_ic', [ o, piece(C.i32, `(i32)${this.pointerOf(key)}`), v, site, num32(strict ? 1 : 0) ]);
+    const header = k === 'lastIndex' && !this.em.main && (t == null || t === TYPES.regexp);
+    if (header) {
+      o = this.hold(o);
+      v = this.hold(v);
+      const at = this.temp('u32', `porf_jv_type(${o.code}) == ${TYPES.regexp} && MEM[(u32)${o.code}.val + 20] == 0 && porf_jv_type(${v.code}) == ${TYPES.number} && (i64)BD(${v.code}.val) >= 0 ? d2at(${v.code}.val) : 4294967295u`);
+      this.line(`if (${at} <= 2147483647u) *(u32*)(MEM + (u32)${o.code}.val + 8) = ${at};`);
+      this.line('else {');
+    }
+    const site = !this.once() && (t == null || t === TYPES.object || t === TYPES.array) ? this.link.site(this.f) : null;
+    if (!site) this.lib(set + '_withHash', [ o, key, v, num32(hash) ]);
+      else this.lib('__Porffor_object_set_ic', [ o, piece(C.i32, `(i32)${this.pointerOf(key)}`), v, site, num32(strict ? 1 : 0) ]);
+    if (header) this.line('}');
   };
   B.deleteAny = function (o, k) {
     const key = typeof k === 'string' ? this.em.constV(k) : this.lib('__ecma262_ToPropertyKey', [ k ]);
