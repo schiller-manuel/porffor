@@ -3,7 +3,7 @@ import parse from '../syntax/parse.js';
 import resolve from '../syntax/scope.js';
 import { known } from './index.js';
 import { children } from '../syntax/walk.js';
-import { CALLING } from '../library/names.js';
+import { ANOTHER, CALLING } from '../library/names.js';
 import { canMatch } from '../emit/regex.js';
 import { O, NUM, NZ, NIL, U, S, SYM, isBot, isTyped, withFlags } from './value.js';
 import { CUSTOM } from './effects.js';
@@ -117,7 +117,6 @@ const typed = (v, kinds) => v.o.every(x => isTyped(x) && kinds.includes(x.kind))
 const callable = (a, f) => f !== undefined && !f.f && f.o.length > 0 && !a.callsAny(f) && f.o.every(x => x.kind === 'func' || x.kind === 'native');
 // these only look at the array, the same for arrays of the general form
 const LOOKS = /^(map|filter|forEach|some|every|find\w*|reduce\w*|includes|indexOf|at)$/;
-const MAKES = /^(map|filter|slice|splice|concat|flat|flatMap)$/;
 
 // how to replace
 const replaces = (a, key, thisv, [ by, to ]) => {
@@ -139,7 +138,7 @@ export const covers = (a, name, thisv, args) => {
   if (name.startsWith('Array.prototype.')) {
     const key = name.slice(16);
     if (!Object.hasOwn(ARRAY, key) || thisv.f || !thisv.o.length || !typed(thisv, [ 'array' ]) && !(LOOKS.test(key) && a.above.length === 0 && thisv.o.every(x => x.kind === 'array' && known(x)))) return false;
-    if (MAKES.test(key) && thisv.o.some(x => { const f = a.field(x, 'constructor'); a.read(f); return f.exists; })) return false;
+    if (ANOTHER.test(key) && !a.makesArrays(thisv)) return false;
     if (CALLING.has(key)) return callable(a, args[0]);
     switch (key) {
       case 'sort': case 'toSorted': return !args.length || callable(a, args[0]);

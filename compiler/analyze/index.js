@@ -8,7 +8,7 @@ import { nativeCall, generalCall, SPREADS, PRINTS } from './natives.js';
 import { COLLECTIONS, covers, looks, instance, binds, binder } from './inline.js';
 import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, taken } from './effects.js';
 import { gives, resultOf } from './returns.js';
-import { ERRORS } from '../library/names.js';
+import { ANOTHER, ERRORS } from '../library/names.js';
 import { canMatch } from '../emit/regex.js';
 import { SHARED, strings } from '../syntax/scope.js';
 import { MEMBERS } from '../library/names.js';
@@ -2471,6 +2471,14 @@ export class Analysis {
     }
     return false;
   }
+  // whether what makes another array from one of these makes an array: their constructor decides
+  makesArrays(v) {
+    const { realm, SPECIES } = this, said = this.givenTo(SPECIES), own = this.field(this.clsOf(realm.globals.get('Array')), SPECIES);
+    const only = (v, f, is) => !(v.f & ~(f | O)) && !(v.f & O && said) && v.o.every(is);
+    this.read(own);
+    return !own.exists && only(v, -1, x => x.kind !== 'array' && x.single !== realm.ArrayPrototype ||
+      only(this.lookup(x, 'constructor'), U, y => y.native === 'Array' || only(this.lookup(y, SPECIES), NIL, () => false)));
+  }
   redefined(o, key, v) {
     const f = this.field(o, key);
     if (!f.exists) f.late = true;
@@ -3992,11 +4000,11 @@ export class Analysis {
     const n = this.node(c.general ?? c, i), name = 'Array.prototype.' + key;
     args = taken(name, args);
     if (!this.frozen) {
-      const old = n.over, own = looks(this, key, args) ? this.lookup(this.clsOf(this.realm.ArrayPrototype), key) : null;
+      const old = n.over, proto = this.clsOf(this.realm.ArrayPrototype), own = looks(this, key, args) && (!ANOTHER.test(key) || this.makesArrays(objOf(proto))) ? this.lookup(proto, key) : null;
       const fn = own && !own.f && own.o.length === 1 && own.o[0].native === name ? old?.f.fn ?? instance(name, args.length, c.fn.unit) : null;
       n.over = null;
       if (fn) {
-        const ctx = this.context(c), some = this.keyed('some array', () => this.newCls('array', this.clsOf(this.realm.ArrayPrototype), 'array'));
+        const ctx = this.context(c), some = this.keyed('some array', () => this.newCls('array', proto, 'array'));
         const f = this.keyed(`over ${name} ${args.length} ${c.fn.id} ${i.id}${ctx ? ' in ' + ctx.id : ''}`, () => this.newCls('func', this.clsOf(this.realm.FunctionPrototype), 'func_' + fn.name));
         this.loosen(some);
         f.fn ??= fn;
