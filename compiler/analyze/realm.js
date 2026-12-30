@@ -369,7 +369,11 @@ natives['RegExp'] = (it, _, [ p, f ], newTarget) => {
   return it.realm.regexp(it, made.source, made.flags, it.site);
 };
 // only where that can't take long
-const ownWay = (it, re) => [ 'match', 'matchAll', 'replace', 'search', 'split' ].some(x => re.props.has(it.known(x)) || re.proto.props.has(it.known(x))) || re.props.has('exec') || re.props.has('flags') || re.proto.props.get('exec').v?.native !== 'RegExp.prototype.exec';
+const ownWay = (it, re) => {
+  const ways = [ 'match', 'matchAll', 'replace', 'search', 'split' ].map(x => it.known(x)), all = [ ...ways, 'exec', 'flags' ];
+  return ways.some(x => re.proto.props.has(x)) || re.proto.props.get('exec').v?.native !== 'RegExp.prototype.exec'
+    || all.some(x => re.props.has(x) || it.later?.readsProp(re, x) || it.later?.readsProp(re.proto, x));
+};
 const host = (it, re, text) => {
   if (!(re instanceof HObj) || re.kind !== 'regexp' || re.proto !== it.realm.RegExpPrototype || ownWay(it, re)) throw new Stop('not a regular expression');
   if (text.length > (/\)[*+{]/.test(re.source) ? 24 : 4000)) throw new Stop('long text');

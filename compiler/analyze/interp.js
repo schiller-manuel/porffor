@@ -123,6 +123,7 @@ export class Interp {
     this.watched = null; // program variables the global object is not to be asked for
     this.language = nextId; // objects from before are the language's own
     this.touched = new Map(); // given to those by the program, done again at startup
+    this.replaced = new Map(); // of these, what they had before
     this.installing = false; // in a statement of the runtime, nothing of the program ran yet
     this.left = []; // for runtime, those of functions with the variables around them
     this.times = new Map(); // how often those were
@@ -333,6 +334,7 @@ export class Interp {
             this.record(null, () => list.pop());
           }
       }
+      if (old && !l?.has(key)) if (this.replaced.has(o)) this.replaced.get(o).add(key); else this.replaced.set(o, new Set([ key ]));
       if (l) l.add(key); else this.touched.set(o, new Set([ key ]));
     }
   }

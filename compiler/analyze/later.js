@@ -60,6 +60,7 @@ export class Later {
     this.sloppy = true; // this can be the global object
     this.ours = false; // in the runtime, which adds nothing to the language's objects and goes through nothing of the global one
     this.by = PROGRAM; // what runs it
+    this.program = false; // something of the program was left
     this.language = new Map(); // names given to the language's own objects, with those objects or null
     this.changes = new Set(); // those that anything can be given to, undefined for any
     this.globals = new Set(); // and to the global object
@@ -75,6 +76,7 @@ export class Later {
     this.sloppy = sloppy;
     this.ours = ours;
     this.by = this.it.installing ? RUNTIME : PROGRAM;
+    this.program ||= !this.it.installing;
     this.scan(node, env);
     for (;;) {
       if (this.bodies.length) this.body(...this.bodies.pop());
@@ -109,7 +111,7 @@ export class Later {
   }
   given() {
     const n = this.objects.size;
-    for (const [ o, keys ] of this.it.touched) for (const k of keys) if ((this.readsAny || this.listsAny) && (this.globalHeld || o !== this.it.realm.global) || this.asks(o, isIndex(k) ? ELEMENT : k)) {
+    for (const [ o, keys ] of this.it.touched) for (const k of keys) if ((this.readsAny || this.listsAny) && (this.globalHeld || o !== this.it.realm.global) || this.asks(o, isIndex(k) ? ELEMENT : k) || this.unasked(o, k)) {
       const p = o.props.get(k);
       if (p) for (const v of [ p.v, p.get, p.set ]) if (v instanceof HObj) this.reach(v);
     }
@@ -298,6 +300,16 @@ export class Later {
     if (!(o instanceof HObj)) this.added.add(k); else if (this.adds.has(o)) this.adds.get(o).add(k); else this.adds.set(o, new Set([ k ]));
   }
 
+  // functions of the language use what its prototypes have without naming it: join for the text of an array
+  unasked(o, key) {
+    const { realm, replaced, touched, language } = this.it;
+    if (!this.program) return false;
+    while (o && (o.id >= language || !o.props.has(key))) o = o.proto;
+    if (!o || o === realm.ObjectPrototype || o === realm.FunctionPrototype || touched.get(o)?.has(key) && !replaced.get(o)?.has(key)) return false;
+    const path = realm.paths.get(o);
+    return path === undefined ? o.kind === 'object' : path.endsWith('.prototype') || path === 'Promise' && key === 'resolve';
+  }
+
   // base: only read, called or compared
   scan(node, env, base = false) {
     if (!node) return;
@@ -338,6 +350,7 @@ export class Later {
         break;
       case 'ForInStatement': case 'ForOfStatement':
         if (node.type === 'ForInStatement') this.readsAny |= this.by; else this.iterates();
+        if (node.await) this.reads.add(this.it.known('asyncIterator'));
         if (node.left.type !== 'VariableDeclaration') this.target(node.left, env); else for (const d of node.left.declarations) this.target(d.id, env);
         this.scan(node.right, env);
         this.scan(node.body, env);
@@ -371,7 +384,9 @@ export class Later {
         break;
       }
       case 'TaggedTemplateExpression': this.after.push(() => this.gone(node.tag, node.quasi.expressions, env)); break;
+      case 'ClassExpression': if (node.superClass) this.reads.add('prototype'); break;
       case 'ClassDeclaration': case 'FunctionDeclaration':
+        if (node.superClass) this.reads.add('prototype');
         if (node.id) { const c = this.cell(node.id, env); if (c && (node.type === 'ClassDeclaration' || c.value === undefined)) this.cellWritten(c); }
         break;
     }
@@ -441,12 +456,12 @@ export class Later {
   writesProp(o, key) {
     if (this.moves(o, key)) return true;
     if (o === this.it.realm.global) return this.globalHeld && (this.readsAny | this.listsAny) >= PROGRAM || this.globals.has(String(key)) || this.globals.has('*') || this.reads.has(isIndex(key) ? ELEMENT : key);
-    if (o.id < this.it.language) return this.readsAny >= PROGRAM || this.gives(o, key) || this.asks(o, isIndex(key) ? ELEMENT : key);
+    if (o.id < this.it.language) return this.readsAny >= PROGRAM || this.gives(o, key) || this.asks(o, isIndex(key) ? ELEMENT : key) || this.unasked(o, key);
     if (this.exact.get(o)?.has(key)) return true;
     if (this.whole.has(o) || this.widely(o)) return true;
     if (!this.objects.has(o)) return false;
     const k = isIndex(key) ? ELEMENT : key;
-    return this.readsAny || this.listsAny || this.asks(o, k) || this.writes.has(k);
+    return this.readsAny || this.listsAny || this.asks(o, k) || this.writes.has(k) || this.unasked(o, key);
   }
   lists(o) {
     if (o === this.it.realm.global) return this.globals.size > 0;
