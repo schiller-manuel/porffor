@@ -836,6 +836,11 @@ export class Analysis {
     if (f.loose) for (const x of [ f.getter, f.setter ]) { x.loose = x.keep = x.deep = true; x.leaked = f.leaked; }
     for (const r of f.readers) this.push(r);
   }
+  // a global there from the start that nothing removes
+  lasting(name) {
+    const c = this.clsOf(this.realm.global), f = c.fields.get(name);
+    return !c.leaked && !!f && f.exists && !f.absent && !f.accessor;
+  }
   has(c, key) {
     if (this.now) addReader(this.implicit, this.now);
     const list = this.protosOf(c), f = this.field(c, key);

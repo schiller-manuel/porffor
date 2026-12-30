@@ -332,6 +332,17 @@ export const patternNames = (node, out) => {
   return out;
 };
 
+// what an assignment, loop or delete writes to isn't read
+const markTargets = node => {
+  switch (node?.type) {
+    case 'MemberExpression': node._target = true; break;
+    case 'ObjectPattern': for (const x of node.properties) markTargets(x.type === 'Property' ? x.value : x.argument); break;
+    case 'ArrayPattern': for (const x of node.elements) markTargets(x); break;
+    case 'AssignmentPattern': markTargets(node.left); break;
+    case 'RestElement': markTargets(node.argument); break;
+  }
+};
+
 const isFunc = node => node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression';
 const exportName = node => node.name ?? node.value;
 
@@ -1553,9 +1564,10 @@ export default (entrySource, entryFile, opts = {}) => {
           if (path in defines && !shadowed(path.slice(0, path.indexOf('.')))) return parse(`(${defines[path]})`, { module: false }).body[0].expression;
           // ns.name reads the export directly: the namespace object only exists for other uses
           const ns = node.object.type === 'Identifier' && !shadowed(node.object.name) ? map.get(node.object.name)?.ns : null;
-          if (ns && !node.computed) {
+          if (ns && !node.computed && !node._target) {
             const r = resolveExport(ns, node.property.name);
-            if (r) return exportExpr(r);
+            // module.exports() would get module as this
+            if (r && !(r.cjs && r.prop == null && node._called)) return exportExpr(r);
           }
           // import.meta.resolve needs the module system, so only escaping import.meta or .resolve() gets it
           if (!node.computed && node.object.type === 'MetaProperty' && [ 'url', 'filename', 'dirname', 'main' ].includes(node.property.name)) node.object._plainMeta = true;
@@ -1569,6 +1581,7 @@ export default (entrySource, entryFile, opts = {}) => {
           // node's wrapper always gives them
           const x = node.argument.name;
           if (wrapped && !moduleRuntime && node.operator === 'typeof' && node.argument.type === 'Identifier' && !shadowed(x) && (x === 'module' || (x === 'require' && !map.has(x)))) return literal(x === 'module' ? 'object' : 'function');
+          if (node.operator === 'delete') markTargets(node.argument);
           return walkKeys(node);
         }
 
@@ -1628,6 +1641,7 @@ export default (entrySource, entryFile, opts = {}) => {
 
         case 'CallExpression': {
           vmSource(node);
+          node.callee._called = true;
           // eval of a lone identifier reads that binding, so it links like one (eval('require'))
           const code = node.callee.type === 'Identifier' && node.callee.name === 'eval' && !shadowed('eval') && node.arguments.length === 1 ? constString(node.arguments[0], {}) : null;
           if (code != null && /^\s*[A-Za-z_$][\w$]*\s*$/.test(code)) return walk(ident(code.trim()));
@@ -1645,10 +1659,9 @@ export default (entrySource, entryFile, opts = {}) => {
           const target = node.left ?? node.argument;
           if (target.type === 'Identifier' && imported[target.name] && !shadowed(target.name)) return throwExpr('Assignment to constant variable.', 'TypeError');
           // written, so not folded like a read of process.env.NODE_ENV
-          target._target = true;
+          markTargets(target);
           return walkKeys(node);
         }
-
         case 'Property':
         case 'MethodDefinition':
         case 'PropertyDefinition':
@@ -1712,6 +1725,7 @@ export default (entrySource, entryFile, opts = {}) => {
         case 'ForInStatement':
         case 'ForOfStatement': {
           const head = node.init ?? node.left;
+          markTargets(node.left);
           scoped(head?.type === 'VariableDeclaration' && head.kind !== 'var' ? lexicalNames([ head ], []) : [], () => walkKeys(node));
           return node;
         }
@@ -1916,7 +1930,7 @@ export default (entrySource, entryFile, opts = {}) => {
           }
           if (r.global) { map.set(imp.local, r.global); continue; }
           if (imp.deferred && imp.name === '*') { map.set(imp.local, dnsName(imp.dep)); continue; }
-          if (r.ns) { map.set(imp.local, r.ns.esm ? { ns: r.ns } : nsName(r.ns)); continue; }
+          if (r.ns) { map.set(imp.local, { ns: r.ns }); continue; }
           // cjs exports are read once after the module ran
           const name = globalName(mod, imp.local);
           map.set(imp.local, name);
