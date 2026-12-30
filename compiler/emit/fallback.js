@@ -626,61 +626,161 @@ export default (Body, Emitter) => {
     b.line(`tk = ${b.em.conv(b.builtin(big ? '__ecma262_ToPropertyKey' : '__ecma262_ToPrimitive_String', [ { av: ANY, rep: 'box', code: 'tk' } ]), 'box')};`);
     b.line('}');
   };
-  E.typedHas = function () {
-    return this.helper('#typed_has', box2, C.i32, b => {
-      const { layout } = this;
-      const sets = new Map();
-      for (const c of layout.types) if (c.kind === 'array' || c.kind === 'object') {
-        const names = c.kind === 'array' ? [ 'length' ] : [ ...c.fields.values() ].filter(f => f.exists && !isPrivate(f.name) && !isSymbolName(f.name) && !f.absent).map(f => f.name);
-        const more = c.more ? layout.group(c.more).off : 0;
-        if (!names.length && !more) continue;
-        const key = `${c.kind === 'array'} ${more} ${JSON.stringify(names)}`, e = sets.get(key);
-        if (e) e.classes.push(c.cid); else sets.set(key, { classes: [ c.cid ], names, more, array: c.kind === 'array' });
+  // functions about classes and names only known when all of the program is written
+  E.lastly = function (name, params, ret, size, write) {
+    let l = this.lasts.get(name);
+    if (!l) this.lasts.set(name, l = { f: this.link.newFunc({ name, params, retType: ret }), size, write, written: -1 });
+    return `\x01F${l.f.index}\x01`;
+  };
+  E.writeLasts = function () {
+    for (let again = true; again;) {
+      again = false;
+      for (const l of this.lasts.values()) if (l.written !== l.size()) {
+        l.written = l.size();
+        const b = this.scratch(l.f);
+        l.write.call(this, b);
+        b.end('');
+        again = true;
       }
-      b.line('const u32 o = (u32)to; const u64* names = 0; u32 count = 0, more = 0; int array = 0;');
+    }
+  };
+  // a number for each name that can be asked for at runtime, 0 for others
+  E.nameId = function (name) {
+    if (!this.nameIds.has(name)) this.nameIds.set(name, this.nameIds.size + 1);
+    return this.nameIds.get(name);
+  };
+  E.nameOf = function () {
+    return this.lastly('#typed_name', [ { name: '#s', type: C.u64 } ], C.u32, () => this.nameIds.size, b => {
+      const starts = new Map();
+      for (const [ name, id ] of this.nameIds) {
+        if (isSymbolName(name)) { b.line(`if (ts == ${this.str(name)}) return ${id};`); continue; }
+        const at = name.length << 8 | name.charCodeAt(0) & 0xff, l = starts.get(at);
+        if (l) l.push(name); else starts.set(at, [ name ]);
+      }
+      const is = x => /^[\x00-\xff]{1,8}$/.test(x) ? `str_is(ts, ${x.length}, 0x${[ ...x ].map(c => c.charCodeAt(0).toString(16).padStart(2, '0')).reverse().join('')}ull)` : `str_eq_slow(ts, ${this.str(x)})`;
+      b.line(`if ((ts >> 43 & 0xFF) != ${TYPES.symbol}) switch (SLEN(ts) ? SLEN(ts) << 8 | *SCHARS(ts) : 0) {`);
+      for (const [ at, names ] of starts) b.line(`case ${at}: ${names.map(x => `if (${is(x)}) return ${this.nameIds.get(x)};`).join(' ')} break;`);
+      b.line('}');
+      b.line('return 0;');
+    });
+  };
+  // answers for names only known at runtime stay until the next collection. 2 is added to those that can change
+  const remembered = (b, find) => {
+    b.line('static struct { u64 key; u32 cls, count, yes; } asked[256];');
+    b.line('const u32 cls = CID((u32)to), at = ((u32)(tk ^ tk >> 32) ^ cls << 7) * 2654435769u >> 24;');
+    b.line('if (LIKELY(asked[at].key == tk && asked[at].cls == cls && asked[at].count == porf_gc_count)) return asked[at].yes;');
+    b.line(`const u32 r = ${find}(to, tk);`);
+    b.line('if (r < 2 && (ISSTR(tk) || ISNUM(tk))) { (void)str_seal(tk); asked[at].key = tk; asked[at].cls = cls; asked[at].count = porf_gc_count; asked[at].yes = r; }');
+    b.line('return r & 1;');
+  };
+  const text = b => `const u64 s = (tk >> 43 & 0xFF) == ${TYPES.symbol} ? tk : box_str(tk);`;
+  // whether an object has such a property itself
+  E.typedHas = function (av) {
+    for (const c of av.o) this.asked.add(c);
+    return this.helper('#typed_has', box2, C.i32, b => remembered(b, this.typedOwn()));
+  };
+  E.typedOwn = function () {
+    return this.lastly('#typed_own', box2, C.u32, () => this.asked.size, b => {
+      const { layout } = this, sets = new Map();
+      key(b);
+      b.line(`const u32 o = (u32)to; ${text(b)}`);
+      b.line('u32 more = 0;');
       b.line('switch (CID(o)) {');
-      for (const { classes, names, more, array } of sets.values()) {
-        const list = names.length ? `static const u64 list[] = { ${names.map(x => this.str(x)).join(', ')} }; names = list; count = ${names.length};` : '';
-        b.line(`${classes.map(x => `case ${x}:`).join(' ')} { ${list}${more ? ` more = ${more};` : ''}${array ? ' array = 1;' : ''} break; }`);
+      for (const c of layout.types) if (this.asked.has(c)) {
+        const names = c.kind === 'array' ? [ 'length' ] : [ ...c.fields.values() ].filter(f => f.exists && !isPrivate(f.name) && !isSymbolName(f.name)).map(f => f.name);
+        const more = c.more ? layout.group(c.more).off : 0, k = `${c.kind === 'array'} ${more} ${JSON.stringify(names)}`, l = sets.get(k);
+        if (l) l.classes.push(c.cid); else sets.set(k, { classes: [ c.cid ], names, more, array: c.kind === 'array' });
       }
-      b.line('default: return 0; }');
-      b.line('for (u32 i = 0; i < count; i++) if (str_eq(tk, names[i])) return 1;');
-      if (sets.size && [ ...sets.values() ].some(x => x.array)) b.line(`if (array) { const i64 at = d2idx(key_num(tk)); if (at >= 0 && at < LEN(o) && str_eq(num_str((double)at), tk)) return !(ELKIND(ELS(o)) & GAPS) || ${this.typedGet()}(to, tk) != JV_UNDEFINED_BITS; }`);
+      for (const { classes, names, more, array } of sets.values()) {
+        b.line(`${classes.map(x => `case ${x}:`).join(' ')} {`);
+        if (array) b.line(`const i64 at = d2idx(ISNUM(tk) ? UD(tk) : key_num(tk)); if (at >= 0 && (ISNUM(tk) || str_eq(num_str((double)at), s))) return 2 | (at < LEN(o) && (!(ELKIND(ELS(o)) & GAPS) || ${this.typedGet({ o: layout.types.filter(c => c.kind === 'array' && this.asked.has(c)) })}(to, tk) != JV_UNDEFINED_BITS));`);
+        if (names.length) b.line(`switch (${this.nameOf()}(s)) { ${names.map(x => `case ${this.nameId(x)}:`).join(' ')} return 1; }`);
+        b.line(more ? `more = ${more}; break;` : 'return 0;');
+        b.line('}');
+      }
+      b.line('}');
       if ([ ...sets.values() ].some(x => x.more)) {
         b.line('if (more) {');
         b.line('const u64 m = M(Raw8, o, more);');
         b.line('if (m != JV_UNDEFINED_BITS) {');
-        b.line(`return ${this.conv(b.gen(callOf(ident('__Object_hasOwn'), [ b.operand({ av: OBJECT, rep: 'box', code: 'm' }), b.operand({ av: STRING, rep: 'box', code: 'tk' }) ]), BOOLEAN), 'b')};`);
+        b.line(`return 2 | ${this.conv(b.gen(callOf(ident('__Object_hasOwn'), [ b.operand({ av: OBJECT, rep: 'box', code: 'm' }), b.operand({ av: new AV(S | SYM), rep: 'box', code: 's' }) ]), BOOLEAN), 'b')};`);
         b.line('}');
+        b.line('return 2;');
         b.line('}');
       }
       b.line('return 0;');
     });
   };
-  // which of these a name is
-  E.nameLookup = function (f, ids) {
-    const b = this.scratch(f), starts = new Map();
-    for (const [ name, id ] of ids) {
-      if (isSymbolName(name)) { b.line(`if (ts == ${this.str(name)}) return ${id};`); continue; }
-      const at = name.length << 8 | name.charCodeAt(0) & 0xff, l = starts.get(at);
-      if (l) l.push(name); else starts.set(at, [ name ]);
-    }
-    b.line(`if ((ts >> 43 & 0xFF) != ${TYPES.symbol}) switch (SLEN(ts) ? SLEN(ts) << 8 | *SCHARS(ts) : 0) {`);
-    for (const [ at, names ] of starts) b.line(`case ${at}: ${names.map(x => `if (str_eq_slow(ts, ${this.str(x)})) return ${ids.get(x)};`).join(' ')} break;`);
-    b.line('}');
-    b.line('return 0;');
-    b.end('');
+  // or one of its prototypes
+  E.typedIn = function (av) {
+    this.typedHas(av);
+    for (const c of av.o) for (let p = c.proto; p && isTyped(p); p = p.proto) this.asked.add(p);
+    return this.helper('#typed_in', box2, C.i32, b => remembered(b, this.typedAbove()));
   };
-  E.typedGet = function () {
-    return this.helper('#typed_get', box2, C.u64, b => {
-      const { a, layout } = this, ids = new Map(), lookup = this.link.newFunc({ name: '#typed_name', params: [ { name: '#s', type: C.u64 } ], retType: C.u32 });
+  E.typedAbove = function () {
+    return this.lastly('#typed_above', box2, C.u32, () => this.asked.size, b => {
+      const ways = new Map(), protos = new Map();
+      key(b);
+      b.line('u32 o = (u32)to, some = 0;');
+      b.line('for (;;) {');
+      b.line(`const u32 r = ${this.typedOwn()}(TYPED_B | o, tk);`);
+      b.line('if (r & 1) return r;');
+      b.line('some |= r;');
+      b.line('switch (CID(o)) {');
+      for (const c of this.layout.types) if (this.asked.has(c) && c.proto) {
+        const p = c.proto, way = isTyped(p) ? `o = ${b.above(c, p, 'o')}; continue;` : `goto P${protos.get(p.single) ?? (protos.set(p.single, protos.size), protos.size - 1)};`, l = ways.get(way);
+        if (l) l.push(c.cid); else ways.set(way, [ c.cid ]);
+      }
+      for (const [ way, l ] of ways) b.line(`${l.map(x => `case ${x}:`).join(' ')} ${way}`);
+      b.line('}');
+      b.line('return some;');
+      b.line('}');
+      for (const [ o, n ] of protos) {
+        b.line(`P${n}: {`);
+        b.line(`return 2 | ${this.conv(b.gen({ type: 'BinaryExpression', operator: 'in', left: b.operand({ av: new AV(S | SYM | NUM), rep: 'box', code: 'tk' }), right: this.a.clsOf(o).realm ? this.realmNode(o) : b.operand(b.staticV(o)) }, BOOLEAN), 'b')};`);
+        b.line('}');
+      }
+    });
+  };
+  // what was found lately by class and name: a constant, or where the field is and how to box it
+  E.typedGet = function (av) {
+    for (const c of av.o) for (let p = c; p && isTyped(p) && !this.read.has(p); p = p.proto) this.read.add(p);
+    if (!this.ways) {
+      this.ways = new Map();
+      this.extra.push({ text: 'typedef struct { u64 key, value; u32 cls, count, way, off; } typed_place;' });
+    }
+    const find = this.typedFind();
+    return this.lastly('#typed_get', box2, C.u64, () => this.ways.size, b => {
+      b.line('static typed_place places[512];');
+      b.line('const u32 o = (u32)to, cls = CID(o);');
+      b.line('typed_place* const e = &places[((u32)(tk ^ tk >> 32) ^ cls << 7) * 2654435769u >> 23];');
+      b.line('if (LIKELY(e->key == tk && e->cls == cls && e->count == porf_gc_count)) switch (e->way) {');
+      b.line('case 0: return e->value;');
+      for (const [ text, n ] of this.ways) b.line(`case ${n}: return ${text.replace('@', 'e->off')};`);
+      b.line('}');
+      b.line(`return ${find}(to, tk, (u64)e);`);
+    });
+  };
+  E.typedFind = function () {
+    return this.lastly('#typed_find', [ ...box2, { name: '#e', type: C.u64 } ], C.u64, () => this.read.size, b => {
+      const { a, layout, ways } = this;
+      // a field of the object itself is at the same place in all of its class
+      const place = v => {
+        const at = /^(str_seal\()?M\(G(\d+), o, (\d+)\)(\)?)$/.exec(v.code);
+        if (layout.isConst(v.av)) return `v = ${this.conv(v, 'box')}; goto known;`;
+        if (!at) return `return ${this.conv(v, 'box')};`;
+        const text = this.conv({ ...v, code: `${at[1] ?? ''}M(Any_${CTYPE[v.rep]}, o, @)${at[4]}` }, 'box');
+        if (!ways.has(text)) ways.set(text, ways.size + 1);
+        return `way = ${ways.get(text)}; off = ${at[3]}; v = ${this.conv(v, 'box')}; goto known;`;
+      };
       const named = list => {
         if (!list.length) return [];
-        const cases = list.map(([ name, code ]) => { if (!ids.has(name)) ids.set(name, ids.size + 1); return `case ${ids.get(name)}: return ${code};`; });
-        return [ `if (!known) { known = 1; name = \x01F${lookup.index}\x01(s); }`, `switch (name) { ${cases.join('\n')} }` ];
+        const cases = list.map(([ name, v ]) => `case ${this.nameId(name)}: ${typeof v === 'string' ? `return ${v};` : place(v)}`);
+        return [ `if (!known) { known = 1; name = ${this.nameOf()}(s); }`, `switch (name) { ${cases.join('\n')} }` ];
       };
+      b.line('u32 way = 0, off = 0, alike = 1; u64 v;');
       key(b);
-      b.line(`u32 o = (u32)to, name = 0, known = 0; const u64 s = (tk >> 43 & 0xFF) == ${TYPES.symbol} ? tk : box_str(tk);`);
+      b.line(`u32 o = (u32)to, name = 0, known = 0; ${text(b)}`);
       b.line('for (;;) switch (CID(o)) {');
       // classes that are read alike share a case
       const shared = new Map(), protos = new Map();
@@ -694,7 +794,7 @@ export default (Body, Emitter) => {
         if (!protos.has(p.single)) protos.set(p.single, protos.size);
         return `goto P${protos.get(p.single)};`;
       };
-      for (const c of layout.types) if (c.whole || c.more || c.kind === 'array') {
+      for (const c of layout.types) if (this.read.has(c) && (c.whole || c.more || c.kind === 'array')) {
         const lines = [], list = [], line = s => { if (c.more) b.line(s); else lines.push(s); };
         if (c.more) b.line(`case ${c.cid}: {`);
         if (c.kind === 'array') {
@@ -704,7 +804,7 @@ export default (Body, Emitter) => {
           list.push([ 'length', 'BD((double)LEN(o))' ]);
         } else for (const f of c.fields.values()) if (f.exists && !f.accessor) {
           const v = field(c, f);
-          if (!v.effect) list.push([ f.name, this.conv(v, 'box') ]);
+          if (!v.effect) list.push([ f.name, v ]);
         }
         if (c.kind === 'func') for (const [ name, code ] of [ [ 'name', this.str(c.fn.jsName) ], [ 'length', this.literal(constAV(c.fn.length ?? 0), 'box') ] ]) if (!list.some(x => x[0] === name)) list.push([ name, code ]);
         named(list).forEach(line);
@@ -716,27 +816,32 @@ export default (Body, Emitter) => {
           const has = b.gen(callOf(ident('__Object_hasOwn'), [ b.operand(m), b.operand(k) ]), BOOLEAN);
           b.line(`if (${this.conv(has, 'b')}) return ${this.conv(b.gen(memberAt(b.operand(m), b.operand(k))), 'box')};`);
           b.line('}');
+          b.line('alike = 0;');
           b.line(up(c));
           b.line('}');
         } else add(c, [ ...lines, up(c) ]);
       }
-      for (const c of layout.types) if (!(c.whole || c.more || c.kind === 'array') && c.kind === 'object' && c.single) {
+      for (const c of layout.types) if (this.read.has(c) && !(c.whole || c.more || c.kind === 'array') && c.kind === 'object' && c.single) {
         const list = [];
-        for (const f of c.fields.values()) if (f.exists && !f.accessor && (f.stored || layout.isConst(a.lookup(c, f.name)))) list.push([ f.name, this.conv(field(c, f), 'box') ]);
+        for (const f of c.fields.values()) if (f.exists && !f.accessor && (f.stored || layout.isConst(a.lookup(c, f.name)))) list.push([ f.name, field(c, f) ]);
         add(c, [ ...named(list), up(c) ]);
       }
       for (const [ text, cids ] of shared) { b.line(cids.map(x => `case ${x}:`).join(' ') + ' {'); b.line(text); b.line('}'); }
       b.line('default: return JV_UNDEFINED_BITS; }');
       b.line('return JV_UNDEFINED_BITS;');
+      // texts that can still grow would change under their address
+      b.line('known: if (alike && (!way || o == (u32)to) && (tk == s || ISNUM(tk))) { (void)str_seal(tk); *(typed_place*)te = (typed_place){ tk, v, CID((u32)to), porf_gc_count, way, off }; }');
+      b.line('return v;');
       for (const [ o, n ] of protos) {
         b.line(`P${n}: {`);
-        const k = { av: new AV(S | SYM), rep: 'box', code: 's' };
+        const k = { av: new AV(S | SYM), rep: 'box', code: 's' }, p = () => a.clsOf(o).realm ? this.realmNode(o) : b.operand(b.staticV(o));
+        b.line(`if (!known) name = ${this.nameOf()}(s);`);
+        b.line(`if (name == ${this.nameId('__proto__')}) return ${this.conv(b.gen(p()), 'box')};`);
         if (o.native === 'RegExp') this.link.wantAll('RegExp');
-        if (o.native === 'RegExp') b.line(`return ${this.conv(b.builtin('__Porffor_object_getWithReceiver', [ b.gen(this.realmNode(o)), k, { av: OBJECT, rep: 'box', code: 'to' } ]), 'box')};`);
-          else b.line(`return ${this.conv(b.gen(memberAt(a.clsOf(o).realm ? this.realmNode(o) : b.operand(b.staticV(o)), b.operand(k))), 'box')};`);
+        if (o.native === 'RegExp') b.line(`return ${this.conv(b.builtin('__Porffor_object_getWithReceiver', [ b.gen(p()), k, { av: OBJECT, rep: 'box', code: 'to' } ]), 'box')};`);
+          else b.line(`return ${this.conv(b.gen(memberAt(p(), b.operand(k))), 'box')};`);
         b.line('}');
       }
-      this.nameLookup(lookup, ids);
     });
   };
   E.typedSet = function () {
@@ -1135,7 +1240,8 @@ export default (Body, Emitter) => {
       case 'in': {
         const { sym } = this.av(i.a[0]), k = constOf(this.av(i.a[0])), key = sym ? symbolName(sym) : k ? String(k.v) : null;
         if (this.a.numbers(this.av(i.a[0])) && v(1).av.o.every(x => x.kind === 'array')) return this.split(v(1), o => this.hasIndex(o, v(0), done), o => give({ type: 'BinaryExpression', operator: 'in', left: this.operand(v(0)), right: this.operand(o) }));
-        return this.split(v(1), o => this.dispatch(o.av.o, o.code, c => { const yes = this.a.contains(c, key); return { text: String(yes), v: yes }; }, yes => done(this.em.constV(yes))),
+        return this.split(v(1), o => key === null ? done({ av: BOOLEAN, rep: 'b', code: this.temp('int', `${this.em.typedIn(o.av)}(${this.em.conv(o, 'box')}, ${this.em.conv(v(0), 'box')})`) })
+          : this.dispatch(o.av.o, o.code, c => { const yes = this.a.contains(c, key); return { text: String(yes), v: yes }; }, yes => done(this.em.constV(yes))),
           o => give({ type: 'BinaryExpression', operator: 'in', left: this.operand(v(0)), right: this.operand(o) }));
       }
       case 'defprop': return this.define1(v(0), i.x, v(1));

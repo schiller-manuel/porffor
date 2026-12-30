@@ -344,7 +344,7 @@ const madeInC = text => {
   return parts.filter((_, n) => n % 2 || n === parts.length - 1).reduce((r, x) => join(r, IN_C.find(([ p ]) => p.test(x.trim()))?.[1] ?? ANY), BOT);
 };
 export const SOME = 'some';
-const CHECKED = new Set([ 'delete', 'bin', 'getprop', 'callm', 'getelem', 'setelem', 'setprop', 'new', 'instanceof', 'toprim', 'call', 'object', 'array' ]);
+const CHECKED = new Set([ 'delete', 'in', 'bin', 'getprop', 'callm', 'getelem', 'setelem', 'setprop', 'new', 'instanceof', 'toprim', 'call', 'object', 'array' ]);
 export class Analysis {
   constructor(it, root, rest, split) {
     // all are set here so objects have one shape
@@ -1159,6 +1159,21 @@ export class Analysis {
       if (p.accessors) this.expose(p);
     }
   }
+  // whether the layout can tell all names an object has and inherits
+  searched(x, k) {
+    if (!isTyped(x) || x.kind !== 'object' && x.kind !== 'array' || x.match) return false;
+    this.anyKey(x);
+    this.anySymbol(objOf(x), k);
+    let p = x;
+    for (; p && isTyped(p); p = p.proto) {
+      if (p.protoSlot || p !== x && (!p.single || p.kind !== 'object')) return false;
+      this.asking(p);
+      if (this.now && !this.frozen) (p.enumerated ??= new Set()).add(this.now);
+      this.ownFields(p);
+      for (const f of p.fields.values()) if (f.exists && f.absent) return false;
+    }
+    return !p || !!p.single;
+  }
   protoOf(x) {
     if (x.loose && !x.fields.has('prototype') && !x.single) this.field(x, 'prototype');
     return this.keyed('proto of ' + x.id, () => {
@@ -1588,11 +1603,17 @@ export class Analysis {
       for (const i of c.suspects ??= (c.ssa.checked ??= c.ssa.instrs.filter(i => CHECKED.has(i.op) || i.op === 'rt' && i.x.name === 'superget' || goesOver(i))).filter(i => {
         if (!c.reach[i.b.id]) return false;
         const v = i.a.length ? c.vals[(goesOver(i) ?? i.a[0]).id] : null;
+        if (i.op === 'in') return !v.sym && !constOf(v) && c.vals[i.a[1].id].o.some(isTyped);
         return c.nodes[i.id]?.makes || c.nodes[i.id]?.above || i.op === 'bin' && (i.x === '==' || i.x === '!=') || v instanceof AV && v.o.some(isTyped);
       })) {
         const over = goesOver(i), v = i.a.length ? c.vals[(over ?? i.a[0]).id] : null, n = c.nodes[i.id];
         if (n?.makes && !n.general && n.makes.some(x => x.loose && !x.realm)) { n.general = true; this.push(n); }
         if (n?.above && !n.general) for (const x of n.above) if (isTyped(x) && x.proto && !x.proto.single && !this.link(x, x.proto)) { this.now = n; this.expose(x); }
+        if (i.op === 'in') {
+          this.now = this.node(c, i);
+          for (const x of c.vals[i.a[1].id].o) if (isTyped(x) && !(x.kind === 'array' && this.numbers(v)) && !this.searched(x, v)) this.expose(x);
+          continue;
+        }
         if (i.op === 'bin') {
           if (i.x !== '==' && i.x !== '!=') continue;
           const w = c.vals[i.a[1].id];
@@ -1620,8 +1641,8 @@ export class Analysis {
               if (!isTyped(x) || x.kind === 'array') continue;
               if (this.keyStrings(V.without(k, NUM | NZ)) === null) {
                 let p = x;
-                while (p && isTyped(p)) p = p.proto;
-                if (!this.named(x) || p && !p.single) this.expose(x);
+                while (p.proto && isTyped(p.proto)) p = p.proto;
+                if (!this.readable(x) || p.proto && !p.proto.single || !this.link(x, p)) this.expose(x);
                 continue;
               }
               for (const s of this.indexes(x, k) ?? []) reach(x, s);
@@ -1949,7 +1970,7 @@ export class Analysis {
         for (const x of o.o) {
           if (x.kind === 'array' && isTyped(x) && this.numbers(k) && o.o.every(y => y.kind === 'array') && isBot(this.read(x.extra))) { yes = no = true; continue; }
           const r = s && typeof s.v === 'string' && !/^\d|^__proto__$/.test(s.v) && !this.it.late.has(s.v) ? this.contains(x, s.v) : null;
-          if (r === null) this.expose(x);
+          if (r === null && (s || !this.searched(x, k))) this.expose(x);
           if (r !== false) yes = true;
           if (r !== true) no = true;
         }
@@ -3017,6 +3038,8 @@ export class Analysis {
   }
   // null for any
   named(x) { return isTyped(x) && (x.kind === 'array' || !x.protoSlot && (x.kind === 'object' && x.ctor === true || x.kind === 'func')); }
+  // by any name, reading only
+  readable(x) { return this.named(x) || isTyped(x) && x.kind === 'object' && !x.protoSlot; }
   wild(x, key) { return x.extra !== null && x.kind !== 'array' && !(x.kind === 'func' && key === 'prototype') && V.canBe(x.facts, key); }
   anyAccessor(x, get, set) {
     this.expose(x);

@@ -190,6 +190,11 @@ export class Emitter {
     this.shifts = false;
     this.statics = new Map();
     this.helpers = main?.helpers ?? new Map();
+    this.lasts = new Map();
+    this.nameIds = new Map();
+    this.asked = new Set();
+    this.read = new Set();
+    this.ways = null;
     this.queue = [];
     this.near = 2000; // so many reads are checked in place, more would only be more code
     // all are set here so objects have one shape
@@ -437,6 +442,7 @@ export class Emitter {
     b.write(f);
     b.guard(f);
     while (this.queue.length) this.emitClone(this.queue.pop());
+    this.writeLasts();
   }
   genericOf(cls) {
     this.link.uses(TYPES.function);
@@ -466,6 +472,7 @@ export class Emitter {
     if ([ ...a.uncaught ?? [] ].some(isTyped)) this.uncaught = this.typedStr();
     for (;;) {
       while (this.queue.length) this.emitClone(this.queue.pop());
+      this.writeLasts();
       this.image.finish();
       if (this.startup()) continue;
       for (const name of a.standIns.keys()) if (!given.has(name) && asked.has(of(name)) && this.link.usesType(name)) {
@@ -1505,7 +1512,7 @@ export class Body {
     if (key === 'name' && cls.kind === 'func' && !a.field(cls, key).exists && !a.wild(cls, key)) return this.constSource(constAV(cls.fn.jsName));
     if (key === a.SPECIES && a.givesSelf(cls)) return { text: 'self', v: { av: objOf(cls), rep: 'ref', code: obj } };
     if (key === 'name' && cls.kind === 'func' || cls.kind === 'array' && a.field(cls, key).exists || a.inExtra(cls, key) || !a.field(cls, key).exists && a.wild(cls, key))
-      return { text: 'more', v: { av, rep: 'box', code: `${this.em.typedGet()}(TYPED_B | ${obj}, ${em.str(key)})`, effect: true } };
+      return { text: 'more', v: { av, rep: 'box', code: `${em.typedGet({ o: [ cls ] })}(TYPED_B | ${obj}, ${em.str(key)})`, effect: true } };
     if (isSymbolName(key)) for (let p = cls; p && !a.field(p, key).exists; p = p.proto)
       if (p.realm && p.single && (!p.single.ownSymbols || p.single.ownSymbols.has(key))) return { text: 'r' + p.id + key, v: { av, rep: 'box', code: `\x01Q${em.realmRef(p.single, key)}\x01` } };
     const f = layout.holder(cls, key);
@@ -1787,7 +1794,7 @@ export class Body {
     if (o.av.f === ARGS) return this.argument(i, k);
     const none = () => this.missing(i);
     const skip = !this.used.has(i) || this.known(i);
-    const any = o => this.assign(i, { av: (this.slow ?? this).av(i), rep: 'box', code: `${this.em.typedGet()}(TYPED_B | ${o.code}, ${this.em.conv(k, 'box')})`, effect: true });
+    const any = o => this.assign(i, { av: (this.slow ?? this).av(i), rep: 'box', code: `${this.em.typedGet(o.av)}(TYPED_B | ${o.code}, ${this.em.conv(k, 'box')})`, effect: true });
     this.split(o, o => {
       if (skip) return;
       const arrays = this.arrays(o.av), objects = o.av.o.filter(x => x.kind !== 'array');
@@ -1854,7 +1861,7 @@ export class Body {
     this.assign(i, load);
     if (extra) {
       this.line(`} else if (${at} < 0) {`);
-      this.assign(i, { av: (this.slow ?? this).av(i), rep: 'box', code: `${this.em.typedGet()}(TYPED_B | ${o.code}, ${this.em.conv(k, 'box')})`, effect: true });
+      this.assign(i, { av: (this.slow ?? this).av(i), rep: 'box', code: `${this.em.typedGet(o.av)}(TYPED_B | ${o.code}, ${this.em.conv(k, 'box')})`, effect: true });
     }
     this.line('} else {');
     this.missing(i);
