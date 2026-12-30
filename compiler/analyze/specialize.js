@@ -102,13 +102,13 @@ const inLoop = ssa => {
 };
 const repeated = c => { for (const n of c.callers) if (n.c !== c && inLoop(n.c.ssa).has(n.i.b)) return true; return false; };
 const specialize = (a, c) => {
-  if (c.fn.program || c.fn.hasTry || c.fn.async || c.fn.generator || c.ssa.ops.has('rt') && c.ssa.instrs.some(i => i.op === 'rt' && i.x.name === 'getiter')) return null;
+  if (c.fn.program || c.fn.async || c.fn.generator || c.ssa.ops.has('rt') && c.ssa.instrs.some(i => i.op === 'rt' && i.x.name === 'getiter')) return null;
   // compiled for size, and as fast without
   if (c.fn.unit === 'temporal') return null;
   if (c.ssa.instrs.length > (repeated(c) ? 3 * LARGE : LARGE) && !inLoop(c.ssa).size) return null;
   const f = new Clone(c.id, c.cls, c.fn, c.ssa);
   f.thisv = c.thisv; f.args = c.args; f.argc = c.argc; f.ret = c.ret; f.env = c.env; f.custom = c.custom;
-  f.mem = c.mem; f.sloppy = c.sloppy; f.wraps = c.wraps; f.nz = c.nz; f.self = c.self; f.newt = c.newt;
+  f.mem = c.mem; f.thrown = c.thrown; f.caught = c.caught; f.sloppy = c.sloppy; f.wraps = c.wraps; f.nz = c.nz; f.self = c.self; f.newt = c.newt;
   f.rest = c.rest; f.all = c.all; f.argcs = c.argcs; f.generic = c.generic; f.merged = c.merged; f.within = c.within;
   for (const n of c.nodes) if (n?.general) f.nodes[n.i.id] = { c: f, i: n.i, queued: false, general: true, last: null };
   f.general = c;

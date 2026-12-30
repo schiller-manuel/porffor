@@ -1451,8 +1451,6 @@ export class Analysis {
       case 'setvar': if (val(0) !== BOT) this.write(this.varSlot(val(0), i.x), val(1)); return;
       case 'getmem': {
         this.read(this.memSlot(c, i.x));
-        // the fast version starts from what is known of the other one
-        if (this.assume) return (c.general ?? c).vals[i.id];
         c.ssa.sees ??= reaching(c.ssa);
         return c.ssa.sees.get(i).reduce((r, w) => c.reach[w.b.id] ? join(r, c.vals[w.a[0].id]) : r, BOT);
       }

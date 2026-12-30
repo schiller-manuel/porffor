@@ -85,7 +85,7 @@ export class FuncInfo {
     this.selfBinding = null;
     this.cls = null; // the class a constructor or its fields belong to
     // all are set here so objects have one shape
-    this.module = this.bigints = this.hasTry = this.texts = this.argsObject = this.made = this.unit = this.isStatic = this.inParams = this.loops = this.home = this.thisBinding = this.label = this._writes = undefined;
+    this.module = this.bigints = this.texts = this.argsObject = this.made = this.unit = this.isStatic = this.inParams = this.loops = this.home = this.thisBinding = this.label = this._writes = undefined;
     this.outer = null; // variables of functions around it used in it
     this.inner = this.copies = this.library = this.thisType = this.shared = this.constructed = this.method = undefined;
   }
@@ -675,7 +675,6 @@ export default (program, { module = false, outside = null, shared = null } = {})
       }
 
       case 'TryStatement': {
-        f.hasTry = true;
         visit(node.block, scope, f, tries + 1);
         if (node.handler) {
           const s = new Scope(f, scope, node.handler), inner = node.finalizer ? tries + 1 : tries;
