@@ -4,7 +4,7 @@ import { Slot, known, LISTED } from './index.js';
 import { ERRORS } from '../library/names.js';
 import { CALLING } from '../library/names.js';
 import * as V from './value.js';
-import { isPrivate, OBJECT, symbolName, constAV, SYMBOL, AV, BOT, U, S, I, NAN, O, TDZ, NIL, N, ANY, UNDEF, NULL, STRING, NUMBER, BOOLEAN, LENGTH, join, objOf, constOf, int, withFlags } from './value.js';
+import { isBot, isPrivate, OBJECT, symbolName, constAV, SYMBOL, AV, BOT, U, S, I, NAN, O, TDZ, NIL, N, ANY, UNDEF, NULL, STRING, NUMBER, BOOLEAN, LENGTH, join, objOf, constOf, int, withFlags } from './value.js';
 
 const MAYBE_STRING = join(STRING, UNDEF), INDEX = int(-1, 2 ** 30);
 const expose = (a, ...list) => { for (const v of list) if (v) for (const x of v.o) if (!x.realm) a.expose(x); };
@@ -68,7 +68,7 @@ const runs = (a, x, seen, good) => {
   // errors are made text from what these give
   if (all[0].o.some(y => y.native === 'Error.prototype.toString')) for (const k of [ 'name', 'message' ]) {
     const by = a.accessors(x, k);
-    converts(a, by.length ? by.reduce((r, f) => join(r, a.callBack(a.read(f.getter), objOf(x), [])), a.read(by[0])) : a.lookup(x, k), seen, good);
+    converts(a, by.length ? by.reduce((r, f) => join(r, a.gives(f, x)), BOT) : a.lookup(x, k), seen, good);
   }
   return true;
 };
@@ -175,20 +175,22 @@ const ownNames = (a, x) => {
 const described = (a, i, o, k) => {
   if (o.f & ~N || !o.o.every(x => known(x) && (x.kind === 'object' || x.kind === 'func' || x.kind === 'array') && !x.wraps)) return null;
   if (o.f) a.throws('TypeError');
-  const key = k && (k.sym ? symbolName(k.sym) : constOf(k)?.v), d = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'descriptor'), put = (k, v) => a.writeField(a.field(d, k), v, true);
+  const keys = k && (k.sym ? [ symbolName(k.sym) ] : a.keyStrings(k)), sure = keys?.every(x => !/^\d/.test(x)), d = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'descriptor'), put = (k, v) => a.writeField(a.field(d, k), v, true);
+  const data = v => { if (!isBot(v)) { put('value', v); put('writable', BOOLEAN); } };
   a.expose(d);
   for (const x of o.o) {
     a.expose(x);
-    for (const n of typeof key === 'string' && !/^\d/.test(key) ? [ key ] : ownNames(a, x)) {
-      if (n === 'length' && x.kind === 'array') { put('value', LENGTH); continue; }
+    for (const n of sure ? keys : ownNames(a, x)) {
+      if (n === 'length' && x.kind === 'array') { data(LENGTH); continue; }
       const f = a.field(x, n), v = a.read(f);
       if (f.accessor) for (const [ n, s ] of [ [ 'get', f.getter ], [ 'set', f.setter ] ]) { const v = join(withFlags(a.read(s), O), UNDEF); expose(a, v); put(n, v); }
-      put('value', x.kind === 'func' && /^(name|length|prototype)$/.test(n) ? a.lookup(x, n) : v);
+      data(x.kind === 'func' && /^(name|length|prototype)$/.test(n) ? a.lookup(x, n) : v);
     }
-    for (const s of [ x.elem, x.extra ]) if (s) put('value', a.read(s));
+    if (sure && !x.anyName && !x.anyText) continue;
+    for (const s of [ x.elem, x.extra ]) if (s) data(a.read(s));
     if (x.anyAccess) for (const [ n, s ] of [ [ 'get', x.anyAccess.getter ], [ 'set', x.anyAccess.setter ] ]) { const v = join(withFlags(a.read(s), O), UNDEF); expose(a, v); put(n, v); }
   }
-  for (const k of [ 'writable', 'enumerable', 'configurable' ]) put(k, BOOLEAN);
+  for (const k of [ 'enumerable', 'configurable' ]) put(k, BOOLEAN);
   return objOf(d);
 };
 const promise = (a, i, v) => {
@@ -302,7 +304,8 @@ const OTHERS = {
     return list(a, i, args.length > 1 ? calls(a, args[1], args[2], [ e, LENGTH ]) : e);
   },
   'Object.defineProperty': (a, c, i, t, [ o, k, d ]) => {
-    if (!d || o.f & ~O || !o.f && !o.o.length || !o.o.every(x => known(x) || x.realm) || d.f || !d.o.length || !d.o.every(x => known(x) && x.kind === 'object' && !x.accessors && !x.protoSlot && (!x.proto || x.proto.realm))) return null;
+    if (!d || o.f & ~O || !o.f && !o.o.length || !o.o.every(x => known(x) || x.realm) || d.f & O || !d.o.every(x => known(x) && x.kind === 'object' && !x.accessors && !x.protoSlot && (!x.proto || x.proto.realm))) return null;
+    if (!d.o.length) { a.throws('TypeError'); return BOT; }
     // descriptors inherit these too
     if ([ 'value', 'get', 'set', 'writable', 'enumerable', 'configurable' ].some(x => { const f = a.field(a.ObjectPrototype, x); a.read(f); return f.exists; })) return null;
     const has = key => d.o.some(x => { const f = a.field(x, key); a.read(f); return f.exists; }), at = key => d.o.reduce((r, x) => join(r, a.lookup(x, key)), BOT);
@@ -322,7 +325,10 @@ const OTHERS = {
       if (live) {
         a.renamed(k, ANY);
         plain(a, [ k ]);
-        for (const x of o.o) a.anyAccessor(x, has('get') ? withFlags(at('get'), 0) : BOT, has('set') ? withFlags(at('set'), 0) : BOT);
+        for (const x of o.o) {
+          a.anyAccessor(x, has('get') ? withFlags(at('get'), 0) : BOT, has('set') ? withFlags(at('set'), 0) : BOT);
+          if (has('value')) a.setAny(x, v, k);
+        }
         expose(a, d);
         a.throws('TypeError');
         return o;
@@ -351,7 +357,8 @@ const OTHERS = {
         for (const [ name, s ] of [ [ 'get', f.getter ], [ 'set', f.setter ] ]) if (has(name)) a.write(s, withFlags(at(name), 0));
         // as long as it has no getter
         if (without || !has('get') || at('get').f & U) a.write(f, UNDEF);
-      } else {
+      }
+      if (!live || has('value')) {
         fixed();
         // without a value it can be one stored under a name only known at runtime
         a.writeField(f, x.kind === 'array' && !has('value') ? join(v, a.read(x.extra)) : v, x.kind === 'object');
@@ -363,14 +370,11 @@ const OTHERS = {
     return o;
   },
   'Object.defineProperties': (a, c, i, t, [ o, d ]) => {
-    if (!d || d.f || !d.o.length || !d.o.every(x => known(x) && x.kind === 'object' && !x.accessors && !x.extra)) return null;
-    for (const x of d.o) {
-      if (a.now) (x.enumerated ??= new Set()).add(a.now);
-      for (const y of x.insts) for (const k of y.props.keys()) a.field(x, k);
-      for (const f of [ ...x.fields.values() ]) if (f.exists && !OTHERS['Object.defineProperty'](a, c, i, t, [ o, constAV(f.name), a.read(f) ])) return null;
-    }
-    expose(a, d);
-    return o;
+    if (!d || d.f & (S | O) || !d.o.every(x => known(x) && LISTED.has(x.kind))) return null;
+    if (d.f & NIL) a.throws('TypeError');
+    let all = true;
+    for (const x of d.o) a.listed(x, (k, v) => { all &&= OTHERS['Object.defineProperty'](a, c, i, t, [ o, k === null ? STRING : constAV(k), v ]) !== null; });
+    return all ? o : null;
   },
   'Object.getOwnPropertyDescriptor': (a, c, i, t, [ o, k = UNDEF ]) => {
     const x = o && described(a, i, o, k);

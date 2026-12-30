@@ -1501,7 +1501,7 @@ export class Analysis {
       if (!l.has(key)) { l.add(key); this.reachable(x, key); }
     };
     for (const c of this.classes) if (isTyped(c) && c.accessors) for (const f of c.fields.values())
-      if (f.accessor && (!isBot(f.av) || [ f.getter, f.setter ].some(s => s.av.f || !s.av.o.every(x => x.kind === 'func')))) { this.loosen(c); break; }
+      if (f.accessor && (!isBot(f.av) || [ f.getter, f.setter ].some(s => s.av.f || !s.av.o.every(x => x.kind === 'func')))) { this.expose(c); break; }
     for (const c of this.classes) if (isTyped(c) && c.protoSlot) {
       const p = c.protoSlot.av;
       if (p.f || p.o.length !== 1) this.expose(c); else c.proto = p.o[0];
@@ -2568,7 +2568,7 @@ export class Analysis {
       const own = this.field(x, key);
       this.read(own);
       if (x.closed && !own.exists) this.expose(x);
-      if (own.accessor) { this.callSetter(c, i, own, x, v); continue; }
+      if (own.accessor) { this.callSetter(c, i, own, x, v); if (isBot(own.av)) continue; }
       if (x.anyAccess && this.wild(x, key)) { const f = this.read(x.anyAccess.setter); if (!isBot(f)) this.callBack(f, objOf(x, x.single), [ v ]); }
       if (x.loose) this.throws('TypeError');
       if (own.ro) { this.readOnly(x); if (x.realm && !own.redefined) continue; } // it can be written before that
@@ -2620,7 +2620,7 @@ export class Analysis {
       const any = p.anyAccess && this.wild(p, key) ? p.anyAccess : null;
       if (f.accessor) sets.add(f);
       if (any) sets.add(any);
-      if (f.exists && !f.absent) { sure &&= f.accessor; continue; }
+      if (f.exists && !f.absent) { sure &&= f.accessor && isBot(f.av); continue; }
       const above = this.settersFor(p, key, sets, seen);
       if (above === null) return null;
       sure &&= above;
@@ -2796,10 +2796,10 @@ export class Analysis {
   }
   // through a getter, asked for by a name only known at runtime
   gives(f, x) {
-    const g = this.read(f.getter);
-    if (isBot(g)) return UNDEF;
+    const g = this.read(f.getter), v = f.av ? this.read(f) : BOT;
+    if (isBot(g)) return join(v, UNDEF);
     this.expose(x);
-    return this.callBack(g, objOf(x, x.single), []);
+    return join(v, this.callBack(g, objOf(x, x.single), []));
   }
   anyProp(x, k) {
     let r = UNDEF;
@@ -2907,7 +2907,7 @@ export class Analysis {
     }
     this.write(x.extra, v);
     // prototype of functions stays as it is
-    for (const f of x.fields.values()) if (f.exists && this.wild(x, f.name)) this.write(f, v);
+    for (const f of x.fields.values()) if (f.exists && !(f.accessor && isBot(f.av)) && this.wild(x, f.name)) this.write(f, v);
   }
   namesOf(x, k) {
     for (let p = x; p; p = p.proto) if (p.extra && !constOf(k)) return null;
@@ -3559,7 +3559,11 @@ export class Analysis {
       if (x.listed) y.listed = true;
       for (const k of new Set([ ...x.fields.keys(), ...y.fields.keys() ])) {
         const f = this.field(x, k), g = this.field(y, k);
-        if (f.accessor) { this.loosen(y); break; }
+        if (f.accessor) {
+          this.accessor(g);
+          this.write(g.getter, f.getter.av);
+          this.write(g.setter, f.setter.av);
+        }
         if (f.exists !== g.exists || f.absent) this.lacks(g);
         if (f.e === false && f.exists) g.e = false;
         if (f.exists) this.writeField(g, f.av, true);
