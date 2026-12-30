@@ -732,7 +732,7 @@ export class Body {
   val(i) {
     const av = this.av(i), rep = this.rep(i), home = this.homes?.get(i);
     if (home && av.o.length) return { av: withFlags(av, 0), rep: 'ref', i, code: `LOCAL(${home.code})` };
-    if (this.char(i)) return { av, rep, i, code: this.made.get(i) ?? this.textOf(i), char: 'v' + i.id };
+    if (this.char(i)) return { av, rep, i, code: this.made.get(i) ?? this.textOf(i), char: 'v' + i.id, pairs: this.char(i) === 'pairs' };
     return { av, rep, i, t: i.t, code: rep === 'x' ? '0' : this.isConst(i) ? this.em.literal(av, rep) : this.sealed(i, this.wide(i) ? `${packer(av)}(v${i.id})` : 'v' + i.id) };
   }
   set(i, code) {
@@ -919,7 +919,7 @@ export class Body {
     const check = this.fast && this.v.checks.has(i) && join(av, raw.av) !== av;
     if (check) {
       const after = (this.after(i) || !!raw.done) && !this.again(i);
-      const char = raw.rep === 'box' && this.char(i), n = char && this.temp('int', this.charOf(raw.code)), t = char ? `chr_box(${n})` : this.temp(CTYPE[raw.rep], raw.code);
+      const char = raw.rep === 'box' && this.char(i), n = char && this.temp('int', this.charOf(raw.code)), t = char ? this.textOf(i, n) : this.temp(CTYPE[raw.rep], raw.code);
       const to = this.slow.rep(i), toAv = this.slow.av(i);
       const out = after ? this.exit(i, { av: toAv, rep: to, code: 'r' + i.id }) : this.exit(i);
       if (after && to !== 'x') (this.results ??= new Map()).set(i, to);
@@ -1643,7 +1643,7 @@ export class Body {
     const skip = !this.used.has(i) || this.known(i);
     if (plain && skip) return;
     if (key === 'length' && o.av.f & S) {
-      const len = { av: LENGTH, rep: 'i32', code: o.char ? `(${o.char} >= 0)` : `(int)SLEN(${o.code})` };
+      const len = { av: LENGTH, rep: 'i32', code: o.char ? o.pairs ? `((${o.char} >= 0) + (${o.char} > 0xffff))` : `(${o.char} >= 0)` : `(int)SLEN(${o.code})` };
       if (o.av.f === S && !o.av.o.length) return this.assign(i, len);
       this.line(`if (ISSTR(${this.em.conv(o, 'box')})) {`);
       this.assign(i, len);

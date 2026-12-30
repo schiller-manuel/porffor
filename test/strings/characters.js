@@ -137,4 +137,64 @@ function counted(s) {
   return JSON.stringify(seen) + [ ...more ].join(';');
 }
 check('keys', counted(text('a-b€a')), '{"a":2,"b":1,"€":1}-,1;b,2;€,3');
+
+// loops over texts give pairs of units as one character
+function* parts(s) { for (const c of s) if (c !== ' ') yield c; }
+function sorted(s) {
+  let out = '', n = 0, last = '';
+  for (const c of s) {
+    if (c === 'o' || c === '😀') n++;
+    if (c < '\ud83d') out += '<';
+    if (c > '😀') out += '>';
+    if (c >= '\ud83d' && c <= '\ue000') out += '=';
+    if (last > c) out += '!';
+    if (c == 'é' || '€' == c) out += '-';
+    last = c;
+  }
+  return out + n;
+}
+check('for of', sorted(text('foo é')), '<<<<!<-2');
+check('for of wide', sorted(text('o€😀\ue000\ud83do')), '<<-=>==!<!3');
+check('for of pairs', sorted(text('😁😀\ude00\ud83d')), '>==!>==!1');
+check('for of nothing', sorted(text('')), '0');
+function lengths(s) {
+  let r = '';
+  for (const c of s) r += (c === 'x' ? '!' : '') + c.length + c.charCodeAt(0) + (c ? '' : '?') + (c === undefined ? '?' : '') + ',';
+  return r;
+}
+check('for of units', lengths(text('ax😀\ud83d')), '197,!1120,255357,155357,');
+check('for of cut', lengths(text('a\ud83d').slice(1)), '155357,');
+function marks(s) {
+  let out = '';
+  for (let c of s) {
+    switch (c) {
+      case 'a': out += 'A'; break;
+      case '😀': out += 'S'; continue;
+      case '\ud83d': c = '😁';
+      case '\ude00': out += c; break;
+      default: if (c > '~') return out + c;
+    }
+    out += '.';
+  }
+  return out;
+}
+check('for of kinds', marks(text('ab😀\ud83d\ud83d😀')), 'A..S😁.😁.S');
+check('for of left', marks(text('a\ude00é')), 'A.\ude00.é');
+check('for of given', [ ...parts(text('a 😀\ude00 é')) ].join('|'), 'a|😀|\ude00|é');
+function found(s, t) {
+  let c = '-', n = 0;
+  for (c of s) { if (c === t || c === ';') break; n++; }
+  for (const d of t) if (d === c) n += 100;
+  return c + n;
+}
+check('for of last', found(text('ab😀c'), text('😀')) + found(text('ab;c'), text('')) + found(text(''), text('-')) + found(text('é'), text('é')), '😀102;2-100é100');
+function grown(s) {
+  let out = '', wide = '€';
+  for (const c of s) {
+    if (c !== '-') out += c;
+    if (c !== '-' && c !== 'a') wide += c;
+  }
+  return out + wide + out.length + wide.length;
+}
+check('for of grown', grown(text('a-é😀b')), 'aé😀b€é😀b55');
 console.log('ok');

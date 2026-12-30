@@ -144,7 +144,7 @@ const table = {
 
   'String.prototype.charCodeAt': (b, i, t, args) => {
     const first = missing(args[0]) || constOf(args[0].av)?.v === 0;
-    const c = t.char && first ? t.char : b.temp('int', `str_code(${b.str(t)}, ${position(b, args[0])})`);
+    const c = t.char && first && !t.pairs ? t.char : b.temp('int', t.char && first ? `chr_unit(${t.char})` : `str_code(${b.str(t)}, ${position(b, args[0])})`);
     if (b.fast && b.v.checks.has(i)) {
       b.line(`if (UNLIKELY(${c} < 0)) ${b.exit(i, dbl('NAN', new AV(NAN)))}`);
       return i32(c, int(0, 65535));

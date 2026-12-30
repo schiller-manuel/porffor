@@ -103,9 +103,15 @@ static NOINLINE u64 str_more(u64 s, u64 room, u32 n, u64 *parts) {
 // one character more
 const MORE = `
 static NOINLINE u64 chr_more(u64 s, u64 room, int c) {
-  const u32 n = SLEN(s);
-  if (SWIDE(s) && c >= 0 && n < room) { ((u16*)SCHARS(s))[n] = (u16)c; SLEN(s) = n + 1; str_room = room; return s; }
-  return str_more(s, room, 1, (u64[]){ box_str(chr_box(c)) });
+  const u32 n = SLEN(s), two = c > 0xffff;
+  if (SWIDE(s) && c >= 0 && n + two < room) {
+    u16 *o = (u16*)SCHARS(s) + n;
+    if (two) *o++ = (u16)chr_unit(c);
+    *o = (u16)(two ? 0xdc00 | (c & 0x3ff) : c);
+    SLEN(s) = n + 1 + two; str_room = room;
+    return s;
+  }
+  return str_more(s, room, 1, (u64[]){ box_str(chr_text(c)) });
 }`;
 
 // nothing else is written to a variable between reading it and adding to that
