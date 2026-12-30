@@ -181,6 +181,7 @@ export const isTyped = V.isTyped;
 // what the language asks of any object, and of the kinds it has itself
 const PROTOCOL = new Set([ 'toString', 'valueOf', 'toJSON', 'then', 'constructor', 'next', 'return', 'throw', 'get', 'set', 'message', 'name', 'stack' ]);
 const LANGUAGE = new Set([ ...Object.values(MEMBERS).flat().flatMap(x => x.split(' ')), ...PROTOCOL ]);
+const isFrom = i => i.op === 'callm' && i.x.key === 'from' && i.a.length === 2;
 export const known = x => !x.leaked && !x.realm && (x.kind === 'object' || x.kind === 'array' || x.kind === 'func' || x.kind === 'regexp' || x.kind === 'error');
 const general = o => (o.f & O) !== 0 || o.o.some(x => !isTyped(x) && !x.realm);
 
@@ -1924,9 +1925,14 @@ export class Analysis {
           for (const y of o.o) this.asking(y);
           return objOf(x);
         }
-        if (this.walks(i, o)) {
+        if (this.walks(c, i, o)) {
           if (o.f) this.throws('TypeError');
           return iterator(this, i, o.o.reduce((r, x) => join(r, this.stepped(x, i.x.key, i.x.node)), BOT));
+        }
+        if (this.takesAll(c, i, o, args[0])) {
+          const cls = this.arrayAt(i.x.node, 'from');
+          this.write(cls.elem, this.iterated(args[0]));
+          return objOf(cls);
         }
         if (this.given.has(i.x.key) && general(o)) this.giveOut(i.x.key, null, this.realm.global);
         let known = o;
@@ -2875,15 +2881,29 @@ export class Analysis {
       }
     return how === 'entries' ? pairs(this, node, key, value) : how === 'keys' ? key : value;
   }
-  // keys(), values() and entries() only the loop, pattern or spread right after goes over: that needs no iterator
-  walks(i, o) {
+  // keys(), values() and entries() only the loop, pattern, spread or Array.from right after goes over: that needs no iterator
+  walks(c, i, o) {
     const { key } = i.x, [ u ] = i.uses;
-    if (key !== 'keys' && key !== 'values' && key !== 'entries' || i.a.length > 1 || i.uses.length !== 1 || u.op !== 'rt' || u.x.name !== 'getiter' && u.x.name !== 'pushall' || u.a.at(-1) !== i || i.b.ins[i.b.ins.indexOf(i) + 1] !== u) return false;
+    if (key !== 'keys' && key !== 'values' && key !== 'entries' || i.a.length > 1 || i.uses.length !== 1 || u.a.at(-1) !== i) return false;
+    if (u.op === 'rt' ? u.x.name !== 'getiter' && u.x.name !== 'pushall' : !isFrom(u) || this.node(c.general ?? c, u).all === false) return false;
+    const { ins } = i.b, next = ins[ins.indexOf(i) + 1];
+    if (next !== u && (next.op !== 'array' || next !== u.a[0] || ins[ins.indexOf(next) + 1] !== u)) return false;
     return !(o.f & ~NIL) && o.o.length > 0 && o.o.every(x => {
       if (!V.isWalked(x)) return false;
       const f = this.lookup(x, key);
       return !f.f && f.o.length === 1 && f.o[0].native === `${x.type ?? 'Array'}.prototype.${key}`;
     }) && this.plainIterators();
+  }
+  // Array.from(v) that does what [ ...v ] does
+  takesAll(c, i, o, v) {
+    if (!isFrom(i)) return false;
+    const n = this.node(c.general ?? c, i);
+    if (this.frozen || c.general || n.all === false) return n.all === true;
+    const own = this.clsOf(this.realm.globals.get('Array')), f = this.lookup(own, 'from');
+    n.all = !o.f && o.o.length === 1 && o.o[0] === own && !f.f && f.o.length === 1 && f.o[0].native === 'Array.from' &&
+      !(v.f & ~(NIL | S)) && v.o.every(x => x.kind === 'array' ? known(x) : V.isWalked(x) || x.gives && !x.leaked);
+    if (!n.all) this.push(this.node(c, i.a[1]));
+    return n.all;
   }
   goneOver(o) {
     const all = this.field(this.clsOf(this.realm.ArrayPrototype), this.ITERATOR);

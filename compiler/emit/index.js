@@ -112,6 +112,8 @@ class Image {
     });
     return p;
   }
+  // of arrays that have none yet
+  nothing(rep) { return (this.none ??= {})[rep] ??= this.elements([], rep); }
   elements(list, rep) {
     const e = this.alloc(8 + list.length * SIZE[rep]);
     this.set(e, (ELS_TAG | EL[rep] | (rep === 'ti' && list.every(isInt32) ? INTS : 0) | (list.includes(HOLE) ? GAPS : 0)) >>> 0);
@@ -2333,19 +2335,20 @@ export class Body {
         return;
       }
       case 'array': {
-        const c = this.av(i).o[0];
-        if (!isTyped(c)) return this.genericArray(i);
-        const g = this.layout.group(c.elem), rep = this.layout.repOf(g), n = i.a.length;
+        const c = this.av(i).o[0], n = i.a.length, spreads = i.uses.some(u => u.op === 'rt' && u.x.name === 'pushall' && u.a[0] === i);
+        if (spreads && !n) return this.assign(i, this.emptyArray(this.av(i), () => this.roomOf(i)));
+        if (!isTyped(c)) return this.genericArray(i, spreads ? `${n} + ${this.roomOf(i)}` : null);
+        const g = this.layout.group(c.elem), rep = this.layout.repOf(g);
         const values = i.a.map(x => x.x === HOLE && x.op === 'const' ? em.constV(undefined) : this.val(x));
         const fixed = v => this.layout.isConst(v.av) && !v.av.sym && (constOf(v.av) || isTyped(v.av.o[0]));
-        if (n && !c.stored && !c.resized && !c.rewritten && values.every(fixed)) {
+        if (n && !spreads && !c.stored && !c.resized && !c.rewritten && values.every(fixed)) {
           // elements that never change are shared
           const e = em.image.elements(values.map(v => em.image.valueOf(v.av)), rep);
           this.line(`v${i.id} = ALLOC(${c.size}); CID(v${i.id}) = ${c.cid}; LEN(v${i.id}) = ${n}; CAP(v${i.id}) = 0; ELS(v${i.id}) = IMG + ${e};`);
           this.initMore(c, 'v' + i.id);
           return;
         }
-        this.line(`v${i.id} = ${newArray(c, KIND[rep], n)};`);
+        this.line(`v${i.id} = ${spreads ? `arr_new(${c.cid}, ${c.size}, ${KIND[rep]}, ${n}, ${n} + ${this.roomOf(i)})` : newArray(c, KIND[rep], n)};`);
         this.initMore(c, 'v' + i.id);
         if (n >= 32 && values.every(fixed)) {
           const list = values.map(v => em.image.valueOf(v.av)), e = em.image.elements(list, rep);
@@ -2364,7 +2367,7 @@ export class Body {
       }
       case 'forinkeys': return this.forInKeys(i);
       case 'forinhas': return this.assign(i, this.forInHas(i));
-      case 'call': case 'callm': return this.folded.has(i) ? undefined : this.call(i);
+      case 'call': case 'callm': return this.folded.has(i) ? undefined : this.a.takesAll(this.v, i) ? this.arrayFrom(i) : this.call(i);
       case 'new': return this.construct(i);
       case 'catch': return this.assign(i, { av: this.av(i), rep: 'box', code: 'porf_pack(porf_exception)' });
     }

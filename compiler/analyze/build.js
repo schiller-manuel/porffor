@@ -438,8 +438,10 @@ export default (fn, body, rootScope) => {
   const arrayOf = (list, node) => {
     let n = list.findIndex(x => x?.type === 'SpreadElement');
     if (n === -1) n = list.length;
-    const arr = emit('array', exprs(list.slice(0, n), true), node);
-    for (const x of list.slice(n)) {
+    // what comes first is made before the array, so that has room for it
+    const first = exprs(list.slice(0, n), true), from = n < list.length ? expr(list[n].argument) : null, arr = emit('array', first, node);
+    if (from) rt('pushall', [ arr, from ]);
+    for (const x of list.slice(n + 1)) {
       if (!x) rt('pushhole', [ arr ]);
         else if (x.type === 'SpreadElement') rt('pushall', [ arr, expr(x.argument) ]);
         else rt('push', [ arr, expr(x) ]);

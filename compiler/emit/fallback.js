@@ -389,7 +389,13 @@ export default (Body, Emitter) => {
     for (const k of i.x.keys) properties.push({ type: 'Property', kind: 'init', method: false, shorthand: false, computed: false, key: IDENT.test(k) ? ident(k) : literal(k), value: this.operand(this.val(i.a[properties.length])) });
     this.give(i, { type: 'ObjectExpression', properties });
   };
-  B.genericArray = function (i) {
+  B.genericArray = function (i, room) {
+    if (room !== null) {
+      const a = this.temp('u32', `porf_arr_new(${i.a.length}, ${room})`);
+      this.link.uses(TYPES.array);
+      i.a.forEach((x, k) => { if (x.op !== 'const' || x.x !== HOLE) this.line(`*(jsbits*)(MEM + ${a} + ${16 + k * 8}) = porf_arr_pack(${this.em.conv(this.val(x), 'jv')});`); });
+      return this.assign(i, { av: this.av(i), rep: 'box', code: `(${ARRAY_B} | ${a})` });
+    }
     this.give(i, { type: 'ArrayExpression', elements: i.a.map(x => x.op === 'const' && x.x === HOLE ? null : this.operand(this.val(x))) });
   };
   B.genericRegexp = function (i) { this.give(i, { type: 'Literal', value: i.x.value, raw: i.x.raw, regex: { ...i.x.regex } }); };
