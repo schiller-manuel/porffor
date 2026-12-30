@@ -2683,10 +2683,6 @@ export const __Array_prototype_values = function (this: any): __Porffor_ArrayIte
   return __Porffor_ArrayIterator_new(this, 0);
 };
 
-export const __Array_prototype_Symbol_iterator = function (this: any): __Porffor_ArrayIterator {
-  return __Porffor_ArrayIterator_new(this, 0);
-};
-
 export const __Array_prototype_keys = function (this: any): __Porffor_ArrayIterator {
   return __Porffor_ArrayIterator_new(this, 1);
 };

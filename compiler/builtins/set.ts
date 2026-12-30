@@ -9,10 +9,6 @@ export const __Set_prototype_values = function (this: Set): __Porffor_SetIterato
   return __Porffor_SetIterator_new(this, 0);
 };
 
-export const __Set_prototype_keys = function (this: Set): __Porffor_SetIterator {
-  return Porffor.callThis(__Set_prototype_values, this);
-};
-
 export const __Set_prototype_has = function (this: Set, value: any): boolean {
   return __Porffor_hashtableLookup(this, value) != -1;
 };
@@ -232,10 +228,6 @@ export const __Set_prototype_isDisjointFrom = function (this: Set, other: any): 
   }
 
   return true;
-};
-
-export const __Set_prototype_Symbol_iterator = function (this: Set): __Porffor_SetIterator {
-  return __Porffor_SetIterator_new(this, 0);
 };
 
 export const __Set_Symbol_species$get = function (this: any): any {

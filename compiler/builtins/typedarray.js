@@ -981,11 +981,6 @@ export const __TypedArray_prototype_values = function (this: any): __Porffor_Arr
   return __Porffor_ArrayIterator_new(this, 0);
 };
 
-export const __TypedArray_prototype_Symbol_iterator = function (this: any): __Porffor_ArrayIterator {
-  __Porffor_typedArray_validate(this);
-  return __Porffor_ArrayIterator_new(this, 0);
-};
-
 export const __TypedArray_prototype_with = function (this: any, index: any, value: any): object {
   const len: i32 = __Porffor_typedArray_validate(this);
   const rel: number = ecma262.ToIntegerOrInfinity(index);

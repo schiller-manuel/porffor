@@ -27,6 +27,12 @@ const GENERATOR_FUNCTIONS = {
   __Porffor_GeneratorFunction_prototype: [ '__Porffor_Generator_prototype', 'GeneratorFunction' ],
   __Porffor_AsyncGeneratorFunction_prototype: [ '__Porffor_AsyncGenerator_prototype', 'AsyncGeneratorFunction' ]
 };
+// methods that are one function under several names
+const SAME = {
+  __proto__: null,
+  __Array_prototype: { Symbol_iterator: 'values' }, __TypedArray_prototype: { Symbol_iterator: 'values' },
+  __Map_prototype: { Symbol_iterator: 'entries' }, __Set_prototype: { Symbol_iterator: 'values', keys: 'values' }
+};
 const CONSTRUCTORS = [ 'Array', 'ArrayBuffer', 'Atomics', 'Date', 'Error', 'JSON', 'Object', 'Promise', 'Reflect', 'String', 'Symbol', 'TypedArray', ...TYPED_ARRAY_NAMES, 'SharedArrayBuffer', 'BigInt', 'Boolean', 'DataView', ...ERROR_NAMES.filter(x => x !== 'Error'),
   'DisposableStack', 'AsyncDisposableStack', 'FinalizationRegistry', 'Proxy', 'Function', 'Iterator', 'Map', 'RegExp', 'Set', 'WeakMap', 'WeakRef', 'WeakSet', '__Porffor_AsyncLocalStorage' ];
 
@@ -89,6 +95,7 @@ export default functions => {
       props.BYTES_PER_ELEMENT = { value: BYTES[type], flags: 0 };
       proto = '__TypedArray_prototype';
     }
+    for (const key in SAME[x]) props[key] = { flags: METHOD, func: SAME[x][key] };
     if (props.Symbol_hasInstance) props.Symbol_hasInstance.flags = 0;
     if (props.Symbol_toPrimitive) props.Symbol_toPrimitive.flags = CONFIGURABLE;
     if (x === '__Object_prototype') proto = null;

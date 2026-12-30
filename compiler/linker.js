@@ -40,6 +40,10 @@ const describe = () => {
       if (key.endsWith('$get')) add(getters, key.slice(0, -4), x); else if (!key.endsWith('$set')) add(methods, key, x);
     } else if (/^__(?!Porffor_)[A-Z][A-Za-z0-9]*_[A-Za-z$][A-Za-z0-9$]*$/.test(x)) add(statics, x.slice(x.indexOf('_', 2) + 1), x);
   }
+  for (const [ name, o ] of objects) for (const p of o.props) {
+    const key = (p.symbol ? 'Symbol_' : '') + p.key;
+    if (p.function && !p.accessor && name.endsWith('_prototype') && p.function !== `${name}_${key}`) add(methods, key, p.function);
+  }
   return language = { functions, objects, constants, methods, getters, statics, prototypes: [ ...objects.keys() ].filter(x => x.startsWith('__') && x.endsWith('_prototype')) };
 };
 
