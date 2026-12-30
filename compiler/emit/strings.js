@@ -147,7 +147,7 @@ export const findAppends = em => {
         if (!o.f && o.o.every(isTyped)) {
           if (!isSum(c.vals, i) && !maybeSum(c.vals, i)) continue;
           const groups = new Set(o.o.map(x => a.field(x, to.x)).filter(f => f.stored && !layout.isConst(f.av)).map(f => layout.group(f)));
-          if (groups.size !== 1 || layout.repOf([ ...groups ][0]) !== 'box') continue;
+          if (groups.size !== 1 || layout.repOf([ ...groups ][0]) !== 'box' || layout.isConst(c.vals[from.id])) continue;
           for (const g of groups) g.grows = true;
         } else {
           if (!(o.f & O) && !o.o.some(x => x.loose && !x.realm) || !(c.vals[from.id].f & S) || !/^[\w$]+$/.test(to.x) || /^(__proto__|Infinity|NaN)$/.test(to.x) || uncopied(i.a[0]) !== from) continue;
