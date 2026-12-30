@@ -103,6 +103,40 @@ static u64 str_trim(u64 s, int ends) {
   if (ends & 2) while (b > a && is_space(str_unit(s, b - 1))) b--;
   return str_sub(s, a, b);
 }`;
+// up to as many digits as a double holds exactly
+const READS = `
+static NOINLINE double str_int(u64 s, u32 at, u32 n, int radix) {
+  const u32 by = radix ? radix : 10;
+  if (LIKELY(!SWIDE(s) && by - 2 < 35)) {
+    const u8 *p = SCHARS(s) + at, *const end = p + n;
+    while (p < end && is_space(*p)) p++;
+    const int minus = p < end && *p == '-';
+    if (p < end && (*p == '-' || *p == '+')) p++;
+    const u8 *const from = p;
+    u64 v = 0;
+    for (; p < end; p++) {
+      const u32 c = *p, d = c - '0' < 10 ? c - '0' : (c | 32) - 'a' < 26 ? (c | 32) - 'a' + 10 : 36;
+      if (d >= by) break;
+      v = v * by + d;
+    }
+    if (p == from) return NAN;
+    if (p - from < (by > 10 ? 13 : 19) && v <= 1ull << 53 && !(p == from + 1 && p < end && (*p | 32) == 'x')) return minus ? -(double)v : (double)v;
+  }
+  return porf_parse_int(porf_unpack(str_sub(s, at, at + n)), radix);
+}
+static NOINLINE double str_float(u64 s, u32 at, u32 n) {
+  const u32 end = at + n;
+  while (at < end && is_space(str_unit(s, at))) at++;
+  double d;
+  if (!SWIDE(s) && porf_dec(SCHARS(s) + at, SCHARS(s) + end, 0, &d)) return d;
+  return porf_str_to_num(porf_unpack(str_sub(s, at, end)), 0);
+}`;
+const reads = (b, v) => {
+  extra(b, READS);
+  if (v.slice) return `${v.slice}.s, ${v.slice}.at, ${v.slice}.n`;
+  const s = b.temp('u64', b.str(v));
+  return `${s}, 0, SLEN(${s})`;
+};
 const trimmed = ends => (b, i, t) => {
   if (t.slice || b.sliced(i)) return string(b.withSlices(`slice_text(slice_trim(${t.slice ?? b.sliceOf(b.str(t))}, ${ends}))`));
   extra(b, TRIM);
@@ -201,7 +235,8 @@ const table = {
   'String': (b, i, t, args) => string(!args.length ? 'EMPTY_B' : args[0].av.f & SYM ? none() : b.str(args[0])),
   'Number': (b, i, t, args) => !args.length ? b.em.constV(0) : args[0].av.f & BIG ? none() : b.num(args[0]),
   'Boolean': (b, i, t, args) => bool(args.length ? `(${b.truth(args[0])})` : '0'),
-  'parseInt': (b, i, t, args) => dbl(`porf_parse_int(porf_unpack(${b.str(arg(b, args, 0))}), ${missing(args[1]) ? '0' : b.int32(args[1])})`),
+  'parseInt': (b, i, t, args) => dbl(`str_int(${reads(b, arg(b, args, 0))}, ${missing(args[1]) ? '0' : b.int32(args[1])})`),
+  'parseFloat': (b, i, t, args) => dbl(`str_float(${reads(b, arg(b, args, 0))})`),
   'isNaN': (b, i, t, args) => { const x = b.f64(arg(b, args, 0)); return bool(`isnan(${x})`); },
   'isFinite': (b, i, t, args) => bool(`isfinite(${b.f64(arg(b, args, 0))})`),
   'Number.isNaN': (b, i, t, args) => bool(`isnan(${b.f64(onlyNumber(b, args))})`),
