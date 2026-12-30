@@ -1997,11 +1997,11 @@ export class Body {
       const arrays = this.arrays(o.av), objects = o.av.o.filter(x => x.kind !== 'array');
       const any = () => this.line(`${this.em.typedSet()}(TYPED_B | ${o.code}, ${this.em.conv(k, 'box')}, ${this.em.conv(v, 'box')});`);
       const array = arrays => this.byKey(k, k => {
-        if (arrays.every(x => isBot(x.extra.av)) || !(k.av.f & ~(I | NZ)) && k.av.lo >= 0) return this.putelem(o.code, arrays, this.index(k), v);
+        if (arrays.every(x => isBot(x.extra.av)) || !(k.av.f & ~(I | NZ)) && k.av.lo >= 0) return this.putelem(o.code, arrays, this.index(k), v, false, i);
         this.line(`if (UNLIKELY(${this.index(k)} < 0)) {`);
         any();
         this.line('} else {');
-        this.putelem(o.code, arrays, this.index(k), v);
+        this.putelem(o.code, arrays, this.index(k), v, false, i);
         this.line('}');
       }, any);
       const object = list => {
@@ -2029,13 +2029,14 @@ export class Body {
       this.buffered(o, k, (kind, e) => this.line(`${e} = ${s.get(kind)};`), () => this.starts?.has(i) ? this.line(this.exit(i)) : this.genericSetElem(i, o, k, v), () => {});
     });
   }
-  putelem(obj, arrays, index, v, append = false) {
+  putelem(obj, arrays, index, v, append = false, i = null) {
     const slot = arrays[0].elem, rep = this.em.rep(slot);
     this.line('{');
     const at = this.temp('i64', index);
     const s = this.temp(CTYPE[rep], this.em.conv(v, rep, this.layout.group(slot).av));
-    if (append) this.line(`if (LIKELY(${at} < CAP_ALONE(${obj}))) LEN(${obj}) = (u32)${at} + 1; else arr_grow(${obj}, ${KIND[rep]}, ${at});`);
-      else this.line(`if (UNLIKELY((u64)${at} >= LEN(${obj}))) arr_grow(${obj}, ${KIND[rep]}, ${at});`);
+    const grow = `arr_grow(${obj}, ${KIND[rep]}, ${at});`, one = `LEN(${obj}) = (u32)${at} + 1; else ${grow}`;
+    if (append) this.line(`if (LIKELY(${at} < CAP_ALONE(${obj}))) ${one}`);
+      else this.line(`if (UNLIKELY((u64)${at} >= LEN(${obj}))) ${i && !this.entries && this.often(i) ? `{ if (LIKELY(${at} == LEN(${obj}) && ${at} < CAP_ALONE(${obj}))) ${one} }` : grow}`);
     const e = this.temp('u32', `ELS(${obj})`);
     this.line(`M(${this.em.struct(slot)}, ${e}, 8 + ${at} * ${SIZE[rep]}) = ${s};`);
     this.notInts(rep, v, s, e);
