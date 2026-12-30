@@ -17,6 +17,7 @@ import { RegexCompiler, REGEX } from './regex.js';
 import fallback from './fallback.js';
 import json from './json.js';
 import strings, { findAppends } from './strings.js';
+import bounds from './bounds.js';
 
 export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL4', i64: 'EL8', f64: 'EL8', ti: 'EL8' };
 const newArray = (c, kind, n) => n <= 4 ? `arr4_${kind}(${c.cid}, ${c.size}, ${n})` : `arr_new(${c.cid}, ${c.size}, ${kind}, ${n}, ${n + (n & 1)})`;
@@ -577,7 +578,8 @@ export class Body {
     this.fast = slow !== null;
     // all are set here so objects have one shape
     this.f = this.first = this.used = this.at = this.out = this.liveIn = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = undefined;
-    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = undefined;
+    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.tests = undefined;
+    this.keeps = [];
     this.near = false; // reads check the shape in place
     this.added = null;
     if (this.fast) this.findStarts();
@@ -595,6 +597,7 @@ export class Body {
     b.growing = this.growing; b.spares = this.spares; b.tried = this.tried; b.tabled = this.tabled; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
     b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
     b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on; b.handed = this.handed; b.starts = this.starts;
+    b.safe = this.safe; b.tests = this.tests; b.keeps = this.keeps;
     b.shown = null;
     return b;
   }
@@ -1069,7 +1072,7 @@ export class Body {
     return [ ...list.values() ].map(({ n, p, m, code, base, kind, hope, bytes, w }) => bytes ? this.bytesAt(base, n, p, w) : (code ??= kind ? null : this.baseVal(base).code, kind) ? `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0; if ((b >> 43) == (${hex(boxBits(this.em.hostType(kind)))} >> 43)) { const i32 l = BUFLEN(b); if (l > 0) { ${n} = (u32)l; ${p} = P(BUFELS(b), 0); } } }` : `if (${code} > 1) { ${n} = LEN(${code}); ${p} = P(ELS(${code}), 8);${m ? ` ${m} = arr_ints(ELS(${code}), ${n});` : ''} } else { ${n} = 0; ${p} = 0;${m ? ` ${m} = 0;` : ''} }`).join(' ');
   }
 
-  refresh(i) { const r = i && this.views?.get(i.b); if (r) this.line(this.setViews(r)); }
+  refresh(i) { const r = i && this.views?.get(i.b); if (r) this.line(this.setViews(r) + this.forget(i.b)); }
 
   bytesOf(i) {
     const o = this.av(i.a[0]), m = /^[gs]et((?:Ui|I)nt(?:8|16|32)|Float(?:32|64))$/.exec(i.x.key), num = x => x && !(this.av(x).f & ~(NUM | NZ)) && this.av(x).f !== 0 && !this.av(x).o.length;
@@ -1099,7 +1102,7 @@ export class Body {
       const { av, rep } = type.startsWith('Float') ? { av: NUMBER, rep: 'f64' } : ELEMENTS[type + 'Array'];
       this.assign(i, { av, rep, code: `(${CTYPE[rep]})porf_view_get${type}(${where}, ${le})` });
     };
-    if (this.clean && x.base) { this.line(`if (UNLIKELY(!(${fits}))) ${this.fall(i)}`); return go(); }
+    if (this.clean && x.base) { if (!this.safe.has(i)) this.line(`if (UNLIKELY(!(${fits}))) ${this.fall(i)}`); return go(); }
     this.line(`if (LIKELY(${fits})) {`);
     go();
     this.line('} else {');
@@ -1289,7 +1292,7 @@ export class Body {
     const x = this.num(a), y = this.num(b);
     const ints = x.rep !== 'f64' && y.rep !== 'f64' && x.rep !== 'x' && y.rep !== 'x';
     if (ints && (rep === 'i32' || rep === 'i64')) {
-      const check = this.fast && this.v.checks.has(i);
+      const check = this.fast && this.v.checks.has(i) && !(this.clean && this.safe.has(i));
       if (op === '%') {
         if (check) this.line(`if (UNLIKELY(${y.code} == 0)) ${this.exit(i)}`);
         const wide = x.rep === 'i64' || y.rep === 'i64' ? '(i64)' : '';
@@ -1489,7 +1492,7 @@ export class Body {
     if (isBot(o.av)) return;
     const view = key === 'length' && this.used.has(i) && !this.known(i) ? this.viewOf(i) : null;
     if (view && !view.bytes && (this.clean || !view.kind && !o.av.f)) {
-      if (view.kind || o.av.f) this.line(`if (UNLIKELY(!${view.n})) ${this.fall(i)}`);
+      if (this.clean && !this.clean.steady && (view.kind || o.av.f)) this.line(`if (UNLIKELY(!${view.n})) ${this.fall(i)}`);
       return this.assign(i, { av: LENGTH, rep: 'i32', code: `(int)${view.n}` });
     }
     if (key === 'length' && buffers(o.av)) {
@@ -1631,7 +1634,7 @@ export class Body {
         const load = `((struct G${g.id}*)(${view.p} + ${at} * ${SIZE[rep]}))->v`;
         if (this.clean) {
           const ints = view.m && this.fast && this.v.checks.has(i);
-          this.line(`if (UNLIKELY((u64)${at} >= ${view.m ?? view.n})) ${this.fall(i)}`);
+          if (!this.safe.has(i)) this.line(`if (UNLIKELY((u64)${at} >= ${this.most(view)})) ${this.fall(i)}`);
           this.assign(i, ints ? { av: this.av(i), rep: 'i32', code: `(int)${load}` } : { av: e, rep, code: load });
           return;
         }
@@ -1652,24 +1655,24 @@ export class Body {
     const set = i.op === 'setelem', x = set && this.val(i.a[2]), region = this.views.get(i.b);
     if (hope && set && (x.av.f & ~(NUM | NZ) || x.av.o.length)) {
       const b = this.temp('u64', this.em.conv(x, 'box')), at = this.temp('i64', this.index(this.val(i.a[1])));
-      this.line(this.clean ? `if (UNLIKELY((u64)${at} >= ${n} || !ISNUM(${b}))) ${this.fall(i)}` : `if (LIKELY((u64)${at} < ${n} && ISNUM(${b}))) {`);
+      this.line(this.clean ? `if (UNLIKELY(${this.safe.has(i) ? '' : `(u64)${at} >= ${n} || `}!ISNUM(${b}))) ${this.fall(i)}` : `if (LIKELY((u64)${at} < ${n} && ISNUM(${b}))) {`);
       this.line(`((struct El_${ELEMENTS[kind].c}*)(${p} + ${at} * ${ELEMENTS[kind].size}))->v = ${this.stored(kind, { av: NUMBER, rep: 'f64', code: `UD(${b})` })};`);
       if (this.clean) return;
       this.line('} else {');
       this.anysetelem(i);
-      this.line(this.setViews(region));
+      this.refresh(i);
       this.line('}');
       return;
     }
     if (!set && (!this.used.has(i) || this.known(i))) return;
     const { c, size } = ELEMENTS[kind], v = set && this.stored(kind, this.val(i.a[2])), at = this.temp('i64', this.index(this.val(i.a[1]))), e = `((struct El_${c}*)(${p} + ${at} * ${size}))->v`;
     const go = () => { if (set) this.line(`${e} = ${v};`); else this.assign(i, this.loaded(kind, e)); };
-    if (this.clean) { this.line(`if (UNLIKELY((u64)${at} >= ${n})) ${this.fall(i)}`); return go(); }
+    if (this.clean) { if (!this.safe.has(i)) this.line(`if (UNLIKELY((u64)${at} >= ${n})) ${this.fall(i)}`); return go(); }
     this.line(`if (LIKELY((u64)${at} < ${n})) {`);
     go();
     this.line('} else {');
     if (set) this.anysetelem(i); else this.anyelem(i);
-    if (region.hope) this.line(this.setViews(region));
+    if (region.hope) this.refresh(i);
     this.line('}');
   }
   loaded(kind, e) { const { av, rep } = ELEMENTS[kind]; return { av, rep, code: `(${CTYPE[rep]})${e}` }; }
@@ -1815,7 +1818,8 @@ export class Body {
     if (view.kind) return this.viewed(i, view);
     const arrays = this.arrays(this.av(i.a[0])), slot = arrays[0].elem, g = this.layout.group(slot), rep = this.layout.repOf(g), v = this.val(i.a[2]);
     const at = this.temp('i64', this.index(this.val(i.a[1])));
-    this.line(this.clean ? `if (UNLIKELY((u64)${at} >= ${view.m ?? view.n})) ${this.fall(i)}` : `if (LIKELY((u64)${at} < ${view.n})) {`);
+    if (!this.clean) this.line(`if (LIKELY((u64)${at} < ${view.n})) {`);
+      else if (!this.safe.has(i)) this.line(`if (UNLIKELY((u64)${at} >= ${this.most(view)})) ${this.fall(i)}`);
     const s = this.temp(CTYPE[rep], this.em.conv(v, rep, g.av));
     this.line(`((struct G${g.id}*)(${view.p} + ${at} * ${SIZE[rep]}))->v = ${s};`);
     const els = `(u32)(${view.p} - 8 - (char*)MEM)`;
@@ -1824,9 +1828,11 @@ export class Body {
     if (this.clean) return;
     this.line('} else {');
     this.anysetelem(i);
-    this.line(this.setViews(this.views.get(i.b)));
+    this.refresh(i);
     this.line('}');
   }
+  // where the clean copy can go up to
+  most(view) { return this.clean.steady ? view.n : view.m ?? view.n; }
   // carries on in the second copy of a loop
   fall(i) { this.falls.add(i); return `goto Lf${i.id};`; }
   isUndefined(av, rep, code) { return av.f === U && !av.o.length ? '' : `${code} == ${{ ref: '1u', box: 'JV_UNDEFINED_BITS' }[rep] ?? 'UNDEF_N'} && `; }
@@ -2478,10 +2484,10 @@ export class Body {
       if (this.wide(p)) code = unpacked(code, this.av(p));
       if (code !== 'v' + p.id) moves.push([ this.ctype(p), 'v' + p.id, code ]);
     }
-    const region = this.views.get(to), enters = region && region.header === to && !region.set.has(from), enter = first + (enters ? this.setViews(region, region.own) + ' ' : '');
-    const some = enters && region.twice ? [ ...region.own.values() ].filter(x => x.m).map(x => `${x.m} == ${x.n}`).join(' && ') : '';
-    const go = `${some && `if (UNLIKELY(!(${some}))) goto Lb${to.id}; `}goto ${(enters ? region.twice : this.clean?.set.has(to)) ? 'La' : 'Lb'}${to.id};`;
-    if (!moves.length) return enter ? `{ ${enter}${go} }` : go;
+    const region = this.views.get(to), enters = region?.header === to && !region.set.has(from), enter = first + (enters ? this.setViews(region, region.own) + ' ' : '');
+    const clean = enters ? region.twice : !!this.clean?.set.has(to), [ keep, test ] = this.tests?.size && this.loops.has(to) && !this.loops.get(to).has(from) ? this.testOf(to, clean) : [ '', '' ];
+    const go = `${keep}${test && `if (UNLIKELY(!(${test}))) goto Lb${to.id}; `}goto ${clean ? 'La' : 'Lb'}${to.id};`;
+    if (!moves.length) return enter || keep || test ? `{ ${enter}${go} }` : go;
     if (moves.length === 1) return `{ ${enter}${moves[0][1]} = ${moves[0][2]}; ${go} }`;
     const early = new Set(moves.filter(([ , name ], n) => moves.some(([ , , c ], k) => k > n && c.includes(name) && new RegExp(`\\b${name}\\b`).test(c))));
     return `{ ${enter}${moves.map(m => early.has(m) ? `${m[0]} p${m[1].replace(/^v/, '')} = ${m[2]};` : `${m[1]} = ${m[2]};`).join(' ')}${[ ...early ].map(([ , name ]) => ` ${name} = p${name.replace(/^v/, '')};`).join('')} ${go} }`;
@@ -2580,6 +2586,7 @@ export class Body {
     this.clean = null;
     this.cuts = null;
     if (this.em.main) return this.libraryBody();
+    this.findBounds();
     if (this.c.fn.program || isWrapper(this.c)) { this.range = [ 0, Infinity ]; this.findCuts(); }
     for (const b of this.c.ssa.blocks) if (this.v.reach[b.id]) {
       const region = this.views.get(b);
@@ -2607,6 +2614,7 @@ export class Body {
     for (const x of this.spares ?? []) if (x.id >= from && x.id < to) add('u64', `spare${x.id} = 0`);
     for (const [ type, names ] of vars) out.push(`${type} ${names.join(', ')};`);
     for (const { n, p, m, w } of new Set([ ...new Set(this.views.values()) ].flatMap(x => [ ...x.list.values() ]))) out.push(`u32 ${n}; char *${p};${m ?? w ? ` u32 ${m ?? w};` : ''}`);
+    for (const h of this.keeps) out.push(`int k${h.id} = 0;`);
     for (const [ b, s ] of this.c.mem) if (!isBot(s.av)) {
       const rep = slotRep(s.av, !!s.nz), start = s.av.f & U ? ` = ${this.em.conv(this.em.constV(undefined), rep, s.av)}` : '';
       out.push(this.wideMem(s) ? `volatile f64 m${b.id}_v = 0; volatile u64 m${b.id}_t = 0;` : `volatile ${CTYPE[rep]} m${b.id}${start};${this.tried.has(b) ? ` volatile u64 m${b.id}_r = 0;` : ''}`);
@@ -2753,3 +2761,4 @@ const unbits = (rep, code) => rep === 'f64' ? `DB(${code})` : rep === 'box' || r
 fallback(Body, Emitter);
 json(Body, Emitter);
 strings(Body.prototype, Emitter.prototype);
+bounds(Body.prototype);
