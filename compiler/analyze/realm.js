@@ -302,7 +302,12 @@ natives['Object.defineProperty'] = (it, _, [ o, key, d ]) => {
   if (!(o instanceof HObj) || !(d instanceof HObj)) throw new Stop('defineProperty');
   const k = it.key(key);
   if (o.kind === 'array' && (o.isArguments || k === 'length' || /^\d+$/.test(k))) throw new Stop('defineProperty');
-  const old = o.props.get(k) ?? (o.kind === 'function' && (k === 'name' || k === 'length') ? { ...prop(it.get(o, k), false), ro: true } : undefined), has = x => !!it.findProp(d, x);
+  const has = x => !!it.findProp(d, x);
+  let old = o.props.get(k) ?? (o.kind === 'function' && (k === 'name' || k === 'length') ? { ...prop(it.get(o, k), false), ro: true } : o.id < it.language ? it.realm.symbols.get(o)?.get(k) : undefined);
+  if (!old && it.hides(o, k)) {
+    if (o.methods?.has(k) && has('value')) old = prop(undefined, false);
+      else if (!has('configurable') || !has('enumerable') || !(has('get') && has('set') || has('value') && has('writable'))) throw new Stop('defined by the language');
+  }
   if (o.kind === 'regexp' && k === 'lastIndex') throw new Stop('lastIndex');
   if (o === it.realm.global && !old && ![ 'value', 'get', 'set' ].some(has)) it.findProp(o, k); // stops when it is not known yet
   const pick = (x, was) => has(x) ? it.get(d, x) : was;

@@ -183,6 +183,8 @@ export class Interp {
   }
   throwError(name, message) { throw new Thrown(this.error(name, message)); }
 
+  // the language has it there, what it is isn't known here
+  hides(o, key) { return !!o.unknown?.has(key) || o.id < this.language && isSymbolName(key) && (!o.ownSymbols || o.ownSymbols.has(key)); }
   findProp(o, key, setting = false) {
     while (o) {
       if (this.watched && o === this.realm.global && this.watched.has(key)) throw SHARED;
@@ -191,7 +193,7 @@ export class Interp {
       if (p) return p;
       const own = o.id < this.language && this.realm.symbols.get(o)?.get(key);
       if (own) return own;
-      if (o.unknown?.has(key) && !(setting && o.methods?.has(key)) || !setting && o.id < this.language && isSymbolName(key) && (!o.ownSymbols || o.ownSymbols.has(key))) stop('unknown ' + key);
+      if (!(setting && (o.methods?.has(key) || isSymbolName(key))) && this.hides(o, key)) stop('unknown ' + key);
       if (o === this.realm.global) {
         if (this.realm.globals.has(key)) return prop(this.realm.globals.get(key), false);
         if (this.realm.later(key)) stop('global ' + key);
