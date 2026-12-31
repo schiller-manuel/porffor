@@ -4,7 +4,7 @@
 // slots: a byte each, 0 = free, else the upper bits of the hash. then the key index of each, then the hash of each entry
 // those in use of a group of eight come first. an entry goes to the next group only when its own is full
 // deleted dense entries: all bits set, their slot is free again unless its group was full
-// the last entry of a replaced keys array is the new array, for live iterators. bit 32 of it: the entry before was live
+// a replaced keys array is for live iterators: its deleted entries, and the new array as its capacity
 
 // an index into replaced keys as one into the current ones
 export const __Porffor_hashtableForward = (container: any, keys: any[], index: i32): i32 => {
