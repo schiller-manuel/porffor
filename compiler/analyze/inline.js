@@ -125,16 +125,16 @@ const ARRAY = {
     for (; u > 0; u--) ADD(a, undefined);
     return a; }`
 };
-const fill = (type, add) => () => `(x) { const r = new ${type}(); if (x !== undefined && x !== null) for (const v of x) ${add} return r; }`;
+const fill = add => () => `(x) { const r = new this(); if (x !== undefined && x !== null) for (const v of x) ${add} return r; }`;
 const pair = `{ if ((typeof v !== 'object' || v === null) && typeof v !== 'function') throw new TypeError('Iterator contains non-object'); r.set(v[0], v[1]); }`;
-const NEW = { Set: fill('Set', 'r.add(v);'), WeakSet: fill('WeakSet', 'r.add(v);'), Map: fill('Map', pair), WeakMap: fill('WeakMap', pair) };
+const NEW = { Set: fill('r.add(v);'), WeakSet: fill('r.add(v);'), Map: fill(pair), WeakMap: fill(pair) };
 const from_ = (argc, x, i) => argc > 2 ? `f.call(t, ${x}, ${i})` : argc > 1 ? `f(${x}, ${i})` : x;
 const FROM = {
   __proto__: null,
   'Array.from over': argc => argc < 1 ? null : `(x, f, t) { const r = []; let i = 0; for (const v of x) { ADD(r, ${from_(argc, 'v', 'i')}); i++; } return r; }`,
   'Array.from length': argc => argc < 1 ? null : `(x, f, t) { const n = Math.trunc(x.length), r = ROOM(n); for (let i = 0; i < n; i++) ADD(r, ${from_(argc, 'undefined', 'i')}); return r; }`,
   'Object.groupBy': () => '(x, f) { const r = { __proto__: null }; let i = 0; for (const v of x) (r[f(v, i++)] ??= []).push(v); return r; }',
-  'Map.groupBy': () => '(x, f) { const r = new Map(); let i = 0; for (const v of x) { const k = f(v, i++), l = r.get(k); if (l) l.push(v); else r.set(k, [ v ]); } return r; }'
+  'Map.groupBy': () => '(x, f) { const r = new this(); let i = 0; for (const v of x) { const k = f(v, i++), l = r.get(k); if (l) l.push(v); else r.set(k, [ v ]); } return r; }'
 };
 const within = (argc, store) => { const args = list(argc, 'x').join(', '); return `(${store}f${args && ', ' + args}) { const outer = __Porffor_promise_getContext(); this.enterWith(${store ? 's' : 'undefined'}); try { return f(${args}); } finally { __Porffor_promise_setContext(outer); } }`; };
 // replace with a function, a: where something was found, o: the new text up to there

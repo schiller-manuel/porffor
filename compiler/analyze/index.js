@@ -4422,8 +4422,10 @@ export class Analysis {
       if (own) return this.invoke(c, i, objOf(own), thisv, args, lits);
     }
     const own = this.library(c, i, name, thisv, args, isNew);
-    return own ? this.invoke(c, i, objOf(own), thisv, args, lits) : nativeCall(this, c, i, name, thisv, args, isNew);
+    return own ? this.invoke(c, i, objOf(own), this.maker(name, isNew) ?? thisv, args, lits) : nativeCall(this, c, i, name, thisv, args, isNew);
   }
+  // what something is made with is `this` there: the program can have others under these names
+  maker(name, isNew) { return isNew || name === 'Map.groupBy' ? this.avOf(this.realm.globals.get(isNew ? name : 'Map')) : null; }
   // a builtin written out for one call, null when left to the runtime
   library(c, i, name, thisv, args, isNew = false) {
     if (!c.fn || !i || isNew !== COLLECTIONS.has(name)) return null;

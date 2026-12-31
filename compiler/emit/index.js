@@ -2253,7 +2253,10 @@ export class Body {
       if (opts.list) return this.nativeList(i, x.native, fv, thisv, opts.list, done, opts.isNew);
       args = (args.length > takes(x.native) ? args.slice(0, takes(x.native)) : args);
       const own = x.native === 'Function.prototype.bind' ? a.binderFor(this.c, i, thisv.av, args.map(x => x.av)) : a.library(this.c, i, x.native, thisv.av, args.map(x => x.av), !!opts.isNew);
-      if (own) return this.callTarget(i, own, em.constV(undefined), thisv, args, done);
+      if (own) {
+        const maker = a.maker(x.native, opts.isNew);
+        return this.callTarget(i, own, em.constV(undefined), maker ? { av: maker, rep: 'box', code: em.literal(maker, 'box') } : thisv, args, done);
+      }
       if (x.native === 'Function.prototype.call') return this.callValue(i, thisv, args[0] ?? em.constV(undefined), args.slice(1), done);
       const from = slicesArgs(x.native, thisv.av, args.map(x => x.av));
       if (from !== null) {
