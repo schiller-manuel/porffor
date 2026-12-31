@@ -1185,6 +1185,14 @@ export const __Object_prototype_toString = function (this: any): string | bytest
     else if (t == Porffor.TYPES.date) builtinTag = 'Date';
     else if (t == Porffor.TYPES.regexp) builtinTag = 'RegExp';
 
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (t == Porffor.TYPES.proxy) {
+      let target: any = this;
+      while (Porffor.type(target) == Porffor.TYPES.proxy) target = __Porffor_proxy_target(target);
+      if (Porffor.type(target) == Porffor.TYPES.function) builtinTag = __Porffor_funcLut_coroKind(target) == 1 ? 'AsyncFunction' : 'Function';
+    }
+  }
+
   const tag: any = this[Symbol.toStringTag];
   if (Porffor.type(tag) == Porffor.TYPES.bytestring) builtinTag = tag;
     else if (Porffor.type(tag) == Porffor.TYPES.string) builtinTag = tag;
