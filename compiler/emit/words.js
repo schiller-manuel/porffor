@@ -1,6 +1,7 @@
 // big integers that fit 64 bits are plain ones: bi signed, bu unsigned. bu is also what only its lowest 64 bits are asked of:
 // in BigInt.asUintN(64, (h ^ x) * p) or (h * 31n + x) & 0xffffffffffffffffn nothing needs the rest of the product
-import { constOf, endsOf, mayFalse, onlyBig } from '../analyze/value.js';
+import { NoClone, litOf } from '../analyze/index.js';
+import { O, constAV, constOf, endsOf, mayFalse, onlyBig } from '../analyze/value.js';
 import { wordOf } from '../bigint.js';
 import { native } from './spots.js';
 import { valueRep, isWord, CTYPE } from './layout.js';
@@ -10,15 +11,22 @@ const fits = av => isWord(valueRep(av)), positive = av => (endsOf(av)[0] ?? -1n)
 // has no block, see bigint.js
 const small = av => endsOf(av).every(x => x !== null && wordOf(x) !== null);
 const isCopy = i => i.op === 'toprim' || i.op === 'refine' || i.op === 'un' && !!i.steps;
+// the bits of x that x % y is, null when it isn't as simple
+const restOf = (x, y) => {
+  const m = constOf(y)?.v;
+  if (typeof m !== 'bigint' || m <= 0n) return null;
+  return BigInt.asUintN(64, m) === 0n ? constAV((1n << 64n) - 1n) : positive(x) && (m & m - 1n) === 0n ? constAV(m - 1n) : null;
+};
 // whether the lowest bits of what u gives need only those of its operand i, without one: of all of them
 const even = (b, u, i) => {
   if (u.op !== 'un' && u.op !== 'bin' || !onlyBig(b.av(u.a[0]))) return false;
   if (u.op === 'un') return u.x === '-' || u.x === '~';
   const y = b.av(u.a[1]);
   if (u.steps || onlyBig(y) && /^[-+*&|^]$/.test(u.x)) return true;
+  if (u.x === '%') return restOf(b.av(u.a[0]), y) !== null;
   // too large ones throw
   const most = { __proto__: null, '<<': 1n << 29n, '**': 1n << 20n, '>>': 1n << 63n }[u.x];
-  return !!most && onlyBig(y) && positive(y) && (endsOf(y)[1] ?? most) < most && u.a[1] !== i && (u.x !== '>>' || !i);
+  return !!most && onlyBig(y) && positive(y) && (endsOf(y)[1] ?? most) < most && (u.x !== '>>' || !i);
 };
 
 export default (B, E) => {
@@ -36,10 +44,39 @@ export default (B, E) => {
     return small(v.av) ? `((u64)${v.code} << 1)` : `porf_big_${v.rep === 'bi' ? 's' : 'u'}64(${v.code})`;
   };
 
+  // whether c asks for no more than the lowest 64 bits of what it's given as n
+  E.cutArg = function (c, n) {
+    const { fn, ssa } = c;
+    if (c.generic || c.all || c.steps || fn.async || fn.generator || fn.usesArguments || n >= (fn.rest ?? Infinity)) return false;
+    c.cut ??= [];
+    if (c.cut[n] === undefined) {
+      c.cut[n] = false; // for itself
+      const b = new B.constructor(this, c, c, null);
+      c.cut[n] = ssa.instrs.every(i => i.op !== 'param' || i.x !== n || !c.reach[i.b.id] || b.isCut(i));
+    }
+    return c.cut[n];
+  };
+  // and all that u calls of i
+  B.givesCut = function (u, i) {
+    const { a } = this, from = u.op === 'call' ? 2 : 1, o = this.av(u.a[0]), given = u.a.slice(from).map(x => this.av(x));
+    if (u.a.indexOf(i) < from) return false;
+    const to = from === 2 ? [ [ this.av(u.a[1]), o ] ] : a.methods(this.c, o, u.x.key);
+    return !(o.f & O) && to.every(([ self, f ]) => !a.callsAny(f) && f.o.every(x => {
+      if (x.kind !== 'func' || x.fn.cls && /^(constructor|derived)$/.test(x.fn.kind)) return false;
+      try {
+        const t = a.cloneFor(x, self, given.length, u.a.slice(from).map(litOf), false, given);
+        return u.a.every((x, n) => x !== i || this.em.cutArg(t, n - from));
+      } catch (e) {
+        if (e instanceof NoClone) return false;
+        throw e;
+      }
+    }));
+  };
   // what's too large for 64 bits, but nobody will know
   B.isLow = function (i) {
     if (!this.used) return false;
     while (isCopy(i)) [ i ] = i.a;
+    if (i.op === 'param') return !!this.c.sig?.params.some(p => p.kind === 'arg' && p.n === i.x && p.rep === 'bu') && this.fullRep(i) === 'big';
     if (!this.words) {
       const { instrs } = this.c.ssa;
       this.words = new Set();
@@ -54,9 +91,10 @@ export default (B, E) => {
     return i.uses.every(u => {
       if (!this.used.has(u)) return true;
       if (isCopy(u)) return u.a[0] === i && !this.v.checks?.has(u) && (fits(this.av(u)) || this.isCut(u));
-      if (u.op !== 'callm') return even(this, u, i) && (fits(this.av(u)) || this.isLow(u));
-      const { key } = u.x, bits = u.a.indexOf(i) === 2 && /^as(Ui|I)ntN$/.test(key) && constOf(this.av(u.a[1]))?.v;
-      return typeof bits === 'number' && bits >= 0 && bits < 65 && native(this, u, this.av(u.a[0]), key, `BigInt.${key}`);
+      if (u.op !== 'call' && u.op !== 'callm') return even(this, u, i) && (fits(this.av(u)) || this.isLow(u));
+      const { key } = u.x ?? {}, bits = u.a.indexOf(i) === 2 && /^as(Ui|I)ntN$/.test(key) && constOf(this.av(u.a[1]))?.v;
+      if (typeof bits !== 'number' || !native(this, u, this.av(u.a[0]), key, `BigInt.${key}`)) return this.givesCut(u, i);
+      return bits >= 0 && bits < 65;
     });
   };
 
@@ -88,6 +126,8 @@ export default (B, E) => {
         if (rep === 'bi' && [ a, b ].every(v => valueRep(v.av) === 'bi')) return `(${em.conv(a, 'bi')} ${op} ${em.conv(b, 'bi')})`;
         return `${as}(${x()} ${op} ${em.conv(b, 'bu')})`;
       case '/': case '%': {
+        const rest = op === '%' ? restOf(a.av, b.av) : null;
+        if (rest) return `${as}(${x()} & ${em.literal(rest, 'bu')})`;
         const signed = !positive(a.av) || !positive(b.av), type = signed ? 'bi' : 'bu', all = fits(a.av);
         if (!all && op === '/' || !fits(b.av) || to === from && !from) return null;
         // the lowest one has no opposite

@@ -472,7 +472,8 @@ export class Emitter {
         if (c.lent?.includes(n ?? kind)) return p.push({ name, rep: 'ref', kind, slot: s, n, local: true });
         if (isBot(s.av) || layout.isConst(s.av)) return;
         if (this.cuts?.has(s)) { this.withSlices(''); return p.push({ name, rep: 'slice', kind, slot: s, n }); }
-        const rep = argRep(s.av, !!s.nz);
+        let rep = argRep(s.av, !!s.nz);
+        if (rep === 'big' && kind === 'arg' && this.cutArg(c, n)) rep = 'bu';
         const any = (s.av.f & (O | BIG | SYM)) !== 0, wide = kind !== 'arg' ? any : any ? !(c.given?.[n] && this.looked(c, n)) : (s.av.f & NUM) !== 0 && paramsOf(c, n).some(i => summed(c, i));
         p.push({ name, rep, kind, slot: s, n, jsval: rep === 'box' && wide });
       };
