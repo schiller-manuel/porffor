@@ -22,7 +22,13 @@ export const queueMicrotask = callback => {
   __Porffor_promise_microtask(callback, reportUncaught);
 };
 
-const uncloneable = value => new DOMException(`${typeof value === 'function' || typeof value === 'symbol' ? String(value) : Object.prototype.toString.call(value)} could not be cloned.`, 'DataCloneError');
+// as V8 calls what it can't clone
+const nameOf = value => {
+  if (value === null || typeof value === 'function' || typeof value === 'symbol') return String(value);
+  if (value.toString === Object.prototype.toString && typeof value.constructor === 'function' && value.constructor.name) return `#<${value.constructor.name}>`;
+  return Object.prototype.toString.call(value);
+};
+const uncloneable = value => new DOMException(`${nameOf(value)} could not be cloned.`, 'DataCloneError');
 
 const errorConstructors = [ EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError ];
 const kClone = Symbol.for('porffor.clone');
@@ -37,6 +43,15 @@ const cloneProperties = (value, out, inner) => {
 };
 
 const clone = (value, seen, transferred) => {
+  if (Porffor.type(value) == Porffor.TYPES.proxy) {
+    // without asking its traps
+    let target = value;
+    while (Porffor.type(target) == Porffor.TYPES.proxy) {
+      const [ of, handler ] = Porffor.as(target, Porffor.TYPES.array);
+      target = handler === null ? null : of;
+    }
+    throw uncloneable(target);
+  }
   if (typeof value === 'function' || typeof value === 'symbol') throw uncloneable(value);
   if (typeof value !== 'object' || value === null) return value;
   if (seen.has(value)) return seen.get(value);
