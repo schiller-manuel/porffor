@@ -698,7 +698,7 @@ static inline void tx_put(u32 p, int wide, u32 at, u64 t, u32 from, u32 to) {
     else for (u32 i = from; i < to; i++) ((u16*)(MEM + p + 4))[at + i - from] = SCHARS(t)[i];
 }
 static NOINLINE u64 tx_more(u64 s, u64 o, u32 n, int wide) {
-  if (n > 0x1FFFFFE8) porf_throw_new(${TYPES.rangeerror}, 0);
+  if (n > 0x1FFFFFE8) BAD_TEXT();
   const u32 p = str_new(tx_room(s, n), wide);
   tx_put(p, wide, 0, o, 0, SLEN(o));
   return STR_B(p, wide);
@@ -716,7 +716,7 @@ static u64 tx_add(u64 o, u64 s, u64 t, u32 from, u32 to) {
 static NOINLINE u64 tx_swap(u64 s, u32 from, u32 to, u64 v) {
   const u32 n = SLEN(s), k = SLEN(v), all = n - (to - from) + k;
   const int wide = SWIDE(s) | SWIDE(v);
-  if (all > 0x1FFFFFE8) porf_throw_new(${TYPES.rangeerror}, 0);
+  if (all > 0x1FFFFFE8) BAD_TEXT();
   if (!all) return EMPTY_B;
   const u32 p = str_new(all, wide);
   tx_put(p, wide, 0, s, 0, from);

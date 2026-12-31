@@ -1351,7 +1351,7 @@ const u32 porf_thk_count = ${linkFuncs.length}u;
     jsbits argv[${n || 1}] = { ${n ? dynRegs(n).map((_, j) => `porf_pack(a${j})`).join(', ') : '0'} };
     return porf_call_dynamic(fn, thisv, JV_UNDEFINED, ${n}, argv);
   }` : `(void)thisv;${dynRegs(n).map((_, j) => ` (void)a${j};`).join('')}`}${callsNothing}
-  porf_throw_new(${TYPES.typeerror}, 0);
+  porf_throw_nonfn(fn);
   return JV_UNDEFINED;
 }
 `);
@@ -1425,7 +1425,7 @@ ${st}jsval porf_async_call_sync(u32 idx, const u8* direct, jsval callee, u32 env
 static porf_coro_call* porf_coro_unbox(jsval gen) {
   const i32 type = porf_jv_type(gen);
   if (type != ${TYPES.__porffor_generator} && type != ${TYPES.__porffor_asyncgenerator}) {
-    porf_throw_new(${TYPES.typeerror}, 0);
+    porf_throw_text(${TYPES.typeerror}, "Generator method called on incompatible receiver");
   }
   return (porf_coro_call*)(MEM + (u32)gen.val);
 }
@@ -1441,7 +1441,7 @@ ${st}i32 __Porffor_coroutine_resume(jsval gen, jsval value, i32 mode) {
     value = PORF_CORO_RETURN;
     mode = 1;
   }
-  if (call->state == 1) porf_throw_new(${TYPES.typeerror}, 0);
+  if (call->state == 1) porf_throw_text(${TYPES.typeerror}, "Generator is already running");
   if (mode != 0 ? call->state != 2 : call->state == 3) {
     porf_coro_finish(call);
     call->result = mode == 2 ? value : JV_UNDEFINED;
@@ -1548,7 +1548,7 @@ ${movesContext ? '' : `    PORF_SP(sp);
       if (argc > 0) memcpy(nargv + 3, argv, (size_t)argc * sizeof(jsbits));
       return porf_invoke(${linkIdx[proxyCall.index]}u, JV_UNDEFINED, 0, JV_UNDEFINED, JV_UNDEFINED, argc + 3, nargv);
     }` : ''}${callsNothing.replace('if (', 'if (porf_jv_eq(newtv, JV_UNDEFINED) && ')}
-    porf_throw_new(${TYPES.typeerror}, 0);
+    porf_throw_nonfn(fn);
   }
   const u32 rec = (u32)fn.val;
   const u32 idx = *(u32*)(MEM + rec);
@@ -1556,7 +1556,7 @@ ${movesContext ? '' : `    PORF_SP(sp);
   if (idx >= ${linkFuncs.length}u) porf_unreachable("bad function index");
   const u8 flags = porf_fnflags[idx] & (7u | ${FN_CORO_INIT}u);
   const u8 kind = flags & 7u;
-  if (!porf_jv_eq(newtv, JV_UNDEFINED) && kind != 0) porf_throw_new(${TYPES.typeerror}, 0);
+  if (!porf_jv_eq(newtv, JV_UNDEFINED) && kind != 0) porf_throw_text(${TYPES.typeerror}, "value is not a constructor");
   ${usesCoro || usesSyncAsync ? `if (kind != 0) {
     ${usesSyncAsync ? `if (kind == ${ASYNC}u && !porf_fnneeds_coro[idx]) return porf_async_call_sync(idx, 0, fn, env, thisv, newtv, argc, argv);` : ''}
     ${usesCoro ? 'return porf_coro_start(flags, idx, 0, fn, env, thisv, newtv, argc, argv);' : 'porf_unreachable("bad coroutine dispatch");'}
@@ -5011,6 +5011,17 @@ PORF_NORETURN ${st}void porf_throw_new(i32 errType, u32 msgId) {
   *(jsbits*)(MEM + p) = JV_PATTERN | ((u64)${TYPES.bytestring} << 43) | msgId;
   porf_throw(porf_box((f64)p, errType));
 }
+// with a text only programs that can throw it carry
+PORF_NORETURN ${st}void porf_throw_text(i32 errType, const char* text) {
+  const u32 n = (u32)strlen(text), s = porf_alloc(4 + n, ${TYPES.bytestring});
+  *(u32*)(MEM + s) = n;
+  memcpy(MEM + s + 4, text, n);
+  porf_throw_new(errType, s);
+}
+// a call of something that is none
+PORF_NORETURN ${st}void porf_throw_nonfn(jsval fn) {
+  porf_throw_text(${TYPES.typeerror}, porf_jv_eq(fn, JV_UNDEFINED) ? "undefined is not a function" : porf_nullish(fn) ? "null is not a function" : "value is not a function");
+}
 
 ${st}void porf_stack_find(void) {
   struct rlimit lim;
@@ -6273,7 +6284,7 @@ ${bigints ? BIGINT_RUNTIME(bigError) : ''}${sti}int porf_is_strlike(jsval v) {
 ${sti}jsval porf_add(jsval a, jsval b) {
   if (porf_jv_is_num(a) && porf_jv_is_num(b))
     return porf_box_num(a.val + b.val);
-  if (a.type == ${TYPES.symbol} || b.type == ${TYPES.symbol}) porf_throw_new(${TYPES.typeerror}, 0u);
+  if (a.type == ${TYPES.symbol} || b.type == ${TYPES.symbol}) porf_throw_text(${TYPES.typeerror}, porf_is_strlike(a) || porf_is_strlike(b) ? "Cannot convert a Symbol value to a string" : "Cannot convert a Symbol value to a number");
   if (porf_is_strlike(a) || porf_is_strlike(b)) {
     jsval sa = porf_to_str(a);
     volatile u32 keep_sa = porf_gc_type_can_reference(sa.type) ? (u32)sa.val : 0u;
@@ -6281,7 +6292,7 @@ ${sti}jsval porf_add(jsval a, jsval b) {
     (void)keep_sa;
     return porf_str_concat(sa, sb);
   }
-  if (a.type == ${TYPES.bigint} || b.type == ${TYPES.bigint}) porf_throw_new(${TYPES.typeerror}, 0u);
+  if (a.type == ${TYPES.bigint} || b.type == ${TYPES.bigint}) porf_throw_text(${TYPES.typeerror}, "Cannot mix BigInt and other types, use explicit conversions");
   return porf_box_num(porf_to_num(a) + porf_to_num(b));
 }
 
