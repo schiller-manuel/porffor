@@ -6,9 +6,7 @@ export const MAX_INT = 2 ** 53;
 
 const NO_OBJS = [];
 // larger sets are just some object
-const MAX_CLASSES = 48;
-const MAX_FUNCTIONS = 100;
-const MAX_MIXED = 40;
+const MAX_CLASSES = 100;
 export const MAX_TEXTS = 32;
 export const hooks = { lost: null, room: null };
 
@@ -171,8 +169,6 @@ const joinObjs = (a, b) => {
   return out.length === a.length ? a : out.length === b.length ? b : out;
 };
 
-// mostly functions of a table
-const tableOf = (o, most) => o.length <= MAX_FUNCTIONS && o.reduce((n, x) => x.kind === 'func' ? n : n + 1, 0) <= most;
 // least upper bound, a itself when it covers b
 export const join = (a, b) => {
   if (a === b || isBot(b)) return a;
@@ -198,10 +194,9 @@ export const join = (a, b) => {
   } else s = a.f & S ? a.s : b.s;
   const text = s === null && f & S ? factsOf(a) & factsOf(b) : 0;
   let o = f & O ? joinObjs(apart(a.o), apart(b.o)) : joinObjs(a.o, b.o);
-  const most = f & O ? MAX_MIXED : MAX_CLASSES;
-  if (o.length > most && !tableOf(o, most) && !hooks.room(o, most)) {
+  if (o.length > MAX_CLASSES && !hooks.room(o, MAX_CLASSES)) {
     const rest = o.filter(x => x.kind !== 'error');
-    if (rest.length < o.length - 1 && rest.length <= MAX_MIXED) {
+    if (rest.length < o.length - 1 && rest.length <= MAX_CLASSES) {
       hooks.lost(o.filter(x => x.kind === 'error'));
       o = rest;
     } else {
