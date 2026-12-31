@@ -145,6 +145,7 @@ const ARRAY = {
     }
     return list(a, i, e);
   },
+  keys: (a, c, i) => iterator(a, i, LENGTH), values: (a, c, i, t) => iterator(a, i, elements(a, t)), entries: (a, c, i, t) => iterator(a, i, pairs(a, i.x.node, LENGTH, elements(a, t))),
   toString: (a, c, i, t) => { converts(a, t); return STRING; },
   join: (a, c, i, t, args) => { plain(a, args); converts(a, elements(a, t)); return STRING; },
   fill: (a, c, i, t, args) => { plain(a, args.slice(1)); stores(a, t, args.slice(0, 1)); return withFlags(t, 0); },
@@ -631,6 +632,7 @@ export const effects = (a, c, i, name, thisv, args, isNew = false) => {
   return ARRAY[key](a, c, i, thisv, args);
 };
 
+OTHERS['String.prototype.Symbol.iterator'] = (a, c, i, t) => t.o.length || t.f & ~S ? null : iterator(a, i, STRING);
 // a length, or what is in it
 OTHERS.Array = (a, c, i, t, args) => {
   const [ x ] = args;

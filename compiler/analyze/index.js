@@ -2617,6 +2617,7 @@ export class Analysis {
       if (key === 'indices' || key === 'groups' && !o.named) return UNDEF;
       if (key === 'groups') this.expose(o);
     }
+    if (o.gives && !o.sent && !o.leaked && key === 'return' && this.plainIterators() && isBot(this.strewnAs(key))) { this.asking(o); return UNDEF; }
     if (o.gives) { this.loosen(o); this.unknown(); return ANY; }
     if (key === this.SPECIES && !o.moved && this.givesSelf(o)) return objOf(o, o.single);
     if (o.kind === 'regexp') this.asking(o);
@@ -2676,7 +2677,10 @@ export class Analysis {
       if (g.has(key)) return this.avOf(g.get(key));
       if (this.realm.lacks(key)) return ANY;
     }
-    if (p.realm && !f.exists && isSymbolName(key) && (!p.single?.ownSymbols || p.single.ownSymbols.has(key))) return ANY;
+    if (p.realm && !f.exists && isSymbolName(key) && (!p.single?.ownSymbols || p.single.ownSymbols.has(key))) {
+      const own = key === this.ITERATOR && !p.deleted && isBot(this.strewnAs(key)) && this.realm.iterators.get(p.single);
+      return own ? join(r, this.avOf(own)) : ANY;
+    }
     if (p.single?.unknown?.has(key)) return f.exists && !f.accessor ? join(ANY, r) : ANY;
     if (f.exists) {
       if (f.accessor) {
