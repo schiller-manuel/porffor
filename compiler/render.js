@@ -7205,6 +7205,13 @@ ${st}PORF_NOINLINE u32 porf_table_fill(u32 table, u32 a, u32 i) {
   }
   return i;
 }
+// where set of Map.prototype and add of Set.prototype were found, and at which epoch
+static u32 porf_adders[2][2];
+// whether it still is f, -1 when that isn't known at this epoch
+${sti}i32 porf_adds(i32 set, u32 epoch, i32 f) {
+  const u32* const e = porf_adders[set];
+  return e[1] != epoch ? -1 : *(const jsbits*)(MEM + e[0]) == porf_pack(porf_box_ptr((u32)f, ${TYPES.function}));
+}
 ${joins ? `// for sets and maps, found at an epoch: where has, keys and the next of their iterators are, each with the language's own
 static u32 porf_set_methods[2][7];
 #define PORF_SET_KEPT(e, k) (*(const jsbits*)(MEM + e[k]) == porf_pack(porf_box_ptr(e[k + 1], ${TYPES.function})))

@@ -78,6 +78,23 @@ export const __Porffor_hashtableCovers = (container: any, other: any, has: i32):
   return all;
 };
 
+// whether new maps or sets have the language's own set or add, that is looked up only once at every epoch
+export const __Porffor_hashtableAdds = (type: i32, key: any, own: any): boolean => {
+  const set: i32 = type == Porffor.TYPES.set ? 1 : 0;
+  const f: i32 = Porffor.IR.ptr(own);
+  let epoch: i32 = __Porffor_object_icEpoch() + 1;
+  let is: i32 = 0;
+  Porffor.c`${is} = porf_adds(${set}, (u32)${epoch}, ${f});`;
+  if (is >= 0) return is;
+
+  const proto: any = __Porffor_object_getHiddenPrototype(type);
+  const slot: i32 = __Porffor_object_methodSlot(proto, key);
+  const at: i32 = slot == 0 ? 0 : __Porffor_object_valueAt(Porffor.IR.loadI32(proto, 12), slot - 1);
+  epoch = __Porffor_object_icEpoch() + 1;
+  Porffor.c`{ u32* const e = porf_adders[${set}]; e[0] = (u32)${at}; e[1] = (u32)${epoch}; } ${is} = porf_adds(${set}, (u32)${epoch}, ${f});`;
+  return is;
+};
+
 // adds what an array holds from an index on, gives where it stopped: the end or an element that isn't simply there
 export const __Porffor_hashtableFill = (container: any, from: any[], index: i32): i32 => {
   const table: i32 = Porffor.IR.ptr(container);

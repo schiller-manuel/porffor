@@ -41,9 +41,14 @@ export const Set = function (iterable: any): Set {
   if (new.target !== Set) __Porffor_object_setPrototypeFromConstructor(out, new.target);
 
   if (iterable != null) {
+    let adder: any = __Set_prototype_add;
     // a subclass has its own
-    const adder: any = __Porffor_object_get(out, 'add');
-    if (typeof adder != 'function') throw new TypeError('Set.prototype.add is not a function');
+    let known: boolean = new.target === Set;
+    if (known) known = __Porffor_hashtableAdds(Porffor.TYPES.set, 'add', adder);
+    if (!known) {
+      adder = __Porffor_object_get(out, 'add');
+      if (typeof adder != 'function') throw new TypeError('Set.prototype.add is not a function');
+    }
 
     if (adder === __Set_prototype_add) if (__Porffor_iterator_inPlace(Porffor.type(iterable))) {
       if (Porffor.type(iterable) == Porffor.TYPES.set) {
