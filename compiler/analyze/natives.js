@@ -536,7 +536,8 @@ const stringify = (a, c, i, v = UNDEF, by = UNDEF, space = UNDEF) => {
   if ((by.f | space.f) & O || by.o.length || space.o.length || v.f & ARGS || a.above.length) bail();
   return written(a, c, i, v, null);
 };
-const callable = x => x.kind === 'func' || x.kind === 'native' || !!x.bound, calls = t => (t.f & O) !== 0 || t.o.some(callable);
+export const callable = x => x.kind === 'func' || x.kind === 'native' || !!x.bound;
+const calls = t => (t.f & O) !== 0 || t.o.some(callable);
 // functions have no text unless something gave them a toJSON
 export const silent = (a, x) => callable(x) && !x.leaked && !calls(a.lookup(x, 'toJSON'));
 // what giving the text of v does. by: the replacer general code calls, null when typed code goes over v
