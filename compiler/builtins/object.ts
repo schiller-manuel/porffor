@@ -1158,12 +1158,12 @@ export const __Object_setPrototypeOf = <T>(obj: T, proto: any): T => {
   // proxies run their own trap
   if (Porffor.type(obj) != Porffor.TYPES.proxy) {
     if (proto === Porffor.object.getPrototypeWithHidden(obj, Porffor.type(obj))) return obj;
-    if (Porffor.object.isInextensible(obj)) throw new TypeError('Cannot set prototype of non-extensible object');
-    if (obj === __Object_prototype) throw new TypeError('Cannot set prototype of Object.prototype');
+    if (Porffor.object.isInextensible(obj)) throw new TypeError(__Porffor_strcat(__Porffor_object_shown(obj), ' is not extensible'));
+    if (obj === __Object_prototype) throw new TypeError('Immutable prototype object \'Object.prototype\' cannot have their prototype set');
 
     let p: any = proto;
     while (p != null) {
-      if (p === obj) throw new TypeError('Cyclic prototype value');
+      if (p === obj) throw new TypeError('Cyclic __proto__ value');
       if (Porffor.type(p) == Porffor.TYPES.proxy) break;
       p = Porffor.object.getPrototypeWithHidden(p, Porffor.type(p));
     }

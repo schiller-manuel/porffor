@@ -1343,7 +1343,7 @@ export const __Porffor_object_preventExtensions = (obj: any): void => {
 
 export const __Porffor_object_setPrimitiveStrict = (obj: any, key: any, value: any): any => {
   if (obj == null) throw new TypeError('Cannot set property of null');
-  if (!__Porffor_object_setWithReceiver(__Porffor_object_getPrototypeWithHidden(obj, Porffor.type(obj)), key, value, obj)) throw new TypeError('Cannot create property on a primitive');
+  if (!__Porffor_object_setWithReceiver(__Porffor_object_getPrototypeWithHidden(obj, Porffor.type(obj)), key, value, obj)) __Porffor_object_refuseWrite(obj, key, obj);
   return value;
 };
 
@@ -2667,7 +2667,7 @@ export const __Porffor_object_setIndexProto = (_obj: any, key: any, hash: i32, v
         }
       } else if (tail & 0b1000) return false;
 
-      if (strict) throw new TypeError('Cannot assign to read only property');
+      if (strict) __Porffor_object_refuseWrite(_obj, key, _obj);
       return true;
     }
 
@@ -3012,9 +3012,87 @@ export const __Porffor_object_set_icMiss = (_obj: any, key: any, value: any, has
   return out;
 };
 
+// what errors say. how they name a property
+export const __Porffor_object_keyText = (key: any): any => Porffor.type(key) == Porffor.TYPES.symbol ? Porffor.callThis(__Symbol_prototype_toString, key) : key;
+export const __Porffor_object_joined = (before: any, text: any, after: any): any => __Porffor_strcat(__Porffor_strcat(before, text), after);
+
+// the first of obj and what it inherits from that has key, null for none
+export const __Porffor_object_holderOf = (obj: any, key: any): any => {
+  const hash: i32 = __Porffor_object_hash(key);
+  while (obj != null) {
+    if (Porffor.comptime.flag`hasFunc.Proxy`) {
+      if (Porffor.type(obj) == Porffor.TYPES.proxy) return null;
+    }
+    if (__Porffor_object_ownFlags(obj, key, hash) != -1) return obj;
+    const next: any = __Porffor_object_getPrototypeWithHidden(obj, Porffor.type(obj));
+    if (Porffor.IR.ptr(next) == Porffor.IR.ptr(obj)) return null;
+    obj = next;
+  }
+  return null;
+};
+
+// how they show a value: #<Point>, [object Array]
+export const __Porffor_object_shown = (obj: any): any => {
+  const t: i32 = Porffor.type(obj);
+  if (t == Porffor.TYPES.function) return Porffor.callThis(__Function_prototype_toString, obj);
+  if (Porffor.fastAnd(t >= Porffor.TYPES.error, t <= Porffor.TYPES.suppressederror)) return Porffor.callThis(__Error_prototype_toString, obj);
+  if (!Porffor.object.isObject(obj)) return t == Porffor.TYPES.symbol ? __Porffor_object_keyText(obj) : ecma262.ToString(obj);
+
+  // the language's prototypes have these only when the program asks for them
+  let name: any = t == Porffor.TYPES.object ? 'Object' : Porffor.typeName(t);
+  if (Porffor.fastOr(t == Porffor.TYPES.array, t == Porffor.TYPES.date, t == Porffor.TYPES.regexp, Porffor.fastAnd(t >= Porffor.TYPES.uint8clampedarray, t <= Porffor.TYPES.float64array))) return __Porffor_object_joined('[object ', name, ']');
+  if (t == Porffor.TYPES.stringobject) return '[object String]';
+  if (t == Porffor.TYPES.numberobject) return '[object Number]';
+  if (t == Porffor.TYPES.booleanobject) return '[object Boolean]';
+
+  let holder: any = __Porffor_object_holderOf(obj, 'toString');
+  if (Porffor.fastOr(holder == null, Porffor.IR.ptr(holder) == Porffor.IR.ptr(__Object_prototype))) {
+    holder = __Porffor_object_holderOf(obj, 'constructor');
+    if (holder == null) {
+      if (__Porffor_object_getPrototypeWithHidden(obj, t) == null) name = '';
+    } else {
+      const constructor: any = (__Porffor_object_ownFlags(holder, 'constructor', __Porffor_object_hash('constructor')) & 0b0001) == 0 ? __Porffor_object_get(holder, 'constructor') : undefined;
+      name = Porffor.type(constructor) == Porffor.TYPES.function ? __Porffor_funcLut_name(constructor) : '';
+    }
+    if (name != '') return __Porffor_object_joined('#<', name, '>');
+  }
+  return '[object Object]';
+};
+
+// why obj[key] = value isn't possible, from: where the search for a setter begins
+export const __Porffor_object_refuseWrite = (obj: any, key: any, from: any): void => {
+  key = ecma262.ToPropertyKey(key);
+  const name: any = __Porffor_object_keyText(key);
+  const hash: i32 = __Porffor_object_hash(key);
+  const isObject: boolean = Porffor.object.isObject(obj);
+  // there and not writable
+  let fixed: boolean = false;
+  if ((Porffor.type(obj) | 0b10000000) == Porffor.TYPES.bytestring) fixed = __Porffor_string_ownGet(obj, key) !== undefined;
+  if (!fixed) {
+    const holder: any = __Porffor_object_holderOf(Porffor.object.isObject(from) ? from : __Porffor_object_getPrototypeWithHidden(from, Porffor.type(from)), key);
+    let flags: i32 = holder == null ? -1 : __Porffor_object_ownFlags(holder, key, hash);
+    if (Porffor.fastAnd(flags != -1, (flags & 0b0001) != 0)) throw new TypeError(__Porffor_object_joined(__Porffor_object_joined('Cannot set property ', name, ' of '), __Porffor_object_shown(holder), ' which has only a getter'));
+    fixed = (flags & 0b1000) == 0;
+    if (Porffor.fastAnd(isObject, !fixed)) {
+      flags = __Porffor_object_ownFlags(obj, key, hash);
+      if (Porffor.fastAnd(flags != -1, (flags & 0b0001) != 0)) __Porffor_object_refuseKey(key, true);
+      fixed = (flags & 0b1000) == 0;
+    }
+  }
+
+  if (Porffor.fastAnd(isObject, !fixed)) throw new TypeError(__Porffor_object_joined('Cannot add property ', name, ', object is not extensible'));
+  const what: any = __Porffor_object_joined(fixed ? 'Cannot assign to read only property \'' : 'Cannot create property \'', name, fixed ? '\' of ' : '\' on ');
+  throw new TypeError(__Porffor_object_joined(__Porffor_strcat(what, __Porffor_typeof(obj)), ' \'', __Porffor_strcat(__Porffor_object_shown(obj), '\'')));
+};
+
+export const __Porffor_object_refuseDelete = (obj: any, key: any): void => {
+  key = ecma262.ToPropertyKey(key);
+  throw new TypeError(__Porffor_strcat(__Porffor_object_joined('Cannot delete property \'', __Porffor_object_keyText(key), '\' of '), Porffor.object.isObject(obj) ? __Porffor_object_shown(obj) : '[object String]'));
+};
+
 // known: the object has it, and keeps it as it is
 export const __Porffor_object_refuseKey = (key: any, known: boolean): void => {
-  const name: any = Porffor.type(key) == Porffor.TYPES.symbol ? Porffor.callThis(__Symbol_prototype_toString, key) : key;
+  const name: any = __Porffor_object_keyText(key);
   if (known) throw new TypeError(__Porffor_strcat('Cannot redefine property: ', name));
   throw new TypeError(__Porffor_strcat(__Porffor_strcat('Cannot define property ', name), ', object is not extensible'));
 };
@@ -3140,7 +3218,7 @@ export const __Porffor_object_deleteWith = (obj: any, key: any, strict: i32): bo
   if (done) return true;
   if (!Porffor.object.isObject(obj)) {
     if (__Porffor_primitive_canDelete(obj, key)) return true;
-    if (strict) throw new TypeError('Cannot delete non-configurable property of object');
+    if (strict) __Porffor_object_refuseDelete(obj, key);
     return false;
   }
 
@@ -3157,7 +3235,7 @@ export const __Porffor_object_deleteWith = (obj: any, key: any, strict: i32): bo
     const n: any = __Porffor_typedArray_numericKey(ecma262.ToPropertyKey(key));
     if (Porffor.type(n) == Porffor.TYPES.number) {
       if (!__Porffor_typedArray_validIndex(obj, n)) return true;
-      if (strict) throw new TypeError('Cannot delete typed array element');
+      if (strict) __Porffor_object_refuseDelete(obj, key);
       return false;
     }
   }
@@ -3168,7 +3246,7 @@ export const __Porffor_object_deleteWith = (obj: any, key: any, strict: i32): bo
     if (index != -1) {
       if (__Porffor_array_has(obj as any[], index)) {
         if (__Porffor_array_fixed(obj as any[]) != 0) {
-          if (strict) throw new TypeError('Cannot delete non-configurable property of object');
+          if (strict) __Porffor_object_refuseDelete(obj, key);
           return false;
         }
         __Porffor_array_delete(obj as any[], index);
@@ -3179,17 +3257,18 @@ export const __Porffor_object_deleteWith = (obj: any, key: any, strict: i32): bo
     }
   }
 
-  if (Porffor.type(obj) != Porffor.TYPES.object) {
+  let own: any = obj;
+  if (Porffor.type(own) != Porffor.TYPES.object) {
     if (trueType == Porffor.TYPES.stringobject) if (__Porffor_string_ownGet(obj, key = ecma262.ToPropertyKey(key)) !== undefined) {
-      if (strict) throw new TypeError('Cannot delete non-configurable property of object');
+      if (strict) __Porffor_object_refuseDelete(obj, key);
       return false;
     }
-    obj = __Porffor_object_underlying(obj);
-    if (Porffor.type(obj) != Porffor.TYPES.object) return true;
+    own = __Porffor_object_underlying(obj);
+    if (Porffor.type(own) != Porffor.TYPES.object) return true;
   }
 
   key = ecma262.ToPropertyKey(key);
-  const entryPtr: i32 = __Porffor_object_lookup(obj, key, __Porffor_object_hash(key));
+  const entryPtr: i32 = __Porffor_object_lookup(own, key, __Porffor_object_hash(key));
   if (entryPtr == 0) {
     // not found, stop
     return true;
@@ -3198,11 +3277,11 @@ export const __Porffor_object_deleteWith = (obj: any, key: any, strict: i32): bo
   const tail: i32 = Porffor.IR.loadU16(entryPtr, 16);
   if (!(tail & 0b0010)) {
     // not configurable
-    if (strict) throw new TypeError('Cannot delete non-configurable property of object');
+    if (strict) __Porffor_object_refuseDelete(obj, key);
     return false;
   }
 
-  __Porffor_object_removeEntry(obj, entryPtr);
+  __Porffor_object_removeEntry(own, entryPtr);
   return true;
 };
 

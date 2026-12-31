@@ -3,7 +3,7 @@ import { litOf, NoClone, suspends, WRAPPED, SOME, slicesArgs, isOwnList } from '
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst } from './ops.js';
 import { tries } from '../analyze/build.js';
-import { ELEMENTS, C_TYPES, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, onlyBig, isBot, isTyped, isPrivate, isSymbolName, symbolName, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, isStatic, mayTrue, mayFalse } from '../analyze/value.js';
+import { ELEMENTS, C_TYPES, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, onlyBig, isBot, isTyped, isPrivate, isSymbolName, symbolName, keyText, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, isStatic, mayTrue, mayFalse } from '../analyze/value.js';
 import { valueRep, slotRep, argRep, SIZE, CTYPE } from './layout.js';
 import specialize, { intish } from '../analyze/specialize.js';
 import { TYPES } from '../types.js';
@@ -1642,6 +1642,20 @@ export class Body {
     }
     return null;
   }
+  // how errors show it, as __Porffor_object_shown does
+  inWords(cls) {
+    if (cls.kind === 'array') return '[object Array]';
+    if (cls.kind === 'func') return `function ${cls.fn?.jsName ?? cls.single.native.slice(cls.single.native.lastIndexOf('.') + 1)}() { [native code] }`;
+    const held = key => {
+      for (let p = cls; p && isTyped(p); p = p.proto) {
+        const f = p.fields.get(key);
+        if (f?.exists) return f.av.o;
+        if (p.single?.props.has(key)) return [ p.single.props.get(key).v ];
+      }
+    };
+    const made = held('constructor'), name = !made ? 'Object' : made.length === 1 ? made[0]?.fn?.jsName : '';
+    return name && !held('toString') ? `#<${name}>` : '[object Object]';
+  }
   accessible(av, key) { return typeof key === 'string' && av.o.some(x => isTyped(x) && this.accessor(x, key)); }
   // classes extending RegExp, which its accessors refuse
   legacy(av) { return av.o.some(x => { while (x && !x.realm) x = x.proto; return x?.single?.native === 'RegExp'; }); }
@@ -1809,8 +1823,8 @@ export class Body {
   }
   unlessNumber(v, rep, code) { return rep === 'box' && v.av.f & NUM ? `if (!ISNUM(${code})) ` : ''; }
   heapValue(v) { return v.av.o.some(x => x.alloc || x.ctor || !x.insts.length) || (v.av.f & S && (!v.av.s || v.av.s.some(x => this.a.built.has(x)))) || (v.av.f & (O | BIG | SYM)) !== 0; }
-  callSetter(i, key, f, self, v) {
-    if (isBot(f.av)) { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot set property ${key} which has only a getter`)); return; }
+  callSetter(i, key, f, self, v, of) {
+    if (isBot(f.av)) { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot set property ${keyText(key)} of ${this.inWords(of)} which has only a getter`)); return; }
     this.callValue(i, f, self, [ v ], r => { if (r.effect) this.line(r.code + ';'); });
   }
   setprop(i, key = i.x, v = this.val(i.a[1]), o = this.receiver(i)) {
@@ -1820,15 +1834,15 @@ export class Body {
     this.split(o, o => { if (rope) this.ropeFlat(grows.sum); this.dispatch(o.av.o, o.code, c => {
       if (c.kind === 'array') return key === 'length' ? { text: 'len' + this.em.rep(c.elem), v: c } : { text: 'more', v: 'more' };
       const f = this.a.field(c, key);
-      if (f.ro && c.realm) return { text: 'ro', v: 'ro' };
+      if (f.ro && c.realm) return { text: `ro ${c.id}`, v: { ro: c } };
       const set = f.accessor ? f : !f.exists || f.absent ? this.accessor(c, key) : null;
-      if (set) return { text: `set${set.id} ${c.id}`, v: { sets: this.live(c, set.setter, o.code) } };
+      if (set) return { text: `set${set.id} ${c.id}`, v: { sets: this.live(c, set.setter, o.code), of: set.cls } };
       if (!f.stored || this.layout.isConst(this.a.lookup(c, key))) return { text: '', v: null };
       return { text: 'g' + this.layout.group(f).id, v: f };
     }, (f, classes) => {
       if (!f) return;
-      if (f === 'ro') { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot assign to read only property '${key}'`)); return; }
-      if (f.sets) return this.callSetter(i, key, f.sets, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, v);
+      if (f.ro && !f.cls) { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot assign to read only property '${keyText(key)}' of ${f.ro.kind === 'func' ? 'function' : 'object'} '${this.inWords(f.ro)}'`)); return; }
+      if (f.sets) return this.callSetter(i, key, f.sets, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, v, f.of);
       if (f === 'more') return this.line(`${this.em.typedSet(this.f.strict)}(TYPED_B | ${o.code}, ${this.em.str(key)}, ${this.em.conv(v, 'box')});`);
       if (f.kind === 'array') { this.line(`arr_setlen(${o.code}, ${KIND[this.em.rep(f.elem)]}, ${this.f64(v)});`); return; }
       this.store(f, o.code, this.layout.group(f).off, v);

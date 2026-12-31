@@ -699,14 +699,16 @@ export default B => {
         if (how === 'own') return this.setprop(i, name, v(3), v(1));
         if (how) return this.dispatch(v(0).av.o, v(0).code, c => this.parent(c, v(0).code), p => this.dispatch(p.av.o, p.code, c => {
           const f = this.accessor(c, name);
-          return { text: `set${f.id} ${c.id}`, v: this.live(c, f.setter, p.code) };
-        }, f => this.callSetter(i, name, f, v(1), v(3))));
+          return { text: `set${f.id} ${c.id}`, v: { sets: this.live(c, f.setter, p.code), of: f.cls } };
+        }, f => this.callSetter(i, name, f.sets, v(1), v(3), f.of)));
         const p = any(this.temp('u64', em.conv(this.builtin('__Object_getPrototypeOf', [ v(0) ]), 'box')));
         this.line(`if (UNLIKELY(${p.code} == NULL_B)) ${this.throwText('TypeError', 'Cannot set property of null')}`);
         const key = constOf(v(2).av) ? v(2) : any(this.temp('u64', em.conv(this.builtin('__ecma262_ToPropertyKey', [ v(2) ]), 'box')));
         const ok = this.builtin('__Porffor_object_setWithReceiver', [ p, key, v(3), v(1) ], BOOLEAN);
         if (!this.f.strict) return this.line(`(void)${em.conv(ok, 'b')};`);
-        return this.line(`if (!${em.conv(ok, 'b')}) ${this.throwText('TypeError', 'Cannot assign to read only property')}`);
+        this.line(`if (UNLIKELY(!${em.conv(ok, 'b')})) {`);
+        this.builtinVoid('__Porffor_object_refuseWrite', [ v(1), key, p ]);
+        return this.line('}');
       }
       case 'protoget': {
         if (skip) return;
