@@ -1994,6 +1994,7 @@ export class Analysis {
           let by = val(1);
           if (i.x.key !== null) by = by.f & ~NIL ? ANY : by.o.reduce((r, o) => join(r, this.lookup(o, i.x.key)), BOT);
           r = by.f & O || !by.o.length ? v : by.o.reduce((r, o) => join(r, passing(this, o, i.x, told(o, i.x, v))), BOT);
+          for (const x of v.o) if (x.kind === 'object' && !x.leaked && !r.o.includes(x)) this.asking(x);
         } else r = V.refine(i.x, v, i.a.length > 1 ? val(1) : null);
         if (r.s?.length > 1 && !v.s) for (const x of r.s) this.built.add(x);
         return r;
