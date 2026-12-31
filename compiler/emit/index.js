@@ -2136,11 +2136,13 @@ export class Body {
     this.line('{');
     const at = this.temp('i64', index);
     const s = this.temp(CTYPE[rep], this.em.conv(v, rep, told(this.layout.group(slot))));
-    const grow = `arr_grow(${obj}, ${KIND[rep]}, ${at});`, one = `LEN(${obj}) = (u32)${at} + 1; else ${grow}`;
-    if (append) this.line(`if (LIKELY(${at} < CAP_ALONE(${obj}))) ${one}`);
-      else this.line(`if (UNLIKELY((u64)${at} >= LEN(${obj}))) ${i && !this.entries && this.often(i) ? `{ if (LIKELY(${at} == LEN(${obj}) && ${at} < CAP_ALONE(${obj}))) ${one} }` : grow}`);
+    const grow = `arr_grow(${obj}, ${KIND[rep]}, ${at});`, longer = `LEN(${obj}) = (u32)${at} + 1;`;
+    if (append) this.line(`if (UNLIKELY(${at} >= CAP_ALONE(${obj}))) ${grow}`);
+      else this.line(`if (UNLIKELY((u64)${at} >= LEN(${obj}))) ${i && !this.entries && this.often(i) ? `{ if (LIKELY(${at} == LEN(${obj}) && ${at} < CAP_ALONE(${obj}))) ${longer} else ${grow} }` : grow}`);
     const e = this.temp('u32', `ELS(${obj})`);
     this.line(`M(${this.em.struct(slot)}, ${e}, 8 + ${at} * ${SIZE[rep]}) = ${s};`);
+    // also after growing: the C compiler sees a counter then, and keeps it in a register
+    if (append) this.line(longer);
     this.notInts(rep, v, s, e);
     if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBA(${obj}, ${e}, 8 + (u32)${at} * ${SIZE[rep]});`);
     this.line('}');
