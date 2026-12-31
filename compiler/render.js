@@ -1773,7 +1773,8 @@ static void porf_commit(u32 end) {
     exit(1);
   }
   // strings are scanned 16 bytes at a time
-  porf_heap_committed = want - 4096u;
+  want -= 4096u;
+  porf_heap_committed = want < PORF_HEAP_LIMIT ? want : PORF_HEAP_LIMIT;
 }
 
 ${ARENA_MAP}static __attribute__((noinline, minsize)) void porf_arena_init(void) {
