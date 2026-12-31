@@ -1158,10 +1158,11 @@ export default (Body, Emitter) => {
     const proto = o.proto, usual = this.a.realm[{ function: 'Function', array: 'Array', regexp: 'RegExp' }[o.kind] ? { function: 'FunctionPrototype', array: 'ArrayPrototype', regexp: 'RegExpPrototype' }[o.kind] : 'ObjectPrototype'];
     if (proto !== (o.kind === 'host' ? this.a.realm[o.type + 'Prototype'] : usual)) fill.builtinVoid('__Porffor_object_setPrototype', [ self, proto ? fill.staticV(proto) : this.constV(null) ]);
     if (o.kind === 'host' && o.data.size) {
-      const n = o.data.size, e = this.image.alloc(n * 16), item = k => fill.operand({ av: ANY, rep: 'box', code: `M(Raw8, IMG + ${e} + i * 16, ${k * 8})` });
+      const n = o.data.size, e = this.image.alloc(n * 16), map = o.type.endsWith('Map');
       [ ...o.data ].forEach((x, i) => x.forEach((v, k) => this.image.put(e + i * 16 + k * 8, v, 'box')));
       fill.line(`for (u32 i = 0; i < ${n}; i++) {`);
-      fill.genVoid(callOf(member(fill.operand(self), o.type.endsWith('Map') ? 'set' : 'add'), o.type.endsWith('Map') ? [ item(0), item(1) ] : [ item(0) ]));
+      // the program's own set or add may be there already
+      fill.builtinVoid(`__${o.type}_prototype_${map ? 'set' : 'add'}`, [ self, ...(map ? [ 0, 8 ] : [ 0 ]).map(at => ({ av: ANY, rep: 'box', code: `M(Raw8, IMG + ${e} + i * 16, ${at})` })) ]);
       fill.line('}');
     }
     if (o.kind === 'array' && o.elems.length) {
