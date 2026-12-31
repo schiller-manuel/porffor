@@ -236,14 +236,20 @@ export default (Body, Emitter) => {
   };
   B.methodOf = function (o, key, av) { return this.gen(member(this.operand(o), key), av); };
   B.genericMethod = function (i, o, key, args, done) {
-    if (key !== 'hasOwnProperty' || args.length !== 1 || !this.loopList(o.i, args[0].i)) return this.finishCall(i, callOf(member(this.operand(o), key), this.operands(args)), done);
+    if (key !== 'hasOwnProperty' || args.length !== 1 || !this.used.has(i) || this.known(i)) return this.finishCall(i, callOf(member(this.operand(o), key), this.operands(args)), done);
     // reading the method can run a getter
-    const f = { av: ANY, rep: 'box', code: this.temp('u64', this.em.conv(this.methodOf(o, key, ANY), 'box')) }, own = this.loopKey(o.i, args[0].i);
-    this.line(`if (${own.test} && ${f.code} == ${this.em.conv({ av: ANY, rep: 'jv', code: this.link.functionValue('__Object_prototype_hasOwnProperty').text }, 'box')}) {`);
-    done({ av: BOOLEAN, rep: 'b', code: '1' });
+    const f = { av: ANY, rep: 'box', code: this.temp('u64', this.em.conv(this.methodOf(o, key, ANY), 'box')) }, loop = this.loopList(o.i, args[0].i) && this.loopKey(o.i, args[0].i);
+    const own = this.askOwn(o, args[0], `${f.code} == ${this.em.conv({ av: ANY, rep: 'jv', code: this.link.functionValue('__Object_prototype_hasOwnProperty').text }, 'box')}`, loop?.test);
+    this.line(`if (LIKELY(${own} >= 0)) {`);
+    done({ av: BOOLEAN, rep: 'b', code: `(${own} == 1)` });
     this.line('} else {');
     this.finishCall(i, callOf(this.operand(f), this.operands(args), this.operand(o)), done);
     this.line('}');
+  };
+  // see porf_key_own: 1 when an object nobody knows has k itself, -1 when only the built-in can say it
+  B.askOwn = function (o, k, when = null, sure = null) {
+    const own = `porf_key_own(${this.em.conv(o, 'box')}, ${this.em.conv(k, 'box')})`, known = sure ? `(${sure}) ? 1 : ${own}` : own;
+    return this.temp('i32', when ? `${when} ? ${sure ? `(${known})` : known} : -1` : known);
   };
   B.finishCall = function (i, node, done) {
     if (this.used.has(i) && !this.known(i)) done(this.gen(node, this.full(i))); else this.genVoid(node);
@@ -252,6 +258,17 @@ export default (Body, Emitter) => {
     const o = this.em.nativeObject(name);
     const callee = this.em.realmNode(o);
     if (isNew) return this.finishCall(i, { type: 'NewExpression', callee, arguments: this.operands(args) }, done);
+    const asks = name === 'Object.hasOwn' ? args : name === 'Object.prototype.hasOwnProperty' && thisv ? [ thisv, ...args ] : [];
+    if (asks.length > 1 && this.used.has(i) && !this.known(i)) {
+      const own = this.askOwn(asks[0], asks[1]);
+      this.line(`if (UNLIKELY(${own} < 0)) {`);
+      this.calledNative(i, name, callee, thisv, args, r => this.line(`${own} = ${this.em.conv(r, 'b')};`));
+      this.line('}');
+      return done({ av: BOOLEAN, rep: 'b', code: `(${own} == 1)` });
+    }
+    this.calledNative(i, name, callee, thisv, args, done);
+  };
+  B.calledNative = function (i, name, callee, thisv, args, done) {
     if (name.startsWith('__Porffor_AsyncLocalStorage.prototype.') && thisv.av.o.length && !thisv.av.f) return this.finishCall(i, callOf(ident(libraryName(name)), this.operands(args), this.operand(thisv)), done);
     if (i.op === 'callm' && thisv && !thisv.av.o.some(isTyped) && name.endsWith('.prototype.' + i.x.key)) return this.finishCall(i, callOf(member(this.operand(thisv), i.x.key), this.operands(args)), done);
     if (callee.type === 'MemberExpression' && !/\.prototype\./.test(name)) {
