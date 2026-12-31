@@ -42,7 +42,7 @@ export default B => {
   const decide = (b, i) => {
     const { fn, ssa } = b.c, both = b.slow ? [ b, b.slow ] : [ b ], all = new Set([ i ]), read = new Map(), made = [], props = new Set();
     const refuse = () => { for (const x of all) b.hits.set(x, null); return null; };
-    if (fn.async || fn.generator || ssa.instrs.length >= 1500) return refuse();
+    if (fn.async || fn.generator || b.inPieces()) return refuse();
     // the general version goes on with what the fast one has
     for (const x of all) for (const v of both) {
       if (b.hits.get(x) === null) return refuse();

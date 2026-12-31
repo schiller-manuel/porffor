@@ -6,7 +6,6 @@ import { whole } from './chars.js';
 
 // it is a text of its own when it's as long as what it's from
 const SLICES = `
-typedef struct { u64 s; u32 at, n; } slice;
 static inline __attribute__((always_inline)) slice slice_of(u64 s) { return (slice){ s, 0, SLEN(s) }; }
 static inline __attribute__((always_inline)) slice slice_between(u64 s, u32 from, u32 to) { return (slice){ s, from, to - from }; }
 static inline __attribute__((always_inline)) slice slice_from(slice v, u32 from, u32 to) { return (slice){ v.s, v.at + from, to > from ? to - from : 0 }; }
@@ -91,12 +90,12 @@ static inline __attribute__((always_inline)) u8 *slice_put(u8 *o, slice v) {
   return o + v.n;
 }`;
 
-const CUTS = /^(slice|substring|substr|trim|trimStart|trimEnd)$/;
+export const CUTS = /^(slice|substring|substr|trim|trimStart|trimEnd)$/;
 const LOOKS_FOR = /^(exec|test|match|search)$/;
-const passes = i => i.op === 'phi' || i.op === 'refine' || i.op === 'toprim';
+export const passes = i => i.op === 'phi' || i.op === 'refine' || i.op === 'toprim';
 const GIVES = new Set([ 'callm', 'getelem', 'phi', 'refine', 'toprim' ]);
 const reads = (i, x) => i.op !== 'refine' || i.a[0] === x;
-const only = (av, f) => av instanceof AV && !(av.f & ~f) && !av.o.length;
+export const only = (av, f) => av instanceof AV && !(av.f & ~f) && !av.o.length;
 
 const INDEX = `
 static int slice_index_unit(slice v, u32 c, u32 from) {
@@ -111,44 +110,54 @@ static int slice_index(slice v, u64 t, u32 from) {
   return k < 0 ? k : k - (int)v.at;
 }`;
 
-export default B => {
+export default (B, E) => {
   const inputs = (b, i) => i.op === 'phi' ? i.a.filter((x, n) => b.v.edges[i.b.first + n]) : [ i.a[0] ];
   // gives a part of a text
   B.cutsText = function (i) {
     return i.op === 'callm' && CUTS.test(i.x.key) && this.ofText(i, withFlags(this.av(i.a[0]), ~NIL)) && !this.isGeneral(i) && i.a.every((x, n) => !n || only(this.av(x), NUM | NZ | U));
   };
   B.mayBeSlice = function (i) {
-    if (!GIVES.has(i.op) || i.t || !this.used.has(i) || this.isConst(i) || !only(this.av(i), S)) return false;
+    if (!this.cutsLater(i) || i.t || !this.used.has(i) || this.isConst(i) || !only(this.av(i), S)) return false;
     // a group of a match, see matches.js
     if (i.op === 'getelem') return !this.checked(i) && !this.isConst(i.a[0]) && !!this.hit(i.a[0]);
-    return passes(i) ? !this.char(i) && !this.spares.has(i) && !this.tabled.has(i) && !this.c.appends?.has(i) : this.cutsText(i);
+    return passes(i) || i.op === 'param' ? !this.char(i) && !this.spares.has(i) && !this.tabled.has(i) && !this.c.appends?.has(i) : this.cutsText(i);
   };
   // before mayBeSlice can tell
-  B.cutsLater = i => GIVES.has(i.op);
-  // those that get to each other are all slices or none is
+  B.cutsLater = function (i) { return GIVES.has(i.op) || i.op === 'param' && !!this.em.cuts?.has(this.c.args[i.x]); };
+  // those that get to each other are all slices or none is. made: something may need them as texts
   B.sliced = function (i) {
-    if (!GIVES.has(i.op) || !this.spares) return false;
+    if (!this.cutsLater(i) || !this.spares) return null;
     const known = this.slices.get(i);
     if (known !== undefined) return known;
-    const { fn, ssa } = this.c, may = x => !this.slices.has(x) && this.mayBeSlice(x);
-    if (fn.async || fn.generator || ssa.instrs.length >= 1500 || !may(i)) { this.slices.set(i, false); return false; }
+    const { fn } = this.c, may = x => !this.slices.has(x) && this.mayBeSlice(x);
+    if (fn.async || fn.generator || this.inPieces() || !may(i)) { this.slices.set(i, null); return null; }
     const all = new Set([ i ]);
     for (const x of all) for (const y of [ ...passes(x) ? inputs(this, x) : [], ...x.uses.filter(u => passes(u) && reads(u, x)) ]) if (may(y)) all.add(y);
+    // the places of a match asked for it
+    if (this.slices.has(i)) return this.slices.get(i);
     if (!this.loops) this.findLoops();
     const depthOf = x => this.depths[x.b.id] ?? 0;
-    let depth = -1, looks = 0, texts = false;
+    const given = new Set();
+    let depth = -1, looks = 0, made = false, texts = false;
     for (const x of all) if (!passes(x)) depth = Math.max(depth, depthOf(x));
     for (const x of all) for (const u of x.uses) {
       if (all.has(u) || !reads(u, x)) continue;
       const at = u.op === 'typeof' && !this.used.has(u) ? u.uses : [ u ];
-      // made in any case, or again and again
-      for (const y of at) if (this.used.has(y)) if (this.looksIn(y, x)) looks++; else if (depthOf(y) > depth || !passes(x) && y.b === x.b) texts = true;
+      for (const y of at) if (this.used.has(y)) {
+        const looked = this.looksIn(y, x);
+        if (looked) looks++;
+        if (looked === true) continue;
+        made = true;
+        // in any case, or again and again
+        if (depthOf(y) > depth || (looked ? given.has(y.b) : !passes(x) && y.b === x.b)) texts = true;
+        if (looked) given.add(y.b);
+      }
     }
-    const r = depth >= 0 && looks > 0 && !texts;
+    const r = depth >= 0 && looks > 0 && !texts ? { all, made } : null;
     for (const x of all) this.slices.set(x, r);
     return r;
   };
-  // it does with the part of a text x is
+  // it does with the part of a text x is. 'maybe': what it calls can need one as a text
   B.looksIn = function (i, x) {
     if (this.typeTest(i)) return true;
     switch (i.op) {
@@ -157,15 +166,17 @@ export default B => {
       case 'getprop': return i.x === 'length';
       case 'getelem': return i.a[0] === x && i.a[1] !== x && only(this.av(i.a[1]), NUM | NZ) && !this.isGeneral(i);
       case 'callm': {
-        if (LOOKS_FOR.test(i.x.key)) return this.findsIn(i, x);
-        if (i.a[0] !== x || i.a.includes(x, 1) || this.isGeneral(i)) return false;
+        if (LOOKS_FOR.test(i.x.key) && this.findsIn(i, x)) return true;
+        if (i.a[0] !== x) return this.givesPart(i, x);
+        if (i.a.includes(x, 1) || this.isGeneral(i)) return false;
         const text = /^(startsWith|endsWith|includes|indexOf)$/.test(i.x.key);
         return this.cutsText(i) || (text || /^(char(Code)?At|codePointAt|at)$/.test(i.x.key)) && this.ofText(i, this.av(x)) && i.a.every((y, n) => !n || only(this.av(y), text && n === 1 ? S : NUM | NZ | U));
       }
       case 'call': {
         const f = this.av(i.a[0]);
-        return i.a.indexOf(x) === 2 && !f.f && f.o.length === 1 && /^(Number|parseInt|parseFloat)$/.test(f.o[0].native);
+        return i.a.indexOf(x) === 2 && !f.f && f.o.length === 1 && /^(Number|parseInt|parseFloat)$/.test(f.o[0].native) || this.givesPart(i, x);
       }
+      case 'new': return this.givesPart(i, x);
       case 'bin': {
         const y = this.av(i.a[i.a[0] === x ? 1 : 0]);
         if (i.x === '+') return only(y, ~(O | ARGS)) && !(i.a[0] === x && this.extended.has(i)) && !this.c.appends?.has(i) && !this.tabled.has(i);
@@ -175,10 +186,11 @@ export default B => {
     }
     return false;
   };
-  B.withSlices = function (code) {
-    if (!this.em.extra.some(x => x.text === SLICES)) this.em.extra.push({ text: SLICES });
+  E.withSlices = function (code) {
+    if (!this.extra.some(x => x.text === SLICES)) this.extra.push({ text: SLICES, slices: true });
     return code;
   };
+  B.withSlices = function (code) { return this.em.withSlices(code); };
   // indexOf starts there. c: the only unit of what is looked for
   B.indexIn = function (v, c, text, from) {
     if (!this.em.extra.some(x => x.text === INDEX)) this.em.extra.push({ text: this.withSlices(INDEX) });
@@ -192,7 +204,8 @@ export default B => {
     return v + '.s';
   };
   // the part there is C for
-  B.sliceOf = function (code) { return /^slice_text\(/.test(code) && whole(code.slice(10)) ? code.slice(11, -1) : this.withSlices(`slice_of(${code})`); };
+  E.sliceOf = function (code) { return /^slice_text\(/.test(code) && whole(code.slice(10)) ? code.slice(11, -1) : this.withSlices(`slice_of(${code})`); };
+  B.sliceOf = function (code) { return this.em.sliceOf(code); };
   B.compareSlices = function (op, a, b) {
     if (op[0] !== '=' && op[0] !== '!') return null;
     if (!a.slice) [ a, b ] = [ b, a ];
