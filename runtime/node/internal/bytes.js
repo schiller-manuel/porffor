@@ -54,7 +54,7 @@ export const roomOf = view => {
   return n;
 };
 
-// does nothing and returns false where a view doesn't have the bytes or can't change
+// these do nothing and return false where a view doesn't have the bytes or can't change
 export const moveBytes = (to, at, from, start, n) => {
   let done = 0;
   Porffor.c`{
@@ -62,6 +62,21 @@ export const moveBytes = (to, at, from, start, n) => {
   u8 *p = porf_node_span(${to}, porf_jv_val(${at}), n, 1), *s = porf_node_span(${from}, porf_jv_val(${start}), n, 0);
   if (p != NULL && s != NULL) {
     memmove(p, s, (size_t)n);
+    ${done} = 1;
+  }
+}`;
+  return done === 1;
+};
+
+export const repeatBytes = (view, start, end, pattern, patternLength) => {
+  let done = 0;
+  Porffor.c`{
+  const f64 start = porf_jv_val(${start}), n = porf_jv_val(${end}) - start;
+  u8 *p = porf_node_span(${view}, start, n, 1), *s = porf_node_span(${pattern}, 0, porf_jv_val(${patternLength}), 0);
+  if (p != NULL && s != NULL) {
+    const size_t length = (size_t)n, first = (size_t)porf_jv_val(${patternLength});
+    memmove(p, s, first < length ? first : length);
+    for (size_t filled = first; filled < length; filled *= 2) memcpy(p + filled, p, filled < length - filled ? filled : length - filled);
     ${done} = 1;
   }
 }`;
@@ -396,15 +411,7 @@ export const freeStrings = arr => {
 }`;
 };
 
-export const repeatBytes = (view, start, end, pattern, patternLength) => {
-  Porffor.c`{
-  char *p = porf_node_u8(${view}) + (size_t)porf_jv_val(${start});
-  const size_t length = (size_t)(porf_jv_val(${end}) - porf_jv_val(${start})), first = (size_t)porf_jv_val(${patternLength});
-  memmove(p, porf_node_u8(${pattern}), first < length ? first : length);
-  for (size_t filled = first; filled < length; filled *= 2) memcpy(p + filled, p, filled < length - filled ? filled : length - filled);
-}`;
-};
-
+// length: how many bytes the view has
 export const swapBytes = (view, length, size) => {
   Porffor.c`{
   char *p = porf_node_u8(${view}), *end = p + (size_t)porf_jv_val(${length});
@@ -421,51 +428,66 @@ export const swapBytes = (view, length, size) => {
 
 // 1 to 6 byte integers
 export const readIntAt = (view, at, size, little, signed) => {
-  let out = 0;
+  let out = NaN;
   Porffor.c`{
-  const u8 *p = (const u8*)porf_node_u8(${view}) + (size_t)porf_jv_val(${at});
   const i32 size = (i32)porf_jv_val(${size}), unused = 64 - size * 8;
-  u64 n = 0;
-  if (porf_jv_val(${little}) != 0) for (i32 i = size - 1; i >= 0; i--) n = n << 8 | p[i];
-    else for (i32 i = 0; i < size; i++) n = n << 8 | p[i];
-  ${out} = porf_jv_val(${signed}) != 0 ? (f64)((i64)(n << unused) >> unused) : (f64)n;
+  const u8 *p = porf_node_at(${view}, ${at}, (u32)size, 0);
+  if (p != NULL) {
+    u64 n = 0;
+    if (porf_jv_val(${little}) != 0) for (i32 i = size - 1; i >= 0; i--) n = n << 8 | p[i];
+      else for (i32 i = 0; i < size; i++) n = n << 8 | p[i];
+    ${out} = porf_jv_val(${signed}) != 0 ? (f64)((i64)(n << unused) >> unused) : (f64)n;
+  }
 }`;
   return out;
 };
 
 export const writeIntAt = (view, value, at, size, little) => {
+  let done = 0;
   Porffor.c`{
-  u8 *p = (u8*)porf_node_u8(${view}) + (size_t)porf_jv_val(${at});
   const i32 size = (i32)porf_jv_val(${size});
   const f64 value = porf_jv_val(${value});
-  i64 n = value == value ? (i64)value : 0;
-  if (porf_jv_val(${little}) != 0) for (i32 i = 0; i < size; i++, n >>= 8) p[i] = (u8)n;
-    else for (i32 i = size - 1; i >= 0; i--, n >>= 8) p[i] = (u8)n;
+  u8 *p = porf_node_at(${view}, ${at}, (u32)size, 1);
+  if (p != NULL) {
+    i64 n = value == value ? (i64)value : 0;
+    if (porf_jv_val(${little}) != 0) for (i32 i = 0; i < size; i++, n >>= 8) p[i] = (u8)n;
+      else for (i32 i = size - 1; i >= 0; i--, n >>= 8) p[i] = (u8)n;
+    ${done} = 1;
+  }
 }`;
+  return done === 1;
 };
 
 // 4 or 8 byte floats, hosts are little endian
 export const readFloatAt = (view, at, size, little) => {
-  let out = 0;
+  let out = 0, done = 0;
   Porffor.c`{
-  const char *p = porf_node_u8(${view}) + (size_t)porf_jv_val(${at});
   const i32 size = (i32)porf_jv_val(${size}), little = porf_jv_val(${little}) != 0;
-  union { float narrow; f64 wide; char bytes[8]; } value;
-  for (i32 i = 0; i < size; i++) value.bytes[i] = p[little ? i : size - 1 - i];
-  ${out} = size == 4 ? value.narrow : value.wide;
+  const u8 *p = porf_node_at(${view}, ${at}, (u32)size, 0);
+  if (p != NULL) {
+    union { float narrow; f64 wide; u8 bytes[8]; } value;
+    for (i32 i = 0; i < size; i++) value.bytes[i] = p[little ? i : size - 1 - i];
+    ${out} = size == 4 ? value.narrow : value.wide;
+    ${done} = 1;
+  }
 }`;
-  return out;
+  return done === 1 ? out : undefined;
 };
 
 export const writeFloatAt = (view, value, at, size, little) => {
+  let done = 0;
   Porffor.c`{
-  char *p = porf_node_u8(${view}) + (size_t)porf_jv_val(${at});
   const i32 size = (i32)porf_jv_val(${size}), little = porf_jv_val(${little}) != 0;
-  union { float narrow; f64 wide; char bytes[8]; } value;
-  if (size == 4) value.narrow = (float)porf_jv_val(${value});
-    else value.wide = porf_jv_val(${value});
-  for (i32 i = 0; i < size; i++) p[little ? i : size - 1 - i] = value.bytes[i];
+  u8 *p = porf_node_at(${view}, ${at}, (u32)size, 1);
+  if (p != NULL) {
+    union { float narrow; f64 wide; u8 bytes[8]; } value;
+    if (size == 4) value.narrow = (float)porf_jv_val(${value});
+      else value.wide = porf_jv_val(${value});
+    for (i32 i = 0; i < size; i++) p[little ? i : size - 1 - i] = value.bytes[i];
+    ${done} = 1;
+  }
 }`;
+  return done === 1;
 };
 
 // memcmp of n bytes at each offset

@@ -5,7 +5,8 @@ Porffor.c`
 #include <sys/resource.h>
 #include <sys/utsname.h>
 
-// TYPES.string, TYPES.bytestring, TYPES.array, TYPES.uint8array
+// TYPES.number, TYPES.string, TYPES.bytestring, TYPES.array, TYPES.uint8array
+#define PORF_NODE_NUMBER 1
 #define PORF_NODE_STRING 67
 #define PORF_NODE_BYTESTRING 195
 #define PORF_NODE_ARRAY 72
@@ -273,6 +274,13 @@ static i32 porf_node_room(jsval v) {
 // where n bytes of a Uint8Array are, NULL unless all of them are there (and can change)
 static u8 *porf_node_span(jsval v, f64 at, f64 n, int write) {
   return at >= 0 && n >= 0 && at + n <= (write ? porf_node_room(v) : porf_node_size(v)) ? (u8*)porf_node_u8(v) + (size_t)at : NULL;
+}
+
+// the same for a number at any offset, NULL also where that isn't a whole number
+static u8 *porf_node_at(jsval v, jsval offset, u32 size, int write) {
+  const f64 at = porf_jv_val(offset);
+  u8 *p = porf_jv_type(offset) == PORF_NODE_NUMBER ? porf_node_span(v, at, size, write) : NULL;
+  return p != NULL && at == (u32)at ? p : NULL;
 }
 
 // a view of n bytes, inheriting from what another one without own properties does
