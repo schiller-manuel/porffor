@@ -32,7 +32,9 @@ const asked = (c, i, depth = 0) => i.uses.some(u => u.op === 'refine' && depth <
 const optional = i => i.uses.every(u => (u.op === 'refine' || u.op === 'bin' && /^[=!]==?$/.test(u.x)) && u.a[0] === i && u.a[1].op === 'const' && u.a[1].x == null);
 
 const TEXT = new Set([ 'charCodeAt', 'codePointAt', 'charAt', 'substring', 'substr', 'startsWith', 'endsWith', 'toLowerCase', 'toUpperCase', 'trim', 'trimStart', 'trimEnd', 'padStart', 'padEnd', 'split', 'replace', 'replaceAll', 'localeCompare', 'repeat' ]);
-const wantsString = (c, i, av) => (av.f & (S | O)) === (S | O) && i.uses.some(u => u.op === 'callm' && u.a[0] === i && TEXT.has(u.x.key) && inLoop(c.ssa).has(u.b));
+// in a loop, there it's what the last round had
+const asText = (c, i, seen = new Set()) => seen.size < 20 && !seen.has(i) && !!seen.add(i) && i.uses.some(u => u.op === 'callm' ? u.a[0] === i && TEXT.has(u.x.key) && inLoop(c.ssa).has(u.b) : (u.op === 'phi' || u.op === 'refine') && asText(c, u, seen));
+const wantsString = (c, i, av) => (av.f & (S | O)) === (S | O) && asText(c, i);
 
 const MATH = new Set([ '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '>>>' ]);
 const computed = (c, i, depth = 0) => depth < 5 && i.uses.some(u => {

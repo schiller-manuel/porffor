@@ -53,4 +53,11 @@ is(x => x.replace('o', '0'), '"  0ne two " "k=v" ! ! ! ! "š a1b22一" "" ! " K 
 is(x => x.replace(/[a-z]/g, '<$&>'), '"  <o><n><e> <t><w><o> " "<k>=<v>" ! ! ! ! "š <a>1<b>22一" "" ! " K " "<o><w><n> <k>" !');
 is(x => x.replace(/[a-z]/g, (m, at) => m + at), '"  o2n3e4 t6w7o8 " "k0=v2" ! ! ! ! "š a21b422一" "" ! " K " "o0w1n2 k4" !');
 is(x => x.replaceAll(' ', '_'), '"__one_two_" "k=v" ! ! ! ! "š_a1b22一" "" ! "_K_" "own_k" !');
+
+// a value that's a text only at first
+const sum = x => { let r = 0; for (let i = 0; i < x.length; i++) { r += x.charCodeAt(i) * (i + 1); if (i === 2) x = values[1 - zero]; } return r; };
+is(x => x == null || typeof x === 'object' ? 0 : sum(x), '429 583 0 0 0 0 708 0 0 0 0 0');
+// and one that becomes an object
+const code = x => { let r = 0; for (let i = 0; i < 3; i++) { r += x.charCodeAt(i); if (i === n[0]) x = values[9 - zero]; } return r; };
+is(code, '96 200 ! ! ! ! 417 NaN ! 139 262 !');
 console.log('ok');
