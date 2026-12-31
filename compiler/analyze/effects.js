@@ -369,8 +369,11 @@ export const OTHERS = {
     return objOf(p);
   },
   'Object.assign': (a, c, i, t, args) => {
-    const to = args[0];
-    if (!to || to.f || !to.o.length) return null;
+    let [ to ] = args;
+    if (to.f & NIL) { a.throws('TypeError'); to = withFlags(to, ~NIL); }
+    if (isBot(to)) return BOT;
+    if (to.f && args.length < 2) return join(withFlags(to, to.f & O), a.wrapped(to));
+    if (to.f) return null;
     // setters run
     const sets = x => { a.asking(x); for (let p = x; p && !p.realm; p = p.proto) if (p.accessors || p.protoSlot) return true; return false; };
     const own = withFlags(to, 0, to.o.filter(x => x.realm || sets(x) || x.kind === 'func')), rest = withFlags(to, 0, to.o.filter(x => !own.o.includes(x)));
@@ -388,9 +391,9 @@ export const OTHERS = {
     }
     return to;
   },
-  'Object.keys': (a, c, i, t, args) => { if (!args.length) return null; expose(a, args[0]); return list(a, i, a.namesIn(args[0])); },
-  'Object.values': (a, c, i, t, args) => { const e = args.length ? own(a, args[0]) : null; return e && list(a, i, e); },
-  'Object.entries': (a, c, i, t, args) => { const e = args.length ? own(a, args[0]) : null; return e && list(a, i, pairs(a, i.x.node, a.namesIn(args[0]), e)); },
+  'Object.keys': (a, c, i, t, [ x ]) => { expose(a, x); return list(a, i, a.namesIn(x)); },
+  'Object.values': (a, c, i, t, [ x ]) => { const e = own(a, x); return e && list(a, i, e); },
+  'Object.entries': (a, c, i, t, [ x ]) => { const e = own(a, x); return e && list(a, i, pairs(a, i.x.node, a.namesIn(x), e)); },
   'Object.freeze': same, 'Object.seal': same, 'Object.preventExtensions': same,
   'Object.isFrozen': asks, 'Object.isSealed': asks, 'Object.isExtensible': asks, 'Object.is': asks, 'Array.isArray': asks, 'Object.prototype.isPrototypeOf': asks,
   'Function.prototype.Symbol.hasInstance': (a, c, i, t, args) => {
@@ -400,8 +403,10 @@ export const OTHERS = {
     return asks(a, c, i, t, args);
   },
   'Object.create': (a, c, i, t, args) => {
-    const p = args[0];
-    if (!p || args.length > 1 && args[1].f !== U || p.f & ~N || p.f && p.o.length || p.o.some(x => !known(x) && !x.realm)) return null;
+    let [ p ] = args;
+    if (args.length > 1 && args[1].f !== U || p.f & O || p.f & N && p.o.length || p.o.some(x => !known(x) && !x.realm)) return null;
+    if (p.f & ~N) { a.throws('TypeError'); p = withFlags(p, N); }
+    if (isBot(p)) return BOT;
     const x = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'created');
     if (!x.loose) for (const y of a.classes) if (y.heir === i.x.node) a.expose(y);
     if (a.loops(x, p.o)) { a.loosen(x); a.escape(p); return objOf(x); }
@@ -410,7 +415,8 @@ export const OTHERS = {
     return objOf(x);
   },
   'Object.setPrototypeOf': (a, c, i, t, args) => {
-    if (args.length < 2 || !a.reparent(args[0], args[1])) {
+    if (args.length < 2) { a.throws('TypeError'); return BOT; }
+    if (!a.reparent(args[0], args[1])) {
       for (const x of args[0]?.o ?? []) a.moved(x);
       if (args[0]?.f & O) { a.write(a.strays, V.ANY); for (const p of a.primitiveProto(-1)) if (p.leaked) a.moved(p); }
       return null;
@@ -430,9 +436,10 @@ export const OTHERS = {
     const e = a.iterated(args[0]);
     return list(a, i, args.length > 1 ? calls(a, args[1], args[2], [ e, LENGTH ]) : e);
   },
-  'Object.defineProperty': (a, c, i, t, [ o, k, d ]) => {
+  'Object.defineProperty': (a, c, i, t, [ o, k = UNDEF, d ]) => {
     if (o.f & ~O) { a.throws('TypeError'); o = withFlags(o, O); }
-    if (!d || !o.f && !o.o.length || !o.o.every(x => known(x) || x.realm) || d.f & O || !d.o.every(x => known(x) && x.kind === 'object' && !x.accessors && !x.protoSlot && (!x.proto || x.proto.realm))) return null;
+    if (isBot(o)) return BOT;
+    if (!d || !o.o.every(x => known(x) || x.realm) || d.f & O || !d.o.every(x => known(x) && x.kind === 'object' && !x.accessors && !x.protoSlot && (!x.proto || x.proto.realm))) return null;
     if (!d.o.length) { a.throws('TypeError'); return BOT; }
     // descriptors inherit these too
     if ([ 'value', 'get', 'set', 'writable', 'enumerable', 'configurable' ].some(x => { const f = a.field(a.ObjectPrototype, x); a.read(f); return f.exists; })) return null;
@@ -498,21 +505,21 @@ export const OTHERS = {
     a.throws('TypeError');
     return o;
   },
-  'Object.defineProperties': (a, c, i, t, [ o, d ]) => {
-    if (!d || d.f & (S | O) || !d.o.every(listable)) return null;
+  'Object.defineProperties': (a, c, i, t, [ o, d = UNDEF ]) => {
+    if (d.f & (S | O) || !d.o.every(listable)) return null;
     if (d.f & NIL) a.throws('TypeError');
     let all = true;
     for (const x of d.o) a.listed(x, (k, v, any) => { all &&= OTHERS['Object.defineProperty'](a, c, i, t, [ o, k === null ? any : constAV(k), v ]) !== null; });
     return all ? o : null;
   },
   'Object.getOwnPropertyDescriptor': (a, c, i, t, [ o, k = UNDEF ]) => {
-    const x = o && described(a, i, o, k);
+    const x = described(a, i, o, k);
     if (!x) return null;
     plain(a, [ k ]);
     return join(x, UNDEF);
   },
   'Object.getOwnPropertyDescriptors': (a, c, i, t, [ o ]) => {
-    const x = o && described(a, i, o, null);
+    const x = described(a, i, o, null);
     if (!x) return null;
     const all = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'descriptors');
     a.expose(all);
@@ -591,9 +598,11 @@ const about = give => (a, c, i, t, [ x = UNDEF, ...args ]) => {
   return give(a, i, x);
 };
 for (const x of [ 'has', 'isExtensible', 'preventExtensions' ]) OTHERS['Reflect.' + x] = about(() => BOOLEAN);
+// traps of proxies
+OTHERS['Object.getOwnPropertyNames'] = (a, c, i, t, [ x ]) => { if (x.f & O) a.unknown(); if (x.f & NIL) a.throws('TypeError'); expose(a, x); return list(a, i, a.namesIn(x, true, true)); };
 OTHERS['Object.getOwnPropertySymbols'] = about((a, i, x) => list(a, i, a.someSymbol(x) ? SYMBOL : BOT));
 OTHERS['Reflect.ownKeys'] = about((a, i, x) => list(a, i, join(a.namesIn(x, true, true), a.someSymbol(x) ? SYMBOL : BOT)));
-OTHERS['Object.prototype.valueOf'] = (a, c, i, t) => { if (t.f) return null; expose(a, t); return t; };
+OTHERS['Object.prototype.valueOf'] = (a, c, i, t) => { if (t.f & NIL) a.throws('TypeError'); expose(a, t); return join(withFlags(t, t.f & O), a.wrapped(t)); };
 // a tag can be found by running something
 OTHERS['Object.prototype.toString'] = (a, c, i, t) => { if (t.f & O) a.unknown(); expose(a, t); for (const x of t.o) if (known(x) && a.has(x, a.TAG)) a.lookup(x, a.TAG, c, i); return STRING; };
 for (const [ x, parts ] of [ [ 'Error', [ 'name', 'message' ] ], [ 'RegExp', [ 'source', 'flags' ] ], [ 'Function', [] ] ]) OTHERS[x + '.prototype.toString'] = (a, c, i, t) => {
@@ -609,6 +618,19 @@ for (const [ x, gives ] of [ [ 'String', STRING ], [ 'Number', NUMBER ], [ 'Bool
   a.throws('TypeError');
   if (x === 'Number') { a.throws('RangeError'); plain(a, args); }
   return k === 'toString' ? STRING : gives;
+};
+// lists of what f puts together
+for (const kind of [ 'Object', 'Map' ]) OTHERS[kind + '.groupBy'] = (a, c, i, t, [ x = UNDEF, f = UNDEF ]) => {
+  a.throws('TypeError');
+  expose(a, x);
+  const e = a.iterated(x), key = calls(a, withFlags(f, O), UNDEF, [ e, LENGTH ]), group = list(a, i, e, 'group');
+  if (kind === 'Map') { const m = a.collection(i.x.node, 'Map'); a.write(m.held, key); a.write(m.kept, group); return objOf(m); }
+  converts(a, key);
+  const made = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'groups');
+  made.proto = null;
+  a.expose(made);
+  a.setAny(made, group, key);
+  return objOf(made);
 };
 // objects are given back
 const asObject = (a, i, x = UNDEF) => {
@@ -674,6 +696,7 @@ export const refuses = (a, name, k, v) => k === 0 && /^String\.prototype\.(inclu
 export const effects = (a, c, i, name, thisv, args, isNew = false) => {
   for (const x of [ thisv, ...args ]) for (const o of x?.o ?? []) if (known(o)) a.asking(o);
   args = args.map(x => withFlags(x, ~TDZ)); // checked before
+  if (!args.length && /^(Object|Reflect)\.\w+$/.test(name)) args = [ UNDEF ];
   const m = /^(String|Array|RegExp)\.prototype\.(\w+)$/.exec(name);
   if (!m || OTHERS[name]) return OTHERS[name]?.(a, c, i, thisv, args, isNew) ?? null;
   const [ , kind, key ] = m;
