@@ -15,7 +15,7 @@ import { SHARED, strings } from '../syntax/scope.js';
 import { MEMBERS } from '../library/names.js';
 import './groups.js';
 import { known as knownAs, found } from '../emit/intrinsics.js';
-import { told } from './tests.js';
+import { answers, told } from './tests.js';
 
 let nextSlot = 0, nextSite = 0;
 const EMPTY = [];
@@ -3859,7 +3859,7 @@ export class Analysis {
       if (any && !isTyped(x)) continue;
       if (newt === UNDEF && x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) { this.throws('TypeError'); continue; }
       const t = this.cloneFor(x, thisv, argc, lits, false, args);
-      r = join(r, this.calledWith(t, thisv, args, newt, +(x.fn.rest ?? t.args.length)));
+      r = join(r, answers(x.fn, args, this.calledWith(t, thisv, args, newt, +(x.fn.rest ?? t.args.length))));
     }
     return r;
   }

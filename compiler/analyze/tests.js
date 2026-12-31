@@ -1,5 +1,5 @@
 // what functions that only look at what they are given tell about it: isObject(x), isString(x), Array.isArray(x)
-import { constOf, constAV, join, refine, withFlags, BOT, O } from './value.js';
+import { constOf, constAV, join, mayFalse, mayTrue, refine, withFlags, BOT, O, UNDEF } from './value.js';
 
 const isFunc = x => x?.type === 'FunctionDeclaration' || x?.type === 'FunctionExpression' || x?.type === 'ArrowFunctionExpression';
 const ANY = [ 'any' ]; // true or false, but not known when
@@ -153,4 +153,13 @@ export const told = (o, { at, yes, is }, v) => {
   if (at || o.native !== 'Array.isArray' && o.native !== 'Boolean') return v;
   yes = is === undefined ? yes : yes === is;
   return o.native === 'Boolean' ? refine(yes ? 'truthy' : 'falsy', v) : arrays(v, yes);
+};
+
+// what is left of the result v of a call when what it tells about these arguments can't be
+export const answers = (f, args, v) => {
+  if (f.tests && mayTrue(v) && mayFalse(v)) for (const yes of [ true, false ]) {
+    steps = 0;
+    if (f.params.some((_, n) => passed(f, n, yes, args[n] ?? UNDEF, 0) === BOT)) return refine(yes ? 'falsy' : 'truthy', v);
+  }
+  return v;
 };
