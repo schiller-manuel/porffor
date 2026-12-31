@@ -1681,7 +1681,9 @@ export class Body {
     if (!v.getter) return done(v);
     if (isBot(v.getter.av)) return done(this.em.constV(undefined));
     const self = withFlags(o.av, 0, classes), av = outcomes(this.a, v.getter.av, self);
-    this.callValue(i, v.getter, { av: self, rep: 'ref', code: o.code }, [], !av ? done : x => {
+    this.callValue(i, v.getter, { av: self, rep: 'ref', code: o.code }, [], x => {
+      x = { ...x, done: true };
+      if (!av) return done(x);
       const rep = valueRep(av);
       done({ ...x, av, rep, code: this.em.conv(x, rep, av) });
     });
