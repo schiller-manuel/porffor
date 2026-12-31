@@ -2923,13 +2923,20 @@ export const __Porffor_object_set_icMiss = (_obj: any, key: any, value: any, has
   return out;
 };
 
+// known: the object has it, and keeps it as it is
+export const __Porffor_object_refuseKey = (key: any, known: boolean): void => {
+  const name: any = Porffor.type(key) == Porffor.TYPES.symbol ? Porffor.callThis(__Symbol_prototype_toString, key) : key;
+  if (known) throw new TypeError(__Porffor_strcat('Cannot redefine property: ', name));
+  throw new TypeError(__Porffor_strcat(__Porffor_strcat('Cannot define property ', name), ', object is not extensible'));
+};
+
 export const __Porffor_object_define = (obj: any, key: any, value: any, flags: i32): void => {
   if (Porffor.type(obj) != Porffor.TYPES.object) {
     if (Porffor.type(obj) == Porffor.TYPES.stringobject) {
       const own: any = __Porffor_string_ownGet(obj, key);
       if (own !== undefined) {
         // chars are enumerable, length is not
-        if (own !== value || flags != (Porffor.type(own) == Porffor.TYPES.number ? 0b0000 : 0b0100)) throw new TypeError('Cannot redefine property');
+        if (own !== value || flags != (Porffor.type(own) == Porffor.TYPES.number ? 0b0000 : 0b0100)) __Porffor_object_refuseKey(key, true);
         return;
       }
     }
@@ -2943,7 +2950,7 @@ export const __Porffor_object_define = (obj: any, key: any, value: any, flags: i
     // add new entry
     // check if object is inextensible
     if (__Porffor_object_isInextensible(obj)) {
-      throw new TypeError('Cannot define property, object is inextensible');
+      __Porffor_object_refuseKey(key, false);
     }
 
     slot = __Porffor_object_add(obj, key, hash, flags) + 1;
@@ -2969,7 +2976,7 @@ export const __Porffor_object_define = (obj: any, key: any, value: any, flags: i
         }
       }
 
-      if (err) throw new TypeError('Cannot redefine property');
+      if (err) __Porffor_object_refuseKey(key, true);
     }
     __Porffor_object_setSlotFlags(obj, slot - 1, flags);
   }
@@ -2985,7 +2992,7 @@ export const __Porffor_object_defineAccessor = (obj: any, key: any, get: any, se
   }
 
   if (Porffor.type(obj) != Porffor.TYPES.object) {
-    if (Porffor.type(obj) == Porffor.TYPES.stringobject) if (__Porffor_string_ownGet(obj, key) !== undefined) throw new TypeError('Cannot redefine property');
+    if (Porffor.type(obj) == Porffor.TYPES.stringobject) if (__Porffor_string_ownGet(obj, key) !== undefined) __Porffor_object_refuseKey(key, true);
     obj = __Porffor_object_underlying(obj);
     if (Porffor.type(obj) != Porffor.TYPES.object) return;
   }
@@ -2999,7 +3006,7 @@ export const __Porffor_object_defineAccessor = (obj: any, key: any, get: any, se
     // add new entry
     // check if object is inextensible
     if (__Porffor_object_isInextensible(obj)) {
-      throw new TypeError('Cannot define property, object is inextensible');
+      __Porffor_object_refuseKey(key, false);
     }
 
     slot = __Porffor_object_add(obj, key, hash, flags) + 1;
@@ -3021,7 +3028,7 @@ export const __Porffor_object_defineAccessor = (obj: any, key: any, get: any, se
         if (Porffor.IR.loadI32(__Porffor_object_slotPtr(obj, slot - 1), 4) != setRaw) err = true;
       }
 
-      if (err) throw new TypeError('Cannot redefine property');
+      if (err) __Porffor_object_refuseKey(key, true);
     }
     __Porffor_object_setSlotFlags(obj, slot - 1, flags);
   }
@@ -3158,16 +3165,29 @@ export const __Porffor_object_expr_init = (obj: any, key: any, value: any): void
   __Porffor_object_initKey(obj, key, value, __Porffor_object_hash(key), known);
 };
 
+// a field of a class with a number as its name
+export const __Porffor_object_initElement = (obj: any, key: any, value: any): void => {
+  if (Porffor.fastOr(Porffor.type(obj) == Porffor.TYPES.array, __Porffor_array_isTyped(obj))) {
+    const index: i32 = __Porffor_array_propertyKeyIndex(key);
+    if (index != -1) {
+      __Porffor_array_createDataProperty(obj, index, value);
+      return;
+    }
+  }
+  __Porffor_object_expr_init(obj, key, value);
+};
+
 // learn: the shape hasn't seen this key yet
 export const __Porffor_object_initKey = (obj: any, key: any, value: any, hash: i32, learn: boolean): void => {
   let slot: i32 = __Porffor_object_find(obj, key, hash);
   if (slot == 0) {
-    if (__Porffor_object_isInextensible(obj)) throw new TypeError('Cannot define property, object is not extensible');
+    if (__Porffor_object_isInextensible(obj)) __Porffor_object_refuseKey(key, false);
     const shape: i32 = Porffor.IR.loadU16(obj, 6);
     const size: i32 = Porffor.IR.loadU16(obj, 0);
     slot = __Porffor_object_add(obj, key, hash, 0b1110) + 1;
     if (Porffor.fastAnd(learn, hash != 1852231000)) __Porffor_object_appendLearn(obj, key, hash, shape, size);
   } else {
+    if ((__Porffor_object_slotFlags(obj, slot - 1) & 0b0010) == 0) __Porffor_object_refuseKey(key, true);
     __Porffor_object_setSlotFlags(obj, slot - 1, 0b1110);
   }
 
@@ -3375,11 +3395,11 @@ export const __Porffor_object_defineHalf = (obj: any, key: any, func: any, sette
   let slot: i32 = __Porffor_object_find(obj, key, hash);
   let other: any = undefined;
   if (slot == 0) {
-    if (fixed && __Porffor_object_isInextensible(obj)) throw new TypeError('Cannot define property, object is inextensible');
+    if (fixed && __Porffor_object_isInextensible(obj)) __Porffor_object_refuseKey(key, false);
     slot = __Porffor_object_add(obj, key, hash, flags) + 1;
   } else {
     const tail: i32 = __Porffor_object_slotFlags(obj, slot - 1);
-    if (fixed && (tail & 0b0010) == 0) throw new TypeError('Cannot redefine property');
+    if (fixed && (tail & 0b0010) == 0) __Porffor_object_refuseKey(key, true);
     if (tail & 0b0001) other = setter ? __Porffor_object_slotGetter(obj, slot - 1) : __Porffor_object_slotSetter(obj, slot - 1);
     __Porffor_object_setSlotFlags(obj, slot - 1, flags);
   }
@@ -3401,11 +3421,11 @@ export const __Porffor_object_class_method = (obj: any, key: any, value: any): v
   let slot: i32 = __Porffor_object_find(obj, key, hash);
   if (slot == 0) {
     if (__Porffor_object_isInextensible(obj)) {
-      throw new TypeError('Cannot define property, object is inextensible');
+      __Porffor_object_refuseKey(key, false);
     }
     slot = __Porffor_object_add(obj, key, hash, 0b1010) + 1;
   } else {
-    if ((__Porffor_object_slotFlags(obj, slot - 1) & 0b0010) == 0) throw new TypeError('Cannot redefine property');
+    if ((__Porffor_object_slotFlags(obj, slot - 1) & 0b0010) == 0) __Porffor_object_refuseKey(key, true);
     __Porffor_object_setSlotFlags(obj, slot - 1, 0b1010);
   }
 

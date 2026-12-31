@@ -1321,7 +1321,7 @@ export default (Body, Emitter) => {
           : this.dispatch(o.av.o, o.code, c => { const yes = this.a.contains(c, key); return { text: String(yes), v: yes }; }, yes => done(this.em.constV(yes))),
           o => give({ type: 'BinaryExpression', operator: 'in', left: this.operand(v(0)), right: this.operand(o) }));
       }
-      case 'defprop': return this.define1(v(0), i.x, v(1));
+      case 'defprop': return this.define1(v(0), i.x, v(1), false, i.a[0].op === 'this');
       case 'defmethod': return this.defMethod(v(0), literal(i.x.key), v(1), i.x);
       case 'class': return this.makeClass(i);
       case 'protoof': return this.split(v(0), o => this.dispatch(o.av.o, o.code, c => this.source(c, 'prototype', o.code), r => done(r)), o => give(member(this.operand(o), 'prototype')));
@@ -1334,12 +1334,12 @@ export default (Body, Emitter) => {
     }
     throw new Error('emit ' + i.op);
   };
-  B.define1 = function (o, key, v, made = false) {
+  B.define1 = function (o, key, v, made = false, field = false) {
     this.split(o, o => this.dispatch(o.av.o, o.code, c => {
       const f = this.a.field(c, key);
       if (!f.stored || this.layout.isConst(this.a.lookup(c, key))) return { text: '', v: null };
       return { text: 'g' + this.layout.group(f).id, v: f };
-    }, f => { if (f) this.store(f, o.code, this.layout.group(f).off, v, made); }), o => this.builtinVoid(isPrivate(key) ? '__Porffor_private_define' : '__Porffor_object_expr_init', [ o, isSymbolName(key) ? this.em.constV(symbolOf(key)) : this.em.constV(key), v ]));
+    }, f => { if (f) this.store(f, o.code, this.layout.group(f).off, v, made); }), o => this.builtinVoid(isPrivate(key) ? '__Porffor_private_define' : field && /^\d/.test(key) ? '__Porffor_object_initElement' : '__Porffor_object_expr_init', [ o, isSymbolName(key) ? this.em.constV(symbolOf(key)) : this.em.constV(key), v ]));
   };
   B.defMethod = function (o, key, f, { kind, e }) {
     if (kind !== 'get' && kind !== 'set' && key.type === 'Literal' && o.av.o.some(isTyped)) return this.define1(o, key.value, f);

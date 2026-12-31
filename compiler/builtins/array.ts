@@ -615,24 +615,20 @@ export const __Porffor_array_createDataProperty = (A: any, k: number, V: any): v
     const P: any = ecma262.ToPropertyKey(k);
     const entryPtr: i32 = __Porffor_object_lookup(u, P, __Porffor_object_hash(P));
     if (entryPtr == 0) {
-      if (__Porffor_array_has(A as any[], k)) {
-        (A as any[])[k] = V;
-        return;
-      }
-
-      if (Porffor.object.isInextensible(u)) throw new TypeError('Cannot add property to inextensible array');
+      const had: boolean = __Porffor_array_has(A as any[], k);
+      if (had ? __Porffor_array_fixed(A as any[]) != 0 : Porffor.object.isInextensible(u)) __Porffor_object_refuseKey(P, had);
       (A as any[])[k] = V;
       return;
     }
 
-    if ((Porffor.IR.loadU8(entryPtr, 16) & 0b0010) == 0) throw new TypeError('Cannot redefine property');
+    if ((Porffor.IR.loadU8(entryPtr, 16) & 0b0010) == 0) __Porffor_object_refuseKey(P, true);
     __Porffor_object_delete(u, P);
     (A as any[])[k] = V;
     return;
   }
 
   if (__Porffor_array_isTyped(A)) {
-    if (k >= A.length) throw new TypeError('Cannot define property outside of typed array');
+    if (k >= A.length) __Porffor_object_refuseKey(ecma262.ToPropertyKey(k), true);
     A[k] = V;
     return;
   }

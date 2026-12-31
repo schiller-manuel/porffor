@@ -869,7 +869,10 @@ export const __Object_defineProperty = <T>(target: T, prop: any, desc: any): T =
   if (Porffor.fastAnd(Porffor.type(target) >= Porffor.TYPES.uint8clampedarray, Porffor.type(target) <= Porffor.TYPES.float64array)) {
     const n: any = __Porffor_typedArray_numericKey(p);
     if (Porffor.type(n) == Porffor.TYPES.number) {
-      if (!__Porffor_typedArray_defineIndex(target, n, desc)) throw new TypeError('Cannot redefine typed array element');
+      if (!__Porffor_typedArray_defineIndex(target, n, desc)) {
+        if (!__Porffor_typedArray_validIndex(target, n)) throw new TypeError('Invalid typed array index');
+        __Porffor_object_refuseKey(p, true);
+      }
       return target;
     }
   }
@@ -886,7 +889,7 @@ export const __Object_defineProperty = <T>(target: T, prop: any, desc: any): T =
     arrayIndex = __Porffor_array_propertyKeyIndex(p);
     if (arrayIndex != -1) if (arrayIndex >= (target as any[]).length) {
       const lengthEntry: i32 = __Porffor_array_lengthEntry(target as any[]);
-      if (lengthEntry != 0) if ((Porffor.IR.loadU8(lengthEntry, 16) & 0b1000) == 0) throw new TypeError('Cannot define array index past non-writable length');
+      if (lengthEntry != 0) if ((Porffor.IR.loadU8(lengthEntry, 16) & 0b1000) == 0) __Porffor_object_refuseKey(p, false);
     }
   }
 
@@ -938,9 +941,9 @@ export const __Object_defineProperty = <T>(target: T, prop: any, desc: any): T =
   if (arrayIndex != -1) if (__Porffor_array_has(target as any[], arrayIndex)) {
     const fixed: i32 = __Porffor_array_fixed(target as any[]);
     if (fixed != 0) {
-      if (Porffor.fastOr(accessor, (flags & 0b0110) != 0b0100, Porffor.fastAnd(fixed == 2, writable))) throw new TypeError('Cannot redefine property');
+      if (Porffor.fastOr(accessor, (flags & 0b0110) != 0b0100, Porffor.fastAnd(fixed == 2, writable))) __Porffor_object_refuseKey(p, true);
       if (fixed == 2) {
-        if (!Object.is(value, (target as any[])[arrayIndex])) throw new TypeError('Cannot redefine property');
+        if (!Object.is(value, (target as any[])[arrayIndex])) __Porffor_object_refuseKey(p, true);
         return target;
       }
       if (writable) {
@@ -955,10 +958,10 @@ export const __Object_defineProperty = <T>(target: T, prop: any, desc: any): T =
     const u: any = __Porffor_object_underlying(target);
     const slot: i32 = __Porffor_object_find(u, p, __Porffor_object_hash(p));
     if (slot != 0) {
-      if ((__Porffor_object_slotFlags(u, slot - 1) & 0b0010) == 0) throw new TypeError('Cannot redefine property');
+      if ((__Porffor_object_slotFlags(u, slot - 1) & 0b0010) == 0) __Porffor_object_refuseKey(p, true);
       __Porffor_object_delete(u, p);
     } else if (!__Porffor_array_has(target as any[], arrayIndex)) {
-      if (Porffor.object.isInextensible(u)) throw new TypeError('Cannot define property, object is inextensible');
+      if (Porffor.object.isInextensible(u)) __Porffor_object_refuseKey(p, false);
     }
 
     (target as any[])[arrayIndex] = value;
@@ -966,7 +969,7 @@ export const __Object_defineProperty = <T>(target: T, prop: any, desc: any): T =
   }
 
   if (arrayIndex != -1) if (!__Porffor_array_has(target as any[], arrayIndex)) if (__Porffor_object_isInextensible(target)) {
-    if (__Porffor_object_find(__Porffor_object_underlying(target), p, __Porffor_object_hash(p)) == 0) throw new TypeError('Cannot define property, object is inextensible');
+    if (__Porffor_object_find(__Porffor_object_underlying(target), p, __Porffor_object_hash(p)) == 0) __Porffor_object_refuseKey(p, false);
   }
 
   // an element that is there moves to the properties even when nothing can be added to them
