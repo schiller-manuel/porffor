@@ -47,7 +47,8 @@ export const __Array_isArray = (x: unknown): boolean => {
     }
   }
 
-  return Porffor.type(x) == Porffor.TYPES.array;
+  if (Porffor.type(x) == Porffor.TYPES.array) return true;
+  return Porffor.isPrototype(x, 'Array');
 };
 
 // 23.1.2.5 get Array [ @@species ]

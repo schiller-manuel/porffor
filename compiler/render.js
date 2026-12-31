@@ -218,6 +218,10 @@ export default ({ funcs, data = [], dataUnits = [], variables = [], entry = null
   const syms = [], symsUsed = Object.create(null);
   for (const g of variables) g.c = uniqueName('g_' + g.name, symsUsed);
   const variableNamed = name => variables.find(g => g.name === name).c;
+  // calling Function.prototype does nothing
+  const functionProto = variables.find(g => g.name === 'getptr___Function_prototype')?.c;
+  const callsNothing = !functionProto ? '' : `
+  if (porf_jv_type(fn) == ${TYPES.object} && (u32)fn.val != 0 && (u32)fn.val == ${functionProto}) return JV_UNDEFINED;`;
 
   const funcByName = new Map();
   for (const f of funcs) funcByName.set(f.name, f);
@@ -1345,7 +1349,7 @@ const u32 porf_thk_count = ${linkFuncs.length}u;
   ${proxyCall ? `if (porf_jv_type(fn) == ${TYPES.proxy}) {
     jsbits argv[${n || 1}] = { ${n ? dynRegs(n).map((_, j) => `porf_pack(a${j})`).join(', ') : '0'} };
     return porf_call_dynamic(fn, thisv, JV_UNDEFINED, ${n}, argv);
-  }` : `(void)thisv;${dynRegs(n).map((_, j) => ` (void)a${j};`).join('')}`}
+  }` : `(void)thisv;${dynRegs(n).map((_, j) => ` (void)a${j};`).join('')}`}${callsNothing}
   porf_throw_new(${TYPES.typeerror}, 0);
   return JV_UNDEFINED;
 }
@@ -1542,7 +1546,7 @@ ${movesContext ? '' : `    PORF_SP(sp);
       nargv[0] = porf_pack(fn); nargv[1] = porf_pack(thisv); nargv[2] = porf_pack(newtv);
       if (argc > 0) memcpy(nargv + 3, argv, (size_t)argc * sizeof(jsbits));
       return porf_invoke(${linkIdx[proxyCall.index]}u, JV_UNDEFINED, 0, JV_UNDEFINED, JV_UNDEFINED, argc + 3, nargv);
-    }` : ''}
+    }` : ''}${callsNothing.replace('if (', 'if (porf_jv_eq(newtv, JV_UNDEFINED) && ')}
     porf_throw_new(${TYPES.typeerror}, 0);
   }
   const u32 rec = (u32)fn.val;

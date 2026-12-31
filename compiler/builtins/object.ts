@@ -1204,6 +1204,13 @@ export const __Object_prototype_toString = function (this: any): string | bytest
     else if (Porffor.fastOr((t | 0b10000000) == Porffor.TYPES.bytestring, t == Porffor.TYPES.stringobject)) builtinTag = 'String';
     else if (t == Porffor.TYPES.date) builtinTag = 'Date';
     else if (t == Porffor.TYPES.regexp) builtinTag = 'RegExp';
+    else if (t == Porffor.TYPES.object) {
+      // the prototypes of these are such values themselves
+      if (Porffor.isPrototype(this, 'String')) builtinTag = 'String';
+        else if (Porffor.isPrototype(this, 'Number')) builtinTag = 'Number';
+        else if (Porffor.isPrototype(this, 'Boolean')) builtinTag = 'Boolean';
+        else if (Porffor.isPrototype(this, 'Function')) builtinTag = 'Function';
+    }
 
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (t == Porffor.TYPES.proxy) {

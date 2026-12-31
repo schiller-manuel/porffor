@@ -203,7 +203,7 @@ const outcome = (a, x, thisv, args, depth) => {
   if (x.kind === 'native' && x.native === 'Array.isArray' && args[0]) {
     const v = args[0], yes = v.o.some(o => o.kind === 'array'), no = v.f || v.o.some(o => o.kind !== 'array');
     if (v.f & O || v.o.some(o => !isTyped(o))) lost();
-    return v.f & O || v.o.some(o => !/^(array|object|func|regexp|error)$/.test(o.kind)) || yes && no ? BOOLEAN : constAV(yes);
+    return v.f & O || v.o.some(o => !/^(array|object|func|regexp|error)$/.test(o.kind) || o.kind !== 'array' && canBeArray(o)) || yes && no ? BOOLEAN : constAV(yes);
   }
   const c = x.kind === 'func' && depth < MOST ? trial(a, x.fn) : null;
   if (!c || running.has(c) || running.size > MOST || (steps += c.vals.length) > 5000) return lost();

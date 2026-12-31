@@ -108,6 +108,7 @@ export default functions => {
       props.length = { value: 0, flags: WRITABLE };
       props.Symbol_unscopables = { made: '__Porffor_array_unscopables', flags: CONFIGURABLE };
     }
+    if (x === '__String_prototype') props.length = { value: 0, flags: 0 };
     if (x in ITERATORS) {
       const [ parent, tag ] = ITERATORS[x], of = Object.keys(GENERATOR_FUNCTIONS).find(y => GENERATOR_FUNCTIONS[y][0] === x);
       proto = parent;
