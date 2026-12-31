@@ -1120,6 +1120,7 @@ export default (fn, body, rootScope) => {
         }
         return;
       case 'BlockStatement': return block_(node.body, node._scope);
+      case 'Left': return left(node);
       case 'IfStatement': {
         const T = block(), F = block(), end = node.alternate ? block() : F;
         cond(node.test, T, F);
@@ -1371,19 +1372,19 @@ export default (fn, body, rootScope) => {
   write('env', emit('env'));
   // a statement of a function evaluated at compile time, with the variables that had then
   const left = x => {
-    const next = () => { const b = block(); jump(b); b.sealed = true; start(b); return b.id; }, from = next(), key = {};
+    const next = () => { const b = block(); jump(b); b.sealed = true; start(b); return b.id; }, from = next(), key = {}, around = strict;
     write(key, emit('env', NONE, x.env));
     envs.push(key);
     ({ strict } = x.fn);
     stmt(x.node);
     if (!cur) dead();
     envs.pop();
-    ({ strict } = fn);
+    strict = around;
     const to = next();
-    for (let i = from; i < to; i++) blocks[i].left = x;
+    for (let i = from; i < to; i++) blocks[i].left ??= x;
   };
   if (fn.program) {
-    for (const x of body) { if (x.type === 'Left') left(x); else stmt(x); if (!cur) dead(); }
+    for (const x of body) { stmt(x); if (!cur) dead(); }
   } else {
     if (fn.selfBinding) {
       const s = fn.selfBinding.scope;
