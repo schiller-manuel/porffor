@@ -1272,7 +1272,7 @@ export class Analysis {
     if (this.now) for (const x of names) { const l = this.methodUsers.get(x); if (l) l.add(this.now); else this.methodUsers.set(x, new Set([ this.now ])); }
     const says = p => names.some(x => {
       const f = this.field(p, x), av = this.read(f), given = p.realm && p.single.props.get(x);
-      if (p.realm) { this.asking(p); if (p.anyName && V.canBe(p.facts, x)) return true; }
+      if (p.realm) { this.asking(p); if (p.anyName && V.canBe(p.facts, x) || p.deleted?.has(x)) return true; }
       if (given && given.v?.native !== 'RegExp.prototype.exec') return true;
       return f.exists && !(p.realm && av.o.length === 1 && !av.f && av.o[0].native === 'RegExp.prototype.exec');
     });
