@@ -1,5 +1,5 @@
 // writes analyzed functions as C, one per version
-import { litOf, NoClone, suspends, WRAPPED, SOME, slicesArgs } from '../analyze/index.js';
+import { litOf, NoClone, suspends, WRAPPED, SOME, slicesArgs, isOwnList } from '../analyze/index.js';
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst } from './ops.js';
 import { tries } from '../analyze/build.js';
@@ -458,7 +458,7 @@ export class Emitter {
       const n = c.argc === null ? fn.rest ?? c.args.length : c.args.length;
       for (let k = 0; k < n; k++) slot(c.args[k], '#a' + k, 'arg', k);
       if (fn.rest !== null && this.restOf(c)) p.push({ name: '#rest', rep: isTyped(this.restOf(c)) ? 'ref' : 'box', kind: 'rest' });
-      if (c.all) p.push({ name: '#all', rep: 'box', kind: 'all' });
+      if (c.all && this.allOf(c)) p.push({ name: '#all', rep: isTyped(this.allOf(c)) ? 'ref' : 'box', kind: 'all' });
       if (c.lent?.includes('r')) p.push({ name: '#r', rep: 'ref', kind: 'out', slot: c.ret, local: true });
       sig.ret = isBot(c.ret.av) || layout.isConst(c.ret.av) || fn.program || c.filled ? null : argRep(c.ret.av, !!c.ret.nz);
       sig.wide = sig.ret === 'box' && ((c.ret.av.f & (O | BIG | SYM)) !== 0 || this.returnsSum(c));
@@ -479,6 +479,10 @@ export class Emitter {
     if (c.restCls !== undefined) return c.restCls;
     const i = c.ssa.instrs.find(i => i.op === 'rt' && i.x.name === 'restargs' && c.reach[i.b.id]);
     return c.restCls = i ? c.vals[i.id].o[0] ?? null : null;
+  }
+  allOf(c) {
+    const i = c.ssa.instrs.find(i => i.op === 'arguments' && c.reach[i.b.id]);
+    return i ? c.vals[i.id].o[0] ?? null : null;
   }
   library(c, { params, ret, type }, f) {
     let n = 0;
@@ -2004,10 +2008,8 @@ export class Body {
     this.line('} }');
   }
   setelem(i) {
-    let of = i.a[0];
-    while (of.op === 'refine' || of.op === 'tdz') of = of.a[0];
     // arguments have as many as were given
-    const own = of.op === 'arguments' ? this.temp('u64', this.em.conv(this.val(i.a[1]), 'box')) : null;
+    const own = isOwnList(i.a[0]) ? this.temp('u64', this.em.conv(this.val(i.a[1]), 'box')) : null;
     if (own) this.line(`if (!(ISNUM(${own}) && UD(${own}) >= (double)PORF_ARR_LEN((u32)${this.em.conv(this.val(i.a[0]), 'box')}))) {`);
     this.setelemOf(i);
     if (!own) return;
@@ -2194,7 +2196,10 @@ export class Body {
           const to = sig.generic ? null : em.restOf(t);
           return opts.list ? this.listFrom(to, t.all ? { ...opts.list, kept: true } : opts.list, t.fn.rest) : this.restArray(to, args.slice(t.fn.rest));
         }
-        case 'all': return opts.list ? this.listFrom(null, opts.list, 0) : this.boxArray(args);
+        case 'all': {
+          const to = sig.generic ? null : em.allOf(t);
+          return opts.list ? this.listFrom(to, opts.list, 0) : this.restArray(to, args);
+        }
         case 'this': {
           if (t.wraps && !t.sig.generic && thisv.av.f & WRAPPED) {
             const { f } = thisv.av, b = this.temp('u64', em.conv(thisv, 'box'));
@@ -2519,7 +2524,7 @@ export class Body {
       case 'this': return this.assign(i, this.thisValue());
       case 'self': return this.assign(i, this.param('self', this.c.self));
       case 'newtarget': return this.assign(i, this.c.sig.params.some(p => p.kind === 'newt') ? this.param('newt', this.c.newt) : em.constV(undefined));
-      case 'arguments': if (this.c.all) this.assign(i, this.param('all', { av: OBJECT })); return;
+      case 'arguments': if (this.c.all) this.assign(i, this.listGiven('all', this.av(i))); return;
       case 'tdz': {
         const v = this.val(i.a[0]);
         if (v.av.f & TDZ && i.x !== null) this.line(v.av.f === TDZ && !v.av.o.length ? this.throwText('ReferenceError', `Cannot access '${i.x}' before initialization`) :

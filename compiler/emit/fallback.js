@@ -510,6 +510,17 @@ export default (Body, Emitter) => {
   };
   B.boxArray = function (args) { return this.gen({ type: 'ArrayExpression', elements: this.operands(args) }).code; };
   B.restArray = function (cls, args) { return cls && isTyped(cls) ? this.typedArray(cls, args) : this.boxArray(args); };
+  // the array the function got with all arguments or those past the parameters
+  B.listGiven = function (kind, av) {
+    const [ cls ] = av.o, p = this.c.sig.params.find(p => p.kind === kind);
+    if (!isTyped(cls)) return { av, rep: 'box', code: p.jsval ? `porf_pack(${p.code})` : p.code };
+    if (!p.jsval) return { av, rep: 'ref', code: p.code };
+    const from = this.temp('u32', `(u32)${p.code}.val`), a = this.typedArray(cls, []), k = 'x' + this.temps++;
+    this.line(`for (u32 ${k} = 0; ${k} < *(u32*)(MEM + ${from}); ${k}++) {`);
+    this.putelem(a, [ cls ], `LEN(${a})`, { av: cls.elem.av, rep: 'box', code: `arr_bits(${from}, ${k})` }, true);
+    this.line('}');
+    return { av, rep: 'ref', code: a };
+  };
 
   B.forInKeys = function (i) {
     const v = this.val(i.a[0]), cls = this.av(i).o[0], { em } = this;

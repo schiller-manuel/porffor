@@ -200,7 +200,8 @@ export class Clone {
     this.nz = this.fast = this.sig = this.custom = this.generic = this.slowFunc = this.sums = this.restCls = this.appends = this.general = this.checks = this.given = this.adds = undefined;
     this.locals = this.lents = this.lent = this.filled = this.whole = undefined; // see emit/local.js
     this.narrowed = this.kinds = this.suffix = undefined; // see emit/narrow.js
-    this.open = this.awake = this.all = this.argcs = this.large = this.often = this.adopts = false;
+    this.open = this.awake = this.argcs = this.large = this.often = this.adopts = false;
+    this.all = null; // what is in its arguments object
     this.sloppy = !fn.strict && fn.usesThis && !fn.arrow; // see givenThis
     this.wraps = this.sloppy && fn.wholeThis;
   }
@@ -287,6 +288,11 @@ const poolsOf = (it, protos, made) => {
 // uses of a list of arguments that need no object: length, an index, what a call spreads, going over it, slice.call(arguments, n)
 const onlyRead = i => i.uses.every(u => u.op === 'getprop' ? u.x === 'length' : u.op === 'getelem' ? u.a[1] !== i : u.op === 'rt' ? u.x.name === 'getiter' || u.x.name === 'pushall' && u.a[0] !== i :
   u.a.every((x, n) => x !== i || n === (u.op !== 'callm' ? LISTS[u.op] : u.x.key === 'apply' ? 2 : u.x.key === 'call' && (u.a.length < 3 || u.a.length < 4 && u.a[2].op === 'const' && u.a[2].x >= 0 && Number.isInteger(u.a[2].x)) ? 1 : -1)));
+// whether a value is the arguments object of the function it's in
+export const isOwnList = i => {
+  while (i.op === 'refine' || i.op === 'tdz') [ i ] = i.a;
+  return i.op === 'arguments';
+};
 const SLICE = 'Array.prototype.slice';
 // whether a call of the builtin copies the arguments of the function it's in, and from which on
 export const slicesArgs = (name, thisv, args) => name === SLICE && thisv.f === ARGS ? args.length ? constOf(args[0]).v : 0 : null;
@@ -986,7 +992,7 @@ export class Analysis {
     this.write(c.thisv, cls.fn.kind === 'constructor' ? OBJECT : ANY);
     this.write(c.newt, ANY);
     for (const s of c.args) this.write(s, ANY);
-    if (c.rest) this.write(c.rest, ANY);
+    for (const s of [ c.rest, c.all ]) if (s) this.write(s, ANY);
     this.looseSlot(c.ret, true);
     if (cls.fn.generator) this.escape(this.result(c));
     this.looseSlot(c.thrown, true);
@@ -1504,10 +1510,7 @@ export class Analysis {
     const n = argc !== null && fn.rest !== null ? Math.max(+fn.rest, argc) : Math.max(fn.params.length, fn.node.params.length, argc);
     for (let i = 0; i < n; i++) { const s = new Slot('arg' + i); s.given = true; c.args.push(s); }
     if (fn.rest !== null && argc === null) c.rest = c.args[+fn.rest];
-    if (fn.usesArguments && fn.argsObject) {
-      c.all = true;
-      for (const s of c.args) this.looseSlot(s, true);
-    }
+    if (fn.usesArguments && fn.argsObject) c.all = new Slot('arguments');
     if (fn.generator && fn.async) { this.looseSlot(c.ret, true); this.looseSlot(c.thrown, true); }
     if (!generic || fn.generator || fn.async) this.awake(c);
     return c;
@@ -1873,7 +1876,12 @@ export class Analysis {
       case 'this': return this.read(c.thisv);
       case 'self': return this.read(c.self);
       case 'newtarget': return this.read(c.newt);
-      case 'arguments': return c.argc === null ? OBJECT : V.ARGUMENTS;
+      case 'arguments': {
+        if (c.argc !== null) return V.ARGUMENTS;
+        const cls = this.arrayAt(c.fn.node, 'arguments');
+        this.write(cls.elem, this.read(c.all));
+        return objOf(cls);
+      }
       case 'tdz': {
         const v = val(0);
         if (v.f & TDZ && i.x !== null) this.throws('ReferenceError');
@@ -2039,8 +2047,8 @@ export class Analysis {
         }
         {
           const o = this.recv(val(0), i, val(1)), from = this.sameKey(c, i);
-          // text that is appended to only grows in general arrays
-          if (val(2).f & S && addsTo(i)) for (const x of o.o) if (x.kind === 'array') this.expose(x);
+          // text that is appended to only grows in general arrays, arguments past the end don't change the length
+          if (val(2).f & S && addsTo(i) || isOwnList(i.a[0])) for (const x of o.o) if (x.kind === 'array') this.expose(x);
           if (from) this.copyNames(c, i, o, val(1), from); else this.setElem(c, i, o, val(1), val(2));
         }
         return;
@@ -3935,24 +3943,23 @@ export class Analysis {
       if (any && !isTyped(x)) continue;
       if (newt === UNDEF && x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) { this.throws('TypeError'); continue; }
       const t = this.cloneFor(x, thisv, argc, lits, false, args);
-      r = join(r, answers(x.fn, args, this.calledWith(t, thisv, args, newt, +(x.fn.rest ?? t.args.length))));
+      r = join(r, answers(x.fn, args, this.calledWith(t, thisv, args, newt)));
     }
     return r;
   }
-  // seen: how many arguments it has by name
-  calledWith(t, thisv, args, newt, seen) {
+  calledWith(t, thisv, args, newt) {
     const n = t.rest ? +t.fn.rest : t.args.length;
     this.write(t.thisv, this.givenThis(t, thisv));
     this.write(t.newt, newt);
     for (let k = 0; k < n; k++) this.write(t.args[k], args[k] ?? UNDEF);
     if (t.rest) for (let k = n; k < args.length; k++) this.write(t.rest, args[k]);
-    if (t.all && args.length > seen) { for (let k = seen; k < args.length; k++) this.escape(args[k]); this.sees(); }
+    if (t.all) for (const v of args) this.write(t.all, v);
     return this.result(t);
   }
   // whether a version was analyzed for these values
   takes(t, thisv, args) {
     const n = t.rest ? +t.fn.rest : t.args.length, has = (s, v) => s.loose || V.covers(s.av, v);
-    return has(t.thisv, this.givenThis(t, thisv)) && t.args.every((s, k) => k >= n || has(s, args[k] ?? UNDEF)) && (!t.rest || args.every((v, k) => k < n || has(t.rest, v)));
+    return has(t.thisv, this.givenThis(t, thisv)) && t.args.every((s, k) => k >= n || has(s, args[k] ?? UNDEF)) && (!t.rest || args.every((v, k) => k < n || has(t.rest, v))) && (!t.all || args.every(v => has(t.all, v)));
   }
   givenThis(t, v) {
     if (t.sloppy && v.f & NIL) v = join(V.without(v, NIL), this.avOf(this.realm.global));
@@ -3996,7 +4003,7 @@ export class Analysis {
       if (newt === UNDEF && x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) { this.throws('TypeError'); continue; }
       const t = this.cloneFor(x, ANY, 0, null, true);
       this.awake(t);
-      r = join(r, this.calledWith(t, thisv, args, newt, 0));
+      r = join(r, this.calledWith(t, thisv, args, newt));
     }
     return r;
   }

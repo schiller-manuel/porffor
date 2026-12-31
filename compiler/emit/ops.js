@@ -659,17 +659,7 @@ export default B => {
         // the first makes room for all
         return this.appendAll(i.id, v(0), walked ? this.receiver(x) : this.open(i, v(1)), walked ? x.x.key : null, a.a.length || i.b.ins[i.b.ins.indexOf(a) + 1] !== i ? 0 : this.roomOf(a, i));
       }
-      case 'restargs': {
-        if (skip || this.c.argc !== null) return;
-        const c = this.av(i).o[0], p = this.c.sig.params.find(p => p.kind === 'rest');
-        if (!isTyped(c)) return done(any(p.jsval ? `porf_pack(${p.code})` : p.code, this.av(i)));
-        if (!p.jsval) return done({ av: this.av(i), rep: 'ref', code: p.code });
-        const from = this.temp('u32', `(u32)${p.code}.val`), a = this.typedArray(c, []), k = 'x' + this.temps++;
-        this.line(`for (u32 ${k} = 0; ${k} < *(u32*)(MEM + ${from}); ${k}++) {`);
-        this.putelem(a, [ c ], `LEN(${a})`, any(`arr_bits(${from}, ${k})`, c.elem.av), true);
-        this.line('}');
-        return done({ av: this.av(i), rep: 'ref', code: a });
-      }
+      case 'restargs': return skip || this.c.argc !== null ? undefined : done(this.listGiven('rest', this.av(i)));
       case 'coercible': {
         const x = v(0);
         if (x.av.f & NIL) this.throwNil(x, i);
