@@ -1,5 +1,6 @@
 // how values are kept in C variables and in memory
 import { Field, goesOver } from '../analyze/index.js';
+import { tellUndefined } from './told.js';
 import { AV, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, BOT, UNDEF, OBJECT, MAX_INT, join, objOf, isStatic, isTyped, isBot, isPrivate, isSymbolName, symbolName, constAV, constOf, onlyBig, unsigned } from '../analyze/value.js';
 
 const OTHER = U | N | T | F | S | ARGS | O | BIG | SYM | TDZ;
@@ -164,6 +165,7 @@ class Group {
     this.slots = [ slot ];
     this.av = slot.av;
     this.nz = !!slot.nz;
+    this.told = slot.told;
     this.up = null;
     this.off = 0;
     this.rep = this.grows = undefined;
@@ -177,7 +179,7 @@ export class Layout {
     this.groups = [];
     this.base = base;
     this.first = base ? 1000000 : 0;
-    if (!base) signedZeros(a);
+    if (!base) { signedZeros(a); tellUndefined(a); }
     this.collect();
     if (!base) asDoubles(a, this);
     a.forgetFlow();
@@ -189,7 +191,7 @@ export class Layout {
     if (!g) {
       g = slot.group = new Group(slot);
       if (this.placed) g.id = this.first + this.groups.length; // of something never kept in memory
-      if (this.base) g.nz = true;
+      if (this.base) g.nz = g.told = true;
       this.groups.push(g);
       if (slot.absent) {
         const d = this.defaultOf(slot);
@@ -214,6 +216,7 @@ export class Layout {
     x.slots.push(...y.slots);
     x.av = join(x.av, y.av);
     x.nz ||= y.nz;
+    x.told ||= y.told;
     return x;
   }
 

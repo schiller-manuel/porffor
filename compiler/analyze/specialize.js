@@ -123,7 +123,7 @@ const inLoop = ssa => {
 const copyOf = c => {
   const f = new Clone(c.id, c.cls, c.fn, c.ssa);
   f.thisv = c.thisv; f.args = c.args; f.argc = c.argc; f.ret = c.ret; f.env = c.env; f.custom = c.custom;
-  f.mem = c.mem; f.thrown = c.thrown; f.caught = c.caught; f.sloppy = c.sloppy; f.wraps = c.wraps; f.nz = c.nz; f.self = c.self; f.newt = c.newt;
+  f.mem = c.mem; f.thrown = c.thrown; f.caught = c.caught; f.sloppy = c.sloppy; f.wraps = c.wraps; f.nz = c.nz; f.told = c.told; f.self = c.self; f.newt = c.newt;
   f.rest = c.rest; f.all = c.all; f.argcs = c.argcs; f.generic = c.generic; f.merged = c.merged; f.within = c.within;
   return f;
 };

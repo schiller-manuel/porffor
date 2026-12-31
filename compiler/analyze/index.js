@@ -49,6 +49,7 @@ export class Slot {
     this.deep = this.open = false; // what is in it is general too, and what is in that
     // all are set here so objects have one shape
     this.given = this.nz = false;
+    this.told = true; // see tellUndefined
     this.writers = this.env = this.binding = this.group = this.off = this.cls = this.of = this.part = undefined;
     if (new.target === Slot) slots?.push(this);
   }
@@ -197,6 +198,7 @@ export class Clone {
     this.mem = new Map(); // binding -> slot, for variables kept in memory
     // all are set here so objects have one shape
     this.sees = null; // see signedZeros
+    this.told = this.asks = null; // see tellUndefined
     this.nz = this.fast = this.sig = this.custom = this.generic = this.slowFunc = this.sums = this.restCls = this.appends = this.general = this.checks = this.given = this.adds = undefined;
     this.locals = this.lents = this.lent = this.filled = this.whole = undefined; // see emit/local.js
     this.narrowed = this.kinds = this.suffix = undefined; // see emit/narrow.js
