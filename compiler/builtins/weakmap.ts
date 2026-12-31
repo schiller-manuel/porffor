@@ -27,9 +27,17 @@ export const WeakMap = function (iterable: any): WeakMap {
 
   const out: WeakMap = __Porffor_hashtableNew(Porffor.TYPES.weakmap);
 
-  if (iterable != null) for (const x of iterable) {
-    if (!Porffor.object.isObject(x)) throw new TypeError('Iterator contains non-object');
-    Porffor.callThis(__WeakMap_prototype_set, out, x[0], x[1]);
+  if (iterable != null) {
+    // a subclass's adder is looked up on its prototype
+    if (new.target !== WeakMap) __Porffor_object_setPrototypeFromConstructor(out, new.target);
+    const adder: any = __Porffor_object_get(out, 'set');
+    if (typeof adder != 'function') throw new TypeError('WeakMap.prototype.set is not a function');
+
+    for (const x of iterable) {
+      if (!Porffor.object.isObject(x)) throw new TypeError('Iterator contains non-object');
+      if (adder === __WeakMap_prototype_set) Porffor.callThis(__WeakMap_prototype_set, out, x[0], x[1]);
+        else adder.call(out, x[0], x[1]);
+    }
   }
 
   return out;
