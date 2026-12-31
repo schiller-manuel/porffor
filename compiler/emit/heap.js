@@ -559,8 +559,8 @@ static NOINLINE double box_num_slow(u64 x) {
   return key_num(x);
 }
 static inline __attribute__((always_inline)) double box_num(u64 x) { return LIKELY(ISNUM(x)) ? UD(x) : box_num_slow(x); }
-static NOINLINE int box_seq_slow(u64 a, u64 b) { return porf_strict_eq(porf_unpack(a), porf_unpack(b)); }
-static NOINLINE int jv_seq_slow(jsval a, jsval b) { return porf_strict_eq(a, b); }
+static NOINLINE int box_seq_slow(u64 a, u64 b) { return ISSTR(a) ? ISSTR(b) && str_eq(a, b) : porf_strict_eq(porf_unpack(a), porf_unpack(b)); }
+static NOINLINE int jv_seq_slow(jsval a, jsval b) { return JISSTR(a) ? JISSTR(b) && str_eq(pk_obj(a), pk_obj(b)) : porf_strict_eq(a, b); }
 // only texts and BigInts can be equal without being the same
 static inline __attribute__((always_inline)) int jv_seq(jsval a, jsval b) {
   if (a.b == b.b) return a.b != 0x7FF8000000000000ull;
