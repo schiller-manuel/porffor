@@ -989,7 +989,12 @@ export class Body {
     if (this.hit(i)) { if (raw.hit !== 'v' + i.id) this.line(`v${i.id} = ${raw.hit};`); return; }
     const check = this.fast && this.v.checks.has(i) && join(av, raw.av) !== av;
     if (check) {
-      const after = (this.after(i) || !!raw.done) && !this.again(i);
+      const after = (this.after(i) || !!raw.done) && !this.again(i), given = !(av.f & ~(NUM | NZ)) && !intish(av) && !after && raw.rep === 'box' && this.wideCode(raw.code);
+      if (given) {
+        this.line(`if (UNLIKELY(!JISNUM(${given}))) ${this.exit(i)}`);
+        if (!this.isConst(i)) this.set(i, this.em.conv({ av: NUMBER, rep: 'f64', code: given + '.val' }, rep, av));
+        return;
+      }
       const char = raw.rep === 'box' && this.char(i), n = char && this.temp('int', this.charOf(raw.code)), t = char ? this.textOf(i, n) : this.temp(CTYPE[raw.rep], raw.code);
       const to = this.slow.rep(i), toAv = this.slow.av(i);
       const out = after ? this.exit(i, { av: toAv, rep: to, code: 'r' + i.id }) : this.exit(i);

@@ -38,7 +38,13 @@ const computed = (c, i, depth = 0) => depth < 5 && i.uses.some(u => {
   if (u.op === 'toprim' || u.op === 'refine') return computed(c, u, depth + 1);
   return u.op === 'un' ? u.x !== '!' && !u.steps : u.op === 'bin' && MATH.has(u.x) && c.vals[u.a[u.a[0] === i ? 1 : 0].id].f !== BIG;
 });
-const wantsNumber = (c, i, av) => (av.f & O) !== 0 && (av.f & NUM) !== 0 && inLoop(c.ssa).has(i.b) && computed(c, i);
+// what is put in order is numbers more often than texts, and those are only sent on
+const ordered = (c, i, depth = 0) => depth < 5 && i.uses.some(u => {
+  if (!c.vals[u.id]) return false;
+  if (u.op === 'toprim' || u.op === 'refine' || u.op === 'phi') return ordered(c, u, depth + 1);
+  return u.op === 'bin' && COMPARE.has(u.x) && (c.vals[u.a[u.a[0] === i ? 1 : 0].id].f & NUM) !== 0;
+});
+const wantsNumber = (c, i, av) => (av.f & O) !== 0 && (av.f & NUM) !== 0 && (inLoop(c.ssa).has(i.b) && computed(c, i) || i.op === 'param' && ordered(c, i));
 
 const nearLoop = (ssa, i, seen = new Set()) => {
   const loops = inLoop(ssa);
