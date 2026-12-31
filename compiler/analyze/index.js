@@ -15,7 +15,7 @@ import { SHARED, strings } from '../syntax/scope.js';
 import { MEMBERS } from '../library/names.js';
 import './groups.js';
 import { known as knownAs, found } from '../emit/intrinsics.js';
-import { answers, passing, told } from './tests.js';
+import { answers, outcomes, passing, told } from './tests.js';
 
 let nextSlot = 0, nextSite = 0;
 const EMPTY = [];
@@ -2690,7 +2690,10 @@ export class Analysis {
         const g = this.read(f.getter);
         const all = recv.loose && known(recv);
         if (!c && !all) r = ANY;
-          else r = join(r, isBot(g) ? UNDEF : all ? this.callBack(g, receiver(recv), []) : this.quiet ? ANY : this.invoke(c, i, g, receiver(recv), []));
+          else {
+            const self = receiver(recv), v = isBot(g) ? UNDEF : all ? this.callBack(g, self, []) : this.quiet ? ANY : this.invoke(c, i, g, self, []);
+            r = join(r, v.f & O || v.o.length > 1 ? outcomes(this, g, self) ?? v : v);
+          }
       }
     } else r = p.realm && (p.loose || p.anyName) ? r : this.wild(p, key) ? this.read(p.extra) : BOT;
     if (p.anyAccess && this.wild(p, key)) { const g = this.read(p.anyAccess.getter); if (!isBot(g)) r = join(r, this.callBack(g, receiver(recv), [])); }

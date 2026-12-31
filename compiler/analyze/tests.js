@@ -248,11 +248,11 @@ const quietly = (a, run) => {
   try { return run(); } finally { a.frozen = frozen; a.quiet = quiet; }
 };
 
-// what a function gives when argument at is v and the others are anything.
+// what a function gives when argument at is v and the others are anything, or for this v without arguments.
 // Kept, and worked out again when something it looked at changes
 const answer = (a, x, at, v) => {
-  const args = Array.from(x.fn.params, (_, n) => n === at ? v : ANYTHING);
-  const work = () => quietly(a, () => { steps = 0; return outcome(a, x, ANYTHING, args, 0); });
+  const args = at === 'this' ? [] : Array.from(x.fn.params, (_, n) => n === at ? v : ANYTHING);
+  const work = () => quietly(a, () => { steps = 0; return outcome(a, x, at === 'this' ? v : ANYTHING, args, 0); });
   const all = x.answers ??= new Map(), key = `${at} ${v.o.length ? v.o[0].id : 'type ' + v.f}`;
   let s = all.get(key);
   if (!s) {
@@ -295,4 +295,12 @@ export const passing = (a, x, { at, yes, is }, v) => {
   for (const t of TYPES) if (f & t && !keeps(withFlags(ANYTHING, t, []))) f &= ~t;
   const o = v.o.filter(o => keeps(objOf(o, o.single)));
   return f === v.f && o.length === v.o.length ? v : withFlags(v, f, o);
+};
+
+// what calling these for one of these objects gives, null when it can't be told
+export const outcomes = (a, f, thisv) => {
+  if ((f.f | thisv.f) & O) return null;
+  let r = BOT;
+  for (const x of f.o) for (const o of thisv.o) r = join(r, answer(a, x, 'this', objOf(o, o.single)));
+  return r.f & O ? null : r;
 };
