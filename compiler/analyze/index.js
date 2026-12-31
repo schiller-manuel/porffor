@@ -3927,14 +3927,14 @@ export class Analysis {
       if (!f.f) {
         let object = false;
         // the node itself and each class have their own states
-        const n = this.now, general = n?.general;
-        if (n) n.general = (n.turns ??= new Map()).get(o)?.general ?? false;
+        const n = this.now, { general, apart } = n ?? {};
+        if (n) Object.assign(n, (n.turns ??= new Map()).get(o) ?? { general: false, apart: false });
         for (const x of f.o) {
           const v = this.invoke(c, i, objOf(x, x.single), objOf(o), []);
           if (v.o.length || v.f & O) object = true;
           r = join(r, v);
         }
-        if (n) { n.turns.set(o, { general: n.general }); n.general = general; }
+        if (n) { n.turns.set(o, { general: n.general, apart: n.apart }); Object.assign(n, { general, apart }); }
         if (!object) return r;
       }
       return this.primOf(o);

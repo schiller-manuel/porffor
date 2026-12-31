@@ -77,7 +77,7 @@ export const signedZeros = a => {
     if (CALLS.has(i.op) && general(c.vals[i.a[0].id]) && !even(c, i) || i.op === 'ret' && (c.generic || c.cls?.loose || c.fn.async || c.fn.generator) || LEAVES.has(i.op)) from(c, i);
     if (i.op === 'rt' && (general(c.vals[i.id]) || i.a.some(x => general(c.vals[x.id])))) from(c, i);
     const n = c.nodes[i.id], r = c.vals[i.id];
-    if (n?.general || n?.signs || n?.prints || n?.assigns && general(r) || n?.lists && r.o.some(x => general(x.elem?.av))) from(c, i);
+    if (n?.general || n?.apart || n?.signs || n?.prints || n?.assigns && general(r) || n?.lists && r.o.some(x => general(x.elem?.av))) from(c, i);
     n?.prints?.forEach(printed);
   }
   for (let more = true; more;) {
