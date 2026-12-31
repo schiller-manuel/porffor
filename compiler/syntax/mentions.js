@@ -15,6 +15,8 @@ export default (program, functions) => {
   const out = {
     // keys, members, strings
     keys: new Set(),
+    // names in its strings, also with a capital letter; those put together with others
+    names: new Set(), words: new Set(), pieces: new Set(),
     // looked for on something of the language, or on the global object
     members: new Set(), globals: new Set(),
     bigints: false,
@@ -25,13 +27,37 @@ export default (program, functions) => {
     replaceGlobal(name) {
       if (functions.has(name)) { out.replaced.add(name); out.globals.add(name); }
     },
+    // whether a key only known at run time can be this name: one of its own, or up to three of them put together
+    composes(name) {
+      const put = (s, left, piece) => {
+        const upper = s[0].toUpperCase() + s.slice(1);
+        if (words.has(upper) && (piece || pieces.has(upper))) return true;
+        for (let i = 2; left && i < s.length - 1; i++) if (words.has(upper.slice(0, i)) && put(s.slice(i), left - 1, piece || pieces.has(upper.slice(0, i)))) return true;
+        return false;
+      };
+      return name !== 'constructor' && (keys.has(name) || out.names.has(name)) || put(name, 2, false);
+    },
     replace(name) {
       out.replaced.add(name);
       if (name.startsWith('__String_prototype_')) out.replaced.add('__Byte' + name.slice(2));
       if (name === '__Set_prototype_keys') out.replaced.add('__Set_prototype_values');
     }
   };
-  const { keys, members, globals } = out;
+  const { keys, members, globals, words, pieces } = out;
+  const text = s => {
+    keys.add(s);
+    // 'push pop'.split(' '), JSON.parse('{ "by": "push" }')
+    for (const w of (/^[\w$]+([\s,|]+[\w$]+)*$/.test(s) ? s : s.match(/"[\w$]+"/g)?.join('') ?? '').match(/[\w$]+/g) ?? []) {
+      out.names.add(w);
+      words.add(w[0].toUpperCase() + w.slice(1));
+    }
+    if (BIGINT.test(s)) written = true;
+  };
+  const piece = x => {
+    if (x.type === 'ConditionalExpression') { piece(x.consequent); piece(x.alternate); }
+    else if (x.type === 'BinaryExpression' && x.operator === '+') { piece(x.left); piece(x.right); }
+    else if (typeof x.value === 'string' && /^[\w$]+$/.test(x.value)) pieces.add(x.value[0].toUpperCase() + x.value.slice(1));
+  };
   let evaluates = false, written = false;
   const replaces = x => {
     if (x?.type === 'Identifier') out.replaceGlobal(x.name);
@@ -53,7 +79,7 @@ export default (program, functions) => {
     let changed = null;
     switch (x.type) {
       case 'Literal':
-        if (typeof x.value === 'string') { keys.add(x.value); if (BIGINT.test(x.value)) written = true; }
+        if (typeof x.value === 'string') text(x.value);
         if (x.bigint != null || NUMBERS.has(x.value)) out.bigints = true;
         if (x.value === 'Proxy') keys.add('Proxy');
         break;
@@ -66,6 +92,7 @@ export default (program, functions) => {
       case 'VariableDeclarator':
         if (x.id.type === 'ObjectPattern' && isGlobal(x.init)) for (const p of x.id.properties) if (p.key?.name) globals.add(p.key.name);
         break;
+      case 'BinaryExpression': if (x.operator === '+') piece(x); break;
       case 'CallExpression':
         if (isGlobal(x.arguments[0])) for (const y of x.arguments) if (typeof y.value === 'string') globals.add(y.value);
         // verifyProperty(o, 'key'), for (const k of ['a', 'b']) o[k]
@@ -78,7 +105,10 @@ export default (program, functions) => {
       case 'ArrayExpression':
         for (const y of x.elements) if (typeof y?.value === 'string') members.add(y.value);
         break;
-      case 'TemplateElement': keys.add(x.value.cooked); if (BIGINT.test(x.value.cooked)) written = true; break;
+      case 'TemplateElement':
+        text(x.value.cooked ?? '');
+        piece({ value: x.value.cooked });
+        break;
       case 'Property': case 'MethodDefinition': case 'PropertyDefinition':
         if (!x.computed) keys.add(x.key.name ?? String(x.key.value));
         break;
