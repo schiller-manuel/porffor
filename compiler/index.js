@@ -443,7 +443,8 @@ export default (code, module = Prefs.module, opts = {}) => {
               finish: () => {
                 send(blocking);
                 closeQueue();
-                const code = fs.readFileSync(status, 'utf8').trim();
+                // only the line: macOS sometimes doesn't tell that all writers are gone
+                const line = Buffer.alloc(16), code = line.toString('utf8', 0, fs.readSync(status, line)).trim();
                 fs.closeSync(status);
                 removeFifos();
                 if (code !== '0') throw new Error(`compiling units failed (xargs exit ${code})`);
