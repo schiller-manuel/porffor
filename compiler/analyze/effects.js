@@ -286,7 +286,9 @@ export const OTHERS = {
     const own = v.o.filter(x => x.type === 'Promise'), rest = V.withFlags(v, -1, v.o.filter(x => !own.includes(x)));
     if (rest.f & O) a.unknown();
     a.settle(rest);
-    const r = V.withFlags(v, rest.f & O, own);
+    let r = V.withFlags(v, rest.f & O, own);
+    // with a constructor of its own it isn't
+    for (const x of own) { a.asking(x); if (x.leaked) r = join(objOf(x), r); }
     return V.isBot(rest) ? r : join(r, objOf(promise(a, i, rest)));
   },
   'Promise.reject': (a, c, i, t, [ why = UNDEF ]) => isPromise(t) ? objOf(promise(a, i, BOT, why)) : null,

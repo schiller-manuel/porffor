@@ -453,14 +453,11 @@ export class Analysis {
   clsOf(o) {
     let c = this.byObj.get(o);
     if (c) return c;
-    if (o.list && o.type !== 'Promise') {
-      this.byObj.set(o, c = this.host(o.type));
-      return c;
-    }
     if (o.list) {
-      this.byObj.set(o, c = this.promiseCls());
-      this.promised(c);
-      this.write(c.value, this.avOf(o.list.value));
+      const { type, props: { size } } = o, promise = type === 'Promise';
+      this.byObj.set(o, c = promise ? this.promiseCls() : this.host(type, size ? `${type} ${o.id}` : type, !size));
+      if (promise) { this.promised(c); this.write(c.value, this.avOf(o.list.value)); }
+      if (size) { c.insts.push(o); this.loosen(c); }
       return c;
     }
     const pool = this.pools.get(o);
