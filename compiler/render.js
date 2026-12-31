@@ -1796,6 +1796,9 @@ ${st}u32 porf_alloc_slow(u32 size) {
   return p;
 }
 
+// all of it is zeroed
+static inline u32 porf_alloc_after(u32 bytes, u32 n) { (void)n; return porf_alloc(bytes, 0u); }
+
 ${st}void porf_gc_barrier_impl(u32 p, i32 type) { (void)p; (void)type; }
 ${sti}void porf_gc_barrier_slot(u32 owner, u32 block, u32 slot) { (void)owner; (void)block; (void)slot; }
 ${sti}void porf_gc_entries_moved(u32 from, u32 to) { (void)from; (void)to; }
@@ -2489,6 +2492,14 @@ ${sti}u32 porf_alloc(u32 bytes, u32 typeId) {
   const u32 ci = porf_gc_cls_lut[(bytes + 7u) >> 3];
   // a constant size calls its class's allocator instead of inlining it at every site
   return __builtin_constant_p(bytes) ? porf_alloc_cls(ci, typeId) : porf_alloc_window(ci, porf_gc_cls_size[ci], typeId);
+}
+
+// zeroed but for the first n bytes, which the caller writes
+static inline u32 porf_alloc_after(u32 bytes, u32 n) {
+  const u32 p = porf_alloc(bytes, ${TYPES.bytestring});
+  porf_gc_kinds[p >> 4] = (u8)PORF_GC_KIND_LEAF;
+  memset(MEM + p + n, 0, porf_gc_block_size((i32)p) - n);
+  return p;
 }
 
 static void porf_gc_cycle(i64 allocated);
