@@ -41,9 +41,9 @@ export const __Porffor_array_unscopables = (): object => {
 
 export const __Array_isArray = (x: unknown): boolean => {
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
-    if (Porffor.type(x) == Porffor.TYPES.proxy) {
+    while (Porffor.type(x) == Porffor.TYPES.proxy) {
       __Porffor_proxy_handler(x);
-      return __Array_isArray(__Porffor_proxy_target(x));
+      x = __Porffor_proxy_target(x);
     }
   }
 

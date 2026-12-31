@@ -393,6 +393,12 @@ export default (Body, Emitter) => {
   B.finishCall = function (i, node, done, av = this.full(i)) {
     if (this.used.has(i) && !this.known(i)) done(this.gen(node, av)); else this.genVoid(node);
   };
+  // what most values answer in place, -1 when only the built-in can say it
+  const QUICK = {
+    'Array.isArray': (x, b) => `ISTAG(${x}, ${TYPES.array}) ? 1 : ${b.link.proxies() ? `ISTAG(${x}, ${TYPES.proxy}) ? -1 : ` : ''}${b.isPrototype(x, 'Array')}`,
+    'Object.isFrozen': x => `porf_is_frozen(${x})`,
+    'Object.isExtensible': x => `ISTAG(${x}, ${TYPES.object}) && (u32)${x} != 0 && !(MEM[(u32)${x} + 4] & 1) ? 1 : -1`
+  };
   B.genericNative = function (i, name, thisv, args, isNew, done) {
     const o = this.em.nativeObject(name);
     const callee = this.em.realmNode(o);
@@ -414,6 +420,15 @@ export default (Body, Emitter) => {
       this.calledNative(i, name, callee, thisv, args, r => this.line(`${own} = ${this.em.conv(r, 'b')};`));
       this.line('}');
       return done({ av: BOOLEAN, rep: 'b', code: `(${own} == 1)` });
+    }
+    if (Object.hasOwn(QUICK, name) && args.length && this.used.has(i) && !this.known(i)) {
+      const x = { ...args[0], rep: 'box', code: this.temp('u64', this.em.conv(args[0], 'box')) }, is = this.temp('i32', QUICK[name](x.code, this));
+      if (name !== 'Array.isArray' || this.link.proxies()) {
+        this.line(`if (UNLIKELY(${is} < 0)) {`);
+        this.calledNative(i, name, callee, thisv, [ x, ...args.slice(1) ], r => this.line(`${is} = ${this.em.conv(r, 'b')};`));
+        this.line('}');
+      }
+      return done({ av: BOOLEAN, rep: 'b', code: is });
     }
     this.calledNative(i, name, callee, thisv, args, done);
   };

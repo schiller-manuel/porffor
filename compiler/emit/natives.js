@@ -497,17 +497,9 @@ const table = {
   },
   'Array.isArray': (b, i, t, args, isNew, name) => {
     const v = arg(b, args, 0), arrays = b.arrays(v.av);
+    if (!v.av.o.some(isTyped) && (v.av.o.length || v.av.f & O)) none();
     const r = b.temp('int', '0');
-    b.split(v, o => b.line(`${r} = ${arrays.length === o.av.o.length ? '1' : arrays.map(c => `CID(${o.code}) == ${c.cid}`).join(' || ') || '0'};`), o => {
-      if (!o.av.o.length && !(o.av.f & O)) return;
-      // a number is none in either form
-      const x = b.temp('u64', b.em.conv({ ...o, av: withFlags(o.av, ~(NUM | NZ | BIG), o.av.o) }, 'box'));
-      b.line(`if (ISTAG(${x}, ${TYPES.array})) ${r} = 1;`);
-      b.line(`else if (!ISTAG(${x}, ${TYPES.proxy})) ${r} = ${b.isPrototype(x, 'Array')};`);
-      b.line('else {');
-      b.genericNative(i, name, t, [ { ...o, rep: 'box', code: x } ], false, x => b.line(`${r} = ${b.em.conv(x, 'b')};`));
-      b.line('}');
-    });
+    b.split(v, o => b.line(`${r} = ${arrays.length === o.av.o.length ? '1' : arrays.map(c => `CID(${o.code}) == ${c.cid}`).join(' || ') || '0'};`), o => { if (o.av.o.length || o.av.f & O) b.genericNative(i, name, t, [ o ], false, x => b.line(`${r} = ${b.em.conv(x, 'b')};`)); });
     return bool(r);
   },
   'Function.prototype.toString': (b, i, t) => {
