@@ -2037,8 +2037,9 @@ export class Analysis {
           r = by.f & O || !by.o.length ? v : by.o.reduce((r, o) => join(r, passing(this, o, i.x, told(o, i.x, v))), BOT);
           for (const x of v.o) if (x.kind === 'object' && !x.leaked && !r.o.includes(x)) this.asking(x);
         } else {
-          const how = i.x.startsWith('after ') ? after(c, i) : i.x;
-          r = how === null ? v : V.refine(how, v, i.a.length > 1 ? val(1) : null);
+          const how = i.x.startsWith('after ') ? after(c, i) : i.x, by = i.a.length > 1 ? val(1) : null;
+          if (by && v.f & O) for (const x of by.o) if (!x.leaked && !x.realm) this.asking(x);
+          r = how === null ? v : V.refine(how, v, by);
         }
         if (r.s?.length > 1 && !v.s) for (const x of r.s) this.built.add(x);
         return r;
