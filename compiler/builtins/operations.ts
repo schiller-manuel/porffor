@@ -63,7 +63,7 @@ export const __Porffor_set_atStrict = (o: any, k: any, v: any): void => {
 export const __Porffor_get_length = (o: any): any => {
   if (Porffor.hasLength(o)) {
     const n: i32 = Porffor.IR.loadI32(o, 0);
-    return n == -1 ? __Porffor_typedArray_length(o) : n;
+    return n < 0 ? __Porffor_typedArray_length(o) : n;
   }
   return Porffor.get(o, 'length');
 };
