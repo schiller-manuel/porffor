@@ -996,9 +996,16 @@ export default (fn, body, rootScope) => {
   // where a value comes from, so a condition on it tells about variables
   const comes = (v, node, l, r) => { if (!lib) made.set(v, { node, l, r }); return v; };
   const made = new Map();
+  // x-- gives what x was, which tells what it is now
+  const stepped = (node, v, how, c) => {
+    if (lib || node.type !== 'UpdateExpression' || node.prefix || node.argument.type !== 'Identifier' || c.op !== 'const' || typeof c.x !== 'number') return;
+    const b = node.argument._b, now = b && (!inEnv(b) || steady(b)) && bare(read(b));
+    if (now?.steps && now.op === 'bin' && now.a[0] === v) refineVar(node.argument, 'after ' + how, constant(c.x + now.a[1].x));
+  };
   const learn = (node, v, yes) => {
     const x = operandVar(node), from = made.get(bare(v));
     if (x && read1(x, v)) refineVar(x, yes ? 'truthy' : 'falsy');
+    if (yes) stepped(node, v, '!==', { op: 'const', x: 0 });
     if (!from) return;
     const { type, operator, left, right, argument } = from.node;
     if (type === 'LogicalExpression') {
@@ -1020,6 +1027,7 @@ export default (fn, body, rootScope) => {
     if (lib && [ left, right ].some(x => x.type === 'UnaryExpression' && x.operator === 'typeof')) return;
     if (lv && read1(lv, l)) refineVar(lv, yes ? op : NEG[op], r);
     if (rv && op !== 'instanceof' && read1(rv, r)) refineVar(rv, yes ? FLIP[op] : NEG[FLIP[op]], l);
+    if (op !== 'instanceof') { stepped(left, l, yes ? op : NEG[op], r); stepped(right, r, yes ? FLIP[op] : NEG[FLIP[op]], l); }
   };
   // what a function says about its arguments
   const asked = (node, v, yes, is) => {

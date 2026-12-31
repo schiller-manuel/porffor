@@ -313,6 +313,12 @@ const callsOf = ssa => {
 // whether it runs as a coroutine: generators, and async functions that wait or that anybody can call
 export const suspends = c => !!c.fn.generator || !!c.fn.async && (c.generic || c.ssa.ops.has('await') && c.ssa.instrs.some(i => i.op === 'await' && c.reach[i.b.id]));
 const bare = x => { while (x.op === 'refine' || x.op === 'tdz') x = x.a[0]; return x; };
+// what x was before x-- tells what it is now. Of fractions less, their last digits can get lost
+const WEAKER = { '<': '<=', '>': '>=', '!<=': '!<', '!>=': '!>', '!==': null, '!=': null };
+const after = (c, i) => {
+  const how = i.x.slice(6), x = bare(i.a[0]);
+  return x.steps && x.op === 'bin' && !(c.vals[x.a[0].id].f & D) || !(how in WEAKER) ? how : WEAKER[how];
+};
 // what gives the own names of an object
 const LISTS_OWN = new Map([ [ 'keys', /^Object\.keys$/ ], [ 'ownKeys', /^Reflect\.ownKeys$/ ], [ 'getOwnPropertyNames', /^Object\.getOwnPropertyNames$/ ] ]);
 // names that other values than texts have too
@@ -2030,7 +2036,10 @@ export class Analysis {
           if (i.x.key !== null) by = by.f & ~NIL ? ANY : by.o.reduce((r, o) => join(r, this.lookup(o, i.x.key)), BOT);
           r = by.f & O || !by.o.length ? v : by.o.reduce((r, o) => join(r, passing(this, o, i.x, told(o, i.x, v))), BOT);
           for (const x of v.o) if (x.kind === 'object' && !x.leaked && !r.o.includes(x)) this.asking(x);
-        } else r = V.refine(i.x, v, i.a.length > 1 ? val(1) : null);
+        } else {
+          const how = i.x.startsWith('after ') ? after(c, i) : i.x;
+          r = how === null ? v : V.refine(how, v, i.a.length > 1 ? val(1) : null);
+        }
         if (r.s?.length > 1 && !v.s) for (const x of r.s) this.built.add(x);
         return r;
       }
