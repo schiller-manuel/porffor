@@ -1,6 +1,7 @@
 import prepare, { printLast } from './syntax/prepare.js';
 import understandNames from './syntax/mentions.js';
 import { Linker } from './linker.js';
+import { BIGINT_ERROR } from './bigint.js';
 import resolve, { globalNames, SHARED } from './syntax/scope.js';
 import lowerDecorators from './syntax/decorators.js';
 import { Interp } from './analyze/interp.js';
@@ -71,6 +72,6 @@ export default program => {
   return {
     funcs: link.funcs, data: link.data, dataUnits: link.units, variables: link.variables, units, entry: link.entry, linkLibs: [ ...link.libraries ],
     prefs: link.head.length ? { ...Prefs, rawHead: [ ...before, ...link.head ].join('\n'), rawHeadBlocks: [ ...before, ...link.head ], rawHeadUnits: [ ...before.map(() => null), ...link.headUnits ] } : Prefs,
-    usedTypes: link.types, bigints: link.bigints(), coroutines: link.coroutines, typed
+    usedTypes: link.types, bigints: link.included.has(BIGINT_ERROR), coroutines: link.coroutines, typed
   };
 };

@@ -28,26 +28,6 @@ typedef u64 (*porf_ffi_ifn)(PORF_FFI_PARAMS);
 typedef f64 (*porf_ffi_ffn)(PORF_FFI_PARAMS);
 typedef u64 (*porf_ffi_xfn)(u64, u64, u64, u64, u64, u64, u64, u64);
 
-// low 64 bits of a bigint
-static u64 porf_ffi_u64(f64 v) {
-  if (v < 2251799813685248.0) return (u64)(i64)v;
-  const u8 *b = MEM + (u32)(v - 2251799813685248.0);
-  const u32 n = *(u16*)(b + 2);
-  u64 out = *(u32*)(b + n * 4);
-  if (n > 1) out |= (u64)*(u32*)(b + n * 4 - 4) << 32;
-  return b[0] ? -out : out;
-}
-
-static jsval porf_ffi_bigint(u64 mag, int neg) {
-  if (mag < 2251799813685248ull) return (jsval){ neg ? -(f64)mag : (f64)mag, 4 };
-  const u32 p = porf_alloc(12, 4);
-  *(u8*)(MEM + p) = neg;
-  *(u16*)(MEM + p + 2) = 2;
-  *(u32*)(MEM + p + 4) = mag >> 32;
-  *(u32*)(MEM + p + 8) = (u32)mag;
-  return (jsval){ (f64)p + 2251799813685248.0, 4 };
-}
-
 // raw native bits of a type as a js value
 static inline __attribute__((always_inline)) jsval porf_ffi_value(u64 r, u32 t) {
   switch (t) {
@@ -58,33 +38,34 @@ static inline __attribute__((always_inline)) jsval porf_ffi_value(u64 r, u32 t) 
     case PORF_FFI_U16: return porf_box_num((u16)r);
     case PORF_FFI_I32: return porf_box_num((i32)r);
     case PORF_FFI_U32: return porf_box_num((u32)r);
-    case PORF_FFI_I64: return porf_ffi_bigint((i64)r < 0 ? -r : r, (i64)r < 0);
+    case PORF_FFI_I64: return porf_big_box(porf_big_s64(r));
     case PORF_FFI_F32: return porf_box_num(porf_bits_to_f32((u32)r));
     case PORF_FFI_F64: return porf_box_num(porf_bits_to_f64(r));
     case PORF_FFI_CHAR: return porf_box_num((char)r);
   }
-  return porf_ffi_bigint(r, 0);
+  return porf_big_box(porf_big_u64(r));
 }
 
 // numbers allowed per type: none for pointers, safe integers for 64-bit types
 static const i64 porf_ffi_min[13] = { 0, -128, 0, -32768, 0, INT32_MIN, 0, -9007199254740991ll, 0, 0, 0, 1, -128 };
 static const i64 porf_ffi_max[13] = { 0, 127, 255, 32767, 65535, INT32_MAX, UINT32_MAX, 9007199254740991ll, 9007199254740991ll, 0, 0, 0, 127 };
 
-// numbers, inline bigints and null pointers for integer types, without calls
+// numbers, bigints and null pointers for integer types, with calls only for what has more than 62 bits
 static inline __attribute__((always_inline)) int porf_ffi_fast_arg(jsval v, u32 t, u64 *out) {
+  if (v.type == 4) {
+    const u64 w = porf_big_of(v);
+    *out = porf_big_low(w);
+    if (t != PORF_FFI_PTR && t != PORF_FFI_I64 && t != PORF_FFI_U64) return 0;
+    return (!(w & 1) && (t == PORF_FFI_I64 || (i64)w >= 0)) || porf_big_eq(porf_big_wrap(64.0, w, t == PORF_FFI_I64), w);
+  }
   const i64 x = (i64)v.val;
   *out = x;
   if (v.type == 1) return (f64)x == v.val && x >= porf_ffi_min[t] && x <= porf_ffi_max[t];
-  if (v.type == 4) return v.val < 2251799813685248.0 && (t == PORF_FFI_PTR || t == PORF_FFI_I64 || t == PORF_FFI_U64);
   return t == PORF_FFI_PTR && (v.type == 0 || (v.type == 7 && x == 0));
 }
 
-// heap bigints, buffers and strings, which are copied to *str for the caller to free
+// buffers and strings, which are copied to *str for the caller to free
 static PORF_NOINLINE int porf_ffi_slow_arg(jsval v, u32 t, u64 *out, char **str) {
-  if (v.type == 4) {
-    *out = porf_ffi_u64(v.val);
-    return t == PORF_FFI_PTR || t == PORF_FFI_I64 || t == PORF_FFI_U64;
-  }
   if (t != PORF_FFI_PTR) return 0;
 
   switch (v.type) {
@@ -315,7 +296,7 @@ const dispatch = (slot, ...args) => {
 const callbackSlot = (lib, pointer) => {
   let slot = -1;
   Porffor.c`{
-  const u64 p = porf_ffi_u64(${pointer}.val);
+  const u64 p = porf_big_low(porf_big_of(${pointer}));
   for (i32 i = 0; i < PORF_FFI_CALLBACKS; i++) if ((u64)porf_ffi_cbs[0][i] == p || (u64)porf_ffi_cbs[1][i] == p) ${slot} = i;
 }`;
   if (slot === -1 || owners[slot] !== lib) throw invalid('Unknown callback pointer');
@@ -513,7 +494,7 @@ const load = (pointer, offset, type) => {
   checkPointer(pointer);
   let out;
   Porffor.c`{
-  const u8 *p = (const u8*)porf_ffi_u64(${pointer}.val) + (i64)${offset}.val;
+  const u8 *p = (const u8*)porf_big_low(porf_big_of(${pointer})) + (i64)${offset}.val;
   const u32 t = (u32)${type}.val;
   u64 r = 0;
   if (t == PORF_FFI_I8 || t == PORF_FFI_U8) r = *p;
@@ -529,7 +510,7 @@ const store = (pointer, offset, value, type) => {
   checkPointer(pointer);
   let ok = 0;
   Porffor.c`{
-  u8 *p = (u8*)porf_ffi_u64(${pointer}.val) + (i64)${offset}.val;
+  u8 *p = (u8*)porf_big_low(porf_big_of(${pointer})) + (i64)${offset}.val;
   const u32 t = (u32)${type}.val;
   u64 r = 0;
   if (porf_ffi_arg(${value}, t, &r, NULL)) {
@@ -569,7 +550,7 @@ export const toString = pointer => {
   checkPointer(pointer);
   let out = null;
   Porffor.c`{
-  const char *p = (const char*)porf_ffi_u64(${pointer}.val);
+  const char *p = (const char*)porf_big_low(porf_big_of(${pointer}));
   if (p) ${out} = porf_node_cstr(p);
 }`;
   return out;
@@ -578,7 +559,7 @@ export const toString = pointer => {
 const copyFrom = (pointer, length, copy, target) => {
   checkPointer(pointer);
   if (copy === false) throw callFailed('Zero-copy views of native memory are not supported');
-  Porffor.c`memcpy(porf_node_u8(${target}), (const void*)porf_ffi_u64(${pointer}.val), (size_t)${length}.val);`;
+  Porffor.c`memcpy(porf_node_u8(${target}), (const void*)porf_big_low(porf_big_of(${pointer})), (size_t)${length}.val);`;
   return target;
 };
 
@@ -604,8 +585,8 @@ const exportBytes = (source, byteLength, pointer, length, terminator) => {
   if (length < byteLength + terminator) throw codedError(RangeError, 'ERR_OUT_OF_RANGE', `The value of "length" is out of range. It must be >= ${byteLength + terminator}. Received ${length}`);
   const from = getRawPointer(source);
   Porffor.c`{
-  u8 *p = (u8*)porf_ffi_u64(${pointer}.val);
-  memcpy(p, (const void*)porf_ffi_u64(${from}.val), (size_t)${byteLength}.val);
+  u8 *p = (u8*)porf_big_low(porf_big_of(${pointer}));
+  memcpy(p, (const void*)porf_big_low(porf_big_of(${from})), (size_t)${byteLength}.val);
   memset(p + (size_t)${byteLength}.val, 0, (size_t)${terminator}.val);
 }`;
 };

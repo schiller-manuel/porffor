@@ -4,6 +4,7 @@ import { takes } from '../analyze/realm.js';
 import { TYPES, TYPE_NAMES, TYPE_FLAGS } from '../types.js';
 import { C, piece, num32, undef, convert, callValue } from './c.js';
 import { CTYPE } from './layout.js';
+import { hex } from './heap.js';
 import { canMatch, textOf } from './regex.js';
 
 const TYPED_ARRAYS = [ 'uint8array', 'int8array', 'uint8clampedarray', 'uint16array', 'int16array', 'uint32array', 'int32array', 'bigint64array', 'biguint64array', 'float16array', 'float32array', 'float64array' ];
@@ -105,7 +106,10 @@ export default (Body, Emitter, typeOfAV) => {
     return typeof value === 'string' && !/^[\d-]/.test(value) ? value : this.evaluate(m.property);
   };
   B.literalValue = function (node, av) {
-    if (node.bigint != null) return this.lib('__Porffor_bigint_fromString', [ this.em.constV(node.bigint) ], av);
+    if (node.bigint != null) {
+      const n = BigInt(node.bigint);
+      return BigInt.asIntN(63, n) === n ? jv(`porf_big_box(${hex(BigInt.asUintN(64, n << 1n))})`, av) : this.lib('__Porffor_bigint_fromStringOrUndefined', [ this.em.constV(String(n)) ], av);
+    }
     if (node.regex) {
       const parts = [ this.em.constV(node.regex.pattern), this.em.constV(node.regex.flags) ];
       this.matcher(node.regex.pattern, node.regex.flags);

@@ -109,8 +109,8 @@ export const __Porffor_typedArray_setIndex = (ta: any, n: number, value: any): a
   let isBig: boolean = false;
   if (Porffor.comptime.flag\`hasType.bigint64array\`) if (type == Porffor.TYPES.bigint64array) isBig = true;
   if (Porffor.comptime.flag\`hasType.biguint64array\`) if (type == Porffor.TYPES.biguint64array) isBig = true;
-  if (isBig) big = __ecma262_ToBigInt(value);
-    else num = __ecma262_ToNumber(value);
+  if (!isBig) num = __ecma262_ToNumber(value);
+    else if (Porffor.comptime.flag\`hasType.bigint\`) big = __ecma262_ToBigInt(value);
 
   const i: i32 = n;
   let len: i32 = Porffor.IR.loadI32(ta, 0);

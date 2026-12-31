@@ -68,7 +68,7 @@ export default Body => {
     if (isInt(t)) return { av, rep: repOf(t), code: this.integer(v, t.ir), t };
     if (t.ir === 'f64' || t.type === TYPES.number) return { av, rep: 'f64', code: this.payload(v), t };
     if (t.type === TYPES.boolean) return { av, rep: 'b', code: v.rep === 'b' ? v.code : v.rep === 'box' ? `(int)(u32)${v.code}` : `(${this.integer(v)} != 0)`, t };
-    if (t.type <= 4 || v.rep === 'x' || v.rep === 'ref') return { av, rep: 'box', code: v.rep === 'x' ? 'JV_UNDEFINED_BITS' : t.type === TYPES.bigint && v.rep !== 'box' ? `porf_pack(porf_box(${this.payload(v)}, ${TYPES.bigint}))` : this.em.conv(v, 'box'), t };
+    if (t.type <= 4 || v.rep === 'x' || v.rep === 'ref') return { av, rep: 'box', code: v.rep === 'x' ? 'JV_UNDEFINED_BITS' : this.em.conv(v, 'box'), t };
     const whole = v.t !== t && /^(?:porf_pack|pk_obj|pk_num)\((\w+)\)$/.exec(v.code);
     if (whole) return { av, rep: 'jv', code: `porf_as(${whole[1]}, ${t.type})`, t };
     return { av, rep: 'box', code: v.t === t ? v.code : `(${hex(boxBits(t.type))} | (u64)${this.address(v)})`, t };
@@ -106,7 +106,7 @@ export default Body => {
         if (n(l) && n(r)) return this.assign(i, op === '+' ? { av: NUMBER, rep: 'f64', code: `(${this.payload(l)} + ${this.payload(r)})` } : { av: BOOLEAN, rep: 'b', code: `(${this.payload(l)} ${op} ${this.payload(r)})` });
         const [ a, b ] = [ l, r ].map(v => `porf_unpack(${this.em.conv(v, 'box')})`);
         if (op === '+') {
-          const big = this.link.bigints() && `${a}.type == ${TYPES.bigint} && ${b}.type == ${TYPES.bigint} ? ${this.link.call('__Porffor_bigint_binop', [ piece(C.i32, '0'), piece(C.jsval, a), piece(C.jsval, b) ]).text} : `;
+          const big = this.link.bigints() && `${a}.type == ${TYPES.bigint} && ${b}.type == ${TYPES.bigint} ? porf_big_box(porf_big_add(porf_big_of(${a}), porf_big_of(${b}))) : `;
           return this.assign(i, { av: PRIMITIVE, rep: 'jv', code: `(${big || ''}porf_add(${a}, ${b}))`, effect: true });
         }
         if (op[1] === '=' && op !== '<=' && op !== '>=') return this.assign(i, { av: BOOLEAN, rep: 'b', code: `${op === '!=' ? '!' : ''}porf_loose_eq_raw(${a}, ${b})` });

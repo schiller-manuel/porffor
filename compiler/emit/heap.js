@@ -133,7 +133,7 @@ static inline __attribute__((always_inline)) int JISOBJECT(jsval x) { return x.t
 #define JSLEN(x) (*(u32*)(MEM + (u32)(x).val))
 #define JUD(x) ((x).val)
 // everything but texts has its answer in the value, NaN is no number above 0
-static inline __attribute__((always_inline)) int Jbox_true(jsval x) { return (x.type & 0x7f) != ${TYPES.string} ? fabs(x.val) > 0 : porf_truthy_call(x); }
+static inline __attribute__((always_inline)) int Jbox_true(jsval x) { return ${used.has(TYPES.bigint) ? `x.type == ${TYPES.bigint} ? porf_big_of(x) != 0 : ` : ''}(x.type & 0x7f) != ${TYPES.string} ? fabs(x.val) > 0 : porf_truthy_call(x); }
 static inline __attribute__((always_inline)) double UDU(u64 x) { return x == JV_UNDEFINED_BITS ? UNDEF_D : UD(x); }
 
 // integers that are sometimes undefined or another number
@@ -551,7 +551,7 @@ static inline __attribute__((always_inline)) double box_num(u64 x) { return LIKE
 static inline __attribute__((always_inline)) int box_true(u64 x) { return ISTYPED(x) || porf_truthy(porf_unpack(x)); }
 static NOINLINE int box_seq_slow(u64 a, u64 b) { return porf_strict_eq(porf_unpack(a), porf_unpack(b)); }
 static NOINLINE int jv_seq_slow(jsval a, jsval b) { return porf_strict_eq(a, b); }
-static inline __attribute__((always_inline)) int jv_seq(jsval a, jsval b) { return a.type == b.type && (a.val == b.val || porf_jv_is_num(a)) ? a.val == b.val : jv_seq_slow(a, b); }
+static inline __attribute__((always_inline)) int jv_seq(jsval a, jsval b) { return a.type == b.type${used.has(TYPES.bigint) ? ` && a.type != ${TYPES.bigint}` : ''} && (a.val == b.val || porf_jv_is_num(a)) ? a.val == b.val : jv_seq_slow(a, b); }
 static inline __attribute__((always_inline)) int box_seq(u64 a, u64 b) { return a == b ? a != 0x7FF8000000000000ull : ISTYPED(a) ? 0 : box_seq_slow(a, b); }
 static NOINLINE int box_eq(u64 a, u64 b) {
   if (ISTYPED(a) || ISTYPED(b)) return a == b;
