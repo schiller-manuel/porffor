@@ -98,6 +98,19 @@ const GIVES = new Set([ 'callm', 'getelem', 'phi', 'refine', 'toprim' ]);
 const reads = (i, x) => i.op !== 'refine' || i.a[0] === x;
 const only = (av, f) => av instanceof AV && !(av.f & ~f) && !av.o.length;
 
+const INDEX = `
+static int slice_index_unit(slice v, u32 c, u32 from) {
+  const int k = str_unit_between(v.s, c, v.at + from, v.at + v.n);
+  return k < 0 ? k : k - (int)v.at;
+}
+static int slice_index(slice v, u64 t, u32 from) {
+  const u32 m = SLEN(t);
+  if (m == 0) return from < v.n ? from : v.n;
+  if (m == 1) return slice_index_unit(v, str_unit(t, 0), from);
+  const int k = m > v.n || from > v.n - m ? -1 : str_text_between(v.s, t, v.at + from, v.at + v.n - m);
+  return k < 0 ? k : k - (int)v.at;
+}`;
+
 export default B => {
   const inputs = (b, i) => i.op === 'phi' ? i.a.filter((x, n) => b.v.edges[i.b.first + n]) : [ i.a[0] ];
   // gives a part of a text
@@ -146,7 +159,7 @@ export default B => {
       case 'callm': {
         if (LOOKS_FOR.test(i.x.key)) return this.findsIn(i, x);
         if (i.a[0] !== x || i.a.includes(x, 1) || this.isGeneral(i)) return false;
-        const text = /^(starts|ends)With$/.test(i.x.key);
+        const text = /^(startsWith|endsWith|includes|indexOf)$/.test(i.x.key);
         return this.cutsText(i) || (text || /^(char(Code)?At|codePointAt|at)$/.test(i.x.key)) && this.ofText(i, this.av(x)) && i.a.every((y, n) => !n || only(this.av(y), text && n === 1 ? S : NUM | NZ | U));
       }
       case 'call': {
@@ -165,6 +178,11 @@ export default B => {
   B.withSlices = function (code) {
     if (!this.em.extra.some(x => x.text === SLICES)) this.em.extra.push({ text: SLICES });
     return code;
+  };
+  // indexOf starts there. c: the only unit of what is looked for
+  B.indexIn = function (v, c, text, from) {
+    if (!this.em.extra.some(x => x.text === INDEX)) this.em.extra.push({ text: this.withSlices(INDEX) });
+    return c === null ? `slice_index(${v}, ${text}, ${from})` : `slice_index_unit(${v}, ${c}, ${from})`;
   };
   B.ownText = function (x) {
     const v = 'v' + x.id;

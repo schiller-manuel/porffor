@@ -254,8 +254,10 @@ static NOINLINE int str_last(u64 s, u64 t, u32 from) {
 const sought = (b, args) => args[0] && !(args[0].av.f & (O | SYM | BIG)) && args[0].av.o.every(isTyped) ? args[0] : none();
 const between = (b, v, n) => { const at = whole(v); return at ? `clampw(${at}, ${n})` : `clampi(${b.f64(v)}, ${n})`; };
 const found = (b, t, args) => {
-  const s = b.temp('u64', b.str(t)), k = args[0] && constOf(args[0].av)?.v, one = typeof k === 'string' && k.length === 1;
-  return `str_index${one ? '_unit' : ''}(${s}, ${one ? k.charCodeAt(0) : b.str(arg(b, args, 0))}, ${missing(args[1]) ? 0 : between(b, args[1], `SLEN(${s})`)})`;
+  const v = t.slice, s = v ?? b.temp('u64', b.str(t)), k = args[0] && constOf(args[0].av)?.v, one = typeof k === 'string' && k.length === 1;
+  const text = one ? k.charCodeAt(0) : b.str(arg(b, args, 0)), from = missing(args[1]) ? 0 : between(b, args[1], v ? `${v}.n` : `SLEN(${s})`);
+  if (v) return b.indexIn(v, one ? text : null, text, from);
+  return `str_index${one ? '_unit' : ''}(${s}, ${text}, ${from})`;
 };
 const beside = end => (b, i, t, args) => {
   const x = sought(b, args), k = constOf(x.av)?.v, m = typeof k === 'string' && k.length < 17 && !/[^\0-\xff]/.test(k) ? k.length : null;

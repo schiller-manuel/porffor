@@ -155,4 +155,31 @@ function eaten(s) {
   return n;
 }
 check('eaten', eaten(text('ab c'.repeat(1 << 18))), 1 << 18);
+// where another text starts in a part, never what begins before it or goes on behind it
+const starts = (s, a, b, x) => {
+  const v = s.slice(a, b);
+  return [ v.indexOf('b'), v.indexOf(x), v.indexOf(x, 1), v.indexOf('b', -3), v.indexOf('ab', 1.5), v.indexOf('\u20ac'), v.indexOf('', 2), v.indexOf(x, 99), v.indexOf('ba', undefined) ].join(' ') + (v.includes('a') ? 'y' : 'n') + (v.includes(x) ? 'y' : 'n') + (v.includes('b', 2) ? 'y' : 'n');
+};
+check('starts', starts(text('babcab'), 1, 6, 'ab') + ', ' + starts(text('babcab'), 0, 5, 'bab') + ', ' + starts(text('abab'), 2, 2, 'a') + ', ' + starts(text('abab'), 0, 1, 'ab'), '1 0 3 1 3 -1 2 -1 -1yyy, 0 0 -1 0 1 -1 2 -1 0yyy, -1 -1 -1 -1 -1 -1 0 -1 -1nnn, -1 -1 -1 -1 -1 -1 1 -1 -1ynn');
+check('starts in wide', starts(text('\u20acbabcab'), 2, 7, 'ab') + ', ' + starts(text('\u20acab\u20acb\u20ac'), 1, 5, 'b\u20ac') + ', ' + starts(text('\u20acab\u20ac'), 1, 3, '\u20ac'), '1 0 3 1 3 -1 2 -1 -1yyy, 1 1 1 1 -1 2 2 -1 -1yyy, 1 -1 -1 1 -1 -1 2 -1 -1ynn');
+check('starts of wide', starts(text('abab'), 1, 4, '\u0162a') + ', ' + starts(text('abab'), 1, 4, '\u0161'), '0 -1 -1 0 1 -1 2 -1 0yny, 0 -1 -1 0 1 -1 2 -1 0yny');
+check('starts outside', starts(text('xabcaby'), 2, 5, 'ab') + ', ' + starts(text('xabcaby'), 2, 5, 'by'), '0 -1 -1 0 -1 -1 2 -1 -1ynn, 0 -1 -1 0 -1 -1 2 -1 -1ynn');
+check('starts nowhere', starts(text('ccccc'), 1, 4, 'ab') + ', ' + starts(text('ccccc'), 1, 4, ''), '-1 -1 -1 -1 -1 -1 2 -1 -1nnn, -1 0 1 -1 -1 -1 2 3 -1nyn');
+// far away, one after the other
+const far = (s, x) => {
+  let h = 0;
+  for (let i = 0; i < 90; i += 7) for (let j = s.length; j > 60; j -= 13) {
+    const v = s.slice(i, j);
+    h = h * 31 + v.indexOf('x') * 7 + v.indexOf(x) * 5 + v.indexOf('\n', i) * 3 + v.indexOf('xy', 3) + (v.includes(x, 50) ? 1 : 0) | 0;
+  }
+  return h;
+};
+check('far', far(text('-'.repeat(75) + '\nxz' + '-'.repeat(90) + 'xy' + '-'.repeat(70)), 'xy') + far(text('-'.repeat(200)), 'y'), -728502063);
+check('far in wide', far(text('\u20ac'.repeat(75) + '\nxz' + '-'.repeat(90) + 'xy' + '-'.repeat(70)), 'xy') + far(text('-'.repeat(120) + '\u20ac'.repeat(80)), '-\u20ac'), 1717491575);
+const lines = s => {
+  let n = 0;
+  for (let k; (k = s.indexOf('\n')) >= 0; s = s.slice(k + 1)) n += k + (s.includes('b ') ? 2 : 1);
+  return n + s.length;
+};
+check('lines', lines(text('ab c\n'.repeat(1 << 17))) + lines(text('ab \u20ac\n'.repeat(1 << 17))), 1572864);
 console.log('ok');
