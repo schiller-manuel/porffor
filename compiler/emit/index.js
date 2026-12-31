@@ -1932,11 +1932,12 @@ export class Body {
         const names = o.av.o.map(x => this.a.namesOf(x, k.av));
         if (names.includes(null) || new Set(names.flat()).size > 8 && o.av.o.every(x => x.whole)) return any(o);
         const all = [ ...new Set(names.flat()) ];
-        const b = this.em.conv(k, 'box'), numeric = (k.av.f & NUM) !== 0 && !constOf(k.av);
+        const b = { ...k, rep: 'box', code: this.em.conv(k, 'box') };
         if (all.length === 1 && constOf(k.av)) return this.dispatch(o.av.o, o.code, c => this.source(c, all[0], o.code), (v, l) => this.found(i, v, l, o, v => this.assign(i, v)));
         for (const s of all) {
-          const n = String(Number(s)) === s && numeric, lit = n ? this.em.constV(Number(s)) : this.keyV(s, k.av);
-          this.line(`if (${this.compare('===', { ...k, rep: 'box', code: b }, lit)}) {`);
+          const is = this.keyIs(b, s);
+          if (!is) continue;
+          this.line(`if (${is}) {`);
           this.dispatch(o.av.o, o.code, c => this.source(c, s, o.code), v => this.assign(i, v));
           this.line('} else');
         }
@@ -1968,10 +1969,11 @@ export class Body {
       this.genericElem(i, o, k);
     });
   }
-  keyV(s, av) {
-    if (av.f & S && (!av.s || av.s.some(x => x === s))) return this.em.constV(s);
-    if (av.f & NUM && !/^[a-z]/.test(s)) return this.em.constV(Number(s));
-    return this.em.constV({ undefined: undefined, null: null, true: true, false: false }[s]);
+  // different values can have the same name
+  keyIs(k, s) {
+    const { av } = k, big = constOf(withFlags(av, BIG, [])), is = v => v === v ? this.compare('===', k, this.em.constV(v)) : this.compare('!==', k, k);
+    return [ s, Number(s), undefined, null, true, false, ...big ? [ big.v ] : [] ]
+      .filter(v => String(v) === s && av.f & constAV(v).f && (v !== s || !av.s || av.s.includes(s))).map(is).join(' || ');
   }
   element(i, o, k, arrays) {
     const slot = arrays[0].elem, g = this.layout.group(slot), rep = this.layout.repOf(g);
@@ -2079,12 +2081,12 @@ export class Body {
         this.line('}');
       }, any);
       const object = list => {
-        const to = { ...o, av: withFlags(o.av, 0, list) }, names = this.a.keyStrings(k.av);
+        const to = { ...o, av: withFlags(o.av, 0, list) }, names = this.a.keyStrings(k.av) && [ ...new Set(this.a.keyStrings(k.av)) ];
         if (!names) return any();
         if (names.length === 1) return this.setprop(i, names[0], v, to);
-        const b = this.em.conv(k, 'box');
+        const b = { ...k, rep: 'box', code: this.em.conv(k, 'box') };
         for (const s of names) {
-          this.line(`if (${this.compare('===', { ...k, rep: 'box', code: b }, this.keyV(s, k.av))}) {`);
+          this.line(`if (${this.keyIs(b, s)}) {`);
           this.setprop(i, s, v, to);
           this.line('} else');
         }

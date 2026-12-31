@@ -355,7 +355,8 @@ export class NoClone extends Error {}
 export const NUMBERS = Symbol('numbers');
 const NUMBERED_NAME = /(\d|NaN|Infinity)$|^(undefined|null|true|false)$/;
 
-const isDigit = c => c >= 48 && c <= 57;
+// names numbers can have
+const isNumber = x => typeof x === 'string' && /^(-?(\d|Infinity$)|NaN$)/.test(x);
 const named = key => key !== null && !/^\d|^__proto__$/.test(key);
 // names these can have without the program giving them
 const PLAIN = { __proto__: null, host: /^length$/, array: /^(length|index|input|groups|indices|raw)$/, func: /^(length|name|prototype|arguments|caller)$/ };
@@ -486,7 +487,7 @@ export class Analysis {
     this.SPECIES = symbolName(known.get('species').v);
     this.lastIndexes = new Set();
     this.ObjectPrototype = this.clsOf(this.realm.ObjectPrototype);
-    for (const o of [ this.realm.ArrayPrototype, this.realm.ObjectPrototype ]) for (const k of o.props.keys()) if (typeof k === 'string' && isDigit(k.charCodeAt(0))) this.field(this.clsOf(o), k);
+    for (const o of [ this.realm.ArrayPrototype, this.realm.ObjectPrototype ]) for (const k of o.props.keys()) if (isNumber(k)) this.field(this.clsOf(o), k);
     this.global = this.clsOf(this.realm.global);
     this.watched = it.watched && this.clsOf(this.realm.global); // the global object, while the program's names are not on it
     this.main = this.newClone('main', null, root, this.ssaOf(root, rest));
@@ -1032,7 +1033,7 @@ export class Analysis {
     // reading these throws for some
     if (c.kind === 'func' && (key === 'caller' || key === 'arguments')) this.loosen(c);
     if (c.kind === 'func' && key === 'prototype' && c.fn?.generator) this.loosen(c);
-    if (typeof key === 'string' && isDigit(key.charCodeAt(0))) (c.digits ??= []).push(f);
+    if (isNumber(key)) (c.digits ??= []).push(f);
     let has = 0;
     for (const o of c.insts) if (this.begin(f, o)) has++;
     if (has) if (c.realm) { f.exists = true; this.indexed(f); for (const n of c.enumerated ?? []) this.push(n); } else this.there(f);
@@ -1072,7 +1073,7 @@ export class Analysis {
   }
   // what is not in an array is looked for in these
   indexed(f) {
-    if (!f.cls.realm || typeof f.name !== 'string' || !isDigit(f.name.charCodeAt(0)) || f.cls.single !== this.realm.ArrayPrototype && f.cls.single !== this.realm.ObjectPrototype || this.above.includes(f)) return;
+    if (!f.cls.realm || !isNumber(f.name) || f.cls.single !== this.realm.ArrayPrototype && f.cls.single !== this.realm.ObjectPrototype || this.above.includes(f)) return;
     this.above.push(f);
     for (const x of new Set(this.clones.values())) for (const i of x.ssa.instrs) if (i.op === 'getelem' || i.op === 'callm' || i.op === 'call') this.push(this.node(x, i));
   }
@@ -1632,7 +1633,7 @@ export class Analysis {
     if (!f.exists) {
       this.there(f);
       if (f.cls.enumerated) for (const n of f.cls.enumerated) this.push(n);
-      if (/^\d/.test(f.name)) for (const n of f.cls.numbered ?? []) this.push(n);
+      if (isNumber(f.name)) for (const n of f.cls.numbered ?? []) this.push(n);
       if (f.cls.single || !defined && (f.cls.kind !== 'object' || f.cls.late)) f.absent = true;
       for (const r of f.readers) this.push(r);
     }
@@ -3132,7 +3133,7 @@ export class Analysis {
         r = join(r, UNDEF);
         for (const n of numbered) r = join(r, this.lookup(x, n, c, i));
         for (const p of this.chain(x)) if (p.extra) r = join(r, this.read(p.extra));
-        if (!(named & ~U)) continue;
+        if (!named) continue;
       }
       const more = names || this.keyStrings(V.without(k, NUM | NZ));
       if (more === null) { this.escape(k); r = join(r, this.anyProp(x, k)); continue; }
@@ -3217,7 +3218,7 @@ export class Analysis {
       if (p.instsSeen !== p.insts.length) {
         p.instsSeen = p.insts.length;
         p.instNames = [];
-        for (const o of p.insts) for (const n of o.props.keys()) if (typeof n === 'string' && isDigit(n.charCodeAt(0))) p.instNames.push(n);
+        for (const o of p.insts) for (const n of o.props.keys()) if (isNumber(n)) p.instNames.push(n);
       }
       for (const n of p.instNames) out.add(n);
       if (p.digits) for (const f of p.digits) if (f.exists) out.add(f.name);
