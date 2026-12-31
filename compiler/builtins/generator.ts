@@ -327,12 +327,12 @@ export const __Porffor_iterator_complete = (rec: any[], res: any): any => {
 // requests queued while the generator runs: [ value, mode, promise ]
 export const __Porffor_AsyncGenerator_requests = (gen: any): i32 => {
   let requests: i32 = 0;
-  Porffor.c`${requests} = (i32)((porf_coro_call*)(MEM + (u32)${gen}.val))->requests;`;
+  Porffor.c`${requests} = (i32)((porf_coro_call*)(MEM + porf_jv_ptr(${gen})))->requests;`;
   return requests;
 };
 
 export const __Porffor_AsyncGenerator_setRequests = (gen: any, requests: i32): void => {
-  Porffor.c`porf_coro_call* call = (porf_coro_call*)(MEM + (u32)${gen}.val);
+  Porffor.c`porf_coro_call* call = (porf_coro_call*)(MEM + porf_jv_ptr(${gen}));
 call->requests = (u32)${requests};
 porf_coro_touch(call);`;
 };

@@ -185,7 +185,7 @@ export const __Porffor_json_internalize = (holder: any, name: any, reviver: any,
 export const __JSON_parse = (_: any, reviver: any): any => {
   const text: any = ecma262.ToString(_);
   let value: any = undefined, what: i32 = 0;
-  Porffor.c`${value} = porf_json_parse(${text}, 0); ${what} = ${value}.type ? 0 : (i32)${value}.val;`;
+  Porffor.c`${value} = porf_json_parse(${text}, 0); ${what} = porf_jv_type(${value}) ? 0 : (i32)porf_jv_val(${value});`;
   if (what != 0) __Porffor_json_error(what);
 
   if (Porffor.comptime.flag`hasFunc.__Porffor_json_reviverUsed`) {

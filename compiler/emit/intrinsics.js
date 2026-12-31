@@ -43,9 +43,9 @@ export default Body => {
   B.address = function (v) { return v.rep === 'box' ? `(u32)${v.code}` : v.rep === 'f64' ? `porf_f64_to_u32(${v.code})` : `(u32)(${v.code})`; };
   B.payload = function (v) {
     if (v.rep === 'x') return '0.0';
-    if (v.rep === 'big' || isWord(v.rep)) return `${this.em.conv(v, 'jv')}.val`;
+    if (v.rep === 'big' || isWord(v.rep)) return `porf_jv_val(${this.em.conv(v, 'jv')})`;
     if (v.rep === 'ref' || v.rep === 'b') return `(double)(${v.rep === 'ref' ? 0 : v.code})`;
-    return v.rep === 'box' ? v.av.f & ~(NUM | NZ) || v.av.o.length ? `porf_unpack(${v.code}).val` : `UD(${v.code})` : v.rep === 'f64' ? v.code : `(double)(${v.code})`;
+    return v.rep === 'box' ? v.av.f & ~(NUM | NZ) || v.av.o.length ? `porf_jv_val(porf_unpack(${v.code}))` : `UD(${v.code})` : v.rep === 'f64' ? v.code : `(double)(${v.code})`;
   };
   B.elemIndex = function (k) {
     const c = constOf(k.av);
@@ -72,16 +72,16 @@ export default Body => {
     if (t.type === TYPES.boolean) return { av, rep: 'b', code: v.rep === 'b' ? v.code : v.rep === 'box' ? `(int)(u32)${v.code}` : `(${this.integer(v)} != 0)`, t };
     if (t.type <= 4 || v.rep === 'x' || v.rep === 'ref') return { av, rep: 'box', code: v.rep === 'x' ? 'JV_UNDEFINED_BITS' : this.em.conv(v, 'box'), t };
     const whole = v.t !== t && /^(?:porf_pack|pk_obj|pk_num)\((\w+)\)$/.exec(v.code);
-    if (whole) return { av, rep: 'jv', code: `porf_as(${whole[1]}, ${t.type})`, t };
+    if (whole) return { av, rep: 'jv', code: v.av.f & NUM ? `porf_as(${whole[1]}, ${t.type})` : `porf_box_ptr(porf_jv_ptr(${whole[1]}), ${t.type})`, t };
     return { av, rep: 'box', code: v.t === t ? v.code : `(${hex(boxBits(t.type))} | (u64)${this.address(v)})`, t };
   };
 
   B.packed = function (code, t) {
     if (!t) return { av: ANY, rep: 'box', code: `porf_pack(${code})` };
-    if (t.type === TYPES.number) return { av: NUMBER, rep: 'f64', code: `(${code}).val` };
-    if (t.type === TYPES.boolean) return { av: BOOLEAN, rep: 'b', code: `((${code}).val != 0.0)`, t };
+    if (t.type === TYPES.number) return { av: NUMBER, rep: 'f64', code: `porf_jv_val((${code}))` };
+    if (t.type === TYPES.boolean) return { av: BOOLEAN, rep: 'b', code: `(porf_jv_val((${code})) != 0.0)`, t };
     const type = single(t);
-    return { av: known(t), rep: 'box', code: type === null ? `porf_pack(${code})` : `(${hex(boxBits(type))} | (u64)(u32)(${code}).val)`, t };
+    return { av: known(t), rep: 'box', code: type === null ? `porf_pack(${code})` : `(${hex(boxBits(type))} | (u64)porf_jv_ptr((${code})))`, t };
   };
 
   B.rawOp = function (i) {
@@ -108,7 +108,7 @@ export default Body => {
         if (n(l) && n(r)) return this.assign(i, op === '+' ? { av: NUMBER, rep: 'f64', code: `(${this.payload(l)} + ${this.payload(r)})` } : { av: BOOLEAN, rep: 'b', code: `(${this.payload(l)} ${op} ${this.payload(r)})` });
         const [ a, b ] = [ l, r ].map(v => `porf_unpack(${this.em.conv(v, 'box')})`);
         if (op === '+') {
-          const big = this.link.bigints() && `${a}.type == ${TYPES.bigint} && ${b}.type == ${TYPES.bigint} ? porf_big_box(porf_big_add(porf_big_of(${a}), porf_big_of(${b}))) : `;
+          const big = this.link.bigints() && `porf_jv_is(${a}, ${TYPES.bigint}) && porf_jv_is(${b}, ${TYPES.bigint}) ? porf_big_box(porf_big_add(porf_big_of(${a}), porf_big_of(${b}))) : `;
           return this.assign(i, { av: PRIMITIVE, rep: 'jv', code: `(${big || ''}porf_add(${a}, ${b}))`, effect: true });
         }
         if (op[1] === '=' && op !== '<=' && op !== '>=') return this.assign(i, { av: BOOLEAN, rep: 'b', code: `${op === '!=' ? '!' : ''}porf_loose_eq_raw(${a}, ${b})` });
@@ -136,7 +136,10 @@ export default Body => {
       return this.line(un ? `porf_store_un_${UNALIGNED[type]}(${at}, ${value});` : `*(${type === 'Jv' ? 'u64' : CTYPES[type]}*)(${at}) = ${value};`);
     }
     switch (path) {
-      case 'IR.ptr': return give(UINT32, 'i64', `(i64)${this.address(v[0])}`);
+      case 'IR.ptr': {
+        const [ x ] = v;
+        return give(UINT32, 'i64', x.rep === 'box' && x.av.f & NUM && !(x.t?.type > 1) ? `(i64)porf_jv_low(porf_unpack(${x.code}))` : `(i64)${this.address(x)}`);
+      }
       case 'IR.f32ToBits': return give(INT32, 'i32', `porf_f32_to_bits(${this.payload(v[0])})`);
       case 'IR.bitsToF32': return give(NUMBER, 'f64', `porf_bits_to_f32(${this.integer(v[0])})`);
       case 'IR.copy': return this.line(`memmove(MEM + ${this.address(v[0])}, MEM + ${this.address(v[1])}, ${this.integer(v[2])});`);
@@ -146,19 +149,19 @@ export default Body => {
         const x = v[2];
         if (x.rep === 'big' || isWord(x.rep)) return this.line(`${isWord(x.rep) ? '' : `if (${x.code} & 1) `}porf_gc_barrier(${this.address(v[0])}, ${this.integer(v[1])});`);
         if (x.rep !== 'box') return;
-        return this.line(`${x.t?.type > 5 ? '' : `if (porf_gc_type_can_reference(porf_unpack(${x.code}).type)) `}porf_gc_barrier(${this.address(v[0])}, ${this.integer(v[1])});`);
+        return this.line(`${x.t?.type > 5 ? '' : `if (porf_gc_type_can_reference(porf_jv_type(porf_unpack(${x.code})))) `}porf_gc_barrier(${this.address(v[0])}, ${this.integer(v[1])});`);
       }
       case 'get': { this.asked(i.x.key, v[0], null); return this.assign(i, { ...this.getNamed(v[0], i.x.key), effect: true }); }
       case 'object.maybeUnderlying': return give(BOOLEAN, 'b', `porf_underlying_maybe(porf_unpack(${this.em.conv(v[0], 'box')}))`);
       case 'isPrototype': { const o = this.temp('u64', this.em.conv(v[0], 'box')); return give(BOOLEAN, 'b', `((${o} >> 43) == (NULL_B >> 43) && (u32)${o} != 0 && (u32)${o} == ${this.link.prototypeAddress(i.x.name).text})`); }
-      case 'hasLength': return give(BOOLEAN, 'b', `((porf_unpack(${this.em.conv(v[0], 'box')}).type & ${TYPE_FLAGS.length}) != 0)`);
+      case 'hasLength': return give(BOOLEAN, 'b', `((porf_jv_type(porf_unpack(${this.em.conv(v[0], 'box')})) & ${TYPE_FLAGS.length}) != 0)`);
       case 'throw': return this.line(this.throwText(i.x.kind, i.x.text));
       case 'char': return give(UINT32, 'i64', `(i64)porf_char_str(${this.integer(v[0])})`, true);
       case 'argc': case 'env': return give(INT32, 'i32', 't' + path);
       case 'type': {
         const x = v[0], t = x.t;
         if (t && !t.text) return give(INT32, 'i32', String(t.type));
-        return give(INT32, 'i32', x.rep === 'box' ? `(i32)porf_unpack(${x.code}).type` : x.rep === 'b' ? `${TYPES.boolean}` : x.rep === 'big' || isWord(x.rep) ? `${TYPES.bigint}` : x.rep === 'ref' ? `(${x.code} == 1u ? ${TYPES.undefined} : ${TYPES.object})` : x.rep === 'f64' && x.av.f & U ? `(BD(${x.code}) == UNDEF_N ? ${TYPES.undefined} : ${TYPES.number})` : `${x.rep === 'x' ? TYPES.undefined : TYPES.number}`);
+        return give(INT32, 'i32', x.rep === 'box' ? `(i32)porf_jv_type(porf_unpack(${x.code}))` : x.rep === 'b' ? `${TYPES.boolean}` : x.rep === 'big' || isWord(x.rep) ? `${TYPES.bigint}` : x.rep === 'ref' ? `(${x.code} == 1u ? ${TYPES.undefined} : ${TYPES.object})` : x.rep === 'f64' && x.av.f & U ? `(BD(${x.code}) == UNDEF_N ? ${TYPES.undefined} : ${TYPES.number})` : `${x.rep === 'x' ? TYPES.undefined : TYPES.number}`);
       }
       case 'as': {
         if (!this.em.main && i.t) this.link.uses(i.t.type);

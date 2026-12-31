@@ -187,7 +187,7 @@ export default (Body, Emitter, typeOfAV) => {
     // in the header until a regexp has own props
     if (k === 'lastIndex' && !this.em.main && (t == null || t === TYPES.regexp)) {
       const r = this.hold(o), out = this.temp('jsval', 'JV_UNDEFINED');
-      this.line(`if (porf_jv_type(${r.code}) == ${TYPES.regexp} && MEM[(u32)${r.code}.val + 20] == 0) ${out} = porf_box_num((double)*(i32*)(MEM + (u32)${r.code}.val + 8));`);
+      this.line(`if (porf_jv_type(${r.code}) == ${TYPES.regexp} && MEM[porf_jv_ptr(${r.code}) + 20] == 0) ${out} = porf_box_num((double)*(i32*)(MEM + porf_jv_ptr(${r.code}) + 8));`);
       this.line('else {');
       this.line(`${out} = ${this.jv(this.getNamed(r, k, t))};`);
       this.line('}');
@@ -229,8 +229,8 @@ export default (Body, Emitter, typeOfAV) => {
     this.link.include('__Porffor_object_get_ic');
     const isVar = code => /^\w+$/.test(code), v = this.em.conv(o, 'jv'), box = this.em.conv(o, 'box');
     const b = isVar(v) || isVar(box) ? box : this.temp('u64', box), at = this.temp('u32', '0u');
-    const [ miss, of, isObject ] = isVar(v) ? [ `porf_ic_miss(${v}`, `(u32)${v}.val`, `${v}.type == ${TYPES.object}` ] : [ `porf_ic_miss_packed(${b}`, `(u32)${b}`, `(${b} >> 43) == (NULL_B >> 43)` ];
-    return this.result(piece(C.jsval, `LIKELY(${isObject} && porf_ic_has(${of}, ${site}, &${at})) ? porf_ic_own(${of}, ${at}) : ${miss}, ${key}, (i32)${site})`), av);
+    const [ miss, of, low, isObject ] = isVar(v) ? [ `porf_ic_miss(${v}`, `porf_jv_ptr(${v})`, `porf_jv_low(${v})`, `porf_jv_is(${v}, ${TYPES.object})` ] : [ `porf_ic_miss_packed(${b}`, `(u32)${b}`, `(u32)${b}`, `(${b} >> 43) == (NULL_B >> 43)` ];
+    return this.result(piece(C.jsval, `LIKELY(${isObject} && porf_ic_has(${of}, ${site}, &${at})) ? porf_ic_own(${of}, ${at}) : porf_ic_none(${low}, ${at}) ? JV_UNDEFINED : ${miss}, ${key}, (i32)${site})`), av);
   };
   B.pointerOf = function (key) { const [ , seg ] = this.link.string(constOf(key.av).v); return seg === null ? '0u' : `\x01D${seg}\x01`; };
   // see __Porffor_object_icKey
@@ -243,7 +243,7 @@ export default (Body, Emitter, typeOfAV) => {
     if (t != null && !(t & TYPE_FLAGS.length)) return this.getNamed(o, 'length', t, av);
     if (o.unlisted) { this.asked('length', o, t); return this.lib('__Porffor_get_length', [ o ], av); }
     const r = this.hold(o), out = this.temp('jsval', 'JV_UNDEFINED');
-    this.line(`if (porf_jv_type(${r.code}) == ${TYPES.array}) ${out} = porf_box_num((double)*(u32*)(MEM + (u32)${r.code}.val));`);
+    this.line(`if (porf_jv_type(${r.code}) == ${TYPES.array}) ${out} = porf_box_num((double)*(u32*)(MEM + porf_jv_ptr(${r.code})));`);
     this.line('else {');
     this.asked('length', o, t);
     this.line(`${out} = ${this.jv(this.lib('__Porffor_get_length', [ r ]))};`);
@@ -271,8 +271,8 @@ export default (Body, Emitter, typeOfAV) => {
         if (!this.em.main) o = o.rep === 'jv' ? this.hold(o) : { ...o, rep: 'box', code: this.temp('u64', this.em.conv(o, 'box')) };
         const r = this.hold(o), x = this.hold(v), number = x => (x.rep === 'f64' || x.rep === 'i32' || x.rep === 'i64') && !(x.av.f & ~(NUM | NZ)) && !x.av.o.length;
         const n = number(k) ? null : this.temp('u64', this.em.conv(k, 'box')), at = this.temp('u32', n ? `ISNUM(${n}) ? d2at(UD(${n})) : 4294967295u` : this.elemIndex(k));
-        this.line(`if (porf_jv_type(${r.code}) == ${TYPES.array} && ${at} <= 2147483646u && !porf_arr_fixed((u32)${r.code}.val)) porf_arr_set((u32)${r.code}.val, ${at}, ${x.code});`);
-        if (number(v)) this.line(`else if (ISBUFFER_J(${r.code}) && typed_put(${r.code}, ${at}, ${x.code}.val)) {}`);
+        this.line(`if (porf_jv_type(${r.code}) == ${TYPES.array} && ${at} <= 2147483646u && !porf_arr_fixed(porf_jv_ptr(${r.code}))) porf_arr_set(porf_jv_ptr(${r.code}), ${at}, ${x.code});`);
+        if (number(v)) this.line(`else if (ISBUFFER_J(${r.code}) && typed_put(${r.code}, ${at}, porf_jv_val(${x.code}))) {}`);
         this.line('else {');
         put(this.em.main ? r : o, n ? { ...k, rep: 'box', code: n } : k, x);
         this.line('}');
@@ -290,8 +290,8 @@ export default (Body, Emitter, typeOfAV) => {
     if (header) {
       o = this.hold(o);
       v = this.hold(v);
-      const at = this.temp('u32', `porf_jv_type(${o.code}) == ${TYPES.regexp} && MEM[(u32)${o.code}.val + 20] == 0 && porf_jv_type(${v.code}) == ${TYPES.number} && (i64)BD(${v.code}.val) >= 0 ? d2at(${v.code}.val) : 4294967295u`);
-      this.line(`if (${at} <= 2147483647u) *(u32*)(MEM + (u32)${o.code}.val + 8) = ${at};`);
+      const at = this.temp('u32', `porf_jv_type(${o.code}) == ${TYPES.regexp} && MEM[porf_jv_ptr(${o.code}) + 20] == 0 && porf_jv_type(${v.code}) == ${TYPES.number} && (i64)BD(porf_jv_val(${v.code})) >= 0 ? d2at(porf_jv_val(${v.code})) : 4294967295u`);
+      this.line(`if (${at} <= 2147483647u) *(u32*)(MEM + porf_jv_ptr(${o.code}) + 8) = ${at};`);
       this.line('else {');
     }
     const site = (hash !== null || !text) && !this.once() && hasProperties(t) && t !== TYPES.function ? this.link.site(this.f) : null;
@@ -409,7 +409,7 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
   };
   B.pushAll = function (r, vals, av, other) {
     const out = this.temp('jsval', 'JV_UNDEFINED');
-    this.line(`if (porf_jv_type(${r.code}) == ${TYPES.array} && porf_arr_plain((u32)${r.code}.val)) ${out} = porf_arr_push_all((u32)${r.code}.val, ${vals.length}, (jsval[]){ ${vals.map(x => x.code).join(', ')} });`);
+    this.line(`if (porf_jv_type(${r.code}) == ${TYPES.array} && porf_arr_plain(porf_jv_ptr(${r.code}))) ${out} = porf_arr_push_all(porf_jv_ptr(${r.code}), ${vals.length}, (jsval[]){ ${vals.map(x => x.code).join(', ')} });`);
     this.line('else {');
     this.line(`${out} = ${this.jv(other())};`);
     this.line('}');
@@ -468,7 +468,7 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
     const r = this.hold(o), vals = args.map(x => this.hold(x));
     if (k === 'charCodeAt' && vals.length === 1 && (t == null || t === TYPES.bytestring) && !this.replaced('__ByteString_prototype_charCodeAt')) {
       const out = this.temp('jsval', 'JV_UNDEFINED'), at = vals[0].code;
-      this.line(`if (porf_jv_type(${r.code}) == ${TYPES.bytestring} && JISNUM(${at}) && ${at}.val >= 0.0 && ${at}.val < (double)*(i32*)(MEM + (u32)${r.code}.val)) ${out} = porf_box_num((double)*(u8*)(MEM + (u32)${r.code}.val + (u32)${at}.val + 4));`);
+      this.line(`if (porf_jv_type(${r.code}) == ${TYPES.bytestring} && JISNUM(${at}) && porf_jv_val(${at}) >= 0.0 && porf_jv_val(${at}) < (double)*(i32*)(MEM + porf_jv_ptr(${r.code}))) ${out} = porf_box_num((double)*(u8*)(MEM + porf_jv_ptr(${r.code}) + (u32)porf_jv_num(${at}) + 4));`);
       this.line('else {');
       this.line(`${out} = ${this.jv(this.lib(f, [ r, ...vals ]))};`);
       this.line('}');
@@ -542,11 +542,11 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
       return { ...o, type: TYPES.object };
     }
     const vals = values.map(x => this.hold(x));
-    const room = Math.max(keys.length, 2) | (keys.length < 8 ? 1 : 0), small = room <= 8 && this.temp('u32', `porf_obj_small(${keys.length | room << 16}, ${(room * 8 + 39) & ~15})`);
+    const room = Math.max(keys.length + (keys.length & 1), 2), small = room <= 8 && this.temp('u32', `porf_obj_small(${keys.length | room << 16}, ${16 + room * 8})`);
     const o = small ? { av: OBJECT, rep: 'box', code: `(${KINDS(TYPES.object)} | (u64)${small})`, type: TYPES.object } : this.hold(this.lib('__Porffor_object_new', [ num32(room) ], OBJECT));
-    const p = small || `(u32)${o.code}.val`;
+    const p = small || `porf_jv_ptr(${o.code})`;
     if (keys.length) {
-      vals.forEach((v, i) => this.line(`*(f64*)(MEM + ${p} + ${24 + i * 8 + (i >> 3 << 3)}u) = ${v.code}.val; *(u8*)(MEM + ${p} + ${16 + i + (i >> 3 << 6)}u) = (u8)${v.code}.type;`));
+      vals.forEach((v, i) => this.line(`*(jsbits*)(MEM + ${p} + ${16 + i * 8}u) = porf_pack(${v.code});`));
       if (!small) this.line(`*(u16*)(MEM + ${p}) = ${keys.length};`);
       const names = () => this.arrayOf(keys.map(value => ({ type: 'Literal', value })));
       const site = this.once() ? null : link.site(this.f);
@@ -564,9 +564,9 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
   B.numberOf = function (v) {
     if (typeOf(v) === TYPES.number) return this.temp('double', this.em.conv(v, 'f64'));
     const x = this.hold(v);
-    return this.temp('double', `JISNUM(${x.code}) ? ${x.code}.val : ${this.numeric(x)}`);
+    return this.temp('double', `JISNUM(${x.code}) ? porf_jv_val(${x.code}) : ${this.numeric(x)}`);
   };
-  B.numeric = function (x) { return `(${this.link.call(this.link.bigints() ? '__ecma262_ToNumber' : '__ecma262_ToNumeric', [ this.raw(x) ]).text}).val`; };
+  B.numeric = function (x) { return `porf_jv_val((${this.link.call(this.link.bigints() ? '__ecma262_ToNumber' : '__ecma262_ToNumeric', [ this.raw(x) ]).text}))`; };
   B.arithmetic = function (op, a, b) {
     switch (op) {
       case '+': case '-': case '*': case '/': return `(${a} ${op} ${b})`;
@@ -619,11 +619,11 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
         return this.lib(text ? '__Porffor_strcat' : '__Porffor_concatStrings', [ l, r ], STRING);
       }
       const l = this.hold(a), r = this.hold(b);
-      return jv(this.temp('jsval', `JISNUM(${l.code}) && JISNUM(${r.code}) ? porf_box_num(${l.code}.val + ${r.code}.val) : ${link.call('__Porffor_add', [ this.raw(l), this.raw(r) ]).text}`));
+      return jv(this.temp('jsval', `JISNUM(${l.code}) && JISNUM(${r.code}) ? porf_box_num(porf_jv_val(${l.code}) + porf_jv_val(${r.code})) : ${link.call('__Porffor_add', [ this.raw(l), this.raw(r) ]).text}`));
     }
     if (!link.bigints()) return dbl(this.temp('double', this.arithmetic(op, this.numberOf(a), this.numberOf(b))));
     const l = this.hold(a), r = this.hold(b);
-    return jv(this.temp('jsval', `JISNUM(${l.code}) && JISNUM(${r.code}) ? porf_box_num(${this.arithmetic(op, `${l.code}.val`, `${r.code}.val`)}) : ${link.call('__Porffor_arithmetic', [ num32(OPS[op]), this.raw(l), this.raw(r) ]).text}`));
+    return jv(this.temp('jsval', `JISNUM(${l.code}) && JISNUM(${r.code}) ? porf_box_num(${this.arithmetic(op, `porf_jv_val(${l.code})`, `porf_jv_val(${r.code})`)}) : ${link.call('__Porffor_arithmetic', [ num32(OPS[op]), this.raw(l), this.raw(r) ]).text}`));
   };
   B.instanceAny = function (a, b, right) {
     const { link } = this, name = right?.type === 'Identifier' ? right.name : null;
@@ -632,11 +632,15 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
     if (type != null && name === TYPE_NAMES[type] && link.isFunction(name) && !name.endsWith('Error') && name !== 'Object') {
       if (OBJECTS[type]) type = TYPES[OBJECTS[type]];
       const x = this.hold(a), is = () => this.lib('__Porffor_object_instanceofType', [ x, num32(type), link.prototypeAddress(name) ], BOOLEAN);
-      if (!link.proxies()) return is();
       const out = this.temp('int', '0');
-      this.line(`if (porf_jv_type(${x.code}) == ${TYPES.proxy}) {`);
-      this.line(`${out} = ${this.em.conv(this.lib('__Porffor_object_instanceof', [ x, b ], BOOLEAN), 'b')};`);
-      this.line('} else {');
+      // most objects inherit from nothing but Object.prototype
+      this.line(`if (porf_jv_is(${x.code}, ${TYPES.object}) && MEM[porf_jv_ptr(${x.code}) + 5u] == 0) ${out} = 0;`);
+      if (link.proxies()) {
+        this.line(`else if (porf_jv_type(${x.code}) == ${TYPES.proxy}) {`);
+        this.line(`${out} = ${this.em.conv(this.lib('__Porffor_object_instanceof', [ x, b ], BOOLEAN), 'b')};`);
+        this.line('}');
+      }
+      this.line('else {');
       this.line(`${out} = ${this.em.conv(is(), 'b')};`);
       this.line('}');
       return bool(out);
@@ -652,7 +656,7 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
         if (number) return dbl(of(this.temp('double', this.em.conv(v, 'f64'))));
         if (!link.bigints()) return dbl(of(this.numberOf(v)));
         const x = this.hold(v);
-        return jv(this.temp('jsval', `JISNUM(${x.code}) ? porf_box_num(${of(`${x.code}.val`)}) : ${link.call(op === '-' ? '__Porffor_negate' : '__Porffor_not', [ this.raw(x) ]).text}`));
+        return jv(this.temp('jsval', `JISNUM(${x.code}) ? porf_box_num(${of(`porf_jv_val(${x.code})`)}) : ${link.call(op === '-' ? '__Porffor_negate' : '__Porffor_not', [ this.raw(x) ]).text}`));
       }
       case '!': return bool(`(!(${this.truth(v)}))`);
       case 'typeof': return this.lib('__Porffor_typeof', [ v ], STRING);

@@ -306,7 +306,7 @@ export class Linker {
     f.guard ??= { params: [], body: [ { text: found } ] };
     lines.push(found);
     if (own) lines.push(`  ${made} = 1;`, `  const jsval o = ${this.call('__Porffor_object_underlying', [ own ]).text};`);
-      else lines.push(`  const jsval o = ${this.call('__Porffor_object_new', [ piece(C.i32, String(o.props.length)) ]).text};`, `  ${made} = (u32)o.val;`);
+      else lines.push(`  const jsval o = ${this.call('__Porffor_object_new', [ piece(C.i32, String(o.props.length)) ]).text};`, `  ${made} = porf_jv_ptr(o);`);
     // names like 0 on these show through holes of arrays
     if (/^__(Object|Array)_prototype$/.test(o.name)) lines.push(`  *(u8*)(MEM + ${made} + 4) = 2;`);
     if (o.proto !== undefined) line(this.call('__Porffor_object_setPrototype', [ obj, this.constant(o.proto === null ? { value: null } : { object: o.proto }) ]));

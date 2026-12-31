@@ -111,7 +111,7 @@ export const __Porffor_date_zoneOffset = (t: f64): f64 => {
 // a date by a plan (see intl.js), offset in seconds
 export const __Porffor_date_format = (plan: bytestring, t: f64, offset: f64): bytestring => {
   let out: bytestring = '';
-  Porffor.c`${out} = porf_date_format((u32)${plan}.val, ${t}, ${offset} * 1000.0);`;
+  Porffor.c`${out} = porf_date_format(porf_jv_ptr(${plan}), ${t}, ${offset} * 1000.0);`;
   return out;
 };
 
@@ -457,7 +457,7 @@ export const __Date_parse = (string: any): i64 | NaN => {
 
   // Date Time String Format
   let t: f64 = 0;
-  Porffor.c`${t} = porf_date_parse_iso((u32)${str}.val);`;
+  Porffor.c`${t} = porf_date_parse_iso(porf_jv_ptr(${str}));`;
   if (t == t) return t;
   return __Porffor_date_parseLegacy(str);
 };

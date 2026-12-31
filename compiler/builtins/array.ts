@@ -2542,7 +2542,7 @@ export const __Array_prototype_flatMap = function (this: any, mapperFunction: an
 // an array is empty in itself: whether it isn't being made into text already
 export const __Porffor_array_enter = (array: any): boolean => {
   let entered: i32 = 0;
-  Porffor.c`${entered} = porf_join_enter((u32)${array}.val);`;
+  Porffor.c`${entered} = porf_join_enter(porf_jv_ptr(${array}));`;
   return !!entered;
 };
 export const __Porffor_array_leave = (): void => { Porffor.c`porf_join_leave();`; };
@@ -2745,6 +2745,6 @@ export const __Array_prototype_entries = function (this: any): __Porffor_ArrayIt
 
 export const __Porffor_array_fastPush = (arr: any[], el: any): i32 => {
   let len: i32 = 0;
-  Porffor.c`${len} = (i32)porf_arr_push((u32)${arr}.val, ${el}).val;`;
+  Porffor.c`${len} = (i32)porf_jv_val(porf_arr_push(porf_jv_ptr(${arr}), ${el}));`;
   return len;
 };

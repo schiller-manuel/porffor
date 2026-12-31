@@ -1045,14 +1045,11 @@ export default B => {
     for (const b of this.tried.rooms) vars.set(`m${b.id}_r`, 'u64');
     for (const [ i ] of this.c.appends ?? []) if (this.grown(i)) vars.set(`g${i.id}`, 'u64');
     for (const p of this.c.sig.params) vars.set(p.code, 'jsval');
-    // two words each, and one for the rest the collector looks through
-    let words = 0;
-    const list = [ ...vars ].map(([ n, t ]) => {
+    // one word each the collector looks through
+    const list = [ ...vars ].map(([ n, t ], at) => {
       if (t === 'jsval' && this.c.sig.params.some(p => p.code === n && p.type === C.ptr)) t = 'u32';
-      const at = words;
-      words += t === 'jsval' ? 2 : 1;
       return { n, t, at };
-    });
+    }), words = list.length;
     this.f.hasAwait = true;
     this.f.coroFrame = `${Math.max(words, 1) * 8}u`;
     let start = '(const u64*)porf_coro_frame(porf_fr)', head = '';

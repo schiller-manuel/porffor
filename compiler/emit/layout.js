@@ -38,7 +38,7 @@ export const slotRep = (av, nz = true) => {
   const r = argRep(av, nz);
   return r === 'big' ? 'box' : r;
 };
-export const SIZE = { __proto__: null, b: 4, ref: 4, i32: 4, i64: 8, f64: 8, ti: 8, big: 8, bi: 8, bu: 8, box: 8, jv: 16 };
+export const SIZE = { __proto__: null, b: 4, ref: 4, i32: 4, i64: 8, f64: 8, ti: 8, big: 8, bi: 8, bu: 8, box: 8, jv: 8 };
 export const CTYPE = { __proto__: null, b: 'int', ref: 'u32', i32: 'int', i64: 'i64', f64: 'double', ti: 'u64', big: 'u64', bi: 'i64', bu: 'u64', box: 'u64', jv: 'jsval', slice: 'slice' };
 
 // a proxy can be in what is printed, then its target is too

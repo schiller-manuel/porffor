@@ -388,7 +388,7 @@ static inline u32 porf_node_length(jsval v) {
 // how many bytes any view or buffer has and where they are, -1 for other values, none for detached ones
 static i32 porf_node_source(jsval v, const u8 **bytes) {
   const u32 type = (u32)porf_jv_type(v), typed = type - PORF_NODE_UINT8CLAMPEDARRAY;
-  const i32 *const view = (const i32*)(MEM + porf_jv_ptr(v));
+  const i32 *const view = (const i32*)(MEM + porf_jv_low(v));
   *bytes = NULL;
   if (type == PORF_NODE_ARRAYBUFFER || type == PORF_NODE_SHAREDARRAYBUFFER) {
     *bytes = (const u8*)(view + 2);
@@ -407,7 +407,7 @@ static i32 porf_node_source(jsval v, const u8 **bytes) {
 
 // how many of them can be written, -2 where the memory can't change
 static i32 porf_node_room(jsval v) {
-  const i32 n = porf_node_size(v), *view = (const i32*)(MEM + porf_jv_ptr(v));
+  const i32 n = porf_node_size(v), *view = (const i32*)(MEM + porf_jv_low(v));
   // an immutable buffer has this maximum length, its views a length below 0
   return n > 0 && view[0] < 0 && *(const i32*)(MEM + (u32)(view[1] - view[2])) == 0x7ffffffe ? -2 : n;
 }

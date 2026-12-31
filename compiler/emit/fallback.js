@@ -140,7 +140,7 @@ export default (Body, Emitter) => {
     const side = v => {
       if (!(v.av.f & ~(NUM | NZ)) && !v.av.o.length) return { test: null, num: this.f64(v), jv: () => this.em.conv(v, 'jv') };
       const t = this.temp('jsval', this.em.conv(v, 'jv'));
-      return { test: `JISNUM(${t})`, num: `${t}.val`, jv: () => t };
+      return { test: `JISNUM(${t})`, num: `porf_jv_val(${t})`, jv: () => t };
     };
     const x = side(a), y = side(b);
     const slow = this.em.helper(`#order${op}`, [ { name: '#a', type: C.jsval }, { name: '#b', type: C.jsval } ], C.i32, h => {
@@ -233,7 +233,7 @@ export default (Body, Emitter) => {
     return this.helper('#elem_at' + (int ? '_int' : '') + (jv ? '_jv' : ''), [ { name: '#o', type: jv ? C.jsval : C.u64 }, { name: '#k', type: int ? C.i64 : C.f64 } ], C.u64, b => {
       const at = int ? 'tk' : 'd2idx(tk)';
       if (jv) {
-        b.line(`const u64 x = to.type == ${TYPES.array} ? arr_stored((u32)to.val, (u64)${at}) : 0; if (LIKELY(x != 0)) return x;`);
+        b.line(`const u64 x = porf_jv_is(to, ${TYPES.array}) ? arr_stored(porf_jv_ptr(to), (u64)${at}) : 0; if (LIKELY(x != 0)) return x;`);
         b.line(`return ${this.elemAt(int)}(porf_pack(to), tk);`);
         return;
       }
@@ -495,7 +495,7 @@ export default (Body, Emitter) => {
   B.genericReturn = function (v) {
     const code = v.rep === 'x' ? 'JV_UNDEFINED_BITS' : this.em.conv(v, 'box');
     if (!this.c.sig.constructs) return this.line(`return ${unpacked(code)};`);
-    this.line(`return tnewtarget.type == 0 ? ${unpacked(code)} : porf_ctor_ret(${unpacked(code)}, tthis);`);
+    this.line(`return porf_jv_is(tnewtarget, 0) ? ${unpacked(code)} : porf_ctor_ret(${unpacked(code)}, tthis);`);
   };
   B.genericGlobal = function (i) {
     const name = i.x.name ?? i.x;
@@ -567,7 +567,7 @@ export default (Body, Emitter) => {
     const [ cls ] = av.o, p = this.c.sig.params.find(p => p.kind === kind);
     if (!isTyped(cls)) return { av, rep: 'box', code: p.jsval ? `porf_pack(${p.code})` : p.code };
     if (!p.jsval) return { av, rep: 'ref', code: p.code };
-    const from = this.temp('u32', `(u32)${p.code}.val`), a = this.typedArray(cls, []), k = 'x' + this.temps++;
+    const from = this.temp('u32', `porf_jv_ptr(${p.code})`), a = this.typedArray(cls, []), k = 'x' + this.temps++;
     this.line(`for (u32 ${k} = 0; ${k} < *(u32*)(MEM + ${from}); ${k}++) {`);
     this.putelem(a, [ cls ], `LEN(${a})`, { av: cls.elem.av, rep: 'box', code: `arr_bits(${from}, ${k})` }, true);
     this.line('}');
@@ -650,12 +650,12 @@ export default (Body, Emitter) => {
     const list = this.loopList(o, k, same);
     if (!list) return null;
     const fs = `fs${list.id}`, fi = `fi${list.id}`, b = this.temp('u64', this.em.conv(this.val(o), 'box'));
-    const found = 'x' + this.temps++, v = 'x' + this.temps++, t = 'x' + this.temps++;
-    this.line(`int ${found} = 0; u32 ${v}, ${t};`);
+    const found = 'x' + this.temps++, v = 'x' + this.temps++;
+    this.line(`int ${found} = 0; u64 ${v} = 0;`);
     const plain = origin(list.a[0]) === origin(o) ? '' : ` && (${b} >> 43) == (NULL_B >> 43)`;
-    this.line(`if (${fs} > 0xffffu${plain} && *(const u16*)(MEM + (u32)${b} + 6) == (u16)${fs}) { ${t} = *(const u32*)(MEM + (u32)${b} + 12) + ${fi} + (${fi} >> 3) * 64u; ${v} = ${t} + 8u + ${fi} * 7u - (${fi} >> 3) * 56u; ${found} = 1; }`);
-    this.line(`else if (${fs} == ${DICTIONARY}u${plain} && (${v} = ${this.loopAt(list, b, this.val(k))})) { ${t} = ${v} + 9u; ${found} = 1; }`);
-    return { test: found, get: () => ({ av: ANY, rep: 'box', code: `porf_pack(porf_box(porf_load_un_f64(MEM + ${v}), MEM[${t}]))` }) };
+    this.line(`if (${fs} > 0xffffu${plain} && *(const u16*)(MEM + (u32)${b} + 6) == (u16)${fs}) { ${v} = ((const jsbits*)(MEM + *(const u32*)(MEM + (u32)${b} + 12)))[${fi}]; ${found} = 1; }`);
+    this.line(`else if (${fs} == ${DICTIONARY}u${plain}) { const u32 at = ${this.loopAt(list, b, this.val(k))}; if (at) { ${v} = porf_pack(porf_box(porf_load_un_f64(MEM + at), MEM[at + 9u])); ${found} = 1; } }`);
+    return { test: found, get: () => ({ av: ANY, rep: 'box', code: v }) };
   };
   B.loopAt = function (list, o, k) { return `(u32)${this.em.loopAt()}((u32)${o}, fi${list.id}, (u32)${this.em.conv(k, 'box')})`; };
   // where the value of an entry of a dictionary is, 0 when it isn't the one whose key was listed
@@ -1150,7 +1150,7 @@ export default (Body, Emitter) => {
     symbolNode = s => own.has(s) ? { type: 'MemberExpression', object: ident('Symbol'), property: ident(own.get(s)), computed: false, optional: false } : ({ type: 'Value', v: { av: constAV(s), rep: 'box', code: this.static(s) } });
   };
   E.startup = function () {
-    if (this.main && !this.start && !this.statics.size && !this.lateWides.length && !this.moments.length && !this.a.it.touched.size) return false;
+    if (this.main && !this.start && !this.statics.size && !this.moments.length && !this.a.it.touched.size) return false;
     const st = this.start ??= { make: null, fill: null, done: new Map(), touched: false };
     const open = name => {
       const f = this.link.newFunc({ name, params: [], retType: C.none, internal: !!this.main, once: true });
@@ -1171,14 +1171,6 @@ export default (Body, Emitter) => {
       any = true;
       st.link ??= open('#statics_link');
       st.link.line(rep === 'i64' ? `M(Any_i64, IMG + ${at}, 0) = (i64)${this.moment(v)};` : `M(Any_double, IMG + ${at}, 0) = ${this.moment(v)};`);
-    }
-    const wides = this.lateWides;
-    this.lateWides = [];
-    for (const [ at, v ] of wides) {
-      any = true;
-      st.link ??= open('#statics_link');
-      const x = st.link.staticV(v);
-      (st.wides ??= []).push([ at, x ]);
     }
     const alike = new Map(); // plain objects by their keys
     for (const [ o, slots ] of this.statics) {
@@ -1390,7 +1382,6 @@ export default (Body, Emitter) => {
   E.finish = function () {
     const st = this.start;
     if (!st) return;
-    for (const [ at, x ] of st.wides ?? []) st.link.line(`((struct { jsval v; }*)P(IMG + ${at}, 0))->v = ${unpacked(this.conv(x, 'box'))};`);
     let s = '';
     if (this.uncaught) s = `porf_typed_text = ${this.uncaught};\n`;
     if (this.keysOfTargets) s += `porf_typed_keys = ${this.keysOfTargets};\n`;

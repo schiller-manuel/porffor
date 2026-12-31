@@ -398,9 +398,9 @@ export const __Porffor_object_ordinaryHasInstance = (constr: any, obj: any): boo
 export const __Porffor_object_inherits = (obj: any, proto: any): boolean => {
   let state: i32 = 0;
   const objectProto: i32 = Porffor.IR.ptr(__Object_prototype);
-  Porffor.c`if (${obj}.type == 7 && ${proto}.type == 7) {
-    u32 o = (u32)${obj}.val;
-    const u32 p = (u32)${proto}.val;
+  Porffor.c`if (porf_jv_is(${obj}, 7) && porf_jv_is(${proto}, 7)) {
+    u32 o = porf_jv_ptr(${obj});
+    const u32 p = porf_jv_ptr(${proto});
     while (MEM[o + 5] == 7) {
       const u32 next = *(const u32*)(MEM + o + 8);
       if (next == p) { ${state} = 1; break; }
@@ -429,13 +429,13 @@ export const __Porffor_object_instanceofType = (obj: any, type: i32, proto: i32)
   if (Porffor.comptime.flag`hasObject.__Array_prototype`) list = Porffor.IR.ptr(__Array_prototype);
   let is: i32 = -1;
   Porffor.c`{
-    const u32 t = (u32)${obj}.type;
+    const u32 t = (u32)porf_jv_type(${obj});
     if (t == (u32)${type}) {
       // nothing set on it, or on any other of its type
-      if (t == 72u || t - 80u < 12u ? *(const u32*)(MEM + (u32)${obj}.val + 12) == 0 : t == 6u ? *(const u32*)(MEM + (u32)${obj}.val + 8) == 0 : !porf_own_props[t & 255u]) ${is} = 1;
+      if (t == 72u || t - 80u < 12u ? *(const u32*)(MEM + porf_jv_ptr(${obj}) + 12) == 0 : t == 6u ? *(const u32*)(MEM + porf_jv_ptr(${obj}) + 8) == 0 : !porf_own_props[t & 255u]) ${is} = 1;
     } else if (t <= 5u || (t & 127u) == 67u) ${is} = 0;
     else if (t == 7u || t == 72u) {
-      u32 o = (u32)${obj}.val;
+      u32 o = porf_jv_ptr(${obj});
       // what is set on an array has the array's prototype, 0 is the usual one
       if (t == 72u && ((o = *(const u32*)(MEM + o + 12)) == 0 || MEM[o + 5] == 0)) o = (u32)${list};
       ${is} = 0;

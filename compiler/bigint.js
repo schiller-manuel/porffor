@@ -1,13 +1,13 @@
 // BigInts in c. One is a word: from -(2 ** 62) to 2 ** 62 - 1 twice its value, any other the address of a block in the upper half and 1.
-// A jsval has the word's bits. Eight bytes have what fits 42 bits themselves and else a block, for what is no block in a word too
+// A jsval has what fits 42 bits itself and else a block, for what is no block in a word too
 import { TYPES } from './types.js';
 
 export const BIGINT_ERROR = '__Porffor_bigint_error';
 
 const HEAD = 0xFFF8000000000000n | BigInt(TYPES.bigint) << 43n | 1n << 42n, hex = x => `0x${x.toString(16)}ull`;
-// what eight bytes have with the address of a block
+// what a jsval has with the address of a block
 export const BLOCK = HEAD | 1n << 41n;
-// eight bytes and the word of a value, null when it needs a block
+// the jsval and the word of a value, null when it needs a block
 export const boxOf = v => v >= 2n ** 31n - 2n ** 41n && v < 2n ** 41n ? HEAD | BigInt.asUintN(42, v) : null;
 export const wordOf = v => BigInt.asIntN(63, v) === v ? BigInt.asUintN(64, v << 1n) : null;
 export const BIGINT_WORDS = `
@@ -15,10 +15,21 @@ export const BIGINT_WORDS = `
 typedef struct porf_bigint { u32 neg, len; u64 d[]; } porf_bigint;
 #define PORF_BIG(w) ((porf_bigint*)(MEM + (u32)((w) >> 32)))
 #define PORF_BIG_AT(p) ((u64)(p) << 32 | 1)
-// eight bytes that have a block
+// a jsval that has a block
 #define PORF_BIG_BOXED(b) ((b) >> 31 == ${hex(BLOCK >> 31n)})
-static inline u64 porf_big_of(jsval v) { return porf_f64_to_bits(v.val); }
-static inline jsval porf_big_box(u64 w) { return (jsval){ porf_bits_to_f64(w), ${TYPES.bigint} }; }
+#define PORF_BIG_NONE ${hex(HEAD)} // 0n
+// what a jsval has room for. below -(2 ** 41) + 2 ** 31 it would look like a block
+#define PORF_BIG_IS_SHORT(x) ((u64)(x) + ${hex((1n << 41n) - (1n << 31n))} < ${hex((1n << 42n) - (1n << 31n))})
+#define PORF_BIG_SHORT(x) (${hex(HEAD)} | (u64)(x) << 22 >> 22)
+#define PORF_BIG_BOX(p) (${hex(BLOCK)} | (p))
+`;
+// between the two, for programs with BigInts
+export const BIGINT_FORMS = `static PORF_RARE jsbits porf_big_pack_slow(u64 w);
+static PORF_NOINLINE u64 porf_big_load_block(u32 p);
+static inline jsbits porf_big_pack(u64 w) { return !(w & 1) && PORF_BIG_IS_SHORT((i64)w >> 1) ? PORF_BIG_SHORT((i64)w >> 1) : porf_big_pack_slow(w); }
+static inline u64 porf_big_load(jsbits b) { return PORF_BIG_BOXED(b) ? porf_big_load_block((u32)b) : (u64)((i64)(b << 22) >> 21); }
+static inline u64 porf_big_of(jsval v) { return porf_big_load(v.b); }
+static inline jsval porf_big_box(u64 w) { return (jsval){ porf_big_pack(w) }; }
 `;
 
 // fail: throws the error of a kind
@@ -675,9 +686,9 @@ static inline u32 porf_hex_digit(u32 c) {
 #define PORF_BIG_CHAR(p, i, wide) ((wide) ? (u32)((const u16*)(p))[i] : (u32)(p)[i])
 // StringToBigInt, 1 for other text
 static PORF_NOINLINE u64 porf_big_parse(jsval str) {
-  const u32 wide = str.type == ${TYPES.string};
-  const u8* const p = MEM + (u32)str.val + 4;
-  u32 i = 0, end = *(u32*)(MEM + (u32)str.val), neg = 0, bits = 0;
+  const u32 wide = porf_jv_is(str, ${TYPES.string});
+  const u8* const p = MEM + porf_jv_ptr(str) + 4;
+  u32 i = 0, end = *(u32*)(MEM + porf_jv_ptr(str)), neg = 0, bits = 0;
   if (!wide && end - 1 < 19) {
     u64 x = 0;
     u32 c = 0;
@@ -848,30 +859,22 @@ static u64 porf_big_op(i32 op, u64 a, u64 b) {
   porf_big_fail(4);
 }
 
-// eight bytes of a value they have room for. below -(2 ** 41) + 2 ** 31 they would look like those of a block
-#define PORF_BIG_IS_SHORT(x) ((u64)(x) + ${hex((1n << 41n) - (1n << 31n))} < ${hex((1n << 42n) - (1n << 31n))})
-#define PORF_BIG_SHORT(x) (${hex(HEAD)} | (u64)(x) << 22 >> 22)
-#define PORF_BIG_BOX(p) (${hex(BLOCK)} | (p))
+// the block of what doesn't fit a jsval
 static PORF_NOINLINE u32 porf_big_block(u64 w) {
   porf_gc_held = 1;
   const u32 p = (u32)(porf_big_new((u32)(w >> 63), (w >> 63 ? 0 - w : w) >> 1) >> 32);
   porf_gc_held = 0;
   return p;
 }
-static PORF_RARE jsbits porf_pack_bigint(f64 v) {
-  const u64 w = porf_f64_to_bits(v);
+static PORF_RARE jsbits porf_big_pack_slow(u64 w) {
   if (!(w & 1) && PORF_BIG_IS_SHORT((i64)w >> 1)) return PORF_BIG_SHORT((i64)w >> 1);
   return PORF_BIG_BOX(w & 1 ? w >> 32 : porf_big_block(w));
-}
-static inline jsbits porf_big_pack(u64 w) {
-  return !(w & 1) && PORF_BIG_IS_SHORT((i64)w >> 1) ? PORF_BIG_SHORT((i64)w >> 1) : porf_pack_bigint(porf_bits_to_f64(w));
 }
 static PORF_NOINLINE u64 porf_big_load_block(u32 p) {
   const porf_bigint* const b = (porf_bigint*)(MEM + p);
   if (b->len > 1 || (b->d[0] - b->neg) >> 62 != 0) return PORF_BIG_AT(p);
   return b->neg ? 0 - (b->d[0] << 1) : b->d[0] << 1;
 }
-static inline u64 porf_big_load(jsbits b) { return PORF_BIG_BOXED(b) ? porf_big_load_block((u32)b) : (u64)((i64)(b << 22) >> 21); }
 static inline u64 porf_big_low_of(jsbits b) { return PORF_BIG_BOXED(b) ? porf_big_low(PORF_BIG_AT((u32)b)) : (u64)((i64)(b << 22) >> 22); }
 // @file
 `;

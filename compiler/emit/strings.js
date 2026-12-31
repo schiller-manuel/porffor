@@ -413,7 +413,7 @@ export default (B, E) => {
   B.maybeAdd = function (i, other) {
     if (this.wide(i)) {
       const [ a, b ] = i.a.map(x => this.hold(this.val(x)).code);
-      return this.assign(i, { av: this.av(i), rep: 'jv', code: `JISNUM(${a}) && JISNUM(${b}) ? porf_box_num(${a}.val + ${b}.val) : ${this.em.addOn()}(${a}, ${b})` });
+      return this.assign(i, { av: this.av(i), rep: 'jv', code: `JISNUM(${a}) && JISNUM(${b}) ? porf_box_num(porf_jv_val(${a}) + porf_jv_val(${b})) : ${this.em.addOn()}(${a}, ${b})` });
     }
     const a = this.em.conv(this.val(i.a[0]), 'box');
     this.line(`if (ISSTR(${a})) {`);

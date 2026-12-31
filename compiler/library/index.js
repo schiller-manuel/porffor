@@ -150,7 +150,7 @@ export default Body => {
         if (!this.link.include(i.x.name).internal) for (const x of i.a.slice(n)) args.push(this.arg(this.val(x)));
         const call = this.link.call(i.x.name, args);
         let r = call.text;
-        if (sig.ret !== C.jsval && call.type === C.jsval) r = `(${sig.ret === C.f64 ? 'f64' : sig.ret})(${r}).val`;
+        if (sig.ret !== C.jsval && call.type === C.jsval) r = `(${sig.ret === C.f64 ? 'f64' : sig.ret})porf_jv_val((${r}))`;
         if (!this.used.has(i) || sig.ret === C.none || !i.uses.length) { this.line(`(void)${r};`); if (this.used.has(i) && i.uses.length) this.assign(i, this.em.constV(undefined)); return; }
         if (i.t && i.t.ir !== 'jsval') return this.assign(i, { av: known(i.t), rep: repOf(i.t), code: `(${i.t.ir})${r}`, effect: true });
         return this.assign(i, sig.ret === C.jsval ? { ...this.packed(r, i.t), effect: true } : { av: known(i.t), rep: repOf(i.t), code: r, effect: true });

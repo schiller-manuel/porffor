@@ -12,7 +12,7 @@ export const __Porffor_proxy_own = (proxy: any): any => {
     if (Porffor.IR.loadI32(proxy, 0) != 4) return own;
     const given: any = __Porffor_proxy_given(proxy);
     let shut: i32 = 0;
-    Porffor.c`${shut} = (*(const u32*)(MEM + (u32)${given}.val) & PORF_SHUT) != 0u;`;
+    Porffor.c`${shut} = (*(const u32*)(MEM + porf_jv_ptr(${given})) & PORF_SHUT) != 0u;`;
     if (shut != 0) if (__Object_isExtensible(own)) {
       Porffor.c`porf_typed_keys(porf_pack(${given}), porf_pack(${own}));`;
       __Reflect_preventExtensions(own);
@@ -40,7 +40,7 @@ export const __Porffor_proxy_trap = (handler: any, n: i32): any => {
     const epoch: i32 = __Porffor_object_icEpoch();
     Porffor.c`{
       jsval trap;
-      if (porf_trap_known((u32)${handler}.val, (u32)${n}, (u32)${epoch}, &trap)) return trap;
+      if (porf_trap_known(porf_jv_ptr(${handler}), (u32)${n}, (u32)${epoch}, &trap)) return trap;
     }`;
   }
   return __Porffor_proxy_trapAsked(handler, n);
@@ -81,14 +81,14 @@ export const __Porffor_proxy_trapLearn = (handler: any, name: any, n: i32): void
     else if (Porffor.fastOr(at > 227, Porffor.IR.loadU16(holder, 6) == 0, (__Porffor_object_slotFlags(holder, at - 1) & 0b0001) != 0)) return;
 
   const epoch: i32 = __Porffor_object_icEpoch();
-  Porffor.c`porf_trap_learn((u32)${handler}.val, (u32)${n}, (u32)${epoch}, (u32)${from}, (u32)${at} - 1u);`;
+  Porffor.c`porf_trap_learn(porf_jv_ptr(${handler}), (u32)${n}, (u32)${epoch}, (u32)${from}, (u32)${at} - 1u);`;
 };
 
 export const __Porffor_proxy_key = (key: any): any => {
   if ((Porffor.type(key) | 0b10000000) == Porffor.TYPES.bytestring) return key;
   if (Porffor.type(key) != Porffor.TYPES.number) return ecma262.ToPropertyKey(key);
   let text: any = undefined;
-  Porffor.c`${text} = porf_num_to_str(${key}.val);`;
+  Porffor.c`${text} = porf_num_to_str(porf_jv_val(${key}));`;
   return text;
 };
 
@@ -163,12 +163,12 @@ export const __Porffor_proxy_get = (proxy: any, key: any, receiver: any): any =>
   let target: any = undefined;
   let trap: any = undefined;
   const epoch: i32 = __Porffor_object_icEpoch();
-  Porffor.c`porf_trap_of((u32)${proxy}.val, 0, (u32)${epoch}, &${trap}, &${handler}, &${target});`;
+  Porffor.c`porf_trap_of(porf_jv_ptr(${proxy}), 0, (u32)${epoch}, &${trap}, &${handler}, &${target});`;
   if (Porffor.type(trap) != Porffor.TYPES.function) return __Porffor_proxy_getRest(proxy, key, receiver);
 
   const result: any = Porffor.callThis(trap, handler, target, key, receiver);
   let free: i32 = 0;
-  Porffor.c`${free} = porf_trap_free((u32)${proxy}.val);`;
+  Porffor.c`${free} = porf_trap_free(porf_jv_ptr(${proxy}));`;
   if (free == 0) __Porffor_proxy_checkGet(__Porffor_proxy_target(proxy), key, result);
   return result;
 };
@@ -203,12 +203,12 @@ export const __Porffor_proxy_set = (proxy: any, key: any, value: any, receiver: 
   let target: any = undefined;
   let trap: any = undefined;
   const epoch: i32 = __Porffor_object_icEpoch();
-  Porffor.c`porf_trap_of((u32)${proxy}.val, 1, (u32)${epoch}, &${trap}, &${handler}, &${target});`;
+  Porffor.c`porf_trap_of(porf_jv_ptr(${proxy}), 1, (u32)${epoch}, &${trap}, &${handler}, &${target});`;
   if (Porffor.type(trap) != Porffor.TYPES.function) return __Porffor_proxy_setRest(proxy, key, value, receiver);
 
   if (!Porffor.callThis(trap, handler, target, key, value, receiver)) return false;
   let free: i32 = 0;
-  Porffor.c`${free} = porf_trap_free((u32)${proxy}.val);`;
+  Porffor.c`${free} = porf_trap_free(porf_jv_ptr(${proxy}));`;
   if (free == 0) __Porffor_proxy_checkSet(__Porffor_proxy_target(proxy), key, value);
   return true;
 };
@@ -258,7 +258,7 @@ export const __Porffor_proxy_has = (proxy: any, key: any): boolean => {
   let target: any = undefined;
   let trap: any = undefined;
   const epoch: i32 = __Porffor_object_icEpoch();
-  Porffor.c`porf_trap_of((u32)${proxy}.val, 2, (u32)${epoch}, &${trap}, &${handler}, &${target});`;
+  Porffor.c`porf_trap_of(porf_jv_ptr(${proxy}), 2, (u32)${epoch}, &${trap}, &${handler}, &${target});`;
   if (Porffor.type(trap) != Porffor.TYPES.function) return __Porffor_proxy_hasRest(proxy, key);
 
   if (Porffor.callThis(trap, handler, target, key)) return true;
@@ -513,7 +513,7 @@ export const __Porffor_proxy_preventExtensions = (proxy: any): boolean => {
   if (trap === undefined) {
     if (Porffor.IR.loadI32(proxy, 0) != 4) return __Reflect_preventExtensions(target);
     const given: any = __Porffor_proxy_given(proxy);
-    Porffor.c`*(u32*)(MEM + (u32)${given}.val) |= PORF_SHUT;`;
+    Porffor.c`*(u32*)(MEM + porf_jv_ptr(${given})) |= PORF_SHUT;`;
     return true;
   }
 

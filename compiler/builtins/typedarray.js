@@ -758,10 +758,10 @@ export const __TypedArray_prototype_set = function (this: any, source: any, offs
     const self: any = this;
     const copyBpe: i32 = __Porffor_typedArray_bpe(t);
     Porffor.c\`{
-      const i32* const to = (const i32*)(MEM + (u32)\${self}.val);
-      const i32* const of = (const i32*)(MEM + (u32)\${source}.val);
+      const i32* const to = (const i32*)(MEM + porf_jv_ptr(\${self}));
+      const i32* const of = (const i32*)(MEM + porf_jv_ptr(\${source}));
       const i32* const b = (const i32*)(MEM + (u32)(to[1] - to[2] - 4));
-      const f64 i = \${offset}.type == 0 ? 0 : \${offset}.val;
+      const f64 i = porf_jv_is_num(\${offset}) ? porf_jv_num(\${offset}) : 0;
       if (to[0] >= 0 && of[0] >= 0 && b[0] >= 0 && (b[1] & 0x7fffffff) != 0x7ffffffe && *(const i32*)(MEM + (u32)(of[1] - of[2] - 4)) >= 0 && i >= 0 && i + of[0] <= to[0]) {
         u8* const at = MEM + (u32)to[1] + 4 + (size_t)i * (size_t)\${copyBpe};
         const u8* const from = MEM + (u32)of[1] + 4;
