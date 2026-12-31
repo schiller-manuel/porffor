@@ -1695,7 +1695,10 @@ export class Body {
     for (const c of classes) {
       const { text, v } = key(c);
       const e = cases.get(text);
-      if (e) e.classes.push(c); else cases.set(text, { classes: [ c ], v });
+      if (!e) { cases.set(text, { classes: [ c ], v }); continue; }
+      e.classes.push(c);
+      // one place in memory, with what each class can have there
+      if (v?.code !== undefined && v.av !== e.v.av) e.v = { ...e.v, av: join(e.v.av, v.av) };
     }
     if (cases.size === 1) { const [ e ] = cases.values(); fn(e.v, e.classes); return; }
     const list = [ ...cases.values() ].sort((x, y) => x.classes.length - y.classes.length), read = this.calleeOf(obj)?.kind, kind = read || `CID(${obj})`;

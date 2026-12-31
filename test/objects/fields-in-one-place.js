@@ -1,0 +1,25 @@
+// objects of several kinds have a field at the same place, only some of them can lack it
+const later = process.argv.length > 100;
+const check = (actual, expected, what) => { if (actual !== expected) throw new Error(`${what}: ${String(actual)}, not ${String(expected)}`); };
+const add = (x, n) => { let r = ''; for (let i = 0; i < n; i++) { r += (x.v + 1) + ' '; if (later) x.v = 77; } return r; };
+const plus = (x, n) => { let r = 0; for (let i = 0; i < n; i++) { r = x.v + i; if (later) x.v = 77; } return r; };
+const or = (x, n) => { let r = 0; for (let i = 0; i < n; i++) { r += x.v | 0; if (later) x.v = 77; } return r; };
+const has = x => { const { v } = x; if (later) x.v = 77; return v === undefined ? 'none' : typeof v; };
+const text = x => { const t = `${x.t}!`; if (later) x.t = 'later'; return t; };
+const size = (x, n) => { let r = 0; for (let i = 0; i < n; i++) { r += x.t?.length ?? 100; if (later) x.t = 'later'; } return r; };
+const list = (x, n) => { let r = 0; for (let i = 0; i < n; i++) { r += x.list ? x.list.length : 10; if (later) x.list = [ 1 ]; } return r; };
+const two = process.argv.length > 100 ? 100 : 2;
+check(add({ kind: 'b', v: 10 }, two), '11 11 ', 'a number');
+check(add({ kind: [ 1 ] }, two), 'NaN NaN ', 'no number');
+check(plus({ kind: 'b', v: 10 }, two), 11, 'a number added');
+check(String(plus({ kind: [ 1 ] }, two)), 'NaN', 'no number added');
+check(or({ kind: 'b', v: 10 }, two), 20, 'a number as an integer');
+check(or({ kind: [ 1 ] }, two), 0, 'no number as an integer');
+check(has({ kind: 'b', v: 10 }), 'number', 'typeof a number');
+check(has({ kind: [ 1 ] }), 'none', 'typeof no number');
+check(text({ kind: 'b', t: 'x' + two }), 'x2!', 'a text');
+check(text({ kind: [ 1 ] }), 'undefined!', 'no text');
+check(size({ kind: 'b', t: 'x' + two }, two), 4, 'length of a text');
+check(size({ kind: [ 1 ] }, two), 200, 'length of no text');
+check(list({ kind: 'b', list: [ two, 1 ] }, two), 4, 'an array');
+check(list({ kind: [ 1 ] }, two), 20, 'no array');
