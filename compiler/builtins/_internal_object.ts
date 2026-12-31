@@ -2027,6 +2027,14 @@ export const __Porffor_object_icKey = (key: i32): any => {
   return Porffor.as(key, Porffor.TYPES.bytestring);
 };
 
+// a function without an object only has a length, a name and maybe a prototype. generators inherit from something else
+export const __Porffor_object_icBareFunction = (f: any): boolean => {
+  if (Porffor.IR.loadI32(f, 8) != 0) return false;
+  if (Porffor.comptime.flag`hasType.__porffor_generator`) if (__Porffor_funcLut_coroKind(f) == 2) return false;
+  if (Porffor.comptime.flag`hasType.__porffor_asyncgenerator`) if (__Porffor_funcLut_coroKind(f) == 4) return false;
+  return true;
+};
+
 // functions, types without properties of their own, getters, and dictionaries that don't have the key
 export const __Porffor_object_get_icOther = (_obj: any, key: i32, slot: i32): any => {
   const type: i32 = Porffor.type(_obj);
@@ -2037,7 +2045,7 @@ export const __Porffor_object_get_icOther = (_obj: any, key: i32, slot: i32): an
     else {
       if (type == Porffor.TYPES.function) {
         obj = Porffor.IR.loadI32(_obj, 8);
-        tag = 0x10000;
+        tag = __Porffor_object_icBareFunction(_obj) ? 0x20000 | type : 0x10000;
       } else if (type == Porffor.TYPES.array) {
         obj = Porffor.IR.loadI32(_obj, 12);
         tag = obj == 0 ? 0x20000 | type : 0x30000;
@@ -2117,6 +2125,7 @@ export const __Porffor_object_get_icOther = (_obj: any, key: i32, slot: i32): an
 export const __Porffor_object_icBare = (_obj: any, t: i32): boolean => {
   if (Porffor.fastOr(t == Porffor.TYPES.number, t == Porffor.TYPES.boolean, (t | 0b10000000) == Porffor.TYPES.bytestring)) return true;
   if (t == Porffor.TYPES.array) return Porffor.IR.loadI32(_obj, 12) == 0;
+  if (t == Porffor.TYPES.function) return __Porffor_object_icBareFunction(_obj);
   if (t == Porffor.TYPES.regexp) return Porffor.IR.loadU8(_obj, 20) == 0;
   // not types that materialize own props, see underlyingToRead
   if (Porffor.fastOr(
@@ -2149,10 +2158,7 @@ export const __Porffor_object_get_icSlow = (_obj: any, key: any, slot: i32): any
   let obj: i32 = 0;
   let tag: i32 = 0;
   if (Porffor.type(_obj) == Porffor.TYPES.object) obj = Porffor.IR.ptr(_obj);
-    else if (Porffor.type(_obj) == Porffor.TYPES.function) {
-      obj = __Porffor_object_underlyingPtr(_obj);
-      tag = 0x10000;
-    } else if (__Porffor_object_icBare(_obj, Porffor.type(_obj))) {
+    else if (__Porffor_object_icBare(_obj, Porffor.type(_obj))) {
       const shapeKey: i32 = 0x20000 | Porffor.type(_obj);
       for (let p: i32 = slot + 32; p < slot + 64; p += 16) {
         if (Porffor.fastOr(Porffor.IR.loadI32(p, 0) != shapeKey, Porffor.IR.loadI32(p, 12) != icEpoch)) continue;
@@ -2174,6 +2180,9 @@ export const __Porffor_object_get_icSlow = (_obj: any, key: any, slot: i32): any
           return __Porffor_object_slotRead(Porffor.as(holder, Porffor.TYPES.object), __Porffor_object_icIndex(Porffor.IR.loadI32(p, 8)), _obj);
         }
       }
+    } else if (Porffor.type(_obj) == Porffor.TYPES.function) {
+      obj = __Porffor_object_underlyingPtr(_obj);
+      tag = 0x10000;
     }
 
   if (obj != 0) {
@@ -2272,8 +2281,11 @@ export const __Porffor_object_get_icMiss = (_obj: any, key: any, hash: i32, slot
   let o: any = _obj;
   let tag: i32 = 0;
   if (Porffor.type(_obj) == Porffor.TYPES.function) {
-    o = __Porffor_object_underlying(_obj);
-    tag = 0x10000;
+    tag = 0x20000 | Porffor.TYPES.function;
+    if (Porffor.fastOr(!__Porffor_object_icBareFunction(_obj), key == 'length', key == 'name', key == 'prototype')) {
+      o = __Porffor_object_underlying(_obj);
+      tag = 0x10000;
+    }
   } else if (Porffor.type(_obj) != Porffor.TYPES.object) {
     let props: i32 = 0;
     if (Porffor.type(_obj) == Porffor.TYPES.array) props = Porffor.IR.loadI32(_obj, 12);
