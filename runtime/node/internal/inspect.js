@@ -394,8 +394,9 @@ const formatValue = (ctx, value, recurseTimes) => {
   const context = value;
   // namespaces are proxies too
   while (types.isProxy(value)) {
-    const [ target, handler ] = Porffor.as(value, Porffor.TYPES.array);
+    const [ , handler ] = Porffor.as(value, Porffor.TYPES.array);
     if (handler === null) return ctx.stylize('<Revoked Proxy>', 'special');
+    const target = __Porffor_proxy_shown(value);
     if (ctx.showProxy && !types.isModuleNamespaceObject(value)) return formatProxy(ctx, target, handler, recurseTimes);
     value = target;
   }

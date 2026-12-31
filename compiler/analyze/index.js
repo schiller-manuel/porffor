@@ -8,6 +8,7 @@ import { nativeCall, generalCall, takesPart, SPREADS, PRINTS } from './natives.j
 import { constructs, covers, looks, instance, binds, binder } from './inline.js';
 import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, given, taken } from './effects.js';
 import { gives, resultOf } from './returns.js';
+import { settled } from './proxies.js';
 import { ANOTHER, ERRORS, kindOf } from '../library/names.js';
 import { TYPES } from '../types.js';
 import { canMatch } from '../emit/regex.js';
@@ -424,6 +425,8 @@ export class Analysis {
     this.realm = it.realm;
     this.fixedSeen = 0; // properties found that can't be written
     this.root = root;
+    this.targets = new Set(); // of proxies, only traps get to see them
+    this.targetsShown = false; // the library reads them for util.inspect
     this.absent = new Set(); // fields earlier rounds found to be read before they are set
     this.unsets = new Map(); // reads only possible before that
     this.names = new Map(); // written to each name of loose objects
@@ -1860,6 +1863,7 @@ export class Analysis {
     if ([ ArrayPrototype, ObjectPrototype ].some(o => this.clsOf(o).anyName || [ ...o.props.keys() ].some(k => /^\d+$/.test(k)) || this.clsOf(o).digits?.some(f => f.exists)) || this.lookup(this.clsOf(ArrayPrototype), 'join').o.some(x => x.native !== 'Array.prototype.join'))
       for (const c of this.classes) if (c.kind === 'array' && !c.realm) this.loosen(c);
     for (const c of this.classes) if (isTyped(c) && c.listed && (c.extra && !isBot(c.extra.av) || [ ...c.fields.values() ].some(f => f.exists && f.absent && f.listed && !isPrivate(f.name) && !isSymbolName(f.name)))) this.expose(c);
+    for (const x of this.targets) if (isTyped(x) && !settled(this, x)) this.expose(x);
     this.now = null;
   }
   // finds the prototype at runtime, false when it can't
@@ -3827,6 +3831,10 @@ export class Analysis {
         const of = i.x.callee.name === '__Porffor_setFatalHook' ? null : this.read(this.promises), why = of ? this.whys(of) : this.read(this.main.thrown);
         this.callBack(v[0], UNDEF, [ join(why, this.read(this.thrown)), ...of ? [ join(of, OBJECT) ] : [] ]);
         return UNDEF;
+      }
+      if (i.x.callee.name === '__Porffor_proxy_shown') {
+        this.targetsShown = true;
+        for (const x of this.targets) this.escape(objOf(x, x.single));
       }
       if (i.x.callee.name === '__Porffor_promise_setIdleHook') {
         const { rejecting } = this;

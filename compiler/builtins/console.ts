@@ -532,7 +532,7 @@ export const __Porffor_print = (arg: any, colors: boolean = __Porffor_consoleCol
           }
 
           Porffor.printStatic('Proxy(');
-          __Porffor_print(__Porffor_proxy_target(arg), colors, depth);
+          __Porffor_print(__Porffor_proxy_shown(arg), colors, depth);
           Porffor.printStatic(')');
           return;
         }

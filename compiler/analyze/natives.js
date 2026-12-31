@@ -7,6 +7,7 @@ import { canBeArray } from './tests.js';
 import * as V from './value.js';
 import { effects, iterator, pairs, converts, arr, CUSTOM, refuses } from './effects.js';
 import { gives, resultOf, isHost } from './returns.js';
+import { proxied } from './proxies.js';
 import { ANOTHER, MUTATING } from '../library/names.js';
 import { AV, ARGS, BOT, U, N, S, I, D, NAN, NZ, O, BIG, SYM, NUM, ANY, OBJECT, UNDEF, NULL, STRING, NUMBER, BOOLEAN, BIGINT, LENGTH, TIME, join, objOf, constAV, constOf, int } from './value.js';
 
@@ -419,6 +420,8 @@ export const generalCall = (a, c, i, name, thisv, args, isNew) => {
   if (!isNew && /^(\w*Array\.(from|of)|Promise\.\w+)$/.test(name) && thisv.o.some(x => x.kind === 'func')) { a.callUnknown([ thisv, ...args ]); return OBJECT; }
   if (!isNew && name === 'Function.prototype.call') return a.callBack(thisv, args[0] ?? UNDEF, args.slice(1));
   if (!isNew) reparents(a, name, args);
+  const proxy = isNew && name === 'Proxy' ? proxied(a, args) : null;
+  if (proxy) return proxy;
   const known = !isNew && name === 'Function.prototype.apply' ? a.applyBack(c, i, thisv, args[0] ?? UNDEF, args[1] ?? UNDEF) : !isNew && name === 'Reflect.apply' && args.length > 2 ? a.applyBack(c, i, ...args) :
     !isNew || name === 'RegExp' || name === 'Array' || name === 'Object' || name === 'Promise' || name in V.ELEMENTS || ERRORS.includes(name) ? (isNew ? null : holding(a, c, i, name, thisv, args)) ?? effects(a, c, i, name, thisv, args, isNew) : null;
   if (known) return known;

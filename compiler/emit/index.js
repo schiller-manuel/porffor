@@ -530,6 +530,11 @@ export class Emitter {
     this.replacements();
     this.signature(a.main);
     if ([ ...a.uncaught ?? [] ].some(isTyped)) this.uncaught = this.typedStr();
+    if ([ ...a.targets ].some(isTyped)) {
+      this.link.uses(TYPES.__porffor_typed);
+      this.keysOfTargets = this.typedKeys();
+      if (this.layout.shown) this.showsTargets = this.copier();
+    }
     for (;;) {
       while (this.queue.length) this.emitClone(this.queue.pop());
       this.writeLasts();

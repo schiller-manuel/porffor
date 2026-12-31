@@ -291,7 +291,17 @@ export default (Body, Emitter) => {
   B.genericNative = function (i, name, thisv, args, isNew, done) {
     const o = this.em.nativeObject(name);
     const callee = this.em.realmNode(o);
-    if (isNew) return this.finishCall(i, { type: 'NewExpression', callee, arguments: this.operands(args) }, done);
+    if (isNew) {
+      const make = (args, to = done) => this.finishCall(i, { type: 'NewExpression', callee, arguments: this.operands(args) }, to);
+      if (name !== 'Proxy' || !args[0]?.av.o.some(isTyped)) return make(args);
+      const [ of, ...more ] = args, none = this.em.constV(undefined);
+      const made = { av: OBJECT, rep: 'box', code: this.temp('u64', '0') }, keep = v => this.line(`${made.code} = ${this.em.conv(v, 'box')};`);
+      this.split(of, o => {
+        const lists = this.arrays(o.av), list = lists.length === o.av.o.length ? '1' : lists.map(c => `CID(${o.code}) == ${c.cid}`).join(' || ') || '0';
+        keep(this.builtin('__Porffor_proxy_over', [ o, more[0] ?? none, piece(C.i32, `(${list})`) ], OBJECT));
+      }, o => make([ o, ...more ], keep));
+      return done(made);
+    }
     const asks = name === 'Object.hasOwn' ? args : name === 'Object.prototype.hasOwnProperty' && thisv ? [ thisv, ...args ] : [];
     if (asks.length > 1 && this.used.has(i) && !this.known(i)) {
       const own = this.askOwn(asks[0], asks[1]);
@@ -1038,6 +1048,26 @@ export default (Body, Emitter) => {
     b.end('');
     return f;
   };
+  // for what stands in for the target of a proxy: the same names, or as many elements
+  E.typedKeys = function () {
+    return this.helper('#typed_keys', [ { name: '#o', type: C.u64 } ], C.u64, b => {
+      b.line('const u32 o = (u32)to; u64 r = JV_UNDEFINED_BITS;');
+      b.line('switch (CID(o)) {');
+      const r = { av: OBJECT, rep: 'box', code: 'r' }, none = this.constV(undefined);
+      for (const c of this.a.targets) if (isTyped(c)) {
+        b.line(`case ${c.cid}: {`);
+        b.line(`r = ${b.gen(c.kind === 'array' ? { type: 'ArrayExpression', elements: [] } : { type: 'ObjectExpression', properties: [] }).code};`);
+        if (c.kind === 'array') {
+          b.line('for (u32 i = 0; i < LEN(o); i++) {');
+          b.genVoid(callOf(member(b.operand(r), 'push'), [ b.operand(none) ]));
+          b.line('}');
+        } else for (const f of c.fields.values()) if (f.exists && !isPrivate(f.name)) b.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(b.operand(r), f.name), right: b.operand(none) });
+        b.line('break; }');
+      }
+      b.line('}');
+      b.line('return r;');
+    });
+  };
   // for printing, which shows three levels and what is below only by kind. a list of arguments is one more
   E.copier = function () {
     return this.helper('#typed_copy', [ { name: '#o', type: C.u64 } ], C.u64, b => {
@@ -1357,6 +1387,8 @@ export default (Body, Emitter) => {
     for (const [ at, x ] of st.wides ?? []) st.link.line(`((struct { jsval v; }*)P(IMG + ${at}, 0))->v = ${unpacked(this.conv(x, 'box'))};`);
     let s = '';
     if (this.uncaught) s = `porf_typed_text = ${this.uncaught};\n`;
+    if (this.keysOfTargets) s += `porf_typed_keys = ${this.keysOfTargets};\n`;
+    if (this.showsTargets) s += `porf_typed_shown = ${this.showsTargets};\n`;
     for (const b of [ st.make, st.link, st.fill ]) if (b) { b.end(''); s += `\x01F${b.f.index}\x01();\n`; }
     this.entry.text = this.entry.text.replace(/goto Lb0;$/, () => `${s}goto Lb0;`);
   };

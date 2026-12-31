@@ -33,6 +33,9 @@ export const slotRep = (av, nz = true) => {
 export const SIZE = { __proto__: null, b: 4, ref: 4, i32: 4, i64: 8, f64: 8, ti: 8, big: 8, box: 8, jv: 16 };
 export const CTYPE = { __proto__: null, b: 'int', ref: 'u32', i32: 'int', i64: 'i64', f64: 'double', ti: 'u64', big: 'u64', box: 'u64', jv: 'jsval', slice: 'slice' };
 
+// a proxy can be in what is printed, then its target is too
+const shows = (a, av) => a.targets.size > 0 && ((av.f & O) !== 0 || av.o.some(x => !isTyped(x) && x.kind !== 'native'));
+
 // whether the sign of a zero can be seen
 const PUTS = new Set([ 'setprop', 'setelem', 'defprop', 'defmethod' ]), CALLS = new Set([ 'call', 'callm', 'new', 'super', 'callspread', 'newspread', 'superspread' ]), LEAVES = new Set([ 'throw', 'await', 'yield', 'yieldstar' ]);
 export const signedZeros = a => {
@@ -58,6 +61,7 @@ export const signedZeros = a => {
     for (const x of i.a) if (c.vals[x.id].f !== undefined) instr(c, x);
   };
   const seen = new Set(), printed = av => {
+    if (av.f !== undefined && shows(a, av)) for (const x of a.targets) if (isTyped(x) && !seen.has(x)) printed(objOf(x));
     for (const x of av.o ?? []) {
       if (!isTyped(x) || seen.has(x)) continue;
       seen.add(x);
@@ -233,6 +237,7 @@ export class Layout {
     }
   }
   printed(av) {
+    if (!this.shown && shows(this.a, av)) { this.shown = true; for (const x of this.a.targets) this.printed(objOf(x)); }
     for (const c of av.o) {
       if (!isTyped(c) || c.printed) continue;
       c.printed = c.whole = true;
