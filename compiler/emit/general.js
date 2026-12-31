@@ -566,7 +566,9 @@ ${cases}  }
       if (sym) this.asked('Symbol_' + sym, b, t);
       const site = (a.av.sym || k && typeof k.v === 'string' && hashOf(k.v) !== null && String(Number(k.v)) !== k.v) && !this.once() ? link.site(this.f) : null;
       if (site) return this.lib('__Porffor_object_in_ic', [ b, piece(C.i32, this.siteKey(a.av.sym ? a : this.em.constV(k.v))), site ], BOOLEAN);
-      return this.lib('__Porffor_object_in', [ b, a ], BOOLEAN);
+      if (this.em.main) return this.lib('__Porffor_object_in', [ b, a ], BOOLEAN);
+      this.link.include('__Porffor_object_in');
+      return bool(this.temp('i32', `porf_key_in(${this.boxed(b)}, ${this.boxed(a)})`));
     }
     const nil = v => { const c = !v.av.sym && constOf(v.av); return !!c && c.v == null; };
     if (/^[!=]==?$/.test(op)) {
