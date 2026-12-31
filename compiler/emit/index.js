@@ -27,6 +27,7 @@ import slices from './slices.js';
 import matches from './matches.js';
 import bounds from './bounds.js';
 import spots from './spots.js';
+import callees from './callees.js';
 import carry from './carry.js';
 import narrow from './narrow.js';
 
@@ -670,6 +671,7 @@ export class Body {
     this.keeps = [];
     this.partials = new Map(); // see strings.js
     this.carries = new Map(); // see carry.js
+    this.callees = new Map(); // see callees.js
     this.carried = new Map();
     this.walked = new Map(); // see ops.js
     this.near = false; // reads check the shape in place
@@ -691,7 +693,7 @@ export class Body {
     b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
     b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on; b.handed = this.handed; b.starts = this.starts;
     b.safe = this.safe; b.small = this.small; b.tests = this.tests; b.keeps = this.keeps; b.places = this.places;
-    b.shown = null;
+    b.callees = this.callees; b.shown = null;
     return b;
   }
 
@@ -1676,23 +1678,24 @@ export class Body {
       if (e) e.classes.push(c); else cases.set(text, { classes: [ c ], v });
     }
     if (cases.size === 1) { const [ e ] = cases.values(); fn(e.v, e.classes); return; }
-    const list = [ ...cases.values() ].sort((x, y) => x.classes.length - y.classes.length);
+    const list = [ ...cases.values() ].sort((x, y) => x.classes.length - y.classes.length), read = this.calleeOf(obj)?.kind, kind = read || `CID(${obj})`;
     if (list.length === 2) {
       const [ x, y ] = list;
-      this.line(`if (${x.classes.map(c => `CID(${obj}) == ${c.cid}`).join(' || ')}) {`);
+      this.line(`if (${x.classes.map(c => `${kind} == ${c.cid}`).join(' || ')}) {`);
       fn(x.v, x.classes);
       this.line('} else {');
       fn(y.v, y.classes);
       this.line('}');
       return;
     }
-    this.line(`switch (CID(${obj})) {`);
+    this.line(`switch (${kind}) {`);
     for (const e of list) {
-      this.line(e.classes.map(c => `case ${c.cid}:`).join(' ') + ' {');
+      // an unreachable default counts as one more loop to write
+      this.line((read && e === list.at(-1) ? 'default:' : e.classes.map(c => `case ${c.cid}:`).join(' ')) + ' {');
       fn(e.v, e.classes);
       this.line('break; }');
     }
-    this.line('default: __builtin_unreachable(); }');
+    this.line(read ? '}' : 'default: __builtin_unreachable(); }');
   }
 
   getprop(i, key = i.x) {
@@ -2195,7 +2198,7 @@ export class Body {
     if (this.often(i)) t.often = true;
     if (!t.sig) t.given = args.map(x => x.rep === 'box' && !this.wideCode(x.code));
     const sig = em.signature(t);
-    const env = () => `M(Env, (u32)${fv.code}, 4)`;
+    const env = () => this.calleeOf(fv.code)?.env || `M(Env, (u32)${fv.code}, 4)`;
     const list = sig.params.map(p => {
       if (p.local) return p.kind === 'out' ? this.placeFor(i) : localOf(p.kind === 'this' ? thisv : args[p.n]);
       switch (p.kind) {
@@ -2768,7 +2771,7 @@ export class Body {
       if (code !== 'v' + p.id) moves.push([ this.ctype(p), 'v' + p.id, code ]);
     }
     moves.push(...this.bring(to, k));
-    const region = this.views.get(to), enters = region?.header === to && !region.set.has(from), enter = first + (enters ? this.setViews(region, region.own) + ' ' : '');
+    const region = this.views.get(to), enters = region?.header === to && !region.set.has(from), enter = first + (enters ? this.setViews(region, region.own) + ' ' : '') + (this.callees.size ? this.readCallees(from, to) : '');
     const clean = enters ? region.twice : !!this.clean?.set.has(to), [ keep, test ] = this.tests?.size && this.loops.has(to) && !this.loops.get(to).has(from) ? this.testOf(to, clean) : [ '', '' ];
     const go = `${keep}${test && `if (UNLIKELY(!(${test}))) goto Lb${to.id}; `}goto ${clean ? 'La' : 'Lb'}${to.id};`;
     if (!moves.length) return enter || keep || test ? `{ ${enter}${go} }` : go;
@@ -2906,6 +2909,7 @@ export class Body {
     this.cuts = null;
     if (this.em.main) return this.libraryBody();
     this.findCarried();
+    this.findCallees();
     this.findBounds();
     if (this.c.fn.program || isWrapper(this.c)) { this.range = [ 0, Infinity ]; this.findCuts(); }
     this.findSpots();
@@ -3118,5 +3122,6 @@ slices(Body.prototype);
 matches(Body.prototype);
 bounds(Body.prototype);
 spots(Body.prototype);
+callees(Body.prototype);
 carry(Body.prototype);
 narrow(Emitter);
