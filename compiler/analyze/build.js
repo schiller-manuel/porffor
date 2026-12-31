@@ -162,8 +162,8 @@ export default (fn, body, rootScope) => {
     return i;
   };
   const inEnv = b => b.captured || b.kept || top(b.scope);
-  // captured, but never changed: known here as well as if it weren't
-  const steady = b => !lib && b.captured && !b.kept && !b.inTry && !b.early && !b.before && !b.far && b.writes < (b.kind === 'param' ? 1 : 2) && !top(b.scope) && b.scope.func === fn && !fn.async && !fn.generator;
+  // captured, but only changed here: known here as well as if it weren't
+  const steady = b => !lib && b.captured && !b.kept && !b.inTry && !b.early && !b.before && !b.far && !top(b.scope) && b.scope.func === fn && !fn.async && !fn.generator;
   // what a captured variable was just given, while nothing else could change it
   const given = b => {
     for (let n = cur.ins.length - 1; n >= 0; n--) {
