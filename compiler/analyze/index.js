@@ -3458,7 +3458,7 @@ export class Analysis {
       if (o.kind === 'array' && this.goneOver(o)) { this.loosen(o); this.unknown(); r = join(r, ANY); }
         else if (V.isWalked(o)) r = join(r, this.stepped(o));
         else if (o.gives && !o.leaked) { this.resumes(o); if (!this.plainIterators()) { this.unknown(); if (o.sent) { this.loosen(o); r = ANY; } } r = join(r, this.read(o.gives)); }
-        else if (known(o) && !this.has(o, this.ITERATOR) && !this.finds(o, this.ITERATOR)) { this.expose(o); this.throws('TypeError'); }
+        else if (known(o) && this.contains(o, this.ITERATOR) === false) { this.expose(o); this.throws('TypeError'); }
         else if (o.kind === 'native' && !this.field(o, this.ITERATOR).exists && isBot(this.wildAt(this.ITERATOR)) && V.constOf(this.lookup(this.clsOf(this.realm.FunctionPrototype), this.ITERATOR))) this.throws('TypeError');
         else { this.loosen(o); this.unknown(); r = join(r, ANY); }
     }
