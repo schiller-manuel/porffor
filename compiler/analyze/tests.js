@@ -1,7 +1,7 @@
 // what functions that only look at what they are given tell about it: isObject(x), isString(x), Array.isArray(x)
 import { Instr } from './build.js';
 import { Clone, isTyped, Slot } from './index.js';
-import { constOf, constAV, join, mayFalse, mayTrue, refine, symbolName, withFlags, ANY as ANYTHING, BIG, BOOLEAN, BOT, F, N, NIL, NUM, NZ, O, objOf, S, SYM, T, U, UNDEF } from './value.js';
+import { constOf, constAV, join, mayFalse, mayTrue, refine, symbolName, withFlags, ANY as ANYTHING, BIG, BOOLEAN, BOT, F, FALSE, N, NIL, NUM, NZ, O, objOf, S, SYM, T, U, UNDEF } from './value.js';
 
 const isFunc = x => x?.type === 'FunctionDeclaration' || x?.type === 'FunctionExpression' || x?.type === 'ArrowFunctionExpression';
 const ANY = [ 'any' ]; // true or false, but not known when
@@ -228,6 +228,7 @@ const run = (a, x, c, thisv, args, depth) => {
       case 'this': v = a.givenThis(c, thisv); break;
       case 'self': v = objOf(x, x.single); break;
       case 'newtarget': v = UNDEF; break;
+      case 'asks': v = FALSE; break;
       case 'jmp': go(b, b.succs[0]); continue;
       case 'br': if (mayTrue(val(0))) go(b, b.succs[0]); if (mayFalse(val(0))) go(b, b.succs[1]); continue;
       case 'ret': r = join(r, val(0)); continue;

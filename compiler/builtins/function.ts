@@ -82,6 +82,21 @@ export const __Porffor_function_boundArgs = (args: any[], callArgs: any[]): any[
   return out;
 };
 
+let targetKey: any = undefined;
+
+// what a function was bound from, undefined for others and for those the compiler wrote out
+export const __Porffor_function_targetOf = (f: any): any => {
+  if (targetKey === undefined) return undefined;
+  const obj: any = Porffor.as(__Porffor_object_underlyingPtr(f), Porffor.TYPES.object);
+  if (Porffor.IR.ptr(obj) == 0) return undefined;
+  const at: i32 = __Porffor_object_find(obj, targetKey, __Porffor_object_hash(targetKey));
+  if (at == 0) return undefined;
+  return __Porffor_object_slotValue(obj, at - 1);
+};
+
+// those the compiler wrote out are constructed with null to learn whether obj is an instance of what they were bound from
+export const __Porffor_function_asks = (f: any, obj: any, by: any): boolean => !!Porffor.call(f, [ obj ], undefined, by);
+
 export const __Function_prototype_bind = function (this: Function, thisArg: any, ...args: any[]): Function {
   // capture the receiver before bound's own `this` shadows it
   const target: any = this;
@@ -109,5 +124,9 @@ export const __Function_prototype_bind = function (this: Function, thisArg: any,
   const underlying: any = __Porffor_object_underlyingOfBound(bound);
   __Porffor_object_slotWrite(underlying, 0, length);
   __Porffor_object_slotWrite(underlying, 1, 'bound ' + name);
+  if (Porffor.comptime.flag`hasFunc.__Porffor_function_targetOf`) {
+    if (targetKey === undefined) targetKey = Symbol();
+    __Porffor_object_fastAdd(underlying, targetKey, target, 0b10000);
+  }
   return bound;
 };

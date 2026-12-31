@@ -1432,6 +1432,13 @@ export const __Porffor_object_instanceProtoLearn = (constr: any): void => {
   const at: i32 = __Porffor_object_find(obj, 'prototype', __Porffor_object_hash('prototype'));
   if (at == 0) return;
   if ((__Porffor_object_slotFlags(obj, at - 1) & 0b0001) != 0) return;
+  // these ask what they were bound from
+  if (Porffor.comptime.flag`hasFunc.__Porffor_function_isBound`) {
+    if (__Porffor_function_isBound(constr)) return;
+  }
+  if (Porffor.comptime.flag`hasFunc.__Function_prototype_bind`) {
+    if (__Porffor_function_targetOf(constr) !== undefined) return;
+  }
 
   if (Porffor.comptime.flag`hasFunc.__Porffor_object_hasInstanceUsed`) {
     const key: any = Symbol.hasInstance;

@@ -367,7 +367,18 @@ export const __Porffor_object_ordinaryHasInstance = (constr: any, obj: any): boo
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(constr) == Porffor.TYPES.proxy) callable = __Porffor_proxy_isCallable(constr);
   }
-  if (Porffor.fastOr(!callable, !Porffor.object.isObject(obj))) return false;
+  if (!callable) return false;
+
+  if (Porffor.comptime.flag`hasFunc.__Porffor_function_isBound`) {
+    if (Porffor.type(constr) == Porffor.TYPES.function) if (Porffor.fastAnd(__Porffor_function_isBound(constr), (__Porffor_funcLut_flags(constr) & 0b10) != 0)) return __Porffor_function_asks(constr, obj, null);
+  }
+  if (Porffor.comptime.flag`hasFunc.__Function_prototype_bind`) {
+    if (Porffor.type(constr) == Porffor.TYPES.function) {
+      const target: any = __Porffor_function_targetOf(constr);
+      if (target !== undefined) return __Porffor_object_instanceof(obj, target);
+    }
+  }
+  if (!Porffor.object.isObject(obj)) return false;
 
   const checkProto: any = constr.prototype;
   if (!Porffor.object.isObject(checkProto)) throw new TypeError('instanceof prototype is not an object');

@@ -2551,6 +2551,7 @@ export class Body {
       case 'param': return this.assign(i, i.x < this.c.args.length ? this.param('arg', this.c.args[+i.x], +i.x) : em.constV(undefined));
       case 'this': return this.assign(i, this.thisValue());
       case 'self': return this.assign(i, this.param('self', this.c.self));
+      case 'asks': return this.assign(i, { av: this.av(i), rep: 'b', code: `(${this.as(i.a[0], 'box')} == NULL_B)` });
       case 'newtarget': return this.assign(i, this.c.sig.params.some(p => p.kind === 'newt') ? this.param('newt', this.c.newt) : em.constV(undefined));
       case 'arguments': if (this.c.all) this.assign(i, this.listGiven('all', this.av(i))); return;
       case 'tdz': {

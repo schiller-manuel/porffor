@@ -86,7 +86,7 @@ const passes = ({ handler, finalizer }) => {
   const list = handler.body.body.flatMap(x => { const e = x.argument ?? x.expression; return e?.type === 'SequenceExpression' ? e.expressions : [ e ]; }), last = list.pop();
   return last._b === handler.param._b && list.every(x => x?.type === 'AssignmentExpression' && x.operator === '=' && !!x.left._b && x.right.type === 'Literal');
 };
-const isCallThis = c => c.type === 'MemberExpression' && c.object.type === 'Identifier' && c.object.name === 'Porffor' && !c.object._b && !c.computed && c.property.name === 'callThis';
+const isOwn = (c, name) => c.type === 'MemberExpression' && c.object.type === 'Identifier' && c.object.name === 'Porffor' && !c.object._b && !c.computed && c.property.name === name;
 // whether a statement means the same outside of the function it is in, whose variables it can still use
 const movable = x => x._movable ??= moves(x, false, false, []);
 const moves = (x, loop, leaves, labels) => {
@@ -1124,7 +1124,8 @@ export class Interp {
         let f, thisv;
         if (c.type === 'Super') return this.superCall(node, env, frame);
         if (c.type === 'ChainExpression') stop('call of a chain');
-        if (isCallThis(c)) {
+        if (isOwn(c, 'asks')) return false;
+        if (isOwn(c, 'callThis')) {
           const [ g, self, ...args ] = this.args(node.arguments, env, frame);
           this.site = node;
           return this.call(g, self, args);
@@ -1242,6 +1243,7 @@ export class Interp {
         const own = r instanceof HObj && !this.plainly(r) && this.get(r, this.known('hasInstance'));
         if (own) return this.truthy(this.call(own, r, [ l ]));
         if (!(r instanceof HObj) || r.kind !== 'function') this.throwError('TypeError', "Right-hand side of 'instanceof' is not callable");
+        if (r.target) return this.binary(op, l, r.target);
         if (!(l instanceof HObj)) return false;
         const proto = this.get(r, 'prototype');
         for (let p = this.protoOf(l); p; p = this.protoOf(p)) if (p === proto) return true;
