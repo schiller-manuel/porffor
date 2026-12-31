@@ -8,6 +8,7 @@ import { whole } from './chars.js';
 const SLICES = `
 typedef struct { u64 s; u32 at, n; } slice;
 static inline __attribute__((always_inline)) slice slice_of(u64 s) { return (slice){ s, 0, SLEN(s) }; }
+static inline __attribute__((always_inline)) slice slice_between(u64 s, u32 from, u32 to) { return (slice){ s, from, to - from }; }
 static inline __attribute__((always_inline)) slice slice_from(slice v, u32 from, u32 to) { return (slice){ v.s, v.at + from, to > from ? to - from : 0 }; }
 static NOINLINE u64 slice_new(slice v) { return str_sub(v.s, v.at, v.at + v.n); }
 static inline __attribute__((always_inline)) u64 slice_text(slice v) { return v.n == SLEN(v.s) ? v.s : slice_new(v); }
@@ -86,6 +87,7 @@ static inline __attribute__((always_inline)) u8 *slice_put(u8 *o, slice v) {
 
 const CUTS = /^(slice|substring|substr|trim|trimStart|trimEnd)$/;
 const passes = i => i.op === 'phi' || i.op === 'refine' || i.op === 'toprim';
+const GIVES = new Set([ 'callm', 'getelem', 'phi', 'refine', 'toprim' ]);
 const reads = (i, x) => i.op !== 'refine' || i.a[0] === x;
 const only = (av, f) => av instanceof AV && !(av.f & ~f) && !av.o.length;
 
@@ -96,12 +98,14 @@ export default B => {
     return i.op === 'callm' && CUTS.test(i.x.key) && this.ofText(i, withFlags(this.av(i.a[0]), ~NIL)) && !this.isGeneral(i) && i.a.every((x, n) => !n || only(this.av(x), NUM | NZ | U));
   };
   B.mayBeSlice = function (i) {
-    if (i.op !== 'callm' && !passes(i) || i.t || !this.used.has(i) || this.isConst(i) || !only(this.av(i), S)) return false;
+    if (!GIVES.has(i.op) || i.t || !this.used.has(i) || this.isConst(i) || !only(this.av(i), S)) return false;
+    // a group of a match, see matches.js
+    if (i.op === 'getelem') return !this.checked(i) && !this.isConst(i.a[0]) && !!this.hit(i.a[0]);
     return passes(i) ? !this.char(i) && !this.spares.has(i) && !this.tabled.has(i) && !this.c.appends?.has(i) : this.cutsText(i);
   };
   // those that get to each other are all slices or none is
   B.sliced = function (i) {
-    if (i.op !== 'callm' && !passes(i) || !this.spares) return false;
+    if (!GIVES.has(i.op) || !this.spares) return false;
     const known = this.slices.get(i);
     if (known !== undefined) return known;
     const { fn, ssa } = this.c, may = x => !this.slices.has(x) && this.mayBeSlice(x);

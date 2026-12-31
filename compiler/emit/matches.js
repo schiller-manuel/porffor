@@ -63,20 +63,26 @@ export default B => {
     if (!made.length) return refuse();
     if (!b.loops) b.findLoops();
     const depth = x => b.depths[x.b.id] ?? 0, least = Math.min(...made.map(depth));
-    // a text made more than once is kept. what changes after a setjmp isn't sure to be seen behind the longjmp
-    const again = ssa.ops.has('trypush') ? [] : [ ...read ].filter(([ , l ]) => { const texts = [ ...l ].filter(u => u.op === 'getelem'); return texts.length > 1 || texts.some(u => depth(u) > least); }).map(([ k ]) => k);
-    const groups = [ ...read.keys() ].sort((x, y) => x - y), type = `struct hit${groups.length}${again.length ? '_' + again.length : ''}`;
-    const text = `${type} { u64 s;${groups.length ? ` i32 at[${groups.length * 2}];` : ''}${again.length ? ` u64 texts[${again.length}];` : ''} };`;
-    if (!b.em.extra.some(x => x.text === text)) b.em.extra.push({ text });
-    const r = { type, groups, again };
+    const groups = [ ...read.keys() ].sort((x, y) => x - y), r = { groups, again: null, type: null, settle: null };
+    // when all else about the function is known
+    r.settle = () => {
+      r.settle = null;
+      const isText = u => u.op === 'getelem' && both.some(v => v.spares && v.used.has(u) && !v.sliced(u));
+      // a text made more than once is kept. what changes after a setjmp isn't sure to be seen behind the longjmp
+      r.again = ssa.ops.has('trypush') ? [] : [ ...read ].filter(([ , l ]) => { const texts = [ ...l ].filter(isText); return texts.length > 1 || texts.some(u => depth(u) > least); }).map(([ k ]) => k);
+      r.type = `struct hit${groups.length}${r.again.length ? '_' + r.again.length : ''}`;
+      const text = `${r.type} { u64 s;${groups.length ? ` i32 at[${groups.length * 2}];` : ''}${r.again.length ? ` u64 texts[${r.again.length}];` : ''} };`;
+      if (!b.em.extra.some(x => x.text === text)) b.em.extra.push({ text });
+    };
     for (const x of all) b.hits.set(x, r);
     return r;
   };
   // those that get to each other are all places or none is
   B.hit = function (i) {
     if (i.op !== 'callm' && !passes(i) || !this.used) return null;
-    const r = this.hits.get(i);
-    return r === undefined ? decide(this, i) : r;
+    const known = this.hits.get(i), r = known === undefined ? decide(this, i) : known;
+    if (r?.settle && this.spares) r.settle();
+    return r;
   };
   // in C, also for what is known to be nothing here
   B.hitOf = function (x, type) { return this.isConst(x) ? `(${type}){ ${this.av(x).f === N ? 0 : 1} }` : 'v' + x.id; };
@@ -99,6 +105,7 @@ export default B => {
     if (i.x === 'input') return this.assign(i, { av: STRING, rep: 'box', code: v + '.s' });
     const k = i.op === 'getprop' ? 0 : constOf(this.av(i.a[1])).v, n = groups.indexOf(k), at = `${v}.at[${n * 2}]`;
     if (i.op === 'getprop') return this.assign(i, { av: LENGTH, rep: 'i32', code: at });
+    if (this.sliced(i)) return this.assign(i, { av: STRING, rep: 'box', code: this.withSlices(`slice_text(slice_between(${v}.s, ${at}, ${v}.at[${n * 2 + 1}]))`) });
     const sure = !(this.av(i).f & U) && !this.checked(i), code = `${sure ? 'str_sub' : 'hit_text'}(${v}.s, ${at}, ${v}.at[${n * 2 + 1}])`, kept = again.includes(k) && `${v}.texts[${again.indexOf(k)}]`;
     if (!sure && !this.em.extra.some(x => x.text === GROUP)) this.em.extra.push({ text: GROUP });
     if (kept) this.line(`if (!${kept}) ${kept} = ${code};`);
