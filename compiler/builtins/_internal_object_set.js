@@ -146,12 +146,12 @@ ${fast(true)}
     if (trueType == Porffor.TYPES.regexp) if (__Porffor_object_regexLiKey(_obj, key)) if (__Porffor_object_regexLiStore(_obj, value)) return value;
     obj = __Porffor_object_underlying(obj);
     if (Porffor.type(obj) != Porffor.TYPES.object) {${strict ? '' : `
-      if (trueType == Porffor.TYPES.undefined) throw new TypeError('Cannot set property of undefined');`}
+      if (trueType == Porffor.TYPES.undefined) __Porffor_object_refuseNil(_obj, key, 1);`}
       return value;
     }
   }
 
-  if (Porffor.IR.ptr(obj) == 0) throw new TypeError('Cannot set property of null');
+  if (Porffor.IR.ptr(obj) == 0) __Porffor_object_refuseNil(_obj, key, 1);
 
   key = ecma262.ToPropertyKey(key);
   if (trueType == Porffor.TYPES.stringobject) if (__Porffor_string_ownGet(_obj, key) !== undefined) ${fail}
@@ -208,12 +208,12 @@ ${fast(false)}
     if (trueType == Porffor.TYPES.stringobject) if (__Porffor_string_ownGet(_obj, key) !== undefined) ${fail}
     obj = __Porffor_object_underlying(obj);
     if (Porffor.type(obj) != Porffor.TYPES.object) {${strict ? '' : `
-      if (trueType == Porffor.TYPES.undefined) throw new TypeError('Cannot set property of undefined');`}
+      if (trueType == Porffor.TYPES.undefined) __Porffor_object_refuseNil(_obj, key, 1);`}
       return value;
     }
   }
 
-  if (Porffor.IR.ptr(obj) == 0) throw new TypeError('Cannot set property of null');
+  if (Porffor.IR.ptr(obj) == 0) __Porffor_object_refuseNil(_obj, key, 1);
 ${ordinary(false)}
 };
 `;

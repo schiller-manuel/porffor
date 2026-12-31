@@ -5006,18 +5006,20 @@ ${toStr ? `
 // internal throws construct a standard error (message jsval at +0, like the error
 // builtins) so a caught internal error behaves identically to a \`new X(msg)\` one
 ${sti}u32 porf_alloc(u32 bytes, u32 typeId);
-PORF_NORETURN ${st}void porf_throw_new(i32 errType, u32 msgId) {
+PORF_NORETURN ${st}void porf_throw_with(i32 errType, jsbits text) {
   const u32 p = porf_alloc(8, (u32)errType);
-  *(jsbits*)(MEM + p) = JV_PATTERN | ((u64)${TYPES.bytestring} << 43) | msgId;
+  *(jsbits*)(MEM + p) = text;
   porf_throw(porf_box((f64)p, errType));
 }
+PORF_NORETURN ${st}void porf_throw_new(i32 errType, u32 msgId) { porf_throw_with(errType, JV_PATTERN | ((u64)${TYPES.bytestring} << 43) | msgId); }
 // with a text only programs that can throw it carry
-PORF_NORETURN ${st}void porf_throw_text(i32 errType, const char* text) {
+${st}u32 porf_text(const char* text) {
   const u32 n = (u32)strlen(text), s = porf_alloc(4 + n, ${TYPES.bytestring});
   *(u32*)(MEM + s) = n;
   memcpy(MEM + s + 4, text, n);
-  porf_throw_new(errType, s);
+  return s;
 }
+PORF_NORETURN ${st}void porf_throw_text(i32 errType, const char* text) { porf_throw_new(errType, porf_text(text)); }
 // a call of something that is none
 PORF_NORETURN ${st}void porf_throw_nonfn(jsval fn) {
   porf_throw_text(${TYPES.typeerror}, porf_jv_eq(fn, JV_UNDEFINED) ? "undefined is not a function" : porf_nullish(fn) ? "null is not a function" : "value is not a function");
@@ -5659,6 +5661,16 @@ ${sti}__attribute__((always_inline)) jsval porf_str_concat(jsval a, jsval b) {
     memcpy(out, MEM + pb + 4, (size_t)lb * 2);
   }
   return porf_box((f64)s, ${TYPES.string});
+}
+
+// for what is asked of null and undefined, name: how errors call the property, undefined for none
+PORF_NORETURN ${st}void porf_throw_nil(int null, jsval name, int sets) {
+  char start[48];
+  const int named = (name.type | 0x80) == ${TYPES.bytestring};
+  snprintf(start, sizeof(start), "Cannot %s properties of %s%s", sets ? "set" : "read", null ? "null" : "undefined", !named ? "" : sets ? " (setting '" : " (reading '");
+  jsval text = porf_box((f64)porf_text(start), ${TYPES.bytestring});
+  if (named) text = porf_str_concat(porf_str_concat(text, name), porf_box((f64)porf_text("')"), ${TYPES.bytestring}));
+  porf_throw_with(${TYPES.typeerror}, porf_pack(text));
 }
 
 // rope:   [len u32 @0][buf u32 @4][flat u32 @8], the first len chars of buf, flat once made

@@ -107,7 +107,7 @@ export const __Array_from = function (this: any, items: any, mapper: any = undef
   // 3. Else, if IsCallable(mapper) is false, throw a TypeError exception; else let mapping be true.
   const mapping: boolean = Porffor.type(mapper) != Porffor.TYPES.undefined;
   if (mapping) if (typeof mapper != 'function') throw new TypeError('Called Array.from with a non-function mapper');
-  if (items == null) throw new TypeError('Argument cannot be nullish');
+  if (items == null) throw new TypeError(items === undefined ? 'undefined is not iterable (cannot read property Symbol(Symbol.iterator))' : 'object null is not iterable (cannot read property Symbol(Symbol.iterator))');
 
   if (!custom) if (__Porffor_iterator_inPlace(Porffor.type(items))) {
     const out: any[] = Porffor.array.new(4);
@@ -214,7 +214,6 @@ export const __Array_fromAsync = async function (this: any, items: any, mapper: 
   // 3.b. Else, if IsCallable(mapper) is false, throw a TypeError exception; else let mapping be true.
   const mapping: boolean = Porffor.type(mapper) != Porffor.TYPES.undefined;
   if (mapping) if (typeof mapper != 'function') throw new TypeError('Called Array.fromAsync with a non-function mapper');
-  if (items == null) throw new TypeError('Argument cannot be nullish');
 
   // c. Let usingAsyncIterator be ? GetMethod(asyncItems, %Symbol.asyncIterator%).
   const usingAsyncIterator: any = items[Symbol.asyncIterator];

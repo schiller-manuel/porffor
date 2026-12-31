@@ -265,11 +265,11 @@ export default (fn, body, rootScope) => {
   const RECEIVER = {};
   const fail = (kind, text) => { emit('intrinsic', [], { path: 'throw', kind, text }); dead(); };
   const receiver = () => {
-    const x = emit('this'), { type } = fn.thisType, bad = `${fn.method} expects 'this' to be `;
+    const x = emit('this'), { type } = fn.thisType, name = fn.method.replace(/\.Symbol_(\w+)/, '[Symbol.$1]');
     if (type === TYPES.string) {
       const none = block(), some = block();
       branch(emit('bin', [ x, constant(null) ], '=='), none, some);
-      start(none); fail('TypeError', bad + 'non-nullish');
+      start(none); fail('TypeError', name + ' called on null or undefined');
       start(some);
       return own('__Porffor_this_string', [ x ]);
     }
@@ -291,7 +291,7 @@ export default (fn, body, rootScope) => {
       start(mine); write(t, type === TYPES.function ? x : constant(type === TYPES.number ? 0 : false)); jump(end);
       start(not);
     }
-    fail('TypeError', `${bad}a ${TYPE_NAMES[type].replace('__Porffor_', '')}`);
+    fail('TypeError', `${name} ${[ TYPES.number, TYPES.boolean ].includes(type) ? 'requires that \'this\' be' : 'expects \'this\' to be'} a ${TYPE_NAMES[type].replace('__Porffor_', '')}`);
     seal(end); start(end);
     const v = read(t);
     if (type !== TYPES.function) v.t = fn.thisType;
@@ -395,7 +395,7 @@ export default (fn, body, rootScope) => {
       return { o, get: () => { const i = emit('rawlen', [ o ]); i.t = I32; return i; }, set: v => { emit('setrawlen', [ o, cast(v, I32) ]); } };
     if (!left.computed) return { o, get: () => { const own = methodOf(o, left.property.name, '$get'); if (own) { const i = emit('libcall', [ o ], { name: own, thisv: true }); i.t = lib.gives(own); return i; } return emit('getprop', [ o ], left.property.name); }, set: v => { emit('setprop', [ o, v ], left.property.name); } };
     let k = expr(left.property);
-    if (both && !lib && !primitive(left.property)) { rt('coercible', [ o ]); k = toPrim(left.property, k, 'string'); }
+    if (both && !lib && !primitive(left.property)) { rt('coercible', [ o ], { of: k }); k = toPrim(left.property, k, 'string'); }
     if (lib && o.t?.type === TYPES.array && !o.t.narrowed && o.t.ir === 'jsval' && (k.t ? k.t.type === TYPES.number : k.op === 'const' && typeof k.x === 'number')) return { o, get: () => emit('rawelem', [ o, k ]), set: v => { emit('setrawelem', [ o, k, v ]); } };
     if (lib && (!o.t || o.t.narrowed && o.t.type > 5 && o.t.type !== TYPES.string && o.t.type !== TYPES.bytestring) && (k.t ? k.t.type === TYPES.number : k.op === 'const' && typeof k.x === 'number')) return { o, get: () => emit('anyelem', [ o, k ]), set: v => { own('__Porffor_object_setStrict', [ o, k, v ]); } };
     if (lib && (!o.t || o.t.narrowed && o.t.type > 5 && o.t.type !== TYPES.string && o.t.type !== TYPES.bytestring)) return { o, get: () => own('__Porffor_object_get', [ o, k ]), set: v => { own('__Porffor_object_setStrict', [ o, k, v ]); } };
@@ -1680,7 +1680,7 @@ const finish = (blocks, guards, read, unset) => {
     b.vars = null;
   });
   for (const x of instrs) {
-    if (replaced.size) x.a = x.a.map(get);
+    if (replaced.size) { x.a = x.a.map(get); if (x.op === 'rt' && x.x.of) x.x.of = get(x.x.of); }
     const { a } = x;
     for (let n = 0; n < a.length; n++) if (n === 0 || a.indexOf(a[n]) === n) { const y = a[n]; if (y.uses === NONE) y.uses = [ x ]; else y.uses.push(x); }
   }

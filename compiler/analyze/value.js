@@ -161,7 +161,7 @@ export const symbolName = s => {
   return k;
 };
 export const isSymbolName = key => typeof key === 'string' && key[0] === '\0' && key[1] === '@' && namedSymbols.has(key);
-export const keyText = key => isSymbolName(key) ? `Symbol(${symbolOf(key).description ?? ''})` : key;
+export const keyText = key => isSymbolName(key) ? `Symbol(${symbolOf(key).description ?? ''})` : isPrivate(key) ? key.slice(key.indexOf('#')) : key;
 export const nameOf = key => !isSymbolName(key) ? key : symbolOf(key).description ? `[${symbolOf(key).description}]` : '';
 export const symbolOf = key => namedSymbols.get(key);
 export const isTyped = c => !c.loose && !c.realm && c.kind !== 'native' && c.kind !== 'host' && c.kind !== 'error';

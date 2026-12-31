@@ -1342,7 +1342,7 @@ export const __Porffor_object_preventExtensions = (obj: any): void => {
 };
 
 export const __Porffor_object_setPrimitiveStrict = (obj: any, key: any, value: any): any => {
-  if (obj == null) throw new TypeError('Cannot set property of null');
+  if (obj == null) __Porffor_object_refuseNil(obj, key, 1);
   if (!__Porffor_object_setWithReceiver(__Porffor_object_getPrototypeWithHidden(obj, Porffor.type(obj)), key, value, obj)) __Porffor_object_refuseWrite(obj, key, obj);
   return value;
 };
@@ -1882,9 +1882,9 @@ export const __Porffor_object_get = (_obj: any, key: any): any => {
     if (trueType == Porffor.TYPES.proxy) return __Porffor_proxy_get(_obj, ecma262.ToPropertyKey(key), _obj);
   }
   if (trueType == Porffor.TYPES.object) {
-    if (Porffor.IR.ptr(obj) == 0) throw new TypeError('Cannot get property of null');
+    if (Porffor.IR.ptr(obj) == 0) __Porffor_object_refuseNil(_obj, key, 0);
   } else {
-    if (trueType == Porffor.TYPES.undefined) throw new TypeError('Cannot get property of null');
+    if (trueType == Porffor.TYPES.undefined) __Porffor_object_refuseNil(_obj, key, 0);
     if (Porffor.fastAnd(Porffor.type(key) == Porffor.TYPES.number, trueType >= Porffor.TYPES.uint8clampedarray, trueType <= Porffor.TYPES.float64array)) return __Porffor_typedArray_getIndex(_obj, key);
     if (trueType == Porffor.TYPES.regexp) {
       key = ecma262.ToPropertyKey(key);
@@ -2628,9 +2628,9 @@ export const __Porffor_object_get_withHash = (_obj: any, key: any, hash: i32): a
     if (trueType == Porffor.TYPES.proxy) return __Porffor_proxy_get(_obj, key, _obj);
   }
   if (trueType == Porffor.TYPES.object) {
-    if (Porffor.IR.ptr(obj) == 0) throw new TypeError('Cannot get property of null');
+    if (Porffor.IR.ptr(obj) == 0) __Porffor_object_refuseNil(_obj, key, 0);
   } else {
-    if (trueType == Porffor.TYPES.undefined) throw new TypeError('Cannot get property of null');
+    if (trueType == Porffor.TYPES.undefined) __Porffor_object_refuseNil(_obj, key, 0);
     if (trueType == Porffor.TYPES.regexp) if (__Porffor_object_regexLiKey(_obj, key)) return Porffor.IR.loadI32(_obj, 8);
     // own elements are not in the underlying object
     if (Porffor.fastOr(trueType == Porffor.TYPES.array, __Porffor_object_isStringType(trueType), Porffor.fastAnd(trueType >= Porffor.TYPES.uint8clampedarray, trueType <= Porffor.TYPES.float64array))) return __Porffor_object_get(_obj, key);
@@ -3014,6 +3014,16 @@ export const __Porffor_object_set_icMiss = (_obj: any, key: any, value: any, has
 
 // what errors say. how they name a property
 export const __Porffor_object_keyText = (key: any): any => Porffor.type(key) == Porffor.TYPES.symbol ? Porffor.callThis(__Symbol_prototype_toString, key) : key;
+// for keys that aren't converted yet
+export const __Porffor_object_nameOf = (key: any): any => {
+  if (Porffor.object.isObject(key)) return undefined;
+  return Porffor.type(key) == Porffor.TYPES.symbol ? __Porffor_object_keyText(key) : ecma262.ToString(key);
+};
+// null and undefined have no properties
+export const __Porffor_object_refuseNil = (obj: any, key: any, sets: i32): void => {
+  const name: any = __Porffor_object_nameOf(key);
+  Porffor.c`porf_throw_nil(!porf_jv_eq(${obj}, JV_UNDEFINED), ${name}, ${sets});`;
+};
 export const __Porffor_object_joined = (before: any, text: any, after: any): any => __Porffor_strcat(__Porffor_strcat(before, text), after);
 
 // the first of obj and what it inherits from that has key, null for none
@@ -3211,7 +3221,7 @@ export const __Porffor_object_defineAccessor = (obj: any, key: any, get: any, se
 };
 
 export const __Porffor_primitive_canDelete = (obj: any, key: any): boolean => {
-  if (obj == null) throw new TypeError('Cannot delete property of null');
+  if (obj == null) throw new TypeError('Cannot convert undefined or null to object');
   if ((Porffor.type(obj) | 0b10000000) != Porffor.TYPES.bytestring) return true;
   key = ecma262.ToPropertyKey(key);
   return __Porffor_string_ownGet(obj, key) === undefined;

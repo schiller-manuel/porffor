@@ -663,8 +663,7 @@ export default B => {
       case 'restargs': return skip || this.c.argc !== null ? undefined : done(this.listGiven('rest', this.av(i)));
       case 'coercible': {
         if (this.early.has(i)) return this.readEarly(i);
-        const x = v(0);
-        if (x.av.f & NIL) this.throwNil(x, i);
+        if (this.asksNil(i)) this.throwNil(v(0), i);
         return;
       }
       case 'given': for (const [ o, k ] of i.x.list) this.given(o, k); return;
@@ -702,7 +701,7 @@ export default B => {
           return { text: `set${f.id} ${c.id}`, v: { sets: this.live(c, f.setter, p.code), of: f.cls } };
         }, f => this.callSetter(i, name, f.sets, v(1), v(3), f.of)));
         const p = any(this.temp('u64', em.conv(this.builtin('__Object_getPrototypeOf', [ v(0) ]), 'box')));
-        this.line(`if (UNLIKELY(${p.code} == NULL_B)) ${this.throwText('TypeError', 'Cannot set property of null')}`);
+        this.line(`if (UNLIKELY(${p.code} == NULL_B)) throw_nil(1, ${this.propertyOf(i)}, 1);`);
         const key = constOf(v(2).av) ? v(2) : any(this.temp('u64', em.conv(this.builtin('__ecma262_ToPropertyKey', [ v(2) ]), 'box')));
         const ok = this.builtin('__Porffor_object_setWithReceiver', [ p, key, v(3), v(1) ], BOOLEAN);
         if (!this.f.strict) return this.line(`(void)${em.conv(ok, 'b')};`);

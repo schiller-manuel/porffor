@@ -819,7 +819,7 @@ export class Body {
   effect(i) { return this.checked(i) || this.acts(i); }
   // passed: it didn't throw the first time
   acts(i, passed = false) {
-    if (i.op === 'rt' && i.x.name === 'coercible') return !!this.early.get(i)?.runs || !passed && (this.av(i.a[0]).f & NIL) !== 0;
+    if (i.op === 'rt' && i.x.name === 'coercible') return !!this.early.get(i)?.runs || !passed && this.asksNil(i);
     if (i.op === 'rt' && i.x.name === 'ctorret') return (this.av(i.a[1]).f & TDZ) !== 0 || (this.av(i.a[0]).f & ~(U | O)) !== 0;
     if (i.op === 'intrinsic') return !/^(IR\.(load|ptr|f32|bits)|argc$|type$|fast|as$|array\.has$|regex\.[cg]|text\.(index|sub)$)/.test(i.x.path);
     if (this.onlyGives(i) || i.op === 'call' && this.idle(i)) return false;
@@ -853,6 +853,8 @@ export class Body {
     }
     return idles.get(i);
   }
+  // a coercible before a key is converted: when that does nothing, what uses the key checks and says it
+  asksNil(i) { return (this.av(i.a[0]).f & NIL) !== 0 && !(i.x.of && !(this.av(i.x.of).f & O) && !this.av(i.x.of).o.length); }
   // other code relies on the check even when the value is unused
   checked(i) { return this.fast && this.v.checks.has(i) && (i.uses.length > 0 || this.early.has(i)); }
   known(i) { return this.isConst(i) && !this.checked(i); }
@@ -1621,13 +1623,19 @@ export class Body {
   throwNil(v, i) {
     const test = { ref: `${v.code} < 2`, box: `ISNIL(${v.code})`, f64: `BD(${v.code}) == UNDEF_N`, ti: `${v.code} == UNDEF_N` }[v.rep];
     if (!test) return;
-    const { f } = v.av, set = /^set/.test(i.op);
-    const target = f & N && f & U ? null : f & N ? 'null' : 'undefined';
-    const text = t => this.throwText('TypeError', `Cannot ${set ? 'set' : 'read'} property of ${t}`);
-    if (target) return this.line(`if (UNLIKELY(${test})) ${text(target)}`);
+    const { f } = v.av;
+    this.named();
     // out of line, there are many of these
-    const isNull = v.rep === 'ref' ? `${v.code} == 0` : this.wideCode(v.code) ? `${this.wideCode(v.code)}.type` : `${v.code} == NULL_B`;
-    this.line(`if (UNLIKELY(${test})) throw_nil(${isNull}, ${[ 'null', 'undefined' ].map(t => this.link.message(`Cannot ${set ? 'set' : 'read'} property of ${t}`)).join(', ')}, ${this.link.errorType('TypeError')});`);
+    const isNull = !(f & U) ? 1 : !(f & N) ? 0 : v.rep === 'ref' ? `${v.code} == 0` : this.wideCode(v.code) ? `${this.wideCode(v.code)}.type` : `${v.code} == NULL_B`;
+    this.line(`if (UNLIKELY(${test})) throw_nil(${isNull}, ${this.propertyOf(i)}, ${+/^set/.test(i.op)});`);
+  }
+  // how errors call the property that i reads or writes
+  propertyOf(i) {
+    const of = /elem$/.test(i.op) ? i.a[1] : i.x?.of, k = of && !(i.x?.of && this.av(of).o.length) ? this.val(of) : null, known = k && constOf(k.av);
+    const key = known ? typeof known.v === 'symbol' ? symbolName(known.v) : String(known.v) : i.op === 'rt' ? i.x.call?.x.key : i.x?.key ?? i.x;
+    if (!k || known) return typeof key === 'string' ? this.em.str(keyText(key)) : 'JV_UNDEFINED_BITS';
+    if (!k.av.o.length && !(k.av.f & (O | BIG | SYM))) return this.str(k);
+    return this.em.conv(this.builtin('__Porffor_object_nameOf', [ k ]), 'box');
   }
   wideCode(code) { return /^(?:porf_pack|pk_obj|pk_num)\((\w+)\)$/.exec(code)?.[1] ?? null; }
   named() { if (!this.em.names) { this.em.names = true; this.link.include('__ecma262_ToString'); } }
