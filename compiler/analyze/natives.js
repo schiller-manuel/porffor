@@ -411,17 +411,21 @@ const reparents = (a, name, args) => {
   if (set) for (const x of (args[3] ?? args[0]).o) a.moved(x);
   if (set ? (args[3] ?? args[0]).f & O : k === args[0] || args[0].f & O || args[0].o.includes(a.ObjectPrototype)) a.write(a.strays, V.ANY);
 };
+// the language does more with symbols than comparing them
+const shown = (a, thisv, args) => { if (a.secrets !== null) for (const v of [ thisv, ...args ]) if (v?.sym) a.secrets.reveal(v.sym); };
 const LENGTHS = /\.prototype\.(push|unshift|\w*[iI]ndex(Of)?|search)$/;
 // these ignore their receiver
 const STATIC = /^(Object|Reflect|JSON|Math|Number|String|Symbol)\.\w+$/;
 export const generalCall = (a, c, i, name, thisv, args, isNew) => {
   moved(a, name, thisv);
+  if (name !== 'Function.prototype.call') shown(a, thisv, args);
   // classes extending these make their own
   if (!isNew && /^(\w*Array\.(from|of)|Promise\.\w+)$/.test(name) && thisv.o.some(x => x.kind === 'func')) { a.callUnknown([ thisv, ...args ]); return OBJECT; }
   if (!isNew && name === 'Function.prototype.call') return a.callBack(thisv, args[0] ?? UNDEF, args.slice(1));
   if (!isNew) reparents(a, name, args);
   const proxy = isNew && name === 'Proxy' ? proxied(a, args) : null;
   if (proxy) return proxy;
+  if (/^Proxy(\.|$)/.test(name)) a.secrets?.openProxies();
   const known = !isNew && name === 'Function.prototype.apply' ? a.applyBack(c, i, thisv, args[0] ?? UNDEF, args[1] ?? UNDEF) : !isNew && name === 'Reflect.apply' && args.length > 2 ? a.applyBack(c, i, ...args) :
     !isNew || name === 'RegExp' || name === 'Array' || name === 'Object' || name === 'Promise' || name in V.ELEMENTS || ERRORS.includes(name) ? (isNew ? null : holding(a, c, i, name, thisv, args)) ?? effects(a, c, i, name, thisv, args, isNew) : null;
   if (known) return known;
@@ -488,6 +492,7 @@ export const above = (a, v) => {
 };
 export const nativeCall = (a, c, i, name, thisv, args, isNew) => {
   moved(a, name, thisv);
+  shown(a, thisv, args);
   // once general it stays so
   const node = a.now, general = () => generalCall(a, c, i, name, thisv, isNew ? args : turned(a, c, i, name, thisv, args), isNew);
   if (node && !a.frozen) if (PRINTS.test(name)) node.prints = args; else if (SIGNS.has(name)) node.signs = true;

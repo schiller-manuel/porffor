@@ -1,7 +1,7 @@
 // what functions that only look at what they are given tell about it: isObject(x), isString(x), Array.isArray(x)
 import { Instr } from './build.js';
 import { Clone, isTyped, Slot } from './index.js';
-import { constOf, constAV, join, mayFalse, mayTrue, refine, symbolName, withFlags, ANY as ANYTHING, BIG, BOOLEAN, BOT, F, FALSE, N, NIL, NUM, NZ, O, objOf, S, SYM, T, U, UNDEF } from './value.js';
+import { constOf, constAV, hooks, join, mayFalse, mayTrue, refine, symbolName, withFlags, ANY as ANYTHING, BIG, BOOLEAN, BOT, F, FALSE, N, NIL, NUM, NZ, O, objOf, S, SYM, T, U, UNDEF } from './value.js';
 
 const isFunc = x => x?.type === 'FunctionDeclaration' || x?.type === 'FunctionExpression' || x?.type === 'ArrowFunctionExpression';
 const ANY = [ 'any' ]; // true or false, but not known when
@@ -250,24 +250,30 @@ const run = (a, x, c, thisv, args, depth) => {
   return r;
 };
 
-const quietly = (a, run) => {
-  const { frozen, quiet } = a;
+// unsure: gives what to answer instead when it only holds without one of the secrets
+const quietly = (a, run, unsure) => {
+  const { frozen, quiet, secrets } = a, { mixed } = hooks;
   a.quiet ||= frozen ? 2 : 1;
   a.frozen = true;
-  try { return run(); } finally { a.frozen = frozen; a.quiet = quiet; }
+  if (secrets !== null) { secrets.muddled = false; hooks.mixed = sym => secrets.reveal(sym); }
+  try {
+    const r = run();
+    return secrets !== null && secrets.muddled ? unsure() : r;
+  } finally { a.frozen = frozen; a.quiet = quiet; hooks.mixed = mixed; }
 };
 
 // what a function gives when argument at is v and the others are anything, or for this v without arguments.
 // Kept, and worked out again when something it looked at changes
 const answer = (a, x, at, v) => {
   const args = at === 'this' ? [] : Array.from(x.fn.params, (_, n) => n === at ? v : ANYTHING);
-  const work = () => quietly(a, () => { steps = 0; return outcome(a, x, at === 'this' ? v : ANYTHING, args, 0); });
+  const work = () => quietly(a, () => { steps = 0; return outcome(a, x, at === 'this' ? v : ANYTHING, args, 0); }, () => ANYTHING);
   const all = x.answers ??= new Map(), key = `${at} ${v.o.length ? v.o[0].id : 'type ' + v.f}`;
   let s = all.get(key);
   if (!s) {
     if (a.frozen && a.quiet !== 1) return work();
     // prints: that it reads something doesn't matter for how it is stored
     all.set(key, s = new Slot('answer'));
+    s.place = true;
     const i = new Instr('answer', [], () => { const r = work(); a.now = null; a.write(s, r); }, a.main.ssa.blocks[0]), n = { c: a.main, i, queued: false, general: false, last: null };
     i.id = a.main.vals.length;
     i.uses = n.prints = [];
@@ -319,5 +325,5 @@ export const watched = (a, f, thisv, args, seen) => {
   if (f.f || !f.o.length) return seen();
   watch = seen;
   steps = 0;
-  try { quietly(a, () => f.o.forEach(x => outcome(a, x, thisv, args, 0))); } finally { watch = null; }
+  try { quietly(a, () => f.o.forEach(x => outcome(a, x, thisv, args, 0)), seen); } finally { watch = null; }
 };

@@ -431,6 +431,17 @@ export class Emitter {
     const sums = sumsOf(c, c);
     return c.adds = c.ssa.instrs.some(i => i.op === 'ret' && c.reach[i.b.id] && sums.has(i.a[0]));
   }
+  // the versions for symbols nobody else sees, code that doesn't know what it hands on finds them from the general one
+  forSecrets(c) {
+    const { a } = this;
+    if (a.secrets === null || !c.generic || c.secrets !== null) return [];
+    if (!this.secretly) {
+      this.secretly = new Map();
+      for (const t of new Set(a.clones.values())) if (t.generic && t.secrets !== null && t.awake && !t.dropped && t.secrets.every(([ , s ]) => a.secrets.of(s))) { const l = this.secretly.get(t.cls); if (l) l.push(t); else this.secretly.set(t.cls, [ t ]); }
+      for (const l of this.secretly.values()) l.sort((x, y) => y.secrets.length - x.secrets.length);
+    }
+    return this.secretly.get(c.cls) ?? [];
+  }
   signature(c) {
     if (c.sig) return c.sig;
     const { layout, link } = this, { fn } = c;
@@ -440,7 +451,7 @@ export class Emitter {
     const name = (fn.name || fn.label || (fn.program ? 'main' : 'anonymous')).replace(/[^\w$]/g, '_');
     if (sig.generic) {
       const add = (name, kind, type = C.jsval) => p.push({ name, rep: 'box', kind, type, jsval: type === C.jsval });
-      if (has('self') || fn.generator && c.cls?.loose) add('#callee', 'self');
+      if (has('self') || fn.generator && c.cls?.loose || this.forSecrets(c).some(t => t.ssa.instrs.some(i => i.op === 'self' && t.reach[i.b.id]))) add('#callee', 'self');
       if (dynamic) p.push({ name: '#env', rep: 'ref', kind: 'env', type: C.ptr });
       sig.constructs = fn.constructs && !fn.async && !fn.generator;
       if (sig.constructs) { add('#newtarget', 'newt'); add('#this', 'this'); }
@@ -561,6 +572,7 @@ export class Emitter {
     if (c.generic && !c.awake) {
       const b = new Body(this, c, c, null);
       b.begin(c.sig.f);
+      b.line(b.sends());
       // called without new it only throws, which needs no version of it
       b.line(b.needsNew());
       b.line(b.throwText('Error', `${c.fn.jsName || 'a function'} was called by code taken not to`));
@@ -3209,7 +3221,15 @@ export class Body {
     });
     if (this.c.fn.program) this.finishProgram();
     if (this.c.fn.generator) this.points ??= [];
-    this.end(this.needsNew() + (this.c.steps ? this.stepping() : this.points ? this.coroutine() : 'goto Lb0;'));
+    this.end(this.sends() + this.needsNew() + (this.c.steps ? this.stepping() : this.points ? this.coroutine() : 'goto Lb0;'));
+  }
+  sends() {
+    const { c, em } = this;
+    return em.forSecrets(c).map(t => {
+      const { params, call } = em.signature(t), code = new Map(c.sig.params.map(p => [ p.name, p.code ]));
+      const are = t.secrets.map(([ k, s ]) => this.compare('===', { av: ANY, rep: 'box', code: `porf_pack(${code.get('a' + k)})` }, em.constV(s)));
+      return `if (UNLIKELY(${are.join(' && ')})) return ${call}(${params.map(p => code.get(p.name)).join(', ')});\n`;
+    }).join('');
   }
   needsNew() {
     const { sig, fn } = this.c;

@@ -38,6 +38,7 @@ export const proxied = (a, [ target = UNDEF, handler = UNDEF ]) => {
   if (!a.trapped) { a.trapped = new Slot('thrown by traps'); a.trapped.loose = a.trapped.leaked = a.trapped.keep = true; }
   a.rejecting = a.trapped;
   let open = false;
+  if (a.secrets !== null) a.secrets.proxies.add(a.now);
   for (const h of handler.o) {
     a.expose(h);
     for (const name in TRAPS) {
@@ -49,6 +50,7 @@ export const proxied = (a, [ target = UNDEF, handler = UNDEF ]) => {
       if (name !== 'get') continue;
       a.renamed(V.STRING, r);
       if (r.f & O || r.o.some(x => x.kind === 'func' || x.kind === 'native' || x.kind === 'host')) a.answersAll();
+      if (a.secrets !== null) for (const { sym, given } of a.secrets.wanted()) a.write(given, a.callBack(own, objOf(h, h.single), [ target, V.constAV(sym), ANY ]));
     }
   }
   a.rejecting = was;

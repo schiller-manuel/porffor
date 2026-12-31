@@ -8,8 +8,8 @@ const NO_OBJS = [];
 // larger sets are just some object
 const MAX_CLASSES = 100;
 export const MAX_TEXTS = 32;
-// bigints: whether the program has the C for them
-export const hooks = { lost: null, room: null, bigints: false };
+// bigints: whether the program has the C for them, proxies: whether it makes some, mixed: told of a known symbol that is no longer told from others
+export const hooks = { lost: null, room: null, mixed: null, bigints: false, proxies: false };
 
 export class AV {
   constructor(f, lo = 0, hi = 0, s = null, o = NO_OBJS, inst = null, text = 0) {
@@ -189,8 +189,8 @@ const joinObjs = (a, b) => {
 export const join = (a, b) => {
   if (a === b || isBot(b)) return a;
   if (isBot(a)) return b;
-  if (a.sym) a = SYMBOL;
-  if (b.sym) b = SYMBOL;
+  if (a.sym) { hooks.mixed?.(a.sym); a = SYMBOL; }
+  if (b.sym) { hooks.mixed?.(b.sym); b = SYMBOL; }
   let f = a.f | b.f;
   let lo = 0, hi = 0;
   const an = a.f & (I | D), bn = b.f & (I | D);

@@ -578,6 +578,7 @@ export const OTHERS = {
   'Symbol.for': (a, c, i, t, args) => {
     plain(a, args);
     const k = args.length ? constOf(args[0]) : null;
+    if (!k) a.secrets?.openRegistry();
     return k ? constAV(a.realm.natives['Symbol.for'](a.it, undefined, [ k.v ])) : SYMBOL;
   },
   'Error.captureStackTrace': (a, c, i, t, args) => {

@@ -9,6 +9,7 @@ import { constructs, covers, looks, instance, binds, binder } from './inline.js'
 import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, given, taken } from './effects.js';
 import { gives, resultOf } from './returns.js';
 import { settled, later } from './proxies.js';
+import { Secrets, keyOf as secretKey } from './secrets.js';
 import { ANOTHER, ERRORS, kindOf } from '../library/names.js';
 import { TYPES } from '../types.js';
 import { canMatch } from '../emit/regex.js';
@@ -51,6 +52,7 @@ export class Slot {
     // all are set here so objects have one shape
     this.given = this.nz = false;
     this.told = true; // see tellUndefined
+    this.place = false; // what is read from it is what was written, see secrets.js
     this.writers = this.env = this.binding = this.group = this.off = this.cls = this.of = this.part = undefined;
     if (new.target === Slot) slots?.push(this);
   }
@@ -206,6 +208,7 @@ export class Clone {
     this.narrowed = this.kinds = this.suffix = undefined; // see emit/narrow.js
     this.open = this.awake = this.argcs = this.large = this.often = this.adopts = false;
     this.all = null; // what is in its arguments object
+    this.secrets = null; // arguments that are symbols nobody else sees, by index
     this.sloppy = !fn.strict && fn.usesThis && !fn.arrow; // see givenThis
     this.wraps = this.sloppy && fn.wholeThis;
   }
@@ -427,6 +430,7 @@ export class Analysis {
     this.root = root;
     this.targets = new Set(); // of proxies, only traps get to see them
     this.targetsShown = false; // the library reads them for util.inspect
+    this.secrets = null; // only with proxies
     this.absent = new Set(); // fields earlier rounds found to be read before they are set
     this.unsets = new Map(); // reads only possible before that
     this.names = new Map(); // written to each name of loose objects
@@ -499,6 +503,8 @@ export class Analysis {
     }
     // what was only used while evaluating is in nothing's way
     this.live = it.later?.objects;
+    if (V.hooks.proxies) this.secrets = new Secrets(this);
+    V.hooks.mixed = this.secrets && (sym => this.secrets.reveal(sym));
     for (const o of it.allocated) {
       if (!o.made || o.closed || this.protos.has(o) || !this.live?.has(o)) continue;
       const l = this.made.get(o.proto);
@@ -772,6 +778,7 @@ export class Analysis {
     if (!c.realm) c.leaked = true;
       else if (MOVES.test(c.native)) this.write(this.strays, ANY);
       else if (/^Proxy/.test(c.native)) this.answersAll();
+    if (c.realm && this.secrets !== null) this.secrets.met(this.realm.paths.get(c.single) ?? c.native ?? 'other');
     this.retire(c);
     c.why = this.loosening ? this.root_ : this.root_ = this.now;
     c.crowd = this.crowd;
@@ -894,6 +901,7 @@ export class Analysis {
     for (const r of s.readers) this.push(r);
   }
   escape(av) {
+    if (av.sym && this.secrets !== null) this.secrets.reveal(av.sym);
     for (const o of av.o) {
       if (o.realm && o.single && this.given?.size) this.giveOut(null, o.single);
       if (o.realm && !o.leaked && !this.frozen) {
@@ -1129,6 +1137,7 @@ export class Analysis {
     // what was written under names only known at runtime can be there already
     if (!f.exists && this.wild(f.cls, f.name)) { f.absent = true; this.write(f, this.read(f.cls.extra)); }
     f.exists = true;
+    if (this.secrets !== null && isSymbolName(f.name)) this.secrets.reveal(V.symbolOf(f.name));
     if (f.cls.realm && f.cls.kind === 'native') { this.adorned.add(f.cls); for (const n of this.overNatives) this.push(n); }
     this.indexed(f);
     this.maybeGone(f);
@@ -1158,6 +1167,7 @@ export class Analysis {
   defines(name) {
     if (this.defined.has(name)) return;
     this.defined.add(name);
+    if (this.secrets !== null && isSymbolName(name)) this.secrets.reveal(V.symbolOf(name));
     for (const n of this.methodUsers.get(name) ?? []) this.push(n);
   }
   // a proxy can have methods of any name, those of the runtime don't
@@ -1399,6 +1409,7 @@ export class Analysis {
     let s = e.vars.get(b);
     if (!s) {
       e.vars.set(b, s = new Slot(b.name));
+      s.place = true;
       s.env = e;
       s.binding = b;
       for (const x of e.all) this.start(s, this.initial(x, b));
@@ -1512,11 +1523,13 @@ export class Analysis {
     }
     const given = generic ? '' : this.callbacks(cls, args), lit = generic ? '' : this.literals(cls, lits) + given;
     key += lit;
+    const secrets = this.secrets && this.secrets.among(cls, args);
+    if (secrets !== null) key += secretKey(secrets);
     let c = this.clones.get(key);
     if (this.frozen && !(c && (generic || this.takes(c, thisv, args)))) {
       // a fast version knows more about the values than the analysis did, so the key can be that of a version made for other calls
       const per = this.perFn.get(fn), fits = x => x.cls === cls && !x.generic && (x.argc ?? argc) === argc && (!x.custom || x.custom === custom);
-      c = (generic ? this.clones.get(String(cls.id)) : per && [ ...per.list.filter(fits), this.sharedOf(cls) ].find(x => x && this.takes(x, thisv, args))) ?? (this.only ? null : c);
+      c = (generic ? secrets === null ? this.clones.get(String(cls.id)) : null : per && [ ...per.list.filter(fits), this.sharedOf(cls) ].find(x => x && this.takes(x, thisv, args))) ?? (this.only ? null : c);
       if (!c) throw new NoClone('no clone for ' + key);
     }
     const shared = c || generic ? null : this.sharedOf(cls);
@@ -1537,11 +1550,14 @@ export class Analysis {
       if (per.list.length && (per.list.length >= MAX_VERSIONS && per.list.length * ssa.instrs.length > MOST || this.cloned + ssa.instrs.length > this.programSize * 3 + 200000)) {
         if (!generic) return all();
         const g = per.generic;
-        if (g) { this.join(g, cls, 0); this.clones.set(key, g); return g; }
+        if (g) { this.secrets?.giveUp(fn); this.join(g, cls, 0); this.clones.set(key, g); return g; }
       }
       c = this.make(key, cls, ssa, custom, counted ? argc : null, generic, given !== '');
       per.list.push(c);
-      if (generic) per.generic ??= c;
+      if (secrets !== null) {
+        c.secrets = secrets;
+        if (generic) for (const s of [ ...c.args, c.rest, c.thisv, c.newt, c.ret ]) if (s) this.exposeSlot(s);
+      } else if (generic) per.generic ??= c;
     }
     return c;
   }
@@ -1577,7 +1593,8 @@ export class Analysis {
     c.self.av = objOf(cls, cls.single);
     c.argc = argc;
     const n = argc !== null && fn.rest !== null ? Math.max(+fn.rest, argc) : Math.max(fn.params.length, fn.node.params.length, argc);
-    for (let i = 0; i < n; i++) { const s = new Slot('arg' + i); s.given = true; c.args.push(s); }
+    c.ret.place = !fn.async && !fn.generator;
+    for (let i = 0; i < n; i++) { const s = new Slot('arg' + i); s.given = true; s.place = !fn.usesArguments && i < Math.min(fn.params.length, fn.rest ?? Infinity); c.args.push(s); }
     if (fn.rest !== null && argc === null) c.rest = c.args[+fn.rest];
     if (fn.usesArguments && fn.argsObject) c.all = new Slot('arguments');
     if (fn.generator && fn.async) { this.looseSlot(c.ret, true); this.looseSlot(c.thrown, true); }
@@ -1674,6 +1691,7 @@ export class Analysis {
   }
   write(slot, av, first = false) {
     if (this.frozen) return;
+    if (av.sym && this.secrets !== null && (!slot.place || slot.loose && !slot.keep)) this.secrets.reveal(av.sym);
     if (slot.of && !first) this.mix(slot.of);
     if (slot.loose) {
       if (slot.leaked) this.escape(av); else if (slot.open) for (const o of av.o) this.open(o); else if (slot.deep) for (const o of av.o) this.expose(o);
@@ -1723,6 +1741,7 @@ export class Analysis {
       this.now = n;
       c.suspects = null;
       const old = c.vals[i.id];
+      if (this.secrets !== null) this.secrets.check(c, i);
       let av = i.op === 'const' ? this.constant(i) : this.eval(c, i);
       if (av === undefined || av === null) continue;
       if (this.assume && av instanceof AV) av = this.assume(c, i, av);
@@ -2452,7 +2471,7 @@ export class Analysis {
 
   memSlot(c, b) {
     let s = c.mem.get(b);
-    if (!s) c.mem.set(b, s = new Slot(b.name));
+    if (!s) { c.mem.set(b, s = new Slot(b.name)); s.place = true; }
     return s;
   }
 
@@ -2954,6 +2973,10 @@ export class Analysis {
     if ([ ...this.wildOn ].some(seen)) this.write(this.wildSeen, av);
   }
   getProp(c, i, o, key) {
+    if (this.secrets !== null) {
+      if (isSymbolName(key)) { const r = this.secrets.read(o, key); if (r !== null) return r; }
+      if (key === 'for' && o.f & O) this.secrets.openRegistry();
+    }
     if (this.given.has(key) && general(o)) this.giveOut(key, null, this.realm.global);
     let r = BOT;
     if (o.f & O) { this.unknown(); r = this.anything(key); }
@@ -3237,7 +3260,12 @@ export class Analysis {
     this.anySymbol(o, k);
     if (!constOf(k)) for (const x of o.o) if (x.kind !== 'array') this.anyKey(x);
     let r = BOT;
-    if (o.f & O) { this.escape(k); this.unknown(); r = this.anything(); }
+    if (o.f & O) {
+      if (this.secrets !== null && this.texts.has('for') && V.canBe(V.keyFacts(k), 'for')) this.secrets.openRegistry();
+      this.escape(k);
+      this.unknown();
+      r = this.anything();
+    }
     if (this.given.size && (k.f & (S | O) || k.o.length)) {
       const names = this.keyStrings(k), from = this.holders(o);
       if (!names) r = join(r, this.askedFrom(c, from));
@@ -3298,6 +3326,7 @@ export class Analysis {
   isMethod(x) { return x.some && !x.maker && x.native !== '*' && !x.native.endsWith('.prototype.*'); }
   // one of the functions of what is there
   someNative(path) {
+    this.secrets?.met(path);
     const name = OTHERS[path + '.*'] ? path + '.*' : '*';
     return this.keyed('some native ' + name, () => {
       const c = this.newCls('native', this.clsOf(this.realm.FunctionPrototype), 'native');
@@ -4065,7 +4094,7 @@ export class Analysis {
     switch (op) {
       case '===': case '!==': case '==': case '!=': case '<': case '>': case '<=': case '>=': {
         if (op === '==' || op === '!=') for (const [ x, y ] of [ [ a, b ], [ b, a ] ]) if ((x.f & O || x.o.length) && y.f & (NUM | BOOL | S | BIG | SYM)) this.unknown();
-        const r = V.compare(op, a, b);
+        const r = this.secrets !== null && op.length === 3 && this.secrets.differ(a, b) ? op === '!==' : V.compare(op, a, b);
         return r === null ? BOOLEAN : r ? V.TRUE : V.FALSE;
       }
       case '+': {
@@ -4126,7 +4155,8 @@ export class Analysis {
   }
   // whether a version was analyzed for these values
   takes(t, thisv, args) {
-    const n = t.rest ? +t.fn.rest : t.args.length, has = (s, v) => s.loose || V.covers(s.av, v);
+    const n = t.rest ? +t.fn.rest : t.args.length, { secrets } = this;
+    const has = (s, v) => secrets !== null && (secrets.is(s.av) || secrets.is(v)) ? s.av === v || isBot(v) : s.loose || V.covers(s.av, v);
     return has(t.thisv, this.givenThis(t, thisv)) && t.args.every((s, k) => k >= n || has(s, args[k] ?? UNDEF)) && (!t.rest || args.every((v, k) => k < n || has(t.rest, v))) && (!t.all || args.every(v => has(t.all, v)));
   }
   givenThis(t, v) {
@@ -4136,6 +4166,11 @@ export class Analysis {
   // e: what any number of further arguments can be
   callBack(f, thisv, args, e = BOT) {
     if (this.quiet) return ANY;
+    const r = this.called(f, thisv, args, e);
+    if (r.sym && this.secrets !== null) this.secrets.reveal(r.sym);
+    return r;
+  }
+  called(f, thisv, args, e) {
     const many = !isBot(e);
     if (f.f & O || f.o.some(x => x.kind !== 'func' && !(x.kind === 'native' && !(many && !SPREADS.has(x.native))) && !(x.bound && !x.leaked))) { this.escape(f); return this.callUnknown([ thisv, ...args, e ]); }
     const own = f.o.filter(x => x.kind === 'func'), at = this.now;
@@ -4169,7 +4204,7 @@ export class Analysis {
     let r = BOT;
     for (const x of list) {
       if (newt === UNDEF && x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) { this.throws('TypeError'); continue; }
-      const t = this.cloneFor(x, ANY, 0, null, true);
+      const t = this.cloneFor(x, ANY, 0, null, true, args);
       this.awake(t);
       r = join(r, this.calledWith(t, thisv, args, newt));
     }
@@ -4193,7 +4228,7 @@ export class Analysis {
   sweep() {
     const live = new Set(), by = new Map(), all = [ ...new Set(this.clones.values()) ];
     for (const c of all) for (const n of c.callers) { let l = by.get(n.c); if (!l) by.set(n.c, l = []); l.push(c); }
-    const work = all.filter(c => !c.dropped && (c === this.main || c.rooted || c.open || c.generic && c.cls.loose));
+    const work = all.filter(c => !c.dropped && (c === this.main || c.rooted || c.open || c.generic && c.secrets === null && c.cls.loose));
     while (work.length) {
       const c = work.pop();
       if (live.has(c) || c.dropped) continue;
