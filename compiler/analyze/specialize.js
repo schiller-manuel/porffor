@@ -25,7 +25,9 @@ const wantsInt = (c, i, av, depth = 0, seen = new Set()) => depth < 12 && seen.s
   return !(av.f & D) && whole && (COMPARE.has(u.x) || u.x === '-' || u.x === '*');
 });
 
-const asked = (i, depth = 0) => i.uses.some(u => u.op === 'refine' && depth < 3 ? asked(u, depth + 1) : u.op === 'typeof' || i.op !== 'getelem' && (u.op === 'br' || u.op === 'un' && u.x === '!') || u.op === 'bin' && u.x[1] === '=' && /^[=!]/.test(u.x) && (y => y.op === 'const' && y.x == null)(u.a[u.a[0] === i ? 1 : 0]));
+// elements of lists are mostly there, those of other objects are looked up
+const listed = av => av.o.length > 0 && av.o.every(x => x.kind === 'array' || x.kind === 'host' && x.type in ELEMENTS);
+const asked = (c, i, depth = 0) => i.uses.some(u => u.op === 'refine' && depth < 3 ? asked(c, u, depth + 1) : u.op === 'typeof' || !(i.op === 'getelem' && listed(c.vals[i.a[0].id])) && (u.op === 'br' || u.op === 'un' && u.x === '!') || u.op === 'bin' && u.x[1] === '=' && /^[=!]/.test(u.x) && (y => y.op === 'const' && y.x == null)(u.a[u.a[0] === i ? 1 : 0]));
 
 const TEXT = new Set([ 'charCodeAt', 'codePointAt', 'charAt', 'substring', 'substr', 'startsWith', 'endsWith', 'toLowerCase', 'toUpperCase', 'trim', 'trimStart', 'trimEnd', 'padStart', 'padEnd', 'split', 'replace', 'replaceAll', 'localeCompare', 'repeat' ]);
 const wantsString = (c, i, av) => (av.f & (S | O)) === (S | O) && i.uses.some(u => u.op === 'callm' && u.a[0] === i && TEXT.has(u.x.key) && inLoop(c.ssa).has(u.b));
@@ -59,10 +61,10 @@ const assume = a => (c, i, av) => {
     if (wantsString(c, i, av)) return STRING;
     if (constOf(av) || av.lo > MAX32 || av.hi < MIN32 || av.hi === TIME.hi) return av;
     // hashes and the like use all of the range
-    if (i.op === 'getelem' && av.f === (I | U) && av.lo >= 0 && av.hi === 2 ** 32 - 1 && !av.o.length && !asked(i) && (l => l.length > 0 && l.every(x => x.type === 'Uint32Array'))(c.vals[i.a[0].id].o)) return without(av, U);
+    if (i.op === 'getelem' && av.f === (I | U) && av.lo >= 0 && av.hi === 2 ** 32 - 1 && !av.o.length && !asked(c, i) && (l => l.length > 0 && l.every(x => x.type === 'Uint32Array'))(c.vals[i.a[0].id].o)) return without(av, U);
     if (intish(av) && !clean(av) && rounds(a, c, i)) return av;
-    if (intish(av) && !clean(av) && !(av.f & U && asked(i))) return new AV(I, Math.max(av.lo, MIN32), unsigned(av) ? av.hi : Math.min(av.hi, MAX32));
-    if (av.f & I && (av.f & ~I || av.o.length) && !(av.f & (T | F)) && !(av.f & U && asked(i)) && c.general && wantsInt(c.general, i, av)) return new AV(I, Math.max(av.lo, MIN32), Math.min(av.hi, MAX32));
+    if (intish(av) && !clean(av) && !(av.f & U && asked(c, i))) return new AV(I, Math.max(av.lo, MIN32), unsigned(av) ? av.hi : Math.min(av.hi, MAX32));
+    if (av.f & I && (av.f & ~I || av.o.length) && !(av.f & (T | F)) && !(av.f & U && asked(c, i)) && c.general && wantsInt(c.general, i, av)) return new AV(I, Math.max(av.lo, MIN32), Math.min(av.hi, MAX32));
     if (c.general && wantsNumber(c.general, i, av)) {
       const kinds = i.op === 'getelem' ? c.vals[i.a[0].id].o.filter(x => x.kind === 'host' && x.type in ELEMENTS) : [];
       return kinds.length && kinds.every(x => intish(ELEMENTS[x.type].av) && ELEMENTS[x.type].av.hi <= MAX32) ? new AV(I, MIN32, MAX32) : NUMBER;
