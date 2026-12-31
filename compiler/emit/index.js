@@ -24,6 +24,7 @@ import chars from './chars.js';
 import slices from './slices.js';
 import bounds from './bounds.js';
 import spots from './spots.js';
+import carry from './carry.js';
 import narrow from './narrow.js';
 
 export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL4', i64: 'EL8', f64: 'EL8', ti: 'EL8' };
@@ -619,6 +620,8 @@ export class Body {
     this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.spots = this.unsure = this.small = this.tests = this.places = this.part = this.handlers = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
+    this.carries = new Map(); // see carry.js
+    this.carried = new Map();
     this.walked = new Map(); // see ops.js
     this.near = false; // reads check the shape in place
     this.added = null;
@@ -2651,7 +2654,7 @@ export class Body {
   }
 
   passes(b) {
-    if (this.clean || b.ins.length !== 1 || b.ins[0].op !== 'jmp' || b.succs[0].id <= b.id || b === this.c.ssa.blocks[0] || b.phis.some(p => this.used.has(p))) return false;
+    if (this.clean || this.carries.has(b) || b.ins.length !== 1 || b.ins[0].op !== 'jmp' || b.succs[0].id <= b.id || b === this.c.ssa.blocks[0] || b.phis.some(p => this.used.has(p))) return false;
     return !this.views.get(b) && !this.views.get(b.succs[0]) && b.preds.every(p => !this.views.get(p));
   }
   entered(b) { return b.preds.reduce((sum, p, n) => sum + (!this.v.reach[p.id] || !this.v.edges[b.first + n] ? 0 : this.passes(p) ? this.entered(p) : this.views.get(p)?.twice ? 2 : 1), 0); }
@@ -2681,6 +2684,7 @@ export class Body {
       if (this.wide(p)) code = unpacked(code, this.av(p));
       if (code !== 'v' + p.id) moves.push([ this.ctype(p), 'v' + p.id, code ]);
     }
+    moves.push(...this.bring(to, k));
     const region = this.views.get(to), enters = region?.header === to && !region.set.has(from), enter = first + (enters ? this.setViews(region, region.own) + ' ' : '');
     const clean = enters ? region.twice : !!this.clean?.set.has(to), [ keep, test ] = this.tests?.size && this.loops.has(to) && !this.loops.get(to).has(from) ? this.testOf(to, clean) : [ '', '' ];
     const go = `${keep}${test && `if (UNLIKELY(!(${test}))) goto Lb${to.id}; `}goto ${clean ? 'La' : 'Lb'}${to.id};`;
@@ -2784,7 +2788,8 @@ export class Body {
         default: {
           this.line('{');
           const at = this.count, from = this.lines.length;
-          this.instr(i);
+          const r = this.carried.get(i);
+          if (r) this.take(i, r); else this.instr(i);
           // labels of entries need their code out of the braces declaring temporaries
           if (at === this.count) this.lines.pop();
             else if (at + 1 === this.count && this.lines.length === from + 1 && /^(?:v\d+ =|\*|\(void\))/.test(this.lines[from])) this.lines.splice(from - 1, 1);
@@ -2817,6 +2822,7 @@ export class Body {
     this.clean = null;
     this.cuts = null;
     if (this.em.main) return this.libraryBody();
+    this.findCarried();
     this.findBounds();
     if (this.c.fn.program || isWrapper(this.c)) { this.range = [ 0, Infinity ]; this.findCuts(); }
     this.findSpots();
@@ -3023,4 +3029,5 @@ chars(Body.prototype);
 slices(Body.prototype);
 bounds(Body.prototype);
 spots(Body.prototype);
+carry(Body.prototype);
 narrow(Emitter);
