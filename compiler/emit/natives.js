@@ -1,6 +1,7 @@
-import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, LENGTH, TIME, ELEMENTS, join, constOf, isBot, isTyped, int, withFlags, objOf } from '../analyze/value.js';
+import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, BOOL, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, BIGINT, LENGTH, TIME, ELEMENTS, join, constOf, onlyBig, isBot, isTyped, int, withFlags, objOf } from '../analyze/value.js';
 import { hintOf, turns, regexOf, isDate } from '../analyze/natives.js';
 import { valueRep, SIZE, CTYPE } from './layout.js';
+import { hex } from './heap.js';
 import { KIND } from './index.js';
 import { textOf } from './regex.js';
 import { TYPES } from '../types.js';
@@ -19,6 +20,7 @@ const madeAt = (b, i, name) => {
 const dbl = (code, av = NUMBER) => ({ av, rep: 'f64', code, effect: true });
 const i32 = (code, av = LENGTH) => ({ av, rep: 'i32', code, effect: true });
 const bool = code => ({ av: BOOLEAN, rep: 'b', code, effect: true });
+const big = code => ({ av: BIGINT, rep: 'big', code, effect: true });
 
 const arg = (b, args, k) => args[k] ?? b.em.constV(undefined);
 const missing = v => !v || (v.av.f === U && !v.av.o.length);
@@ -57,6 +59,17 @@ const rounding = (fn, round) => (b, i, t, args) => {
     return { av: out, rep, code: `${fn}_${rep}(${x.code})` };
   }
   return dbl(`${fn}_f64(${x.code})`, out);
+};
+// BigInt.asIntN and asUintN
+const wrapped = signed => (b, i, t, args) => {
+  const [ n, v ] = args, bits = n && Math.trunc(constOf(n.av)?.v);
+  if (!v || !onlyBig(v.av) || !(bits >= 0 && bits <= Number.MAX_SAFE_INTEGER)) none();
+  const x = b.em.conv(v, 'big');
+  if (!bits || bits > 64) return big(`porf_big_wrap(${bits}., ${x}, ${signed})`);
+  const low = `porf_big_low(${x})`;
+  if (bits === 64) return big(`porf_big_${signed ? 's' : 'u'}64(${low})`);
+  if (signed) return big(`((u64)((i64)(${low} << ${64 - bits}) >> ${63 - bits}) & ~1ull)`);
+  return big(bits === 63 ? `porf_big_u64(${low} & ${hex((1n << 63n) - 1n)})` : `(${low} << 1 & ${hex((1n << BigInt(bits + 1)) - 2n)})`);
 };
 
 const nil = (b, v) => `if (UNLIKELY(${v.rep === 'ref' ? `${v.code} < 2` : v.rep === 'box' ? `ISNIL(${v.code})` : '1'})) ${b.throwText('TypeError', 'Cannot convert undefined or null to object')}`;
@@ -416,7 +429,7 @@ const table = {
     return string(args.reduce((r, x) => `str_cat(${r}, str_char((u16)${b.int32(x)}))`, 'EMPTY_B'));
   },
   'String': (b, i, t, args) => string(!args.length ? 'EMPTY_B' : args[0].av.f & SYM ? none() : b.str(args[0])),
-  'Number': (b, i, t, args) => !args.length ? b.em.constV(0) : args[0].av.f & BIG ? none() : b.num(args[0]),
+  'Number': (b, i, t, args) => !args.length ? b.em.constV(0) : onlyBig(args[0].av) ? dbl(`porf_big_num(${b.em.conv(args[0], 'big')})`) : args[0].av.f & BIG ? none() : b.num(args[0]),
   'Boolean': (b, i, t, args) => bool(args.length ? `(${b.truth(args[0])})` : '0'),
   'parseInt': (b, i, t, args) => dbl(`str_int(${reads(b, arg(b, args, 0))}, ${missing(args[1]) ? '0' : b.int32(args[1])})`),
   'parseFloat': (b, i, t, args) => dbl(`str_float(${reads(b, arg(b, args, 0))})`),
@@ -425,6 +438,28 @@ const table = {
   'Number.isNaN': (b, i, t, args) => bool(`isnan(${b.f64(onlyNumber(b, args))})`),
   'Number.isFinite': (b, i, t, args) => bool(`isfinite(${b.f64(onlyNumber(b, args))})`),
   'Number.isInteger': (b, i, t, args) => { const x = b.temp('double', b.f64(onlyNumber(b, args))); return bool(`(isfinite(${x}) && trunc_f64(${x}) == ${x})`); },
+  'BigInt': (b, i, t, args, isNew, name) => {
+    const [ v ] = args;
+    if (!v || !b.link.bigints() || v.av.o.length || v.av.f & (NIL | O | SYM)) none();
+    if (onlyBig(v.av)) return v;
+    if (!(v.av.f & ~(BOOL | NUM | NZ))) {
+      const x = b.num(v);
+      return big(x.rep === 'f64' ? `porf_big_from_num(${x.code})` : `((u64)(i64)(${x.code}) << 1)`);
+    }
+    if (v.av.f !== S) none();
+    const s = b.temp('u64', b.str(v)), n = b.temp('u64', `porf_big_parse(up_obj(${s}))`);
+    b.line(`if (UNLIKELY(${n} == 1)) {`);
+    b.genericNative(i, name, t, [ string(s) ], isNew, v => b.line(`${n} = ${b.em.conv(v, 'big')};`));
+    b.line('}');
+    return big(n);
+  },
+  'BigInt.asIntN': wrapped(1),
+  'BigInt.asUintN': wrapped(0),
+  'BigInt.prototype.toString': (b, i, t, [ radix ]) => {
+    const r = missing(radix) ? 10 : constOf(radix.av)?.v;
+    return onlyBig(t.av) && r >= 2 && r <= 36 ? string(`porf_pack(porf_big_text(${b.em.conv(t, 'big')}, ${Math.trunc(r)}))`) : none();
+  },
+  'BigInt.prototype.valueOf': (b, i, t) => onlyBig(t.av) ? t : none(),
   'Number.prototype.toString': (b, i, t, args) => string(missing(args[0]) && !t.av.o.length && !(t.av.f & ~(NUM | NZ)) ? b.str(t) : none()),
   'Number.prototype.toFixed': (b, i, t, args) => {
     const f = missing(args[0]) ? 0 : constOf(args[0].av)?.v;
@@ -737,6 +772,7 @@ const keyOf = (b, v) => {
     if (constOf(v.av)) b.line(`{ static u32 h; if (UNLIKELY(!h)) h = porf_hash_text(${key}); ${hash} = h; }`);
     return { key, hash, find: 'porf_table_find_text' };
   }
+  if (onlyBig(v.av)) return { key, hash: b.temp('u32', `porf_hash_big(${key})`), find: 'porf_table_find_big' };
   return f & (S | NUM | NZ | BIG) ? { key } : { key, hash: b.temp('u32', `porf_hash_word((u32)${key})`), find };
 };
 for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {

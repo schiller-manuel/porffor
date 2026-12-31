@@ -1,15 +1,16 @@
 // how values are kept in C variables and in memory
 import { Field, goesOver } from '../analyze/index.js';
-import { AV, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, BOT, UNDEF, OBJECT, MAX_INT, join, objOf, isStatic, isTyped, isBot, isPrivate, isSymbolName, symbolName, constAV, constOf, unsigned } from '../analyze/value.js';
+import { AV, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, BOT, UNDEF, OBJECT, MAX_INT, join, objOf, isStatic, isTyped, isBot, isPrivate, isSymbolName, symbolName, constAV, constOf, onlyBig, unsigned } from '../analyze/value.js';
 
 const OTHER = U | N | T | F | S | ARGS | O | BIG | SYM | TDZ;
 // b: 0 or 1. ref: null 0, undefined 1 or the address of a typed object. box: any value, NaN-boxed
-// f64 can also be undefined, as a NaN no arithmetic makes. x: never happens
+// f64 can also be undefined, as a NaN no arithmetic makes. big: a big integer, see bigint.js. x: never happens
 export const valueRep = (av, nz = true) => {
   if (isBot(av)) return 'x';
   const num = av.f & NUM;
   if (!num) {
     if (!av.o.length && (av.f & ~BOOL) === 0) return 'b';
+    if (onlyBig(av)) return 'big';
     return (av.f & ~(U | N | ARGS)) === 0 && av.o.every(isTyped) ? 'ref' : 'box';
   }
   if (av.o.length || av.f & OTHER & ~U) return 'box';
@@ -17,13 +18,18 @@ export const valueRep = (av, nz = true) => {
   if (av.lo >= -(2 ** 31) && av.hi <= 2 ** 31 - 1) return 'i32';
   return av.lo >= -MAX_INT && av.hi <= MAX_INT ? 'i64' : 'f64';
 };
-// sometimes undefined or another number: tagged in memory for a cheap check
-export const slotRep = (av, nz = true) => {
+// sometimes undefined or another number: tagged for a cheap check
+export const argRep = (av, nz = true) => {
   const r = valueRep(av, nz);
   return r === 'f64' && av.f & I && !(av.f & D) && !(nz && av.f & NZ) && !unsigned(av) ? 'ti' : r;
 };
-export const SIZE = { __proto__: null, b: 4, ref: 4, i32: 4, i64: 8, f64: 8, ti: 8, box: 8, jv: 16 };
-export const CTYPE = { __proto__: null, b: 'int', ref: 'u32', i32: 'int', i64: 'i64', f64: 'double', ti: 'u64', box: 'u64', jv: 'jsval' };
+// in the heap, where the collector has to know what is an address
+export const slotRep = (av, nz = true) => {
+  const r = argRep(av, nz);
+  return r === 'big' ? 'box' : r;
+};
+export const SIZE = { __proto__: null, b: 4, ref: 4, i32: 4, i64: 8, f64: 8, ti: 8, big: 8, box: 8, jv: 16 };
+export const CTYPE = { __proto__: null, b: 'int', ref: 'u32', i32: 'int', i64: 'i64', f64: 'double', ti: 'u64', big: 'u64', box: 'u64', jv: 'jsval' };
 
 // whether the sign of a zero can be seen
 const PUTS = new Set([ 'setprop', 'setelem', 'defprop', 'defmethod' ]), CALLS = new Set([ 'call', 'callm', 'new', 'super', 'callspread', 'newspread', 'superspread' ]), LEAVES = new Set([ 'throw', 'await', 'yield', 'yieldstar' ]);

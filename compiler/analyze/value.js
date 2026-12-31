@@ -8,7 +8,8 @@ const NO_OBJS = [];
 // larger sets are just some object
 const MAX_CLASSES = 100;
 export const MAX_TEXTS = 32;
-export const hooks = { lost: null, room: null };
+// bigints: whether the program has the C for them
+export const hooks = { lost: null, room: null, bigints: false };
 
 export class AV {
   constructor(f, lo = 0, hi = 0, s = null, o = NO_OBJS, inst = null, text = 0) {
@@ -29,6 +30,7 @@ new AV(0, null, null);
 export const BOT = new AV(0);
 export const UNDEF = new AV(U), NULL = new AV(N), TRUE = new AV(T), FALSE = new AV(F), BOOLEAN = new AV(BOOL);
 export const STRING = new AV(S), ARGUMENTS = new AV(ARGS), OBJECT = new AV(O), BIGINT = new AV(BIG), SYMBOL = new AV(SYM), UNSET = new AV(TDZ);
+export const onlyBig = v => v.f === BIG && !v.o.length && hooks.bigints;
 export const PRIMITIVE = new AV(U | N | T | F | S | I | D | NAN | NZ | BIG | SYM, -Infinity, Infinity);
 export const ANY = new AV(PRIMITIVE.f | O, -Infinity, Infinity);
 export const NUMBER = new AV(I | D | NAN | NZ, -Infinity, Infinity);

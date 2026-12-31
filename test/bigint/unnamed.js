@@ -19,4 +19,10 @@ for (const k of [ 1, 'x', 2 ]) bytes[k] = { valueOf: () => 258 };
 is(bytes.join(), '0,2,2,0', 'elements');
 const shared = new Int32Array(2), f = Object.getOwnPropertyNames(Atomics).find(x => /^ad/.test(x));
 is(Atomics[f](shared, 0, 5) + Atomics.load(shared, 0), 5, 'Atomics');
+
+const isBig = x => typeof x === 'bigint';
+const make = globalThis[[ 'Big', 'Int' ].join('')];
+is(isBig(make(5)), true, 'made from a number');
+is(isBig(make('0x10')), true, 'made from a text');
+is(typeof make(process.argv.length), 'bigint', 'its type');
 console.log('ok');

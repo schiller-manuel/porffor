@@ -6440,6 +6440,12 @@ ${bigints ? `${st}PORF_NOINLINE u32 porf_hash_bigint(jsbits key) {
   return porf_hash_word((u32)(h ^ h >> 32));
 }
 ${st}PORF_NOINLINE i32 porf_table_find_bigint(u32 table, jsbits key, u32 hash) { return porf_table_look(table, key, hash, 2); }
+${sti}u32 porf_hash_big(jsbits key) {
+  if (PORF_BIG_BOXED(key)) return porf_hash_bigint(key);
+  const u64 h = (key ^ key >> 32) * PORF_HASH;
+  return porf_hash_word((u32)(h ^ h >> 32));
+}
+${sti}i32 porf_table_find_big(u32 table, jsbits key, u32 hash) { return PORF_BIG_BOXED(key) ? porf_table_find_bigint(table, key, hash) : porf_table_find(table, key, hash); }
 ` : ''}// for all kinds of keys
 #define PORF_KEY_NUM(key) (((key) & JV_PATTERN) != JV_PATTERN)
 #define PORF_KEY_TEXT(key) (((key) >> 43 | 128) == (JV_PATTERN >> 43 | ${TYPES.bytestring}))

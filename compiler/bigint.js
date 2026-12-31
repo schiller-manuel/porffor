@@ -816,5 +816,14 @@ static PORF_RARE jsbits porf_pack_bigint(f64 v) {
   if (w + ${hex((1n << 42n) - (1n << 32n))} < ${hex((1n << 43n) - (1n << 32n))} && !(w & 1)) return ${hex(HEAD)} | (w >> 1 & ${hex((1n << 42n) - 1n)});
   return ${hex(BLOCK)} | (w & 1 ? w >> 32 : porf_big_block(w));
 }
+static inline jsbits porf_big_pack(u64 w) {
+  return w + ${hex((1n << 42n) - (1n << 32n))} < ${hex((1n << 43n) - (1n << 32n))} && !(w & 1) ? ${hex(HEAD)} | w << 21 >> 22 : porf_pack_bigint(porf_bits_to_f64(w));
+}
+static PORF_NOINLINE u64 porf_big_load_block(u32 p) {
+  const porf_bigint* const b = (porf_bigint*)(MEM + p);
+  if (b->len > 1 || (b->d[0] - b->neg) >> 62 != 0) return PORF_BIG_AT(p);
+  return b->neg ? 0 - (b->d[0] << 1) : b->d[0] << 1;
+}
+static inline u64 porf_big_load(jsbits b) { return PORF_BIG_BOXED(b) ? porf_big_load_block((u32)b) : (u64)((i64)(b << 22) >> 21); }
 // @file
 `;

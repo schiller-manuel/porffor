@@ -58,6 +58,7 @@ export default program => {
   program = prepare(program);
   const link = new Linker(understandNames(program, new Set(names())), { entryName, modular: !!units });
   if (Prefs.p) printLast(program);
+  hooks.bigints = link.bigints();
   const em = emit(program, { module: Prefs.module }, link);
   link.finish(em);
   const typed = em.header(link.own);
