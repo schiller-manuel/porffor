@@ -35,10 +35,14 @@ static inline jsval porf_big_box(u64 w) { return (jsval){ porf_big_pack(w) }; }
 // fail: throws the error of a kind
 export default (fail, gc) => `
 // @file bigint
-PORF_CC jsval ${fail}(i32);
+PORF_CC jsval ${fail}(i32, f64);
 // 0 division by zero, 1 too large, 2 negative exponent, 3 not a whole number, 4 >>>
 PORF_NORETURN static void porf_big_fail(i32 kind) {
-  ${fail}(kind);
+  ${fail}(kind, 0.0);
+  porf_unreachable("BigInt");
+}
+PORF_NORETURN static void porf_big_broken(f64 d) {
+  ${fail}(3, d);
   porf_unreachable("BigInt");
 }
 // room for n digits up to 31, or on with what calls. what only does so at its end saves no registers
@@ -847,7 +851,7 @@ static PORF_NOINLINE u64 porf_big_wrap(f64 bits, u64 w, u32 is_signed) {
 
 static PORF_NOINLINE u64 porf_big_from_far(f64 d) {
   const f64 m = fabs(d);
-  if (!(m < INFINITY) || m != trunc(m)) porf_big_fail(3);
+  if (!(m < INFINITY) || m != trunc(m)) porf_big_broken(d);
   if (m < 18446744073709551616.0) return porf_big_sign(d < 0.0, (u64)m);
   const u64 b = porf_f64_to_bits(m), whole = (b & 0xfffffffffffffull) | 1ull << 52;
   const u32 by = (u32)(b >> 52) - 1075, skip = by >> 6, s = by & 63, at = porf_big_alloc(skip + 2);
@@ -860,7 +864,7 @@ static PORF_NOINLINE u64 porf_big_from_far(f64 d) {
 static inline u64 porf_big_from_num(f64 d) { return fabs(d) < 4611686018427387904.0 && (f64)(i64)d == d ? (u64)(i64)d << 1 : porf_big_from_far(d); }
 // one that fits 64 bits
 static inline i64 porf_big_whole(f64 d) {
-  if (__builtin_expect(!(d >= -9223372036854775808.0 && d < 9223372036854775808.0 && (f64)(i64)d == d), 0)) porf_big_fail(3);
+  if (__builtin_expect(!(d >= -9223372036854775808.0 && d < 9223372036854775808.0 && (f64)(i64)d == d), 0)) porf_big_broken(d);
   return (i64)d;
 }
 // the nearest number

@@ -255,7 +255,7 @@ export const __Porffor_typedArray_init = (ta: any, arg: any, byteOffset: any, le
   const srcIsTA: boolean = Porffor.fastAnd(argType >= Porffor.TYPES.uint8clampedarray, argType <= Porffor.TYPES.float64array);
   if (srcIsTA) {
     len = __Porffor_typedArray_validate(arg);
-    if (__Porffor_typedArray_isBig(t) != __Porffor_typedArray_isBig(argType)) throw new TypeError('Cannot mix BigInt and other types');
+    if (__Porffor_typedArray_isBig(t) != __Porffor_typedArray_isBig(argType)) throw new TypeError('Cannot mix BigInt and other types, use explicit conversions');
     src = arg;
   } else if (argType == Porffor.TYPES.number || !Porffor.object.isObject(arg)) {
     let n: number = 0;
@@ -378,7 +378,7 @@ export const __Porffor_typedArray_speciesCreate = (exemplar: any, a: any, b: any
     else result = Porffor.call(S, [ a, b, c ], null, S);
   const len: i32 = isLength ? __Porffor_typedArray_validateWrite(result) : __Porffor_typedArray_validate(result);
   if (isLength && len < a) throw new TypeError('Species constructor returned a too small typed array');
-  if (__Porffor_typedArray_isBig(Porffor.type(result)) != __Porffor_typedArray_isBig(t)) throw new TypeError('Cannot mix BigInt and other types');
+  if (__Porffor_typedArray_isBig(Porffor.type(result)) != __Porffor_typedArray_isBig(t)) throw new TypeError('Cannot mix BigInt and other types, use explicit conversions');
   return result;
 };
 
@@ -789,7 +789,7 @@ export const __Porffor_typedArray_setSlow = (self: any, source: any, offset: any
   if (Porffor.fastAnd(srcType >= Porffor.TYPES.uint8clampedarray, srcType <= Porffor.TYPES.float64array)) {
     const srcLength: i32 = __Porffor_typedArray_validate(source);
     if (targetOffsetNum + srcLength > targetLength) throw new RangeError('Source is too large');
-    if (__Porffor_typedArray_isBig(t) != __Porffor_typedArray_isBig(srcType)) throw new TypeError('Cannot mix BigInt and other types');
+    if (__Porffor_typedArray_isBig(t) != __Porffor_typedArray_isBig(srcType)) throw new TypeError('Cannot mix BigInt and other types, use explicit conversions');
 
     const targetOffset: i32 = targetOffsetNum;
     if (srcType == t) {

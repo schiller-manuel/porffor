@@ -1,11 +1,11 @@
 // compiler/bigint.js does the work
 
 // what it can't do, kinds as in porf_big_fail
-export const __Porffor_bigint_error = (kind: i32): void => {
+export const __Porffor_bigint_error = (kind: i32, n: f64): void => {
   if (kind == 0) throw new RangeError('Division by zero');
   if (kind == 1) throw new RangeError('Maximum BigInt size exceeded');
   if (kind == 2) throw new RangeError('Exponent must be positive');
-  if (kind == 3) throw new RangeError('Cannot use non-integer as BigInt');
+  if (kind == 3) throw new RangeError('The number ' + ecma262.ToString(n) + ' cannot be converted to a BigInt because it is not an integer');
   throw new TypeError('BigInts have no unsigned right shift, use >> instead');
 };
 
@@ -75,7 +75,7 @@ export const __ecma262_ToBigInt = (argument: any): bigint => {
   //     3. Return n.
   if ((Porffor.type(prim) | 0b10000000) == Porffor.TYPES.bytestring) {
     const n: any = __Porffor_bigint_fromStringOrUndefined(prim);
-    if (Porffor.type(n) == Porffor.TYPES.undefined) throw new SyntaxError('Invalid character in BigInt string');
+    if (Porffor.type(n) == Porffor.TYPES.undefined) throw new SyntaxError('Cannot convert ' + prim + ' to a BigInt');
     return n;
   }
 
@@ -86,7 +86,7 @@ export const __ecma262_ToBigInt = (argument: any): bigint => {
   // Symbol 	Throw a TypeError exception.
   // Undefined 	Throw a TypeError exception.
   // Null 	Throw a TypeError exception.
-  throw new TypeError('Cannot convert to BigInt');
+  throw new TypeError('Cannot convert ' + ecma262.ToString(__Porffor_object_keyText(prim)) + ' to a BigInt');
 };
 
 // 21.2.1.1 BigInt (value)
@@ -146,5 +146,5 @@ export const __Porffor_bigint_binop = (op: i32, a: any, b: any): any => {
     const sb: any = ecma262.ToString(b);
     return sa + sb;
   }
-  throw new TypeError('Cannot mix BigInts and non-BigInts in numeric expressions');
+  throw new TypeError('Cannot mix BigInt and other types, use explicit conversions');
 };
