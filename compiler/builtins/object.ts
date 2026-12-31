@@ -803,10 +803,10 @@ export const __Object_defineProperty = <T>(target: T, prop: any, desc: any): T =
   let writable: any = hasWritable ? !!desc.writable : false;
   const hasGet: boolean = 'get' in desc;
   let get: any = hasGet ? desc.get : undefined;
-  if (hasGet) if (get !== undefined) if (Porffor.type(get) != Porffor.TYPES.function) throw new TypeError('Getter must be a function');
+  if (hasGet) if (get !== undefined) if (typeof get != 'function') throw new TypeError('Getter must be a function');
   const hasSet: boolean = 'set' in desc;
   let set: any = hasSet ? desc.set : undefined;
-  if (hasSet) if (set !== undefined) if (Porffor.type(set) != Porffor.TYPES.function) throw new TypeError('Setter must be a function');
+  if (hasSet) if (set !== undefined) if (typeof set != 'function') throw new TypeError('Setter must be a function');
   if (Porffor.fastOr(hasGet, hasSet)) if (Porffor.fastOr(hasValue, hasWritable)) throw new TypeError('Descriptor cannot define both accessor and data descriptor attributes');
 
   let accessor: boolean = Porffor.fastOr(hasGet, hasSet);
@@ -939,7 +939,7 @@ export const __Object_create = (proto: any, props: any): object => {
 
 
 export const __Object_groupBy = (items: any, callbackFn: any): object => {
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('callbackFn is not a function');
+  if (typeof callbackFn != 'function') throw new TypeError('callbackFn is not a function');
   const out: object = {};
   Porffor.object.setPrototype(out, null);
 
@@ -1126,7 +1126,7 @@ export const __Object_prototype_toString = function (this: any): string | bytest
 export const __Object_prototype_toLocaleString = function (this: any): any {
   if (this == null) throw new TypeError('Object.prototype.toLocaleString called on null or undefined');
   const fn: any = this.toString;
-  if (Porffor.type(fn) != Porffor.TYPES.function) throw new TypeError('toString is not a function');
+  if (typeof fn != 'function') throw new TypeError('toString is not a function');
   return Porffor.callThis(fn, this);
 };
 
@@ -1143,7 +1143,7 @@ export const __Porffor_object_defineGetterSetter = (_this: any, P: any, fn: any,
   const O: any = ecma262.ToObject(_this);
 
   // 2. If IsCallable(getter) is false, throw a TypeError exception.
-  if (Porffor.type(fn) != Porffor.TYPES.function) {
+  if (typeof fn != 'function') {
     if (setter) throw new TypeError('Setter must be a function');
     throw new TypeError('Getter must be a function');
   }
@@ -1191,7 +1191,7 @@ export const __Porffor_object_lookupAccessor = (_this: any, P: any, setter: bool
       // ii. Return undefined.
       // data descriptors have neither, unless Object.prototype does
       const fn: any = setter ? desc.set : desc.get;
-      return Porffor.type(fn) == Porffor.TYPES.function ? fn : undefined;
+      return typeof fn == 'function' ? fn : undefined;
     }
 
     // c. Set O to ? O.[[GetPrototypeOf]]().

@@ -67,7 +67,7 @@ export const __Porffor_iterator_getAsync = (obj: any): any[] => {
 
   const method: any = obj[Symbol.asyncIterator];
   if (Porffor.fastOr(method === undefined, method === null)) return __Porffor_iterator_get(obj);
-  if (Porffor.type(method) != Porffor.TYPES.function) throw new TypeError('Object is not async iterable');
+  if (typeof method != 'function') throw new TypeError('Object is not async iterable');
   const iter: any = method.call(obj);
   if (!Porffor.object.isObject(iter)) throw new TypeError('Iterator is not an object');
   if (Porffor.fastAnd(Porffor.type(iter) == Porffor.TYPES.__porffor_asyncgenerator, __Porffor_object_underlyingIfAny(iter) == null)) return __Porffor_iterator_new(iter, 0, 2);
@@ -200,7 +200,7 @@ export const __Porffor_iterator_close = (rec: any[]): void => {
 
   const ret: any = iter.return;
   if (Porffor.fastOr(ret === undefined, ret === null)) return;
-  if (Porffor.type(ret) != Porffor.TYPES.function) throw new TypeError('Iterator return is not a function');
+  if (typeof ret != 'function') throw new TypeError('Iterator return is not a function');
   const res: any = ret.call(iter);
 
   // async ones are only closed by throws, which cannot await
@@ -224,7 +224,7 @@ export const __Porffor_iterator_closeAsync = async (rec: any[]) => {
 
   const ret: any = iter.return;
   if (Porffor.fastOr(ret === undefined, ret === null)) return;
-  if (Porffor.type(ret) != Porffor.TYPES.function) throw new TypeError('Iterator return is not a function');
+  if (typeof ret != 'function') throw new TypeError('Iterator return is not a function');
   if (!Porffor.object.isObject(await ret.call(iter))) throw new TypeError('Iterator result is not an object');
 };
 
@@ -433,7 +433,7 @@ export const __Porffor_AsyncIterator_prototype_Symbol_asyncDispose = function (t
     if (Porffor.fastOr(ret === undefined, ret === null)) {
       __Porffor_promise_resolve(undefined, promise);
     } else {
-      if (Porffor.type(ret) != Porffor.TYPES.function) throw new TypeError('Iterator return is not a function');
+      if (typeof ret != 'function') throw new TypeError('Iterator return is not a function');
       const wrapper: Promise = __Porffor_promise_create();
       __Porffor_promise_resolve(ret.call(this, undefined), wrapper);
       __Porffor_then(wrapper,

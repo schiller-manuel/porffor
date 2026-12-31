@@ -29,7 +29,7 @@ export const __Map_prototype_clear = function (this: Map): void {
 };
 
 export const __Map_prototype_forEach = function (this: Map, callbackFn: any, thisArg: any = undefined): void {
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('callbackFn is not a function');
+  if (typeof callbackFn != 'function') throw new TypeError('callbackFn is not a function');
 
   let keys: any[] = Porffor.IR.loadI32(this, 0);
   const vals: any[] = Porffor.IR.loadI32(this, 4);
@@ -55,7 +55,7 @@ export const Map = function (iterable: any): Map {
     // a subclass's adder is looked up on its prototype
     if (new.target !== Map) __Porffor_object_setPrototypeFromConstructor(out, new.target);
     const adder: any = __Porffor_object_get(out, 'set');
-    if (Porffor.type(adder) != Porffor.TYPES.function) throw new TypeError('Map.prototype.set is not a function');
+    if (typeof adder != 'function') throw new TypeError('Map.prototype.set is not a function');
 
     for (const x of iterable) {
       if (!Porffor.object.isObject(x)) throw new TypeError('Iterator contains non-object');
@@ -68,7 +68,7 @@ export const Map = function (iterable: any): Map {
 };
 
 export const __Map_groupBy = (items: any, callbackFn: any): Map => {
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('callbackFn is not a function');
+  if (typeof callbackFn != 'function') throw new TypeError('callbackFn is not a function');
   const out: Map = new Map();
 
   let i: i32 = 0;
@@ -110,7 +110,7 @@ export const __Map_prototype_getOrInsert = function (this: Map, key: any, value:
 };
 
 export const __Map_prototype_getOrInsertComputed = function (this: Map, key: any, callbackFn: any): any {
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('callbackFn is not a function');
+  if (typeof callbackFn != 'function') throw new TypeError('callbackFn is not a function');
   if (key === 0) key = 0;
 
   if (!Porffor.callThis(__Map_prototype_has, this, key)) {

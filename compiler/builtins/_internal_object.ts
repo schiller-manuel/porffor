@@ -2904,6 +2904,11 @@ export const __Porffor_object_define = (obj: any, key: any, value: any, flags: i
 };
 
 export const __Porffor_object_defineAccessor = (obj: any, key: any, get: any, set: any, flags: i32): void => {
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    get = __Porffor_proxy_function(get);
+    set = __Porffor_proxy_function(set);
+  }
+
   if (Porffor.type(obj) != Porffor.TYPES.object) {
     if (Porffor.type(obj) == Porffor.TYPES.stringobject) if (__Porffor_string_ownGet(obj, key) !== undefined) throw new TypeError('Cannot redefine property');
     obj = __Porffor_object_underlying(obj);

@@ -477,6 +477,15 @@ export const __Porffor_proxy_isCallable = (proxy: any): boolean => {
   return false;
 };
 
+// for places that only hold functions: one that calls the proxy the way it is called
+export const __Porffor_proxy_function = (f: any): any => {
+  if (Porffor.type(f) != Porffor.TYPES.proxy) return f;
+  if (!__Porffor_proxy_isCallable(f)) return f;
+  return function (this: any, ...args: any[]): any {
+    return Porffor.call(f, args, this, undefined);
+  };
+};
+
 export const __Porffor_proxy_call = (proxy: any, thisArg: any, newTarget: any, ...args: any[]): any => {
   const target: any = __Porffor_proxy_target(proxy);
   const handler: any = __Porffor_proxy_handler(proxy);

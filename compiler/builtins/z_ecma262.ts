@@ -15,7 +15,7 @@ export const __ecma262_ToPrimitive = (input: any, hint: any): any => {
 
   const exoticToPrim: any = input[Symbol.toPrimitive];
   if (exoticToPrim != null) {
-    if (Porffor.type(exoticToPrim) != Porffor.TYPES.function) throw new TypeError('Symbol.toPrimitive is not a function');
+    if (typeof exoticToPrim != 'function') throw new TypeError('Symbol.toPrimitive is not a function');
     const result: any = Porffor.callThis(exoticToPrim, input, hint === undefined ? 'default' : hint);
     if (Porffor.object.isObject(result)) throw new TypeError('Cannot convert an object to primitive');
     return result;
@@ -41,13 +41,13 @@ export const __ecma262_ToPrimitive = (input: any, hint: any): any => {
 
 export const __ecma262_OrdinaryToPrimitive = (input: any, hint: bytestring): any => {
   const first: any = hint == 'string' ? input.toString : input.valueOf;
-  if (Porffor.type(first) == Porffor.TYPES.function) {
+  if (typeof first == 'function') {
     const value: any = Porffor.callThis(first, input);
     if (!Porffor.object.isObject(value)) return value;
   }
 
   const second: any = hint == 'string' ? input.valueOf : input.toString;
-  if (Porffor.type(second) == Porffor.TYPES.function) {
+  if (typeof second == 'function') {
     const value: any = Porffor.callThis(second, input);
     if (!Porffor.object.isObject(value)) return value;
   }

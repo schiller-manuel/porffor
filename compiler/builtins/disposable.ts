@@ -4,13 +4,13 @@ export const __Porffor_using_method = (value: any, hint: i32): any => {
   if (hint == 1) {
     const asyncMethod: any = value[Symbol.asyncDispose];
     if (asyncMethod != null) {
-      if (Porffor.type(asyncMethod) != Porffor.TYPES.function) throw new TypeError('Symbol.asyncDispose is not a function');
+      if (typeof asyncMethod != 'function') throw new TypeError('Symbol.asyncDispose is not a function');
       return asyncMethod;
     }
 
     const syncMethod: any = value[Symbol.dispose];
     if (syncMethod == null) throw new TypeError('Value has no Symbol.asyncDispose or Symbol.dispose method');
-    if (Porffor.type(syncMethod) != Porffor.TYPES.function) throw new TypeError('Symbol.dispose is not a function');
+    if (typeof syncMethod != 'function') throw new TypeError('Symbol.dispose is not a function');
 
     return function (this: any): Promise {
       try {
@@ -24,7 +24,7 @@ export const __Porffor_using_method = (value: any, hint: i32): any => {
 
   const method: any = value[Symbol.dispose];
   if (method == null) throw new TypeError('Value has no Symbol.dispose method');
-  if (Porffor.type(method) != Porffor.TYPES.function) throw new TypeError('Symbol.dispose is not a function');
+  if (typeof method != 'function') throw new TypeError('Symbol.dispose is not a function');
   return method;
 };
 
@@ -134,7 +134,7 @@ export const __Porffor_disposable_usable = (stack: any, type: i32): void => {
 export const __Porffor_disposable_defer = (stack: any, type: i32, onDispose: any, method: any): void => {
   __Porffor_disposable_usable(stack, type);
   const sync: boolean = type == Porffor.TYPES.disposablestack;
-  if (Porffor.type(onDispose) != Porffor.TYPES.function) throw new TypeError(sync ? 'onDispose is not a function' : 'onDisposeAsync is not a function');
+  if (typeof onDispose != 'function') throw new TypeError(sync ? 'onDispose is not a function' : 'onDisposeAsync is not a function');
 
   __Porffor_using_push(__Porffor_disposable_resources(stack), undefined, method, sync ? 0 : 1);
 };
