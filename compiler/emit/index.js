@@ -1818,7 +1818,7 @@ export class Body {
       if (!f) return;
       if (f === 'ro') { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot assign to read only property '${key}'`)); return; }
       if (f.sets) return this.callSetter(i, key, f.sets, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, v);
-      if (f === 'more') return this.line(`${this.em.typedSet()}(TYPED_B | ${o.code}, ${this.em.str(key)}, ${this.em.conv(v, 'box')});`);
+      if (f === 'more') return this.line(`${this.em.typedSet(this.f.strict)}(TYPED_B | ${o.code}, ${this.em.str(key)}, ${this.em.conv(v, 'box')});`);
       if (f.kind === 'array') { this.line(`arr_setlen(${o.code}, ${KIND[this.em.rep(f.elem)]}, ${this.f64(v)});`); return; }
       this.store(f, o.code, this.layout.group(f).off, v);
     }); }, o => rope ? this.ropeSet(i, o, grows) : this.genericSet(i, o, key, v));
@@ -2102,7 +2102,7 @@ export class Body {
     if (grows) return this.ropeSet(i, o, grows, k);
     this.split(o, o => {
       const arrays = this.arrays(o.av), objects = o.av.o.filter(x => x.kind !== 'array');
-      const any = () => this.line(`${this.em.typedSet()}(TYPED_B | ${o.code}, ${this.em.conv(k, 'box')}, ${this.em.conv(v, 'box')});`);
+      const any = () => this.line(`${this.em.typedSet(this.f.strict)}(TYPED_B | ${o.code}, ${this.em.conv(k, 'box')}, ${this.em.conv(v, 'box')});`);
       const array = arrays => this.byKey(k, k => {
         if (arrays.every(x => isBot(x.extra.av)) || !(k.av.f & ~(I | NZ)) && k.av.lo >= 0) return this.putelem(o.code, arrays, this.index(k), v, false, i);
         this.line(`if (UNLIKELY(${this.index(k)} < 0)) {`);

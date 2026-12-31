@@ -1,6 +1,6 @@
 // operations the analysis knows too little about, as syntax over values that exist
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
-import { LENGTH, AV, ARGS, U, S, I, NZ, O, BIG, SYM, BOOL, NUM, NIL, ANY, OBJECT, STRING, NUMBER, BOOLEAN, PRIMITIVE, join, constAV, constOf, isBot, isTyped, isPlain, isPrivate, isSymbolName, symbolOf, symbolName, withFlags, objOf, isStatic, buffers, TDZ, canBe } from '../analyze/value.js';
+import { LENGTH, AV, ARGS, U, S, I, NZ, O, BIG, SYM, BOOL, NUM, NIL, ANY, OBJECT, STRING, NUMBER, BOOLEAN, PRIMITIVE, join, constAV, constOf, isBot, isTyped, hasPrototype, isPlain, isPrivate, isSymbolName, symbolOf, symbolName, withFlags, objOf, isStatic, buffers, TDZ, canBe } from '../analyze/value.js';
 import { valueRep, SIZE, CTYPE } from './layout.js';
 import { TYPES } from '../types.js';
 import { C, piece, num32 } from './c.js';
@@ -920,8 +920,9 @@ export default (Body, Emitter) => {
       }
     });
   };
-  E.typedSet = function () {
-    return this.helper('#typed_set', [ ...box2, { name: '#v', type: C.u64 } ], C.none, b => {
+  E.typedSet = function (strict) {
+    strict = strict && this.layout.types.some(c => c.more && c.kind === 'func');
+    return this.helper(strict ? '#typed_set_strict' : '#typed_set', [ ...box2, { name: '#v', type: C.u64 } ], C.none, b => {
       const { layout } = this;
       key(b);
       b.line(`const u32 o = (u32)to; const u64 s = ISTAG(tk, ${TYPES.symbol}) ? tk : box_str(tk);`);
@@ -936,12 +937,15 @@ export default (Body, Emitter) => {
           b.line('return; }');
           b.line(`if (str_eq(s, ${this.str('length')})) { arr_setlen(o, ${KIND[layout.repOf(layout.group(c.elem))]}, box_num(tv)); return; }`);
         } else for (const f of c.fields.values()) if (f.exists && f.stored) {
-          if (c.kind === 'func' && f.name === 'prototype') continue;
+          if (f.name === 'prototype' && hasPrototype(c)) continue;
           b.line(`if (str_eq(s, ${this.str(f.name)})) {`);
           b.store(f, 'o', layout.group(f).off, v(f.av));
           b.line('return; }');
         }
-        if (c.kind === 'func') b.line(`if (str_eq(s, ${this.str('prototype')})) ${b.throwText('TypeError', "Cannot assign to read only property 'prototype' of a function")}`);
+        if (c.kind === 'func') for (const name of [ 'name', 'length', 'prototype' ]) if (name === 'prototype' ? hasPrototype(c) : !c.fields.get(name)?.exists) {
+          // prototypes that could be replaced are taken not to be
+          b.line(`if (str_eq(s, ${this.str(name)})) ${strict || name === 'prototype' && !c.fn.cls ? b.throwText('TypeError', `Cannot assign to read only property '${name}' of a function`) : 'return;'}`);
+        }
         const g = layout.group(c.more);
         b.line(`if (M(G${g.id}, o, ${g.off}) == JV_UNDEFINED_BITS) {`);
         const made = b.gen({ type: 'ObjectExpression', properties: [] });

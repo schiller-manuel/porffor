@@ -3367,7 +3367,7 @@ export class Analysis {
   named(x) { return isTyped(x) && (x.kind === 'array' || !x.protoSlot && (x.kind === 'object' && x.ctor === true || x.kind === 'func')); }
   // by any name, reading only
   readable(x) { return this.named(x) || isTyped(x) && x.kind === 'object' && !x.protoSlot; }
-  wild(x, key) { return x.extra !== null && x.kind !== 'array' && !(x.kind === 'func' && key === 'prototype') && V.canBe(x.facts, key) && (x.anySymbol || !isSymbolName(key)); }
+  wild(x, key) { return x.extra !== null && x.kind !== 'array' && !(key === 'prototype' && V.hasPrototype(x)) && V.canBe(x.facts, key) && (x.anySymbol || !isSymbolName(key)); }
   anyAccessor(x, k, get, set) {
     this.expose(x);
     if (!x.anyAccess) {
