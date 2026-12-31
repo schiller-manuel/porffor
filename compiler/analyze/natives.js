@@ -207,6 +207,7 @@ const owning = (a, o, k = UNDEF) => {
     if (r !== false) yes = true;
     if (r !== true) no = true;
     if (r !== null) continue;
+    if (a.alters(x, name ? String(name.v) : null, k)) bail();
     if (a.now && !a.frozen) (x.enumerated ??= new Set()).add(a.now);
     a.anyKey(x);
     for (const p of x.insts) for (const n of p.props.keys()) a.field(x, n);
