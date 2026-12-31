@@ -2088,7 +2088,7 @@ export class Analysis {
         for (const x of o.o) {
           if (x.kind === 'array' && isTyped(x) && this.numbers(k) && o.o.every(y => y.kind === 'array') && isBot(this.read(x.extra))) { yes = no = true; continue; }
           const r = s && typeof s.v === 'string' && !/^\d|^__proto__$/.test(s.v) && !this.it.late.has(s.v) ? this.contains(x, s.v) : null;
-          if (r === null && (s || !this.searched(x, k))) this.expose(x);
+          if (r === null && isTyped(x) && (s || !this.searched(x, k))) this.expose(x);
           if (r !== false) yes = true;
           if (r !== true) no = true;
         }
@@ -3184,7 +3184,7 @@ export class Analysis {
         const path = p.maker ? p.native.slice(0, -12) : this.realm.paths.get(p.single);
         if (!(facts & V.homeOf(path)) && !this.isMethod(p)) r = join(r, objOf(this.someNative(path)));
         if (p === x) for (const [ n, { v } ] of p.single?.props ?? []) if (typeof n === 'string' ? V.canBe(facts, n) : !facts) {
-          if (!(v instanceof HObj)) r = join(r, constAV(v)); else if (!v.native) r = join(r, OBJECT);
+          if (!(v instanceof HObj)) r = join(r, constAV(v)); else if (!v.native) r = join(r, objOf(this.clsOf(v)));
             else if (path && v.native !== `${path}.${typeof n === 'string' ? n : '@'}`) r = join(r, objOf(this.clsOf(v)));
         }
         if (!p.added) {

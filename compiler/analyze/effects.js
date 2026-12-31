@@ -593,6 +593,12 @@ for (const [ x, parts ] of [ [ 'Error', [ 'name', 'message' ] ], [ 'RegExp', [ '
   return STRING;
 };
 for (const x of [ 'hasOwnProperty', 'propertyIsEnumerable' ]) OTHERS['Object.prototype.' + x] = (a, c, i, t, args) => { plain(a, args); expose(a, t); return BOOLEAN; };
+// what a wrapper holds, or an error
+for (const [ x, gives ] of [ [ 'String', STRING ], [ 'Number', NUMBER ], [ 'Boolean', BOOLEAN ] ]) for (const k of [ 'valueOf', 'toString' ]) OTHERS[`${x}.prototype.${k}`] = (a, c, i, t, args) => {
+  a.throws('TypeError');
+  if (x === 'Number') { a.throws('RangeError'); plain(a, args); }
+  return k === 'toString' ? STRING : gives;
+};
 // objects are given back
 const asObject = (a, i, x = UNDEF) => {
   let r = join(withFlags(x, x.f & O), a.wrapped(x));
