@@ -1033,7 +1033,14 @@ export const __Object_create = (proto: any, props: any): object => {
   if (proto === __Object_prototype) out = {};
   else {
     if (createdFrom == 0) createdFrom = Porffor.malloc(64);
-    out = __Porffor_object_newFrom(proto, 4, createdFrom + ((Porffor.IR.ptr(proto) >> 4) & 7) * 8);
+    const at: i32 = createdFrom + ((Porffor.IR.ptr(proto) >> 4) & 7) * 8;
+    out = __Porffor_object_newFrom(proto, 4, at);
+    // new doesn't take null for a prototype
+    if (proto === null) if (Porffor.IR.loadU8(out, 5) == 0) {
+      __Porffor_object_setPrototype(out, null);
+      Porffor.IR.storeI32(at, 0, 0);
+      Porffor.IR.storeI32(at, 4, Porffor.IR.loadU16(out, 6));
+    }
   }
 
   if (props !== undefined) __Object_defineProperties(out, props);

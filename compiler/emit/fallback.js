@@ -421,7 +421,10 @@ export default (Body, Emitter) => {
     const p = of && isStatic(of) ? this.constSource(of).v : this.gen(member(this.operand(f), 'prototype'));
     if (site) return this.builtin('__Porffor_object_newFrom', [ p, room, site ], OBJECT).code;
     const o = this.builtin('__Porffor_object_new', [ room ], OBJECT);
-    this.builtinVoid('__Porffor_object_setPrototype', [ o, p ]);
+    const proto = any(this.temp('u64', this.em.conv(p, 'box')), p.av);
+    this.line(`if (ISOBJECT(${proto.code})) {`);
+    this.builtinVoid('__Porffor_object_setPrototype', [ o, proto ]);
+    this.line('}');
     return o.code;
   };
   B.genericPrimitive = function (i, v, hint, done) {
