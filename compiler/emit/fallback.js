@@ -188,12 +188,12 @@ export default (Body, Emitter) => {
   // instead of a shape, for objects that are one
   const DICTIONARY = 2; // no object has this shape
   const nameOf = k => { const x = constOf(k.av); return x && typeof x.v === 'string' && String(Number(x.v)) !== x.v ? x.v : null; };
-  // text: when o could be one, what a key has to be then and what writes the result
+  // text: when o could be one, what a key has to be then and what writes the result, whole: as a text
   B.genericElem = function (i, o, k, text = null) {
     const name = nameOf(k);
     if (name !== null) return this.genericGet(i, o, name);
     if (!(k.av.f & NUM) || !this.used.has(i) || this.known(i) || !this.repeats(i) || isPlain(o.av)) {
-      if (!text) return this.otherElem(i, o, k, isPlain(o.av));
+      if (!text || text.whole && !(k.av.f & ~(NUM | NZ)) && k.rep !== 'box' && !isPlain(o.av)) return this.otherElem(i, o, k, isPlain(o.av));
       this.line(`if (ISSTR(${this.em.conv(o, 'box')}) && ${text.key}) {`);
       text.gives(o);
       this.line('} else {');
@@ -225,16 +225,27 @@ export default (Body, Emitter) => {
     this.f.loops = loops;
     this.line('} }');
   };
-  E.elemAt = function (int) {
-    return this.helper('#elem_at' + (int ? '_int' : ''), [ { name: '#o', type: C.u64 }, { name: '#k', type: int ? C.i64 : C.f64 } ], C.u64, b => {
-      b.line(`const i64 i = ${int ? 'tk' : 'd2idx(tk)'}; const u64 x = (to >> 43) == (${ARRAY_B} >> 43) ? arr_stored((u32)to, (u64)i) : 0; if (LIKELY(x != 0)) return x;`);
+  // jv: from what isn't packed, which only the seldom cases need
+  E.elemAt = function (int, jv = false) {
+    return this.helper('#elem_at' + (int ? '_int' : '') + (jv ? '_jv' : ''), [ { name: '#o', type: jv ? C.jsval : C.u64 }, { name: '#k', type: int ? C.i64 : C.f64 } ], C.u64, b => {
+      const at = int ? 'tk' : 'd2idx(tk)';
+      if (jv) {
+        b.line(`const u64 x = to.type == ${TYPES.array} ? arr_stored((u32)to.val, (u64)${at}) : 0; if (LIKELY(x != 0)) return x;`);
+        b.line(`return ${this.elemAt(int)}(porf_pack(to), tk);`);
+        return;
+      }
+      b.line(`const i64 i = ${at}; const u64 x = (to >> 43) == (${ARRAY_B} >> 43) ? arr_stored((u32)to, (u64)i) : 0; if (LIKELY(x != 0)) return x;`);
+      if (!this.a.inheritNumbers()) b.line('if (ISSTR(to)) return str_at(to, i);');
       b.line('double d; if (ISBUFFER(to) && typed_elem(to, (u64)i, &d)) return BDC(d);');
       b.line(`return ${b.em.conv(b.getAny({ av: ANY, rep: 'box', code: 'to' }, { av: NUMBER, rep: int ? 'i64' : 'f64', code: 'tk' }), 'box')};`);
     });
   };
   // looked: it isn't an element of an array or a buffer
   B.otherElem = function (i, o, k, looked = false) {
-    const int = k.rep === 'i32' || k.rep === 'i64', number = !(k.av.f & ~(NUM | NZ)) && !k.av.o.length && k.rep !== 'box' && !looked, node = number ? { type: 'Value', v: { av: this.full(i), rep: 'box', code: `${this.em.elemAt(int)}(${this.em.conv(o, 'box')}, ${int ? this.em.conv(k, 'i64') : this.f64(k)})`, effect: true } } : memberAt(this.operand(o), this.operand(k)), hidden = number && buffers(o.av) ? [] : this.a.unasked().filter(c => !this.full(i).o.includes(c));
+    const int = k.rep === 'i32' || k.rep === 'i64', numbers = !(k.av.f & ~(NUM | NZ)) && !k.av.o.length, number = numbers && k.rep !== 'box' && !looked;
+    const from = this.em.conv(o, 'box'), jv = /^(?:porf_pack|pk_obj)\((\w+)\)$/.exec(from)?.[1];
+    const node = number ? { type: 'Value', v: { av: this.full(i), rep: 'box', code: `${this.em.elemAt(int, !!jv)}(${jv ?? from}, ${int ? this.em.conv(k, 'i64') : this.f64(k)})`, effect: true } } : memberAt(this.operand(o), this.operand(k));
+    const hidden = number && buffers(o.av) ? [] : this.a.unasked(numbers).filter(c => !this.full(i).o.includes(c));
     if (!hidden.length || !this.used.has(i) || this.known(i)) return number && (!this.used.has(i) || this.known(i)) ? this.line(`(void)${node.v.code};`) : this.give(i, node);
     // nothing says the program makes such a name, calling the result says so
     const r = this.gen(node, this.full(i)), b = this.temp('u64', this.em.conv(r, 'box')), text = 'Function on a builtin object was looked up by a name made at runtime';

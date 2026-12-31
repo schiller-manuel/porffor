@@ -1011,8 +1011,9 @@ export class Analysis {
     if (c.ssa.ops.has('forinkeys')) for (const [ k, l ] of [ ...this.given ]) if (l.some(x => x.o.props.get(k)?.e)) r = join(r, this.givenAs(k, from));
     return r;
   }
-  unasked() {
-    return this.hidden ??= [ ...new Set([ ...this.given.values() ].flat().map(x => this.clsOf(x.v))) ].filter(isTyped);
+  // numbers: only what stands under one
+  unasked(numbers = false) {
+    return (this.hidden ??= [])[+numbers] ??= [ ...new Set([ ...this.given ].filter(([ k ]) => !numbers || String(Number(k)) === k).flatMap(([ , l ]) => l.map(x => this.clsOf(x.v)))) ].filter(isTyped);
   }
   // key: null for any, from: the object it comes from, but: one it does not
   giveOut(key = null, from = null, but = null) {

@@ -2036,7 +2036,7 @@ export class Body {
       if (!inherits && o.av.f & S && k.av.f & NUM && !skip) {
         const kn = k.rep === 'box' ? `ISNUM(${k.code})` : k.av.f & U ? `${k.rep === 'ti' ? k.code : `BD(${k.code})`} != UNDEF_N` : '1';
         const gives = o => text(o, { ...k, av: withFlags(k.av, NUM | NZ, []) });
-        if (o.av.f !== S || o.av.o.length) return this.genericElem(i, o, k, { key: kn, gives });
+        if (o.av.f !== S || o.av.o.length) return this.genericElem(i, o, k, { key: kn, gives, whole: !this.char(i) && !o.slice });
         this.line(`if (${kn}) {`);
         gives(o);
         this.line('} else {');
