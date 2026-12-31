@@ -734,9 +734,11 @@ export const __Array_prototype_push = function (this: any, ...items: any[]): i64
   if (Porffor.type(this) == Porffor.TYPES.array) {
     const arr: any[] = this;
     const arrLen: i32 = arr.length;
-    const u: any = __Porffor_object_underlyingIfAny(arr);
-    if (Porffor.fastAnd(arrLen >= 0, arrLen + itemsLen <= 2147483647, __Porffor_object_indexKeysUsed() == 0, Porffor.fastOr(u == null, !Porffor.object.isInextensible(u)))) {
-      if (u != null) __Porffor_array_setLengthOf(arr, arrLen); // throws for non-writable length
+    let fixed: i32 = 0;
+    const at: i32 = Porffor.IR.ptr(arr);
+    Porffor.c`${fixed} = porf_arr_fixed((u32)${at});`;
+    if (Porffor.fastAnd(arrLen >= 0, arrLen + itemsLen <= 2147483647, __Porffor_object_indexKeysUsed() == 0, fixed == 0)) {
+      if (__Porffor_object_underlyingIfAny(arr) != null) __Porffor_array_setLengthOf(arr, arrLen); // throws for non-writable length
 
       for (let i: i32 = 0; i < itemsLen; i++) {
         arr[arrLen + i] = items[i];

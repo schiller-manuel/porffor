@@ -23,7 +23,7 @@ const ieee754_binary64 = value => {
 
 // inlining these has little perf benefit and significantly increases binary size
 const NEVER_INLINE = new Set([
-  '__Porffor_object_get_icDictionary', '__Porffor_object_set_icDictionary', '__Porffor_object_get_icSlow', '__Porffor_object_get_icMiss', '__Porffor_object_set_icMiss', '__Porffor_object_get_withHash', '__Porffor_object_keyIndexNew', '__Porffor_array_holeGet', '__Porffor_array_undefinedGet',
+  '__Porffor_object_get_icDictionary', '__Porffor_object_set_icDictionary', '__Porffor_object_get_icSlow', '__Porffor_object_get_icMiss', '__Porffor_object_set_icMiss', '__Porffor_object_get_withHash', '__Porffor_object_getPrototypeWithHidden', '__Porffor_object_keyIndexNew', '__Porffor_array_holeGet', '__Porffor_array_undefinedGet',
   '__ecma262_ToNumeric', '__RegExp_prototype_exec', '__Porffor_object_set_icRest', '__Porffor_object_instanceofTypeWalk',
   '__Porffor_proxy_trapAsked', '__Porffor_proxy_getRest', '__Porffor_proxy_setRest', '__Porffor_proxy_hasRest', '__Porffor_proxy_checkGet', '__Porffor_proxy_checkSet', '__Porffor_proxy_checkHas'
 ]);

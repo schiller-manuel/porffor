@@ -324,6 +324,7 @@ export const __Porffor_object_in = (obj: any, prop: any): boolean => {
     if (Porffor.fastOr(obj == null, Porffor.IR.ptr(obj) == Porffor.IR.ptr(lastProto))) break;
 
     if (Porffor.callThis(__Object_prototype_hasOwnProperty, obj, prop)) return true;
+    if (Porffor.type(obj) != Porffor.TYPES.object) if (__Porffor_object_ownElement(obj, ecma262.ToPropertyKey(prop)) == -1) return false;
     lastProto = obj;
   }
 
@@ -648,7 +649,7 @@ export const __Object_freeze = <T>(obj: T): T => {
   }
 
   if (Porffor.type(obj) == Porffor.TYPES.array) {
-    __Porffor_array_mark(obj, 0b0110);
+    __Porffor_array_frozen(obj);
     __Porffor_object_freezeOwn(__Porffor_object_underlying(obj));
     return obj;
   }
