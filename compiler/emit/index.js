@@ -849,6 +849,7 @@ export class Body {
   known(i) { return this.isConst(i) && !this.checked(i); }
   // whether the general version may do it once more after the fast one did it
   again(i) {
+    if (i.op === 'makeenv' || this.c.ssa.none.has(i)) return true;
     if (i.op === 'br' || i.op === 'jmp' || i.op === 'toprim' && this.v.checks.has(i)) return true;
     if (i.op === 'getelem' && buffers(this.av(i.a[0]))) { const k = this.av(i.a[1]); if (!(k.f & ~(NUM | NZ)) && !k.o.length) return true; }
     if (i.op === 'bin' && this.av(i).f & S && !this.unmade(i) || this.c.appends?.has(i)) return false;
@@ -895,7 +896,7 @@ export class Body {
   liveOut() {
     if (this.out) return this.out;
     const { blocks } = this.c.ssa;
-    const env = x => { const d = this.av(x); return !(d instanceof AV) && (x.op === 'env' || !d || !this.layout.dynamic(d)); };
+    const env = x => { const d = this.av(x); return !(d instanceof AV) && (x.op === 'env' || !d || !this.layout.dynamic(d) || this.c.ssa.none.has(x)); };
     const tracked = x => this.used.has(x) && !env(x) && !(this.av(x) instanceof AV && (this.isConst(x) || isBot(this.av(x))));
     this.tracked = tracked;
     const ins = this.liveIn = blocks.map(() => new Set());
@@ -1132,6 +1133,7 @@ export class Body {
     const quiet = (i, set) => {
       if (i.op === 'rt' && i.x.name === 'coercible') return true;
       if (isIter(i)) return this.iterQuiet(i);
+      if (this.c.ssa.none.has(i)) return true;
       switch (i.op) {
         case 'call': {
           const f = this.av(i.a[0]);
@@ -1454,11 +1456,15 @@ export class Body {
   }
   operandsOf(i) {
     if (i.op === 'rt' && (i.x.name === 'iterstep' || i.x.name === 'itervalue') && !this.counts(i.a[0])) return [ i.a[0] ];
+    if (this.c.ssa.none.has(i)) return [];
+    if (i.op === 'makeenv') return this.layout.dynamic(this.av(i)) ? [ ...this.c.ssa.maybe.has(i.a[0]) ? [ i.a[0] ] : [], i.a[1], ...this.startsWith(i).map(([ , x ]) => x) ] : [];
     // what it was compared with is only for the analysis, and may be known on one of the ways here
     if (i.op === 'refine') return i.a.slice(0, 1);
     const t = this.typeTest(i);
     return t ? [ t.x ] : i.a;
   }
+  // what the variables of an environment have when it is made
+  startsWith(i) { return this.a.rootEnv(this.av(i)).slots.map(s => [ s, i.a[i.x.env.indexOf(s.binding) + 2] ]); }
   hasType(v, name) {
     if (localOf(v)) return name === 'object' ? '1' : '0';
     if (v.hit) return name === 'object' ? `(${v.hit}.s != 1)` : name === 'undefined' ? `(${v.hit}.s == 1)` : '0';
@@ -2167,7 +2173,7 @@ export class Body {
   }
   envCode(i) {
     const d = this.av(i);
-    if (d && !this.layout.dynamic(d)) return '0';
+    if (d && !this.layout.dynamic(d) || this.c.ssa.none.has(i)) return '0';
     if (i.op === 'env' && this.c.fn.program) return `(IMG + ${this.em.image.env(i.x ? this.a.envOf(i.x) : d)})`;
     return i.op === 'env' ? this.c.sig.generic ? 'tenv' : 'te' : 'v' + i.id;
   }
@@ -2563,14 +2569,30 @@ export class Body {
       }
       case 'newenv': {
         const d = this.a.rootEnv(this.av(i)), p = this.av(i.a[0]);
-        if (!this.layout.dynamic(d)) return;
+        if (!this.layout.dynamic(d) || this.c.ssa.none.has(i)) return;
         this.line(`v${i.id} = ALLOC(${d.size}); SETCID(v${i.id}, ${d.cid}); M(Env, v${i.id}, 4) = ${p ? this.envRef(i.a[0]) : 0};`);
         this.initEnv(i, d);
         return;
       }
+      case 'makeenv': {
+        const d = this.a.rootEnv(this.av(i)), v = 'v' + i.id, some = this.c.ssa.maybe.has(i.a[0]), vals = [];
+        if (!this.layout.dynamic(d)) return;
+        if (some) this.line(`if (!(${v} = ${this.envCode(i.a[0])})) {`);
+        // first, the collector reads what is in it as soon as something else is allocated
+        for (const [ s, x ] of this.startsWith(i)) {
+          const g = this.layout.group(s), rep = this.layout.repOf(g), none = x === this.c.ssa.unset || isBot(this.av(x));
+          if (none && /^(b|i32|i64)$/.test(rep)) continue;
+          const code = none ? em.literal(UNDEF, rep) : this.as(x, rep, g.av);
+          vals.push(`M(G${g.id}, ${v}, ${s.off}) = ${none || this.isConst(x) || /^v\d+$/.test(code) ? code : this.temp(CTYPE[rep], code)};`);
+        }
+        this.line(`${v} = ALLOC(${d.size}); SETCID(${v}, ${d.cid}); M(Env, ${v}, 4) = ${this.av(i.a[1]) ? this.envRef(i.a[1]) : 0};`);
+        for (const x of vals) this.line(x);
+        if (some) this.line('}');
+        return;
+      }
       case 'copyenv': {
         const d = this.a.rootEnv(this.av(i));
-        if (!this.layout.dynamic(d)) return;
+        if (!this.layout.dynamic(d) || this.c.ssa.none.has(i)) return;
         this.line(`v${i.id} = ALLOC(${d.size}); memcpy(P(v${i.id}, 0), P(v${i.a[0].id}, 0), ${d.size});`);
         // a text can't grow in both
         for (const s of d.slots) { const g = this.layout.group(s); if (g.grows) this.line(`${this.layout.repOf(g) === 'jv' ? 'porf_' : ''}str_seal(M(G${g.id}, v${i.id}, ${s.off}));`); }
@@ -2587,7 +2609,11 @@ export class Body {
       case 'setvar': {
         const { obj, slot } = this.variable(i.a[0], i.x);
         if (this.layout.isConst(slot.av) || isBot(slot.av) || slot.off === undefined) return;
-        return this.store(slot, obj, slot.off, this.val(i.a[1]));
+        const some = this.c.ssa.maybe.has(i.a[0]);
+        if (some) this.line(`if (${obj}) {`);
+        this.store(slot, obj, slot.off, this.val(i.a[1]));
+        if (some) this.line('}');
+        return;
       }
       case 'getmem': {
         const s = this.c.mem.get(i.x);
@@ -2768,7 +2794,7 @@ export class Body {
       if (!this.used.has(p) || this.isConst(p) || this.rep(p) === 'x' || this.homes?.has(p)) continue;
       const src = p.a[k];
       if (this.rep(p) === 'env') {
-        if (!this.layout.dynamic(this.av(p))) continue;
+        if (!this.layout.dynamic(this.av(p)) || this.c.ssa.none.has(p)) continue;
         const code = this.envCode(src);
         if (code !== 'v' + p.id) moves.push([ 'u32', 'v' + p.id, code ]);
         continue;
@@ -2950,7 +2976,7 @@ export class Body {
       if (i.id < from || i.id >= to || !this.used.has(i) || this.homes?.has(i)) continue;
       const rep = this.rep(i);
       if (rep === 'x' || (rep !== 'env' && this.isConst(i)) || i.op === 'env') continue;
-      if (rep === 'env') { if (this.layout.dynamic(this.av(i))) add('u32', `v${i.id}`); continue; }
+      if (rep === 'env') { if (this.layout.dynamic(this.av(i)) && !this.c.ssa.none.has(i)) add('u32', `v${i.id}`); continue; }
       if (CTYPE[rep]) add(this.ctype(i), `v${i.id}`);
     }
     for (const x of this.spares ?? []) if (x.id >= from && x.id < to) add('u64', `spare${x.id} = 0`);

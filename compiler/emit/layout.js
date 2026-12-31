@@ -48,7 +48,7 @@ export const signedZeros = a => {
     if (s.nz) return;
     s.nz = true;
     if (s.part) slot(s.part);
-    for (const w of s.writers ?? []) from(w.c, w.i);
+    for (const w of s.writers ?? []) if (w.i.op === 'makeenv') instr(w.c, w.i.a[w.i.x.env.indexOf(s.binding) + 2]); else from(w.c, w.i);
   };
   const from = (c, i) => {
     c.sees ??= new Uint8Array(c.ssa.instrs.length);
@@ -135,6 +135,7 @@ const asDoubles = (a, layout) => {
           }
           case 'setprop': case 'defprop': if (u.x === 'length') { whole(x); break; } // falls through
           case 'setvar': case 'setmem': case 'ret': case 'object': into(c.nodes[u.id]); break;
+          case 'makeenv': for (const t of writes.get(c.nodes[u.id]) ?? []) if (t.slots.some(s => u.a[u.x.env.indexOf(s.binding) + 2] === i)) like(x, t); break;
           case 'call': case 'callm': case 'new': case 'super': {
             const names = natives(c, u);
             if (names.length && names.every(n => THROUGH.test(n))) on(u);
