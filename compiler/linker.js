@@ -73,6 +73,8 @@ export class Linker {
     this.libraries = new Set();
     this.demanded = new Set(mentions.members);
     this.demandedGlobals = new Set(mentions.globals);
+    // whether the program itself asks values it doesn't know for their constructor
+    this.asksConstructor = mentions.members.has('constructor');
     this.demandedIterators = new Set();
     this.full = new Set();
     this.lazy = [];
@@ -319,9 +321,10 @@ export class Linker {
   }
   uses(type) { if (type != null && (type !== TYPES.bigint || this.mentions.bigints)) this.types.add(type); }
   usesType(name) { return this.types.has(TYPES[/^__(\w+?)_prototype_/.exec(name)?.[1].toLowerCase()]); }
-  // global: maybe from the global object, iterator: maybe from an iterator
-  demand(name, global = false, iterator = false) {
+  // global: maybe from the global object, iterator: maybe from an iterator, library: by a function of the library
+  demand(name, global = false, iterator = false, library = false) {
     this.demanded.add(name);
+    if (name === 'constructor' && !library) this.asksConstructor = true;
     if (global && !name.startsWith('__')) this.demandedGlobals.add(name);
     if (iterator) this.demandedIterators.add(name);
   }
@@ -345,8 +348,8 @@ export class Linker {
           const owner = ownerOf(x);
           if (owner === 'TypedArray' || !typesOf(owner).some(used)) continue;
           this.object(x);
-          // these are made without them
-          if (owner === 'Function' || owner === 'Date') this.include(owner);
+          // these are made without them. what the library does with an array's works without it
+          if (owner === 'Function' || owner === 'Date' || this.asksConstructor && (owner === 'Array' || owner === 'BigInt' || owner === 'ArrayBuffer' && this.definesKey('buffer'))) this.include(owner);
         }
       } else for (const x of [ ...this.prototypeFunctions(key), ...this.prototypeGetters(key) ]) {
         const owner = ownerOf(x);
