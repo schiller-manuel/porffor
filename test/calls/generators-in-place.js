@@ -70,6 +70,15 @@ test('begun before others', '1 3 | 1 0,1 | 0 0 1 1', () => {
   for (const x of sums(n + 1)) s += ' ' + x;
   return s;
 });
+test('Array.from', '0,1,2 |  | 0 1 0 0,1,2,end,3 | TypeError inside 2 | 3 0,1,2 | 0 | 6 0,1', () => {
+  function* bad(k) { for (let i = 0; i < k; i++) { left = k - i; yield i; } throw new TypeError('inside'); }
+  function* inner(k) { for (const x of Array.from(count(k))) yield x; yield* Array.from(count(1)); yield Array.from(nested(3 * n)).slice(0, -6); }
+  let left = 9;
+  const few = [], sizes = Array.from(count(n + 2)), at = k => Array.from(k > 1 ? count(k) : several(k));
+  for (let i = 0; i < 3 * n; i++) few.push(...Array.from(count(i)).filter(x => x !== 1));
+  return [ Array.from(count(3 * n)), Array.from(count(n - 1)), Array.from(inner(n + 1)).join(' '), fails(() => Array.from(bad(2))) + ' ' + (left + n), sizes.length + ' ' + sizes, few.slice(1), at(n).length + ' ' + at(n + 1) ].join(' | ');
+});
+test('Array.from and itself', 'abc acb bac bca cab cba', () => { const perms = l => l.length < 2 ? [ l ] : Array.from(each(l)); function* each(l) { for (const i of count(l.length)) for (const p of perms(l.filter((_, k) => k !== i))) yield [ l[i], ...p ]; } return perms([ 'a', 'b', 'c' ]).map(x => x.join('')).join(' '); });
 test('text grows', '0 01 012 0123', () => { function* g() { let s = ''; for (let i = 0; i < 4 * n; i++) { s += i; yield s; } } const r = []; for (const x of g()) r.push(x); return r.join(' '); });
 test('a big frame', '780 40', () => { function* g(k) { let [ a, b, c, d, e ] = [ 1.5, 2, 'x', null, { v: 1 } ], t = 0; for (let i = 0; i < k; i++) { t += i; yield t; e = { v: e.v + 1 }; a += b; c += 'y'; } yield c.length - 1 + (d ?? 0) + (a - a) + (e.v - k - 1); } let last = 0, k = 0, one = 0; for (const x of g(40 * n)) { one = last; last = x; k++; } return one + ' ' + last; });
 

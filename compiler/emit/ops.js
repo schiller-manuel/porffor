@@ -374,7 +374,7 @@ export default B => {
   const count = (b, kind, type) => kind === 0 ? `LEN((u32)${b})` : kind < 3 ? `SLEN(${b})` : type in ELEMENTS ? `(BUFLEN((u32)${b}) > 0 ? BUFLEN((u32)${b}) : 0)` : `(PORF_ARR_LEN(*(u32*)(MEM + (u32)${b})) - *(i32*)(MEM + (u32)${b} + 16))`;
   B.countOf = function (v, how) {
     if (v.av.f === ARGS) return this.c.argcs ? 'targc' : String(this.c.list.length);
-    if (v.av.o.some(x => isTyped(x) && x.kind !== 'array')) return '0';
+    if (v.i && this.placed(v.i) || v.av.o.some(x => isTyped(x) && x.kind !== 'array')) return '0';
     const k = kinds(v.av, how), only = sole(k), b = only ? this.em.conv(v, 'box') : this.temp('u64', this.em.conv(v, 'box')), list = tests(this.em, b, k).map(([ t, n ]) => [ t, count(b, n, k.own[n - 4]) ]);
     return only ? list[0][1] : `(${list.map(([ t, n ]) => `${t} ? ${n} : `).join('')}0)`;
   };
@@ -857,7 +857,7 @@ export default B => {
   B.place = function (i) {
     const made = !/^call/.test(i.op), u = made ? i : i.uses[0], from = made && goesOver(i);
     const to = made && !isBot(this.av(from)) ? this.a.opens(this.v, i, this.av(from)) : null, av = made ? to?.av : this.av(i), g = av && av.o[0];
-    if (!av || !made && (u.b !== i.b || u.op !== 'yieldstar' && (u.op !== 'rt' || u.x.name !== 'getiter' && (u.x.name !== 'pushall' || u.a[1] !== i)))) return null;
+    if (!av || !made && (u.b !== i.b || goesOver(u) !== i && !this.a.takesAll(this.v, u))) return null;
     if (av.f || av.o.length !== 1 || !g.sent || g.leaked || g.loose) return null;
     // others can return one made before
     const makes = f => !(f.f & ~NIL) && f.o.every(x => x.kind === 'func' && x.fn.generator), o = made ? withFlags(this.av(from), 0, to.own) : this.av(i.a[0]);
