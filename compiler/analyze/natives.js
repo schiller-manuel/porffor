@@ -640,8 +640,9 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
     const seen = new Set(), look = v => {
       for (const y of v.o) if (!y.realm && !seen.has(y)) {
         seen.add(y);
+        if (y.match && y.named) a.expose(y);
         if (!V.isTyped(y)) { a.open(y); continue; }
-        if (y.match) y.asked = true;
+        if (y.match) { y.asked = true; if (a.now) (y.unnamed ??= new Set()).add(a.now); }
         if (y.accessors) { a.loosen(y); continue; }
         if (a.now && !a.frozen) (y.enumerated ??= new Set()).add(a.now);
         if (y.ctor || y.heir) for (let p = y.proto; p && !p.realm; p = y.heir && p.proto) a.field(p, 'constructor'); // its name is printed
