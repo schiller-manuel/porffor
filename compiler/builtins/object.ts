@@ -289,6 +289,8 @@ export const __Porffor_object_in = (obj: any, prop: any): boolean => {
   const own: i32 = __Porffor_object_owns(obj, prop);
   if (Porffor.fastAnd(own != -1, own != 2)) return own == 1;
   if (!Porffor.object.isObject(obj)) throw new TypeError("Cannot use 'in' operator to search for a property in a primitive");
+  // once for all objects of the chain
+  if (Porffor.object.isObject(prop)) prop = ecma262.ToPropertyKey(prop);
   let seen: boolean = false;
   if (Porffor.type(obj) == Porffor.TYPES.object) if (Porffor.IR.ptr(obj) != 0) {
     const at: i32 = __Porffor_object_keyIndex(obj, prop);
