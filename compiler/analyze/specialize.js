@@ -1,7 +1,7 @@
 // a second version of a function that assumes the likely: integers stay integers, indexes are in bounds
 // where that fails it carries on in the general version
 import { Clone, NoClone, added, tested, isTyped, general } from './index.js';
-import { buffers, ELEMENTS, AV, U, S, O, T, F, I, D, NAN, NZ, NUM, BIG, NUMBER, STRING, TIME, UNDEF, MAX_INT, constOf, join, unsigned, without } from './value.js';
+import { buffers, ELEMENTS, AV, U, S, O, T, F, I, D, NAN, NZ, NUM, TDZ, BIG, NUMBER, STRING, TIME, UNDEF, MAX_INT, constOf, join, unsigned, without } from './value.js';
 
 const LOADS = new Set([ 'getprop', 'getelem', 'getvar', 'param', 'call', 'callm' ]), loads = i => LOADS.has(i.op) || i.op === 'rt' && (i.x.name === 'itervalue' || i.x.name === 'iternext');
 const MIN32 = -(2 ** 31), MAX32 = 2 ** 31 - 1;
@@ -51,7 +51,8 @@ const computed = (c, i, depth = 0) => depth < 5 && i.uses.some(u => {
   if (!c.vals[u.id]) return false;
   if (u.op === 'toprim' || u.op === 'refine') return computed(c, u, depth + 1);
   if (u.op === 'bin' && u.x === '+') return sums(c, u.a[u.a[0] === i ? 1 : 0], new Set([ i, u ]));
-  return u.op === 'un' ? u.x !== '!' && !u.steps : u.op === 'bin' && MATH.has(u.x) && c.vals[u.a[u.a[0] === i ? 1 : 0].id].f !== BIG;
+  // +x asks once and has a number from there on, an assumption asks as often
+  return u.op === 'un' ? u.x !== '!' && u.x !== '+' && !u.steps : u.op === 'bin' && MATH.has(u.x) && c.vals[u.a[u.a[0] === i ? 1 : 0].id].f !== BIG;
 });
 // what is put in order is numbers more often than texts, and those are only sent on
 const ordered = (c, i, depth = 0) => depth < 5 && i.uses.some(u => {
@@ -59,7 +60,9 @@ const ordered = (c, i, depth = 0) => depth < 5 && i.uses.some(u => {
   if (u.op === 'toprim' || u.op === 'refine' || u.op === 'phi') return ordered(c, u, depth + 1);
   return u.op === 'bin' && COMPARE.has(u.x) && (c.vals[u.a[u.a[0] === i ? 1 : 0].id].f & NUM) !== 0;
 });
-const wantsNumber = (c, i, av) => general(av) && (av.f & NUM) !== 0 && (inLoop(c.ssa).has(i.b) && computed(c, i) || i.op === 'param' && ordered(c, i));
+// numbers among other things. undefined alone is no other thing: it is kept as a NaN then
+const mixed = av => general(av) || (av.f & ~(U | NUM | NZ | TDZ)) !== 0 || av.o.length > 0;
+const wantsNumber = (c, i, av) => mixed(av) && (av.f & NUM) !== 0 && ((c.eager || inLoop(c.ssa).has(i.b)) && computed(c, i) || i.op === 'param' && ordered(c, i));
 
 const nearLoop = (ssa, i, seen = new Set()) => {
   const loops = inLoop(ssa);
@@ -120,13 +123,18 @@ const assume = a => (c, i, av) => {
 
 // early: methods read before the arguments of their call, see early.js
 export default (a, c, early) => {
-  try { return specialize(a, c, early); } catch (e) {
-    // a call that would need a version nothing else does
-    if (!(e instanceof NoClone)) throw e;
-    return null;
-  } finally {
-    a.assume = a.only = a.now = null;
-  }
+  let made = null;
+  c.eager = false;
+  do {
+    try { made = specialize(a, c, early) ?? made; } catch (e) {
+      // a call that would need a version nothing else does
+      if (!(e instanceof NoClone)) throw e;
+    } finally {
+      a.assume = a.only = a.now = null;
+    }
+    // with a second version anyway numbers can be assumed outside of loops too, that costs no other one
+  } while (made && !c.eager && (c.eager = true) && c.ssa.instrs.some(i => loads(i) && made.reach[i.b.id] && !made.checks.has(i) && wantsNumber(c, i, c.vals[i.id])));
+  return made;
 };
 const LARGE = 100;
 const inLoop = ssa => {
