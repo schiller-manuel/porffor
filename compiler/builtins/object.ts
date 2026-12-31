@@ -1,4 +1,7 @@
 export const Object = function (value: any): object | symbol | bigint {
+  // for something that extends it, whatever that got
+  if (new.target !== undefined) if (new.target !== Object) return Porffor.object.new();
+
   if (value == null) {
     // if nullish, return new empty object
     return Porffor.object.new();
