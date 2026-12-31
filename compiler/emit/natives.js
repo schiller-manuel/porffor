@@ -731,27 +731,55 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
       const x = boxed(b, k);
       b.line(`if (UNLIKELY(!ISOBJECT(${x})${k.av.f & SYM ? ` && (${x} >> 43) != (JV_PATTERN >> 43 | ${TYPES.symbol})` : ''})) ${b.throwText('TypeError', `Value in ${type} needs to be an object or symbol`)}`);
     }
-    return f(b, b.temp('u32', `(u32)${b.em.conv(t, 'box')}`), k, v, t);
+    return f(b, b.temp('u32', `(u32)${b.em.conv(t, 'box')}`), k, v, t, b.spotOf(i));
   }; };
   const found = (b, m, v) => {
     const { key, hash, find } = keyOf(b, v);
-    return b.temp('i32', find ? `${find}(${m}, ${key}, ${hash})` : `porf_table_find_any(${m}, ${key})`);
+    return find ? `${find}(${m}, ${key}, ${hash})` : `porf_table_find_any(${m}, ${key})`;
   };
-  on('has', (b, m, k) => bool(`(${found(b, m, k)} >= 0)`));
-  if (map) on('get', (b, m, k, v, t) => {
-    const at = found(b, m, k);
-    return box(t.av.o.reduce((r, x) => join(r, x.kept.av), UNDEF), `(${at} < 0 ? JV_UNDEFINED_BITS : *(jsbits*)(MEM + PORF_TABLE(${m})->val + ((u32)${at} << 3)))`);
+  // kept for the next call with the same key, see spots.js
+  const spotted = (b, m, k, spot) => {
+    if (spot.had && spot.sure) return;
+    if (spot.had) b.line(`if (UNLIKELY(${spot.at} == 0)) {`);
+    b.line(`${spot.at} = (u32)${found(b, m, k)} + 2;`);
+    if (spot.had) b.line('}');
+  };
+  on('has', (b, m, k, v, t, spot) => {
+    if (!spot) return bool(`(${b.temp('i32', found(b, m, k))} >= 0)`);
+    spotted(b, m, k, spot);
+    return bool(`(${spot.at} > 1)`);
   });
-  on('delete', (b, m, k) => {
-    const at = found(b, m, k);
-    b.line(`if (${at} >= 0) porf_table_drop(${m}, (u32)${at});`);
-    return bool(`(${at} >= 0)`);
+  if (map) on('get', (b, m, k, v, t, spot) => {
+    const av = t.av.o.reduce((r, x) => join(r, x.kept.av), UNDEF), value = at => `*(jsbits*)(MEM + PORF_TABLE(${m})->val + (${at} << 3))`;
+    if (!spot) { const at = b.temp('i32', found(b, m, k)); return box(av, `(${at} < 0 ? JV_UNDEFINED_BITS : ${value(`(u32)${at}`)})`); }
+    spotted(b, m, k, spot);
+    return box(av, `(${spot.at} < 2 ? JV_UNDEFINED_BITS : ${value(`(${spot.at} - 2)`)})`);
   });
-  on(map ? 'set' : 'add', (b, m, k, v, t) => {
-    const { key, hash, find } = keyOf(b, k), x = map ? boxed(b, v) : 'JV_UNDEFINED_BITS';
+  on('delete', (b, m, k, v, t, spot) => {
+    if (!spot) {
+      const at = b.temp('i32', found(b, m, k));
+      b.line(`if (${at} >= 0) porf_table_drop(${m}, (u32)${at});`);
+      return bool(`(${at} >= 0)`);
+    }
+    spotted(b, m, k, spot);
+    const had = b.temp('int', `${spot.at} > 1`);
+    b.line(`if (${had}) porf_table_drop(${m}, ${spot.at} - 2);`);
+    if (spot.told) b.line(`${spot.at} = 1;`);
+    return bool(had);
+  });
+  on(map ? 'set' : 'add', (b, m, k, v, t, spot) => {
+    if (spot) spotted(b, m, k, spot);
+    const { key, hash, find } = spot ? {} : keyOf(b, k), x = map ? boxed(b, v) : 'JV_UNDEFINED_BITS';
     // entries of 0 are holes
     const value = map && v.av.f & NUM ? `(${x} ? ${x} : JV_ZERO_BITS)` : x;
-    if (weak || !find) b.line(`porf_table_set_${weak ? 'weak' : 'any'}(${m}, ${key}, ${value});`);
+    if (spot) {
+      if (map) b.line(`if (${spot.at} > 1) porf_table_put(${m}, ${spot.at} - 2, ${value});`);
+      b.line(map ? 'else {' : `if (${spot.at} < 2) {`);
+      let { key, hash } = keyOf(b, k);
+      if (!hash) { key = b.temp('u64', `porf_key_any(${key})`); hash = `porf_hash_any(${key})`; }
+      b.line(`${spot.told ? `${spot.at} = 2 + ` : ''}porf_table_append(${m}, ${key}, ${hash}, ${value});`);
+      b.line('}');
+    } else if (weak || !find) b.line(`porf_table_set_${weak ? 'weak' : 'any'}(${m}, ${key}, ${value});`);
       else b.line(`porf_table_set(${m}, ${find}(${m}, ${key}, ${hash}), ${key}, ${hash}, ${value});`);
     return t;
   });

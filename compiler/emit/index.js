@@ -23,6 +23,7 @@ import strings, { findAppends } from './strings.js';
 import chars from './chars.js';
 import slices from './slices.js';
 import bounds from './bounds.js';
+import spots from './spots.js';
 import narrow from './narrow.js';
 
 export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL4', i64: 'EL8', f64: 'EL8', ti: 'EL8' };
@@ -615,7 +616,7 @@ export class Body {
     this.fast = slow !== null;
     // all are set here so objects have one shape
     this.f = this.first = this.used = this.at = this.out = this.liveIn = this.catches = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
-    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.small = this.tests = this.places = this.part = this.handlers = undefined;
+    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.spots = this.unsure = this.small = this.tests = this.places = this.part = this.handlers = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
     this.walked = new Map(); // see ops.js
@@ -2739,6 +2740,7 @@ export class Body {
     this.f.strict = strict;
     for (const i of this.ordered(b)) {
       if (this.cuts?.has(i)) { this.cut(i, this.cuts.get(i)); this.f.strict = strict; }
+      if (this.unsure?.has(i)) this.shakes(i);
       switch (i.op) {
         case 'jmp': this.line(this.jump(b, b.succs[0])); break;
         case 'br': {
@@ -2816,6 +2818,7 @@ export class Body {
     if (this.em.main) return this.libraryBody();
     this.findBounds();
     if (this.c.fn.program || isWrapper(this.c)) { this.range = [ 0, Infinity ]; this.findCuts(); }
+    this.findSpots();
     if (n && !this.c.fn.generator && !this.c.fn.async && !this.cuts?.size) { this.part = { within: undefined, behind: undefined }; this.handlers = this.handling(); }
     for (const b of this.c.ssa.blocks) if (this.v.reach[b.id]) {
       const region = this.views.get(b);
@@ -3018,4 +3021,5 @@ strings(Body.prototype, Emitter.prototype);
 chars(Body.prototype);
 slices(Body.prototype);
 bounds(Body.prototype);
+spots(Body.prototype);
 narrow(Emitter);

@@ -6603,12 +6603,13 @@ ${st}PORF_NOINLINE void porf_table_grow(u32 table) {
   porf_gc_card_fast(table);
   if (slots != before) porf_gc_free_large(before);
 }
-${sti}void porf_table_append(u32 table, jsbits key, u32 hash, jsbits value);
-${st}PORF_NOINLINE void porf_table_append_grown(u32 table, jsbits key, u32 hash, jsbits value) {
+// gives where it is
+${sti}u32 porf_table_append(u32 table, jsbits key, u32 hash, jsbits value);
+${st}PORF_NOINLINE u32 porf_table_append_grown(u32 table, jsbits key, u32 hash, jsbits value) {
   porf_table_grow(table);
-  porf_table_append(table, key, hash, value);
+  return porf_table_append(table, key, hash, value);
 }
-${sti}void porf_table_append(u32 table, jsbits key, u32 hash, jsbits value) {
+${sti}u32 porf_table_append(u32 table, jsbits key, u32 hash, jsbits value) {
   porf_table* const t = PORF_TABLE(table);
   const u32 i = (u32)PORF_ARR_LEN(t->keys), at = i << 3;
   if (i == PORF_TABLE_ROOM(t->mask)) return porf_table_append_grown(table, key, hash, value);
@@ -6617,19 +6618,21 @@ ${sti}void porf_table_append(u32 table, jsbits key, u32 hash, jsbits value) {
   PORF_TABLE_CARD(t->key + at);
   *(u32*)(MEM + t->slots + 5 * (t->mask + 8) + (i << 2)) = hash;
   porf_table_slot(MEM + t->slots, t->mask, hash, i);
-  if (t->vals == 0) return;
+  if (t->vals == 0) return i;
   PORF_ARR_LEN(t->vals) = (i32)i + 1;
   *(jsbits*)(MEM + t->val + at) = value;
   PORF_TABLE_CARD(t->val + at);
+  return i;
+}
+${sti}void porf_table_put(u32 table, u32 entry, jsbits value) {
+  const u32 at = PORF_TABLE(table)->val + (entry << 3);
+  *(jsbits*)(MEM + at) = value;
+  PORF_TABLE_CARD(at);
 }
 // the entry found, or a new one when that is -1
 ${sti}void porf_table_set(u32 table, i32 entry, jsbits key, u32 hash, jsbits value) {
-  if (entry < 0) return porf_table_append(table, key, hash, value);
-  const porf_table* const t = PORF_TABLE(table);
-  if (t->vals == 0) return;
-  const u32 at = t->val + ((u32)entry << 3);
-  *(jsbits*)(MEM + at) = value;
-  PORF_TABLE_CARD(at);
+  if (entry < 0) (void)porf_table_append(table, key, hash, value);
+    else if (PORF_TABLE(table)->vals != 0) porf_table_put(table, (u32)entry, value);
 }
 ${st}void porf_table_set_any(u32 table, jsbits key, jsbits value) {
   key = porf_key_any(key);

@@ -13,7 +13,7 @@ import general from './general.js';
 
 const IDENT = /^[A-Za-z_$][\w$]*$/;
 // the value x is, whatever was learned about it on the way
-const origin = x => {
+export const origin = x => {
   while (x.op === 'refine' || x.op === 'tdz') x = x.a[0];
   if (x.op !== 'phi') return x;
   let only = null;
