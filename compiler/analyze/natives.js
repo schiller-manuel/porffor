@@ -84,8 +84,9 @@ const pure = {
 };
 for (const x of [ 'exp', 'log', 'tan', 'atan', 'atan2', 'asin', 'acos', 'sinh', 'cosh', 'tanh', 'cbrt', 'log2', 'log10', 'hypot', 'sign', 'fround' ]) pure['Math.' + x] = () => NUMBER;
 for (const x of [ 'charAt', 'substring', 'substr', 'slice', 'toLowerCase', 'toUpperCase', 'trim', 'trimStart', 'trimEnd', 'concat', 'repeat', 'padStart', 'padEnd', 'replace' ]) pure['String.prototype.' + x] = () => STRING;
-pure['String.prototype.at'] = () => join(UNDEF, STRING);
-for (const x of [ 'String.fromCharCode', 'Number.prototype.toString', 'Number.prototype.toFixed', 'Number.prototype.toPrecision', 'Boolean.prototype.toString', 'RegExp.prototype.toString', 'Array.prototype.toString' ]) pure[x] = () => STRING;
+pure['String.prototype.at'] = () => join(UNDEF, V.CHARACTER);
+pure['String.fromCharCode'] = (a, c, i, t, args) => args.length === 1 ? V.CHARACTER : STRING;
+for (const x of [ 'Number.prototype.toString', 'Number.prototype.toFixed', 'Number.prototype.toPrecision', 'Boolean.prototype.toString', 'RegExp.prototype.toString', 'Array.prototype.toString' ]) pure[x] = () => STRING;
 pure['Error.prototype.toString'] = (a, c, i, t) => { converts(a, t); return STRING; };
 for (const x of [ 'startsWith', 'endsWith', 'includes' ]) pure['String.prototype.' + x] = () => BOOLEAN;
 pure['String.prototype.localeCompare'] = () => int(-1, 1);
@@ -282,7 +283,7 @@ export const heap = {
       matching(a, args[0]);
       if (groupsOf(args[0]).some(x => x.always.size < x.count)) a.write(r.elem, UNDEF);
     }
-    a.write(r.elem, STRING);
+    a.write(r.elem, args.length && constOf(args[0])?.v === '' ? V.CHARACTER : STRING);
     return objOf(r);
   },
   'String.prototype.match': (a, c, i, t, args) => {

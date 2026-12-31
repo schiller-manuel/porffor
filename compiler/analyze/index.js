@@ -2919,7 +2919,7 @@ export class Analysis {
     if (o.f & ARGS) r = join(r, c.argcs ? LENGTH : constAV(c.list.length));
     if (o.f & S && key === 'length') {
       if (o.s) for (const s of o.s) r = join(r, constAV(s.length));
-        else r = join(r, LENGTH);
+        else r = join(r, V.lengthIn(o) ? constAV(V.lengthIn(o)) : LENGTH);
       if (o.f & (NUM | BOOL | BIG | SYM)) r = join(r, UNDEF);
     } else for (const p of this.primitiveProto(o.f)) r = join(r, this.lookup(p, key));
     if (o.f & NIL) this.throws('TypeError');
@@ -3183,7 +3183,7 @@ export class Analysis {
       if (k.f & (D | NAN | U) || k.lo < 0 || k.hi >= list.length) r = join(r, UNDEF);
     }
     if (o.f & S) {
-      r = join(r, numeric || k.f & S || other ? STRING : BOT);
+      r = join(r, numeric || k.f & S || other ? V.CHARACTER : BOT);
       if (!(o.s && !(k.f & ~(I | NZ)) && !k.o.length && k.lo >= 0 && o.s.every(s => k.hi < s.length))) r = join(r, UNDEF);
       if (named & ~U) r = join(r, LENGTH);
     }
