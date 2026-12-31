@@ -30,6 +30,7 @@ import bounds from './bounds.js';
 import spots from './spots.js';
 import callees from './callees.js';
 import carry from './carry.js';
+import early from './early.js';
 import narrow from './narrow.js';
 
 export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL4', i64: 'EL8', f64: 'EL8', ti: 'EL8' };
@@ -561,7 +562,7 @@ export class Emitter {
     }
     const slow = new Body(this, c, c, null), { f } = c.sig;
     if (bindsFirst(c.fn)) f.coroInit = true;
-    const made = this.main || isWrapper(c) ? null : specialize(this.a, c), fast = made ? new Body(this, c, made, slow) : null;
+    const made = this.main || isWrapper(c) ? null : specialize(this.a, c, slow.early), fast = made ? new Body(this, c, made, slow) : null;
     if (!fast) return slow.write(f);
     this.a.only = made;
     try { fast.write(f); } catch (e) {
@@ -683,6 +684,8 @@ export class Body {
     this.near = false; // reads check the shape in place
     this.added = null;
     this.homes = c.fn ? em.homesOf(c) : null; // see local.js
+    this.early = slow ? slow.early : new Map(); // see early.js
+    if (!slow) this.findEarly();
     if (this.fast) this.findStarts();
     this.mark();
     this.findFolds();
@@ -698,7 +701,7 @@ export class Body {
     b.growing = this.growing; b.heldIn = this.heldIn; b.spares = this.spares; b.tried = this.tried; b.tabled = this.tabled; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
     b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
     b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on; b.handed = this.handed; b.starts = this.starts;
-    b.safe = this.safe; b.small = this.small; b.tests = this.tests; b.keeps = this.keeps; b.places = this.places;
+    b.safe = this.safe; b.small = this.small; b.tests = this.tests; b.keeps = this.keeps; b.places = this.places; b.early = this.early;
     b.callees = this.callees; b.shown = null;
     return b;
   }
@@ -816,7 +819,7 @@ export class Body {
   effect(i) { return this.checked(i) || this.acts(i); }
   // passed: it didn't throw the first time
   acts(i, passed = false) {
-    if (i.op === 'rt' && i.x.name === 'coercible') return !passed && (this.av(i.a[0]).f & NIL) !== 0;
+    if (i.op === 'rt' && i.x.name === 'coercible') return !!this.early.get(i)?.runs || !passed && (this.av(i.a[0]).f & NIL) !== 0;
     if (i.op === 'rt' && i.x.name === 'ctorret') return (this.av(i.a[1]).f & TDZ) !== 0 || (this.av(i.a[0]).f & ~(U | O)) !== 0;
     if (i.op === 'intrinsic') return !/^(IR\.(load|ptr|f32|bits)|argc$|type$|fast|as$|array\.has$|regex\.[cg]|text\.(index|sub)$)/.test(i.x.path);
     if (this.onlyGives(i) || i.op === 'call' && this.idle(i)) return false;
@@ -851,7 +854,7 @@ export class Body {
     return idles.get(i);
   }
   // other code relies on the check even when the value is unused
-  checked(i) { return this.fast && this.v.checks.has(i) && i.uses.length > 0; }
+  checked(i) { return this.fast && this.v.checks.has(i) && (i.uses.length > 0 || this.early.has(i)); }
   known(i) { return this.isConst(i) && !this.checked(i); }
   // whether the general version may do it once more after the fast one did it
   again(i) {
@@ -1005,13 +1008,14 @@ export class Body {
 
   assign(i, raw) {
     if (this.homes?.has(i)) { if (raw.effect) this.line(raw.code + ';'); return; }
-    if (!(this.fast && this.v.checks.has(i)) && raw.av && raw.rep !== 'x' && this.used.has(i)) { const av = this.av(i); if (av instanceof AV && !isBot(av) && av !== raw.av && join(av, raw.av) !== av && join(raw.av, av) === raw.av) raw = { ...raw, av }; }
+    const checks = this.fast && this.v.checks.has(i) && !this.early.has(i);
+    if (!checks && raw.av && raw.rep !== 'x' && this.used.has(i)) { const av = this.av(i); if (av instanceof AV && !isBot(av) && av !== raw.av && join(av, raw.av) !== av && join(raw.av, av) === raw.av) raw = { ...raw, av }; }
     if (raw.rep === 'jv') raw = { ...raw, rep: 'box', code: `${packer(raw.av)}(${raw.code})` };
     if (!this.used.has(i)) { if (raw.effect) this.line(raw.code + ';'); return; }
     const av = this.av(i), rep = this.rep(i);
     if (this.known(i) || rep === 'x') { if (raw.effect) this.line(raw.code + ';'); return; }
     if (this.hit(i)) { if (raw.hit !== 'v' + i.id) this.line(`v${i.id} = ${raw.hit};`); return; }
-    const check = this.fast && this.v.checks.has(i) && join(av, raw.av) !== av;
+    const check = checks && join(av, raw.av) !== av;
     if (check) {
       const none = av.f & U && av.f & NUM, after = (this.after(i) || !!raw.done) && !this.again(i), given = !(av.f & ~(none ? NUM | NZ | U : NUM | NZ)) && (!none || rep === 'f64') && !intish(av) && !after && raw.rep === 'box' && this.wideCode(raw.code);
       if (given) {
@@ -1137,7 +1141,7 @@ export class Body {
       }
     };
     const quiet = (i, set) => {
-      if (i.op === 'rt' && i.x.name === 'coercible') return true;
+      if (i.op === 'rt' && i.x.name === 'coercible') return !this.early.get(i)?.runs;
       if (isIter(i)) return this.iterQuiet(i);
       if (this.c.ssa.none.has(i)) return true;
       switch (i.op) {
@@ -1463,6 +1467,7 @@ export class Body {
   operandsOf(i) {
     if (i.op === 'rt' && (i.x.name === 'iterstep' || i.x.name === 'itervalue') && !this.counts(i.a[0])) return [ i.a[0] ];
     if (this.c.ssa.none.has(i)) return [];
+    if (this.readBefore(i)) return [ ...i.a, i.x.first ];
     if (i.op === 'makeenv') return this.layout.dynamic(this.av(i)) ? [ ...this.c.ssa.maybe.has(i.a[0]) ? [ i.a[0] ] : [], i.a[1], ...this.startsWith(i).map(([ , x ]) => x) ] : [];
     // what it was compared with is only for the analysis, and may be known on one of the ways here
     if (i.op === 'refine') return i.a.slice(0, 1);
@@ -2314,7 +2319,7 @@ export class Body {
     const { key } = i.x;
     if (key === 'join' && this.folded.has(i.a[0])) return done(rejoin(this, i));
     const o = this.receiver(i), args = this.args(i, 1);
-    if (isBot(o.av)) return;
+    if (isBot(o.av) || this.readBefore(i) && isBot(this.av(i.x.first))) return;
     const bytes = i.op === 'callm' && this.bytesOf(i);
     if (bytes) return this.bytesCall(i, o, bytes);
     this.split(o, o => this.callMethod(i, o, key, args, done), o => this.callRest(i, o, key, args, done));
@@ -2368,7 +2373,7 @@ export class Body {
     const each = ([ thisAv, f ]) => {
       if (!f.o.length) return this.line(this.throwText('TypeError', `${key} is not a function`));
       const rep = valueRep(thisAv, true);
-      const k = this.layout.isConst(f) ? this.constSource(f).v : this.methodOf(o, key, f);
+      const k = this.layout.isConst(f) ? this.constSource(f).v : this.readBefore(i)?.rest ? { ...this.val(i.x.first), av: f } : this.methodOf(o, key, f);
       this.callValue(i, k, { av: thisAv, rep, code: this.em.conv(o, rep, thisAv), char: o.char, pairs: o.pairs, slice: o.slice }, args, done);
     };
     if (list.length === 1 || list.every(([ , f ]) => f.o[0] === list[0][1].o[0])) return each(list.length === 1 ? list[0] : [ o.av, list[0][1] ]);
@@ -2381,8 +2386,10 @@ export class Body {
     this.line('}');
   }
   callMethod(i, o, key, args, done) {
+    const read = this.readBefore(i)?.typed ? this.val(i.x.first) : null;
     this.dispatch(o.av.o, o.code, c => {
       const src = this.source(c, key, o.code), held = this.a.heldBy(c, o.av.inst, key), f = held ?? src.v.av;
+      if (read && (src.v.getter || !this.layout.isConst(f))) return { text: `early ${c.id}`, v: { f: { ...read, av: src.v.getter ? this.a.lookup(c, key, this.v, i) : f }, thisAv: objOf(c, o.av.inst) } };
       if (src.v.getter) return { text: src.text, v: { get: src.v, thisAv: objOf(c, o.av.inst) } };
       const thisAv = objOf(c, o.av.inst);
       const fixed = this.layout.isConst(f) && f.o.length === 1 && f.o[0].kind === 'func' && !(f.o[0].fn.cls && f.o[0].fn.constructs);
@@ -3218,4 +3225,5 @@ bounds(Body.prototype);
 spots(Body.prototype);
 callees(Body.prototype);
 carry(Body.prototype);
+early(Body.prototype);
 narrow(Emitter);

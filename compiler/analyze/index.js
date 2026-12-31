@@ -2427,7 +2427,7 @@ export class Analysis {
   recv(v, i, k) { return this.assume ? this.likely(v, i, k) : v; }
   likely(v, i, k) {
     if (!v.o.length || v.f & O || v.o.some(x => x.loose && !x.realm)) return v;
-    const method = i.op === 'callm' ? i.x.key : null;
+    const method = (i.op === 'callm' ? i : i.op === 'rt' ? i.x.call : null)?.x.key ?? null;
     // as likely as the others
     if (i.x === 'length' && v.f & S) return v;
     if (method && v.f & S && v.o.every(x => !this.lookup(x, method).o.length)) return V.withFlags(v, S, []);

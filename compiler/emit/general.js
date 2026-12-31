@@ -20,7 +20,7 @@ const bool = code => ({ av: BOOLEAN, rep: 'b', code });
 const dbl = code => ({ av: NUMBER, rep: 'f64', code });
 const typeNamed = owner => TYPES[owner.toLowerCase()] ?? TYPES['__' + owner.toLowerCase()];
 export const ownerOf = name => name.slice(2, name.indexOf('_prototype'));
-const typesOf = owner => owner === 'TypedArray' ? TYPED_ARRAYS : owner === 'Error' ? ERRORS : typeNamed(owner) == null ? [] : [ Object.keys(TYPES).find(k => TYPES[k] === typeNamed(owner)) ];
+export const typesOf = owner => owner === 'TypedArray' ? TYPED_ARRAYS : owner === 'Error' ? ERRORS : typeNamed(owner) == null ? [] : [ Object.keys(TYPES).find(k => TYPES[k] === typeNamed(owner)) ];
 export const oneByte = s => { for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) > 0xff) return false; return true; };
 
 // null for ones the runtime looks for in another way

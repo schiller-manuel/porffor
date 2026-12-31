@@ -907,8 +907,8 @@ export default (fn, body, rootScope) => {
         if (c.type === 'MemberExpression' && !c.computed && !c._priv && c.object.type !== 'Super' && !node.optional && !spread) {
           const o = expr(c.object);
           optional(c, o);
-          // checked before arguments run
-          if (node.arguments.some(x => !/^(Identifier|Literal|ThisExpression|ArrowFunctionExpression|FunctionExpression|TemplateElement)$/.test(x.type))) rt('coercible', [ o ]);
+          // checked before arguments run, and where the method is read when they can change it
+          const first = node.arguments.some(x => !/^(Identifier|Literal|ThisExpression|ArrowFunctionExpression|FunctionExpression|TemplateElement)$/.test(x.type)) ? rt('coercible', [ o ]) : null;
           // not looked up, callbacks can have one of their own
           if (lib && c.property.name === 'call') { const [ self = undef(), ...args ] = exprs(node.arguments); return emit('call', [ o, self, ...args ], { node }); }
           const method = methodOf(o, c.property.name);
@@ -917,7 +917,9 @@ export default (fn, body, rootScope) => {
             i.t = lib.gives(method);
             return i;
           }
-          return comes(emit('callm', [ o, ...exprs(node.arguments) ], { key: c.property.name, node }), node);
+          const call = emit('callm', [ o, ...exprs(node.arguments) ], { key: c.property.name, node, first });
+          if (first) first.x.call = call;
+          return comes(call, node);
         }
         const [ f, thisv ] = callee(c);
         optional(node, f);

@@ -240,9 +240,10 @@ export default (Body, Emitter) => {
   };
   B.methodOf = function (o, key, av) { return this.gen(member(this.operand(o), key), av); };
   B.genericMethod = function (i, o, key, args, done, av) {
-    if (key !== 'hasOwnProperty' || args.length !== 1 || !this.used.has(i) || this.known(i)) return this.finishCall(i, callOf(member(this.operand(o), key), this.operands(args)), done, av);
+    const read = this.readBefore(i)?.rest ? { ...this.val(i.x.first), av: ANY } : null;
+    if (key !== 'hasOwnProperty' || args.length !== 1 || !this.used.has(i) || this.known(i)) return this.finishCall(i, read ? callOf(this.operand(read), this.operands(args), this.operand(o)) : callOf(member(this.operand(o), key), this.operands(args)), done, av);
     // reading the method can run a getter
-    const f = { av: ANY, rep: 'box', code: this.temp('u64', this.em.conv(this.methodOf(o, key, ANY), 'box')) }, loop = this.loopList(o.i, args[0].i) && this.loopKey(o.i, args[0].i);
+    const f = { av: ANY, rep: 'box', code: this.temp('u64', this.em.conv(read ?? this.methodOf(o, key, ANY), 'box')) }, loop = this.loopList(o.i, args[0].i) && this.loopKey(o.i, args[0].i);
     const own = this.askOwn(o, args[0], `${f.code} == ${this.em.conv({ av: ANY, rep: 'jv', code: this.link.functionValue('__Object_prototype_hasOwnProperty').text }, 'box')}`, loop?.test);
     this.line(`if (LIKELY(${own} >= 0)) {`);
     done({ av: BOOLEAN, rep: 'b', code: `(${own} == 1)` });
