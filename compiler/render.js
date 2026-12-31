@@ -5184,7 +5184,7 @@ ${st}PORF_NOINLINE u32 porf_arr_grow(u32 a, u32 need) {
   return ent;
 }
 
-// frozen, sealed, not extensible, or with setters or read-only elements
+// frozen, sealed, not extensible, or with setters, read-only elements or a read-only length
 ${sti}i32 porf_arr_fixed(u32 a) { const u32 u = PORF_ARR_UNDERLYING(a); return __builtin_expect(u != 0, 0) && (MEM[u + 4] & 4) != 0; }
 ${sti}void porf_arr_set(u32 a, u32 i, jsval v) {
   const i32 len = PORF_ARR_LEN(a);

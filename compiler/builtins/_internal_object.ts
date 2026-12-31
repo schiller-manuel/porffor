@@ -3062,7 +3062,7 @@ export const __Porffor_object_shown = (obj: any): any => {
 // why obj[key] = value isn't possible, from: where the search for a setter begins
 export const __Porffor_object_refuseWrite = (obj: any, key: any, from: any): void => {
   key = ecma262.ToPropertyKey(key);
-  const name: any = __Porffor_object_keyText(key);
+  let name: any = __Porffor_object_keyText(key);
   const hash: i32 = __Porffor_object_hash(key);
   const isObject: boolean = Porffor.object.isObject(obj);
   // there and not writable
@@ -3080,6 +3080,11 @@ export const __Porffor_object_refuseWrite = (obj: any, key: any, from: any): voi
     }
   }
 
+  // arrays that can't grow
+  if (Porffor.fastAnd(isObject, !fixed)) if (!__Porffor_object_isInextensible(obj)) {
+    name = 'length';
+    fixed = true;
+  }
   if (Porffor.fastAnd(isObject, !fixed)) throw new TypeError(__Porffor_object_joined('Cannot add property ', name, ', object is not extensible'));
   const what: any = __Porffor_object_joined(fixed ? 'Cannot assign to read only property \'' : 'Cannot create property \'', name, fixed ? '\' of ' : '\' on ');
   throw new TypeError(__Porffor_object_joined(__Porffor_strcat(what, __Porffor_typeof(obj)), ' \'', __Porffor_strcat(__Porffor_object_shown(obj), '\'')));

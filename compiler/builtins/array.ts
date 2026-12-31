@@ -470,6 +470,14 @@ export const __Porffor_array_lengthEntry = (arr: any[]): i32 => {
   return entryPtr;
 };
 
+// whether a read-only length keeps it from getting an element there
+export const __Porffor_array_isFull = (arr: any[], index: number): boolean => {
+  if (Porffor.fastOr(index < arr.length, __Porffor_object_underlyingPtr(arr) == 0)) return false;
+  const u: any = __Porffor_object_underlying(arr);
+  const slot: i32 = __Porffor_object_find(u, 'length', __Porffor_object_hash('length'));
+  return slot != 0 && (__Porffor_object_slotFlags(u, slot - 1) & 0b1000) == 0;
+};
+
 export const __Porffor_array_truncate = (arr: any[], newLen: number): number => {
   let finalLen: number = newLen;
   const u: any = __Porffor_object_underlyingIfAny(arr);
@@ -534,6 +542,13 @@ export const __Porffor_array_setLengthValue = (arr: any[], value: any, strict: b
   if (left != newLen) if (strict) __Porffor_object_refuseDelete(arr, left - 1);
 };
 
+export const __Porffor_array_fixLength = (arr: any[]): void => {
+  const entryPtr: i32 = __Porffor_array_lengthEntry(arr);
+  Porffor.IR.storeU8(entryPtr, 16, Porffor.IR.loadU8(entryPtr, 16) & 0b0111);
+  // quick writes would make it longer
+  __Porffor_array_mark(arr, 0b0100);
+};
+
 // a sealed array with a read-only length would count as frozen, so its elements become properties with flags of their own
 export const __Porffor_array_flagElements = (arr: any[]): void => {
   const u: any = __Porffor_object_underlying(arr);
@@ -575,7 +590,7 @@ export const __Porffor_array_defineLength = (A: any[], desc: any): void => {
         const left: number = __Porffor_array_truncate(A, newLen);
         if (left != newLen) {
           if (!newWritable) {
-            Porffor.IR.storeU8(__Porffor_array_lengthEntry(A), 16, flags & 0b0111);
+            __Porffor_array_fixLength(A);
             if (sealed) __Porffor_array_flagElements(A);
           }
           __Porffor_object_refuseDelete(A, left - 1);
@@ -584,7 +599,7 @@ export const __Porffor_array_defineLength = (A: any[], desc: any): void => {
   }
 
   if (!newWritable) {
-    Porffor.IR.storeU8(__Porffor_array_lengthEntry(A), 16, flags & 0b0111);
+    __Porffor_array_fixLength(A);
     if (sealed) __Porffor_array_flagElements(A);
   }
 };
@@ -619,6 +634,7 @@ export const __Porffor_array_createDataProperty = (A: any, k: number, V: any): v
     if (entryPtr == 0) {
       const had: boolean = __Porffor_array_has(A as any[], k);
       if (had ? __Porffor_array_fixed(A as any[]) != 0 : Porffor.object.isInextensible(u)) __Porffor_object_refuseKey(P, had);
+      if (__Porffor_array_isFull(A as any[], k)) __Porffor_object_refuseWrite(A, P, A);
       (A as any[])[k] = V;
       return;
     }

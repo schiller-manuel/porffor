@@ -167,7 +167,7 @@ ${fast(true)}
       // a new index may hit setters or read-only props on the prototype chain
       if (Porffor.fastOr(__Porffor_object_indexKeysUsed() != 0, Porffor.IR.loadU8(obj, 5) != 0)) if (!__Porffor_array_has(_obj as any[], index)) if (__Porffor_object_setIndexProto(_obj, key, hash, value, ${strict})) return value;
 
-      if (!__Porffor_array_has(_obj as any[], index)) { if (__Porffor_object_isInextensible(obj)) ${fail} }
+      if (!__Porffor_array_has(_obj as any[], index)) { if (Porffor.fastOr(__Porffor_object_isInextensible(obj), __Porffor_array_isFull(_obj as any[], index))) ${fail} }
         else if (__Porffor_array_fixed(_obj as any[]) == 2) ${fail}
       let arr: i32 = Porffor.IR.ptr(_obj);
       const needed: i32 = index + 1;
