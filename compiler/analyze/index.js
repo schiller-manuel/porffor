@@ -2464,7 +2464,7 @@ export class Analysis {
   construct(c, i, f, args, lits, of = null) {
     let r = BOT;
     const natives = !of && !(f.f & O) && f.o.length > 1 && f.o.every(x => x.kind === 'native' && !x.some);
-    if (natives) for (const x of f.o) r = join(r, generalCall(this, c, i, x.native, UNDEF, args, true));
+    if (natives) for (const x of f.o) r = join(r, generalCall(this, c, i, x.native, UNDEF, taken(x.native, args), true));
       else if (f.f & O || f.o.filter(x => !isTyped(x)).length > 1) {
         const rest = f.o.filter(x => !isTyped(x));
         if (f.f & O || !rest.every(x => x.kind === 'func')) { this.escape(f); this.callUnknown(args); r = OBJECT; }

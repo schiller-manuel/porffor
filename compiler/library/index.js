@@ -10,7 +10,7 @@ import { C, piece, undef } from '../emit/c.js';
 import { ANY, UNDEF, OBJECT, constOf } from '../analyze/value.js';
 import { declared, valueOf, kind } from './annotations.js';
 import { known, repOf } from '../emit/intrinsics.js';
-import { LIBRARY_LENGTHS } from './names.js';
+import { LIBRARY_LENGTHS, libraryName } from './names.js';
 
 export default Body => {
   const B = Body.prototype;
@@ -296,3 +296,14 @@ export const open = (link, realm, analyse, emitter) => {
 export const names = () => [ ...places() ].filter(x => x[1].function).map(x => x[0]);
 export const addFunction = (name, source) => { if (!places().has(name)) index.set(name, { text: `const ${name} = ${source};`, start: 0, end: source.length + name.length + 10, function: true, node: null }); };
 export const definition = name => { const x = places().get(name); return x.definition ??= define(name, nodeOf(name)); };
+const looked = new Map();
+// how many arguments what the language calls that looks at
+export const takes = path => {
+  if (!looked.has(path)) {
+    const own = libraryName(path), name = [ path, own, own.replace(/^__\w+Array_/, '__TypedArray_'), own.replace(/^__\w+Error_/, '__Error_') ].find(x => places().get(x)?.function);
+    const params = name ? definition(name).params.map(x => x[0]) : [ '#rest' ], n = params.filter(x => x[0] !== '#').length;
+    // what Intl puts in place of these takes locales
+    looked.set(path, /\.(toLocale|localeCompare)/.test(path) || params.includes('#rest') || !n && params.includes('#argc') ? Infinity : n);
+  }
+  return looked.get(path);
+};

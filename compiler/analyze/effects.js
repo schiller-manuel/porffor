@@ -4,6 +4,7 @@ import { NUMBERS, Slot, known, listable } from './index.js';
 import { above, elementsOf, written, GENERAL } from './natives.js';
 import { ERRORS } from '../library/names.js';
 import { ANOTHER, CALLING, MUTATING } from '../library/names.js';
+import { takes } from '../library/index.js';
 import * as V from './value.js';
 import { ARGS, isBot, isPrivate, OBJECT, symbolName, constAV, SYMBOL, AV, BOT, U, S, I, NAN, O, TDZ, NIL, N, ANY, UNDEF, NULL, STRING, NUMBER, BOOLEAN, LENGTH, join, objOf, constOf, int, withFlags } from './value.js';
 
@@ -70,9 +71,6 @@ export const iterator = (a, i, e) => {
   a.write(x.gives ??= new Slot('iterator'), e);
   return objOf(x);
 };
-const TAKES = { __proto__: null, Boolean: 1, String: 1, Number: 1, isNaN: 1, isFinite: 1, parseFloat: 1, parseInt: 2, 'Array.isArray': 1, 'Object.keys': 1, 'Object.values': 1, 'Object.entries': 1 };
-for (const [ n, names ] of [ 'pop shift reverse toReversed keys values entries', 'at flat join sort toSorted', 'every filter find findIndex findLast findLastIndex flatMap forEach includes indexOf lastIndexOf map reduce reduceRight slice some with', 'copyWithin fill' ].entries()) for (const x of names.split(' ')) TAKES['Array.prototype.' + x] = n;
-export const takes = name => +(TAKES[name] ?? Infinity);
 export const taken = (name, args) => args.length > takes(name) ? args.slice(0, takes(name)) : args;
 // what these do with one more argument they do with any number
 const ALIKE = { __proto__: null, 'Array.prototype.concat': 1, 'Array.prototype.splice': 3, 'Array.prototype.toSpliced': 3 };
