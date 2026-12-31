@@ -218,10 +218,14 @@ export default (code, module = Prefs.module, opts = {}) => {
   if (split) {
     if (target === 'c') {
       fs.mkdirSync(outFile, { recursive: true });
-      renderC({ onFile: x => {
-        fs.writeFileSync(`${outFile}/${x.name}`, x.c);
-        x.c = null;
-      } });
+      const write = x => {
+        const file = `${outFile}/${x.name}`;
+        fs.writeFileSync(file, x.c);
+        // the parts of the runtime are chosen by what is in the units
+        Object.defineProperty(x, 'c', { get: () => fs.readFileSync(file, 'utf8') });
+        written.add(x);
+      }, written = new Set();
+      for (const x of renderC({ onFile: write }).files) if (!written.has(x)) write(x);
     }
   } else if (target === 'native') {
     tmpDir = fs.mkdtempSync(`${(process.env.TMPDIR ?? '/tmp').replace(/\/$/, '')}/porf-`);
