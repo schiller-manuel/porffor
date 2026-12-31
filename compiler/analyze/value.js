@@ -234,7 +234,7 @@ export const withFlags = (a, keep, objs = a.o) => {
   if (f === a.f && objs === a.o) return a;
   if (f === 0 && objs.length === 0) return BOT;
   const n = f & (a.f & (I | D) || BIG);
-  return atLeast(new AV(f, n ? a.lo : 0, n ? a.hi : 0, f & S ? a.s : null, objs, objs.length === 1 ? a.inst : null, f & S ? a.text : 0), objs.length ? a.least : 0);
+  return atLeast(new AV(f, n ? a.lo : 0, n ? a.hi : 0, f & S ? a.s : null, objs, objs.length === 1 ? a.inst : null, f & S ? a.text : 0), a.least && objs.some(isBuffer) ? a.least : 0);
 };
 const ALL = -1;
 export const without = (a, flags) => withFlags(a, ALL & ~flags);
