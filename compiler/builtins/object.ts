@@ -705,7 +705,10 @@ export const __Object_seal = <T>(obj: T): T => {
 
   // make all properties non-configurable
   Porffor.object.overrideAllFlags(obj, 0b0000, 0b11101);
-  if (Porffor.type(obj) == Porffor.TYPES.array) __Porffor_array_mark(obj, 0b0110);
+  if (Porffor.type(obj) == Porffor.TYPES.array) if (__Porffor_array_fixed(obj as any[]) == 0) {
+    __Porffor_array_mark(obj, 0b0110);
+    if (__Porffor_array_fixed(obj as any[]) == 2) __Porffor_array_flagElements(obj as any[]);
+  }
 
   return obj;
 };
@@ -952,6 +955,12 @@ export const __Object_defineProperty = <T>(target: T, prop: any, desc: any): T =
 
   if (arrayIndex != -1) if (!__Porffor_array_has(target as any[], arrayIndex)) if (__Porffor_object_isInextensible(target)) {
     if (__Porffor_object_find(__Porffor_object_underlying(target), p, __Porffor_object_hash(p)) == 0) throw new TypeError('Cannot define property, object is inextensible');
+  }
+
+  // an element that is there moves to the properties even when nothing can be added to them
+  if (arrayIndex != -1) if (__Porffor_array_has(target as any[], arrayIndex)) {
+    const u: any = __Porffor_object_underlying(target);
+    if (__Porffor_object_isInextensible(u)) __Porffor_object_fastAdd(u, p, undefined, 0b1110);
   }
 
   if (accessor) Porffor.object.defineAccessor(target, p, get, set, flags);
