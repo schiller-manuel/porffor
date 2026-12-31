@@ -6463,7 +6463,7 @@ ${sti}f64 porf_to_num(jsval v) {
   return porf_bits_to_f64(0x7FF8000000000000ull); // NaN
 }
 
-${bigints ? BIGINT_RUNTIME(bigError) : ''}${sti}int porf_is_strlike(jsval v) {
+${bigints ? BIGINT_RUNTIME(bigError, prefs.gc !== false) : ''}${sti}int porf_is_strlike(jsval v) {
   if (porf_jv_is_num(v)) return 0;
   const i32 t = porf_jv_type(v);
   return t == ${TYPES.bytestring} || t == ${TYPES.string} ||
