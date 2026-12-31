@@ -1,4 +1,4 @@
-import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, BOOL, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, BIGINT, LENGTH, TIME, ELEMENTS, join, constOf, onlyBig, isBot, isTyped, int, withFlags, objOf, bigint, endsOf } from '../analyze/value.js';
+import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, BOOL, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, BIGINT, LENGTH, TIME, ELEMENTS, TYPED, join, constOf, onlyBig, isBot, isTyped, int, withFlags, objOf, bigint, endsOf } from '../analyze/value.js';
 import { hintOf, turns, regexOf, groupsAt, isDate, isPoint, asked, ASKS } from '../analyze/natives.js';
 import { valueRep, isWord, SIZE, CTYPE } from './layout.js';
 import { hex, boxBits } from './heap.js';
@@ -1050,7 +1050,8 @@ table.Date = (b, i, t, args, isNew) => {
 for (const [ x, f ] of [ [ 'String.prototype.toString', S ], [ 'String.prototype.valueOf', S ], [ 'Number.prototype.valueOf', I | D | NAN | NZ ], [ 'Boolean.prototype.valueOf', T | F ] ]) table[x] = (b, i, t) => t.av.o.length || t.av.f & ~f ? none() : t;
 for (const x of [ 'error', 'warn', 'info', 'debug' ]) table['console.' + x] = table['console.log'];
 // made by the library, filled here
-for (const x in ELEMENTS) table[x] = (b, i, t, [ list ]) => {
+for (const x of TYPED) table[x] = (b, i, t, [ list ]) => {
+  if (!(x in ELEMENTS)) none();
   const a = arr(b, list), { c, size } = ELEMENTS[x], n = b.temp('u32', `LEN(${a.code})`), k = 'x' + b.temps++;
   let r = b.em.constV(undefined);
   b.genericNative(i, x, r, [ i32(n) ], true, v => { r = box(v.av, b.temp('u64', b.em.conv(v, 'box'))); });

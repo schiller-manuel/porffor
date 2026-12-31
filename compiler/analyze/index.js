@@ -3773,7 +3773,7 @@ export class Analysis {
         x.stored = true;
         continue;
       }
-      if (x.kind === 'host' && x.type in V.ELEMENTS && !(k.f & ~(NUM | NZ | U)) && !k.o.length && !(v.f & (O | BIG | SYM)) && !v.o.length) continue;
+      if (x.kind === 'host' && x.type in V.ELEMENTS && !(k.f & ~(NUM | NZ | U)) && !k.o.length && !(v.f & (V.holdsBigs(x.type) ? ~BIG : O | BIG | SYM)) && !v.o.length) continue;
       const names = x.loose && !x.realm && !known(x) ? null : this.keyStrings(k);
       if (names === null) {
         this.stray(x, k);

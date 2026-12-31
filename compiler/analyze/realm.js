@@ -1,7 +1,7 @@
 // builtins at compile time, ones without an implementation here only run at runtime
 import { MEMBERS, LENGTHS, GLOBALS, ERRORS, WAITING, libraryName } from '../library/names.js';
 import { HObj, HOLE, prop, ofBytes, seenThrough, Stop } from './interp.js';
-import { symbolName, symbolOf, isSymbolName, isPrivate, ELEMENTS } from './value.js';
+import { symbolName, symbolOf, isSymbolName, isPrivate, ELEMENTS, TYPED } from './value.js';
 import { binder, caller } from './inline.js';
 
 const MATH_PURE = [ 'abs', 'acos', 'acosh', 'asin', 'asinh', 'atan', 'atan2', 'atanh', 'cbrt', 'ceil', 'clz32', 'cos', 'cosh', 'exp', 'expm1', 'floor', 'fround', 'hypot', 'imul', 'log', 'log10', 'log1p', 'log2', 'max', 'min', 'pow', 'round', 'sign', 'sin', 'sinh', 'sqrt', 'tan', 'tanh', 'trunc' ];
@@ -166,12 +166,12 @@ const hosted = (it, type, list) => {
   return o;
 };
 const count = (x, size, type) => { if (typeof x !== 'number' || !Number.isInteger(x) || x < 0 || x * size > 1 << 20) throw new Stop('length of ' + type); return x; };
-for (const type in ELEMENTS) natives[type] = (it, _, a, nt) => {
-  if (!nt || a.length > 1) throw new Stop(type);
+for (const type of TYPED) natives[type] = (it, _, a, nt) => {
+  if (!nt || a.length > 1 || !(type in ELEMENTS)) throw new Stop(type);
   const [ x = 0 ] = a, { size } = ELEMENTS[type];
   if (!(x instanceof HObj)) return hosted(it, type, new globalThis[type](count(x, size, type)));
   if (x.kind !== 'array') throw new Stop(type + ' of an object');
-  const l = it.iterate(x).map(v => it.toNum(v));
+  const l = it.iterate(x).map(v => it.element(type, v));
   count(l.length, size, type);
   return hosted(it, type, globalThis[type].from(l));
 };

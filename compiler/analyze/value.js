@@ -659,7 +659,7 @@ export const refine = (how, a, b) => {
 
 // the C type and size, what it can be and how it is kept
 const element = (c, size, lo, hi, rep = 'i32') => ({ c, size, av: lo === undefined ? NUMBER : new AV(I, lo, hi), rep });
-export const C_TYPES = { __proto__: null, u8: 'unsigned char', i8: 'signed char', u16: 'unsigned short', i16: 'short', u32: 'u32', i32: 'i32', f32: 'float', f64: 'double' };
+export const C_TYPES = { __proto__: null, u8: 'unsigned char', i8: 'signed char', u16: 'unsigned short', i16: 'short', u32: 'u32', i32: 'i32', f32: 'float', f64: 'double', i64: 'i64', u64: 'u64' };
 export const MAX_LENGTH = 4e8;
 export const ELEMENTS = {
   __proto__: null,
@@ -667,6 +667,19 @@ export const ELEMENTS = {
   Uint16Array: element('u16', 2, 0, 65535), Int16Array: element('i16', 2, -32768, 32767),
   Int32Array: element('i32', 4, -(2 ** 31), 2 ** 31 - 1), Uint32Array: element('u32', 4, 0, 2 ** 32 - 1, 'i64'),
   Float32Array: element('f32', 4, undefined, undefined, 'f64'), Float64Array: element('f64', 8, undefined, undefined, 'f64')
+};
+const BIG_ELEMENTS = {
+  __proto__: null,
+  BigInt64Array: { c: 'i64', size: 8, av: new AV(BIG, -(2n ** 63n), 2n ** 63n - 1n), rep: 'bi' }, BigUint64Array: { c: 'u64', size: 8, av: new AV(BIG, 0n, 2n ** 64n - 1n), rep: 'bu' }
+};
+export const TYPED = [ ...Object.keys(ELEMENTS), ...Object.keys(BIG_ELEMENTS) ];
+export const holdsBigs = type => type in BIG_ELEMENTS;
+// whether these typed arrays take v without converting it
+export const keeps = (types, v) => !v.o.length && types.every(x => !(v.f & ~(holdsBigs(x) ? BIG : NUM | NZ)));
+// only programs that name big integers have the C for them
+export const setBigints = on => {
+  hooks.bigints = on;
+  for (const x in BIG_ELEMENTS) if (on) ELEMENTS[x] = BIG_ELEMENTS[x]; else delete ELEMENTS[x];
 };
 // gone over in place
 export const isWalked = c => c.kind === 'array' || c.kind === 'host' && (c.type === 'Map' || c.type === 'Set' || c.type in ELEMENTS);

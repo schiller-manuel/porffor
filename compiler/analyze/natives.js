@@ -412,10 +412,10 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
 }
 for (const x of ERRORS) heap[x] = (a, c, i, t, args) => effects(a, c, i, x, t, args);
 // of a list, others are left to the library
-for (const x in V.ELEMENTS) heap[x] = (a, c, i, t, args, isNew) => {
-  if (!isNew || args.length !== 1 || args[0].f || !args[0].o.length || args[0].o.some(y => y.kind !== 'array')) bail();
+for (const x of V.TYPED) heap[x] = (a, c, i, t, args, isNew) => {
+  if (!isNew || !(x in V.ELEMENTS) || args.length !== 1 || args[0].f || !args[0].o.length || args[0].o.some(y => y.kind !== 'array')) bail();
   const e = elems(a, args[0]);
-  if (e.f & (O | BIG | SYM) || e.o.length || a.above.length) bail();
+  if (e.f & (V.holdsBigs(x) ? ~BIG : O | BIG | SYM) || e.o.length || a.above.length) bail();
   if (x[0] === 'F') a.sees();
   return V.atLeast(objOf(a.host(x)), elementsOf(a, args));
 };
@@ -441,6 +441,7 @@ const RETURNS = [
   [ /^Array\.(of|from)$/, (a, name, thisv) => thisv.f || thisv.o.some(x => x.native !== 'Array') ? ANY : null ],
   [ /^Array\.prototype\./, (a, name, thisv) => ANOTHER.test(name.slice(16)) && !a.makesArrays(thisv) ? OBJECT : null ],
   [ /^\w+Array\.(of|from)$/, (a, name, thisv) => { const x = name.slice(0, name.indexOf('.')); return isHost(x) && !thisv.f && thisv.o.every(o => o.native === x) ? objOf(a.host(x)) : null; } ],
+  [ /^DataView\.prototype\.getBig(Int|Uint)64$/, (a, name) => V.ELEMENTS[name.slice(22) + 'Array']?.av ],
   [ /^BigInt\.as(Int|Uint)N$/, (a, name, thisv, [ bits = UNDEF, x = UNDEF ]) => wrapped(name === 'BigInt.asIntN', bits, x) ],
   [ /^Promise\.resolve$/, () => OBJECT ], // promises are given back
   [ /^Promise\.prototype\.(then|catch|finally)$/, (a, name, thisv) => a.customizes(thisv, 'species') ? ANY : null ],

@@ -5,7 +5,7 @@ import { known } from './index.js';
 import { children } from '../syntax/walk.js';
 import { ANOTHER, CALLING } from '../library/names.js';
 import { canMatch } from '../emit/regex.js';
-import { O, NUM, NZ, NIL, U, S, SYM, UNDEF, ELEMENTS, isBot, isTyped, withFlags } from './value.js';
+import { O, NUM, NZ, NIL, U, S, SYM, UNDEF, ELEMENTS, TYPED, holdsBigs, isBot, isTyped, withFlags } from './value.js';
 import { CUSTOM } from './effects.js';
 import { regexOf, searches } from './natives.js';
 import { handles } from './proxies.js';
@@ -152,7 +152,7 @@ const FROM = {
   'Proxy.revocable': () => '(x, h) { const proxy = new Proxy(x, h); return { proxy, revoke: (0, () => { REVOKE(proxy); }) }; }',
   'Map.groupBy': () => '(x, f) { const r = new this(); let i = 0; for (const v of x) { const k = f(v, i++), l = r.get(k); if (l) l.push(v); else r.set(k, [ v ]); } return r; }'
 };
-for (const x in ELEMENTS) FROM[x + ' typed'] = () => converted;
+for (const x of TYPED) FROM[x + ' typed'] = () => converted;
 const within = (argc, store) => { const args = list(argc, 'x').join(', '); return `(${store}f${args && ', ' + args}) { const outer = __Porffor_promise_getContext(); this.enterWith(${store ? 's' : 'undefined'}); try { return f(${args}); } finally { __Porffor_promise_setContext(outer); } }`; };
 // replace with a function, a: where something was found, o: the new text up to there
 const turned = args => `const v = \`\${f(${args.join(', ')})}\`;`;
@@ -183,7 +183,7 @@ export const copies = (a, type, v) => !type.startsWith('Weak') && !v.f && v.o.le
 const justLength = (a, x) => isTyped(x) && x.kind === 'object' && a.listing(x) && !x.extra && !x.accessors && !x.insts.some(o => o.props.size > 1) && [ ...x.fields.values() ].every(f => !f.exists || f.name === 'length') && !a.has(x, a.ITERATOR) && !a.finds(x, a.ITERATOR) &&
   (l => (l.f & NUM) !== 0 && !(l.f & ~(NUM | NZ)) && !l.o.length)(a.lookup(x, 'length'));
 const goesBy = (a, x, native) => { const f = a.lookup(x, a.ITERATOR); return !f.f && f.o.length === 1 && f.o[0].native === native; };
-const otherKinds = (x, natives) => !x.f && x.o.length > 0 && x.o.every(y => y.kind === 'host' && y.type in ELEMENTS && !natives.includes(y.type));
+const otherKinds = (x, name) => !x.f && x.o.length > 0 && x.o.every(y => y.kind === 'host' && y.type in ELEMENTS && y.type !== name && holdsBigs(y.type) === holdsBigs(name));
 const typed = (v, kinds) => v.o.every(x => isTyped(x) && kinds.includes(x.kind));
 const callable = (a, f) => f !== undefined && !f.f && f.o.length > 0 && !a.callsAny(f) && f.o.every(x => x.kind === 'func' || x.kind === 'native');
 // the function and what it gets as this, by f.call
@@ -227,7 +227,7 @@ export const covers = (a, name, thisv, args) => {
     return true;
   }
   if (COLLECTIONS.has(name)) return args.length === 1 && builtin(a, name, name.endsWith('Map') ? 'set' : 'add') && !copies(a, name, args[0]) && goneOver(a, withFlags(args[0], ~NIL));
-  if (name in ELEMENTS) return args.length === 1 && otherKinds(args[0], [ name ]) && name + ' typed';
+  if (name in ELEMENTS) return args.length === 1 && otherKinds(args[0], name) && name + ' typed';
   if (/^(Object|Map)\.groupBy$/.test(name)) return args.length > 1 && goneOver(a, args[0]) && callable(a, args[1]) && builtin(a, 'Array', 'push') && (name[0] === 'O' || [ 'get', 'set' ].every(k => builtin(a, 'Map', k)));
   if (name === 'Array.from') {
     if (thisv.f || !thisv.o.length || !args.length || thisv.o.some(x => x !== a.clsOf(a.realm.globals.get('Array'))) || args.length > 1 && !called(a, args[1], args[2])) return false;
@@ -238,7 +238,7 @@ export const covers = (a, name, thisv, args) => {
     if (name.endsWith('.of')) return 'TypedArray.of';
     const [ x, f ] = args;
     if (!x || f && !called(a, f, args[2])) return false;
-    if (!f && !x.f && x.o.length && x.o.every(y => y.kind === 'array' ? known(y) && goesBy(a, y, 'Array.prototype.values') : y.kind === 'host' && y.type in ELEMENTS)) return 'TypedArray.from list';
+    if (!f && !x.f && x.o.length && x.o.every(y => y.kind === 'array' ? known(y) && goesBy(a, y, 'Array.prototype.values') : y.kind === 'host' && y.type in ELEMENTS && thisv.o.every(z => holdsBigs(z.native) === holdsBigs(y.type)))) return 'TypedArray.from list';
     if (f && x.f === S && !x.o.length && goesBy(a, a.clsOf(a.realm.StringPrototype), 'String.prototype.Symbol.iterator')) return 'TypedArray.from text';
     return goneOver(a, withFlags(x, ~NIL)) ? 'TypedArray.from over' : !x.f && x.o.length > 0 && x.o.every(y => justLength(a, y)) && 'TypedArray.from length';
   }
