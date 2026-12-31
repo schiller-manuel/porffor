@@ -66,6 +66,7 @@ static size_t porf_node_utf8_len(jsval v) {
   if (n == 0) return 0;
   // one byte more from 0x80 and from 0x800 on, but a surrogate pair only takes four
   const u16 *w = (const u16*)b;
+#ifdef __TINYC__
   len += (w[0] > 0x7f) + (w[0] > 0x7ff);
   for (u32 i = 1; i < n;) {
     const u32 end = n - i > 8192 ? i + 8192 : n;
@@ -73,6 +74,25 @@ static size_t porf_node_utf8_len(jsval v) {
     for (; i < end; i++) more += (w[i] > 0x7f) + (w[i] > 0x7ff) - (((w[i - 1] & 0xfc00) == 0xd800) & ((w[i] & 0xfc00) == 0xdc00)) * 2;
     len += more;
   }
+#else
+  typedef u16 units __attribute__((vector_size(16)));
+  static const units places = { 0, 1, 2, 3, 4, 5, 6, 7 };
+  for (u32 i = 0; i < n;) {
+    units two = { 0 }, three = { 0 };
+    for (const u32 end = n - i > 1u << 18 ? i + (1u << 18) : n; i < end; i += 8) {
+      // texts can be read past their end, and before the first unit comes the length
+      units x, before;
+      memcpy(&x, w + i, 16);
+      memcpy(&before, w + i - 1, 16);
+      if (n - i < 8) x &= (units)(places < (u16)(n - i));
+      // no more bytes for the second half of a pair
+      x &= (units)(((before - 0xd800) | (x - 0xdc00)) > 0x3ff);
+      two -= (units)(x > 0x7f);
+      three -= (units)(x > 0x7ff);
+    }
+    for (int k = 0; k < 8; k++) len += (u32)two[k] + three[k];
+  }
+#endif
   return len;
 }
 
