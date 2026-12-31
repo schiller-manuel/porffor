@@ -74,7 +74,7 @@ export default (Body, Emitter) => {
       case 'f64': if (!(v.av.f & U)) return piece(C.f64, `(${v.code})`); break;
       case 'i32': return piece(C.i32, `(${v.code})`);
       case 'x': return piece(C.jsval, 'porf_unpack(JV_UNDEFINED_BITS)');
-      case 'big': return piece(C.jsval, this.em.conv(v.effect || /\x01[FSQ]/.test(v.code) ? { ...v, code: this.temp('u64', v.code) } : v, 'jv'));
+      case 'big': case 'bi': case 'bu': return piece(C.jsval, this.em.conv(v.effect || /\x01[FSQ]/.test(v.code) ? { ...v, code: this.temp(CTYPE[v.rep], v.code) } : v, 'jv'));
     }
     if ((single(v.t) !== null || v.rep === 'b') && !v.effect && !/\x01[FSQ]/.test(v.code)) return piece(C.jsval, this.em.conv(v, 'jv'));
     let code = this.em.conv(v, 'box');

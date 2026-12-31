@@ -6,7 +6,7 @@ import { ELEMENTS, C_TYPES, MAX_LENGTH } from '../analyze/value.js';
 const INT_TAG = 0xFFF9;
 // a NaN no arithmetic makes
 export const UNDEF_NUM = 0xFFFA000000000001n;
-export const EL = { __proto__: null, b: 1, i32: 1, ref: 2, i64: 3, f64: 3, ti: 3, box: 4 };
+export const EL = { __proto__: null, b: 1, i32: 1, ref: 2, i64: 3, f64: 3, ti: 3, bi: 3, bu: 3, box: 4 };
 export const ELS_TAG = 0x80000000;
 export const INTS = 0x20000;
 export const GAPS = 0x10000;
