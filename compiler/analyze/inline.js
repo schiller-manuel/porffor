@@ -111,7 +111,7 @@ export const COLLECTIONS = new Set(Object.keys(NEW));
 // without the program seeing it, or by a method of its own
 const goneOver = (a, v) => !(v.f & ~S) && (v.f | v.o.length) > 0 && v.o.every(x => x.kind === 'array' ? known(x) : x.kind === 'host' ? x.type in ELEMENTS || !x.leaked && (x.gives || (x.type === 'Set' || x.type === 'Map') && !x.loose) :
   isTyped(x) && !a.gotten(x, a.ITERATOR) && (f => !f.f && f.o.length > 0 && f.o.every(y => y.kind === 'func'))(a.lookup(x, a.ITERATOR)));
-const builtin = (a, type, key) => { const p = a.clsOf(a.realm[type + 'Prototype']); return a.lookup(p, key).o[0]?.native !== undefined && !a.gotten(p, key); };
+const builtin = (a, type, key) => { const p = a.clsOf(a.realm[type + 'Prototype']), f = a.lookup(p, key); return !f.f && f.o.length === 1 && f.o[0].native === `${type}.prototype.${key}` && !a.gotten(p, key); };
 const justLength = (a, x) => isTyped(x) && x.kind === 'object' && a.listing(x) && !x.extra && !x.accessors && !x.insts.some(o => o.props.size > 1) && [ ...x.fields.values() ].every(f => !f.exists || f.name === 'length') && !a.has(x, a.ITERATOR) && !a.finds(x, a.ITERATOR) &&
   (l => (l.f & NUM) !== 0 && !(l.f & ~(NUM | NZ)) && !l.o.length)(a.lookup(x, 'length'));
 const typed = (v, kinds) => v.o.every(x => isTyped(x) && kinds.includes(x.kind));
