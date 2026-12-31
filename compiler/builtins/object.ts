@@ -652,6 +652,10 @@ export const __Object_freeze = <T>(obj: T): T => {
     __Porffor_object_freezeOwn(__Porffor_object_underlying(obj));
     return obj;
   }
+  if (Porffor.comptime.flag`hasFunc.Proxy`) if (Porffor.type(obj) == Porffor.TYPES.proxy) {
+    __Porffor_proxy_fix(obj, true);
+    return obj;
+  }
 
   // make inextensible
   Porffor.object.preventExtensions(obj);
@@ -684,6 +688,7 @@ export const __Object_isFrozen = (obj: any): boolean => {
     if (!__Porffor_object_isFrozenOwn(own as object)) return false;
     return __Porffor_array_fixed(obj as any[]) == 2 || !__Porffor_array_anyElement(obj as any[]);
   }
+  if (Porffor.comptime.flag`hasFunc.Proxy`) if (Porffor.type(obj) == Porffor.TYPES.proxy) return __Porffor_proxy_isFixed(obj, true);
 
   if (!Porffor.object.isObject(obj)) {
     return true;
@@ -700,6 +705,11 @@ export const __Object_isFrozen = (obj: any): boolean => {
 
 
 export const __Object_seal = <T>(obj: T): T => {
+  if (Porffor.comptime.flag`hasFunc.Proxy`) if (Porffor.type(obj) == Porffor.TYPES.proxy) {
+    __Porffor_proxy_fix(obj, false);
+    return obj;
+  }
+
   // make inextensible
   Porffor.object.preventExtensions(obj);
 
@@ -714,6 +724,7 @@ export const __Object_seal = <T>(obj: T): T => {
 };
 
 export const __Object_isSealed = (obj: any): boolean => {
+  if (Porffor.comptime.flag`hasFunc.Proxy`) if (Porffor.type(obj) == Porffor.TYPES.proxy) return __Porffor_proxy_isFixed(obj, false);
   if (!Porffor.object.isObject(obj)) {
     return true;
   }

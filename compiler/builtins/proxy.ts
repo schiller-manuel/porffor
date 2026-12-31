@@ -475,6 +475,35 @@ export const __Porffor_proxy_preventExtensions = (proxy: any): boolean => {
   return ok;
 };
 
+// 7.3.14 SetIntegrityLevel (O, level)
+export const __Porffor_proxy_fix = (proxy: any, frozen: boolean): void => {
+  if (!__Porffor_proxy_preventExtensions(proxy)) throw new TypeError('Proxy preventExtensions trap returned false');
+  const keys: any[] = __Porffor_proxy_ownKeys(proxy);
+  for (let i: i32 = 0; i < keys.length; i++) {
+    const desc: object = {};
+    if (frozen) {
+      const own: any = __Porffor_proxy_getOwnPropertyDescriptor(proxy, keys[i]);
+      if (own === undefined) continue;
+      if (__Porffor_proxy_isDataDesc(own)) desc.writable = false;
+    }
+    desc.configurable = false;
+    if (!__Porffor_proxy_defineProperty(proxy, keys[i], desc)) throw new TypeError('Proxy defineProperty trap returned false');
+  }
+};
+
+// 7.3.15 TestIntegrityLevel (O, level)
+export const __Porffor_proxy_isFixed = (proxy: any, frozen: boolean): boolean => {
+  if (__Porffor_proxy_isExtensible(proxy)) return false;
+  const keys: any[] = __Porffor_proxy_ownKeys(proxy);
+  for (let i: i32 = 0; i < keys.length; i++) {
+    const own: any = __Porffor_proxy_getOwnPropertyDescriptor(proxy, keys[i]);
+    if (own === undefined) continue;
+    if (own.configurable) return false;
+    if (frozen) if (own.writable) return false;
+  }
+  return true;
+};
+
 export const __Porffor_proxy_typeof = (proxy: any): bytestring => {
   const target: any = __Porffor_proxy_target(proxy);
   if (Porffor.type(target) == Porffor.TYPES.function) return 'function';
