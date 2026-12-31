@@ -542,8 +542,8 @@ export const nativeCall = (a, c, i, name, thisv, args, isNew) => {
   try {
     if (!node?.apart || !parts) {
       const r = modelled(a, c, i, name, thisv, args, isNew);
-      if (!MAKES.test(name) || !node) return r;
-      node.makes = r.o;
+      if (!MAKES.test(name)) return r;
+      if (node) node.makes = r.o;
       return r.o.some(x => x.loose && !x.realm) ? bail() : r;
     }
   } catch (e) {
