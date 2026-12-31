@@ -77,6 +77,8 @@ for (const [ name, make ] of [
   const log = [], o = {}, d = many(), target = { is: 'target' };
   const kinds = {
     bound: [ function () { return this; }.bind(target), () => target ],
+    proxy: [ new Proxy(function () { return this; }, {}), o => o ],
+    trap: [ new Proxy(function () {}, { apply: (f, self, args) => [ self, args.length ] }), (o, got) => got[0] === o && got[1] === 0 ? got : 'wrong' ],
     async: [ async function () { return this; }, (o, got) => (got.then(x => log.push(x === o)), got instanceof Promise ? got : 'wrong') ],
     steps: [ function* () { yield this; }, (o, got) => got.next().value === o ? got : 'wrong' ],
     builtin: [ Object.prototype.valueOf, o => o ],

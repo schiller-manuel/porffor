@@ -812,13 +812,42 @@ export const __Object_getOwnPropertySymbols = (obj: any): symbol[] => {
 };
 
 
+// ToPropertyDescriptor and back: a new object with what the descriptor says, each asked for once
+export const __Porffor_object_descriptor = (desc: any): any => {
+  if (!Porffor.object.isObject(desc)) throw new TypeError('Descriptor is a non-object');
+  const hasEnumerable: boolean = 'enumerable' in desc;
+  const enumerable: boolean = hasEnumerable ? !!desc.enumerable : false;
+  const hasConfigurable: boolean = 'configurable' in desc;
+  const configurable: boolean = hasConfigurable ? !!desc.configurable : false;
+  const hasValue: boolean = 'value' in desc;
+  const value: any = hasValue ? desc.value : undefined;
+  const hasWritable: boolean = 'writable' in desc;
+  const writable: boolean = hasWritable ? !!desc.writable : false;
+  const hasGet: boolean = 'get' in desc;
+  const get: any = hasGet ? desc.get : undefined;
+  if (get !== undefined) if (typeof get != 'function') throw new TypeError('Getter must be a function');
+  const hasSet: boolean = 'set' in desc;
+  const set: any = hasSet ? desc.set : undefined;
+  if (set !== undefined) if (typeof set != 'function') throw new TypeError('Setter must be a function');
+  if (Porffor.fastOr(hasGet, hasSet)) if (Porffor.fastOr(hasValue, hasWritable)) throw new TypeError('Descriptor cannot define both accessor and data descriptor attributes');
+
+  const out: any = {};
+  if (hasValue) __Porffor_object_define(out, 'value', value, 0b1110);
+  if (hasWritable) __Porffor_object_define(out, 'writable', writable, 0b1110);
+  if (hasGet) __Porffor_object_define(out, 'get', get, 0b1110);
+  if (hasSet) __Porffor_object_define(out, 'set', set, 0b1110);
+  if (hasEnumerable) __Porffor_object_define(out, 'enumerable', enumerable, 0b1110);
+  if (hasConfigurable) __Porffor_object_define(out, 'configurable', configurable, 0b1110);
+  return out;
+};
+
 export const __Object_defineProperty = <T>(target: T, prop: any, desc: any): T => {
   if (!Porffor.object.isObject(target)) throw new TypeError('Target is a non-object');
-  if (!Porffor.object.isObject(desc)) throw new TypeError('Descriptor is a non-object');
   const p: any = ecma262.ToPropertyKey(prop);
+  if (!Porffor.object.isObject(desc)) throw new TypeError('Descriptor is a non-object');
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(target) == Porffor.TYPES.proxy) {
-      if (!__Porffor_proxy_defineProperty(target, p, desc)) throw new TypeError('Proxy defineProperty trap returned false');
+      if (!__Porffor_proxy_defineProperty(target, p, __Porffor_object_descriptor(desc))) throw new TypeError('Proxy defineProperty trap returned false');
       return target;
     }
   }

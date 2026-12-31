@@ -448,8 +448,8 @@ export const OTHERS = {
   'Object.defineProperty': (a, c, i, t, [ o, k = UNDEF, d ]) => {
     if (o.f & ~O) { a.throws('TypeError'); o = withFlags(o, O); }
     if (isBot(o)) return BOT;
-    if (!d || !o.o.every(x => known(x) || x.realm) || d.f & O || !d.o.every(x => known(x) && x.kind === 'object' && !x.accessors && !x.protoSlot && (!x.proto || x.proto.realm))) return null;
-    if (!d.o.length) { a.throws('TypeError'); return BOT; }
+    if (!d || d.f & ~O) { plain(a, [ k ]); a.throws('TypeError'); d = d ? withFlags(d, O) : BOT; if (isBot(d)) return BOT; }
+    if (!o.o.every(x => known(x) || x.realm) || d.f & O || !d.o.every(x => known(x) && x.kind === 'object' && !x.accessors && !x.protoSlot && (!x.proto || x.proto.realm))) return null;
     // descriptors inherit these too
     if ([ 'value', 'get', 'set', 'writable', 'enumerable', 'configurable' ].some(x => { const f = a.field(a.ObjectPrototype, x); a.read(f); return f.exists; })) return null;
     const has = key => d.o.some(x => { const f = a.field(x, key); a.read(f); return f.exists; }), at = key => d.o.reduce((r, x) => join(r, a.lookup(x, key)), BOT);

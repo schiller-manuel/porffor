@@ -309,15 +309,21 @@ natives['Object.defineProperty'] = (it, _, [ o, key, d ]) => {
       else if (!has('configurable') || !has('enumerable') || !(has('get') && has('set') || has('value') && has('writable'))) throw new Stop('defined by the language');
   }
   if (o.kind === 'regexp' && k === 'lastIndex') throw new Stop('lastIndex');
+  const says = {};
+  for (const x of [ 'enumerable', 'configurable', 'value', 'writable', 'get', 'set' ]) if (has(x)) {
+    says[x] = it.get(d, x);
+    if (x.endsWith('et') && says[x] !== undefined && says[x]?.kind !== 'function') it.throwError('TypeError', `${x === 'get' ? 'G' : 'S'}etter must be a function`);
+  }
+  if (('get' in says || 'set' in says) && ('value' in says || 'writable' in says)) it.throwError('TypeError', 'Descriptor cannot define both accessor and data descriptor attributes');
   if (o === it.realm.global && !old && ![ 'value', 'get', 'set' ].some(has)) it.findProp(o, k); // stops when it is not known yet
-  const pick = (x, was) => has(x) ? it.get(d, x) : was;
-  const e = has('enumerable') ? it.truthy(it.get(d, 'enumerable')) : old?.e ?? false;
+  const pick = (x, was) => x in says ? says[x] : was;
+  const e = 'enumerable' in says ? it.truthy(says.enumerable) : old?.e ?? false;
   const data = old && !old.get && !old.set;
   if (old?.fixed) throw new Stop('defined for good');
   const p = has('get') || has('set') || old && !data && !has('value') && !has('writable') ? { get: pick('get', old?.get), set: pick('set', old?.set), e } : prop(pick('value', data ? old.v : undefined), e);
   if ((has('get') || has('set')) && !p.get && !p.set) throw new Stop('neither a getter nor a setter');
-  if (!p.get && !p.set && (has('writable') ? !it.truthy(it.get(d, 'writable')) : !data || old.ro)) p.ro = true;
-  if (has('configurable') ? !it.truthy(it.get(d, 'configurable')) : !old) p.fixed = true;
+  if (!p.get && !p.set && ('writable' in says ? !it.truthy(says.writable) : !data || old.ro)) p.ro = true;
+  if ('configurable' in says ? !it.truthy(says.configurable) : !old) p.fixed = true;
   it.define(o, k, p);
   return o;
 };
