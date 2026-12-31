@@ -27,7 +27,7 @@ const understand = (program, module, realm, names, shared = null) => {
 };
 
 const emit = (program, { module }, link) => {
-  const make = () => { const realm = createRealm(x => link.isName(x), link.allFunctions()); realm.resultOf = x => link.resultOf(x); realm.numeric = b => doubles(b) || b && link.cTypeOf(b) !== C.jsval; return realm; }, realm = make();
+  const make = () => { const realm = createRealm(x => link.isName(x), link.allFunctions()); realm.resultOf = x => link.resultOf(x); realm.numeric = b => doubles(b) || b && link.cTypeOf(b) !== C.jsval; realm.bigints = link.bigints(); return realm; }, realm = make();
   program = lowerDecorators(program);
   const names = module ? null : globalNames(program, x => realm.globals.has(x) || realm.lacks(x) || x === 'Temporal');
   let a;

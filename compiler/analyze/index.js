@@ -1940,7 +1940,8 @@ export class Analysis {
         if (v.f & BOOL) out.push('boolean');
         if (v.f & NUM) out.push('number');
         if (v.f & S) out.push('string');
-        if (v.f & BIG) out.push('bigint');
+        // the runtime has nothing for them when the program names none, what is certainly one comes from a name made at run time
+        if (v.f & BIG && (this.realm.bigints !== false || v.f === BIG)) out.push('bigint');
         if (v.f & SYM) out.push('symbol');
         if (v.f & O) out.push('object', 'function');
         for (const o of v.o) out.push(o.kind === 'func' || o.kind === 'native' || o.callable ? 'function' : 'object');
