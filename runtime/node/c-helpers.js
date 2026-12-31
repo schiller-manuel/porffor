@@ -326,6 +326,58 @@ static jsval porf_node_encode(jsval like, jsval v) {
   return out;
 }
 
+// where the n bytes of a needle start in the size bytes at h, from i on and at a multiple of step, -1 for nowhere
+static i64 porf_node_find(const u8 *h, i64 size, const u8 *needle, i64 n, i64 i, i64 step) {
+  const i64 last = size - n;
+  const u8 first = needle[0], end = needle[n - 1];
+#ifndef __TINYC__
+  // 16 places at once that have the first and the last byte
+  typedef u8 bytes16 __attribute__((vector_size(16)));
+  typedef u16 units8 __attribute__((vector_size(16)));
+  typedef u8 bytes8 __attribute__((vector_size(8)));
+  if (last - i >= 15) for (i32 none = 0, most = 4;; i = i + 16 > last - 15 ? last - 15 : i + 16) {
+    bytes16 a, b;
+    memcpy(&a, h + i, 16);
+    memcpy(&b, h + i + n - 1, 16);
+    const bytes8 found = __builtin_convertvector((units8)(((a ^ first) | (b ^ end)) == (bytes16){ 0 }) >> 4, bytes8);
+    u64 x;
+    memcpy(&x, &found, 8);
+    none = x == 0 ? none + 1 : 0;
+    for (x &= 0x1111111111111111ull; x != 0; x &= x - 1) {
+      const i64 at = i + (__builtin_ctzll(x) >> 2);
+      if (at % step == 0 && memcmp(h + at, needle, (size_t)n) == 0) return at;
+    }
+    if (i == last - 15) return -1;
+    // faster where the first byte is rare
+    if (none == most) {
+      const u8 *p = memchr(h + i + 16, first, (size_t)(last - i - 15));
+      if (p == NULL) return -1;
+      none = 0;
+      if (p - h - i < 80) most *= 2;
+      i = p - h - 16;
+    }
+  }
+#endif
+  for (; i <= last; i++) if (h[i] == first && h[i + n - 1] == end && i % step == 0 && memcmp(h + i, needle, (size_t)n) == 0) return i;
+  return -1;
+}
+
+// turns the bytes of each number around; a loop for each size, since those become vectors
+static inline __attribute__((always_inline)) void porf_node_turn(u8 *p, size_t length, i32 size) {
+  for (const u8 *end = p + length; p < end; p += size) {
+    for (i32 i = 0, k = size - 1; i < k; i++, k--) {
+      const u8 byte = p[i];
+      p[i] = p[k];
+      p[k] = byte;
+    }
+  }
+}
+static void porf_node_swap(u8 *p, size_t length, i32 size) {
+  if (size == 2) porf_node_turn(p, length, 2);
+    else if (size == 4) porf_node_turn(p, length, 4);
+    else porf_node_turn(p, length, 8);
+}
+
 // next code point of utf-8, invalid sequences become U+FFFD
 static u32 porf_node_utf8_next(const u8 *s, size_t len, size_t *i) {
   const u8 b = s[(*i)++];

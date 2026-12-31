@@ -68,6 +68,19 @@ export const moveBytes = (to, at, from, start, n) => {
   return done === 1;
 };
 
+export const fillBytes = (view, start, end, byte) => {
+  let done = 0;
+  Porffor.c`{
+  const f64 start = porf_jv_val(${start}), n = porf_jv_val(${end}) - start;
+  u8 *p = porf_node_span(${view}, start, n, 1);
+  if (p != NULL) {
+    memset(p, (i32)porf_jv_val(${byte}), (size_t)n);
+    ${done} = 1;
+  }
+}`;
+  return done === 1;
+};
+
 export const repeatBytes = (view, start, end, pattern, patternLength) => {
   let done = 0;
   Porffor.c`{
@@ -413,17 +426,7 @@ export const freeStrings = arr => {
 
 // length: how many bytes the view has
 export const swapBytes = (view, length, size) => {
-  Porffor.c`{
-  char *p = porf_node_u8(${view}), *end = p + (size_t)porf_jv_val(${length});
-  const i32 size = (i32)porf_jv_val(${size});
-  for (; p < end; p += size) {
-    for (i32 i = 0, k = size - 1; i < k; i++, k--) {
-      const char byte = p[i];
-      p[i] = p[k];
-      p[k] = byte;
-    }
-  }
-}`;
+  Porffor.c`porf_node_swap((u8*)porf_node_u8(${view}), (size_t)porf_jv_val(${length}), (i32)porf_jv_val(${size}));`;
 };
 
 // 1 to 6 byte integers
@@ -505,11 +508,26 @@ export const findBytes = (haystack, length, needle, needleLength, start, forward
   const i64 len = (i64)porf_jv_val(${length}), nlen = (i64)porf_jv_val(${needleLength}), st = (i64)porf_jv_val(${step});
   i64 i = (i64)porf_jv_val(${start});
   if (porf_jv_val(${forward}) != 0) {
-    for (i += i % st; i <= len - nlen; i += st) if (h[i] == n[0] && memcmp(h + i, n, (size_t)nlen) == 0) { ${at} = (f64)i; break; }
+    ${at} = (f64)porf_node_find(h, len, n, nlen, i, st);
   } else {
     if (i > len - nlen) i = len - nlen;
     for (; i >= 0; i--) if (h[i] == n[0] && i % st == 0 && memcmp(h + i, n, (size_t)nlen) == 0) { ${at} = (f64)i; break; }
   }
+}`;
+  return at;
+};
+
+// the same for a single one
+export const findByte = (haystack, length, byte, start, forward) => {
+  let at = -1;
+  Porffor.c`{
+  const u8 *h = (const u8*)porf_node_u8(${haystack}), byte = (u8)porf_jv_val(${byte});
+  i64 i = (i64)porf_jv_val(${start});
+  if (porf_jv_val(${forward}) != 0) {
+    const u8 *p = memchr(h + i, byte, (size_t)((i64)porf_jv_val(${length}) - i));
+    i = p == NULL ? -1 : p - h;
+  } else while (i >= 0 && h[i] != byte) i--;
+  ${at} = (f64)i;
 }`;
   return at;
 };

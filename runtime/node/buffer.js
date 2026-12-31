@@ -1,4 +1,4 @@
-import { sizeOf, roomOf, base64ByteLength, writeBase64, writeUtf8, encodeLatin1, writeLatin1, writeUtf16le, writeHex, utf8Length, utf8DecodedLength, decodeUtf8, decodeLatin1, decodeAscii, decodeUtf16le, normalizeEncoding, isUtf8Bytes, findBytes, repeatBytes, swapBytes, compareAt, moveBytes, readIntAt, writeIntAt, readFloatAt, writeFloatAt } from './internal/bytes.js';
+import { sizeOf, roomOf, base64ByteLength, writeBase64, writeUtf8, encodeLatin1, writeLatin1, writeUtf16le, writeHex, utf8Length, utf8DecodedLength, decodeUtf8, decodeLatin1, decodeAscii, decodeUtf16le, normalizeEncoding, isUtf8Bytes, findBytes, findByte, fillBytes, repeatBytes, swapBytes, compareAt, moveBytes, readIntAt, writeIntAt, readFloatAt, writeFloatAt } from './internal/bytes.js';
 import { codedError, errBufferOutOfBounds, errInvalidArgType, errInvalidBufferSize, errInvalidArgValue, errMissingArgs, errOutOfRange, errStringTooLong, errUnknownEncoding } from './internal/errors.js';
 import { validateInteger, validateNumber, validateString } from './internal/validators.js';
 import { Blob, File } from './internal/blob.js';
@@ -390,7 +390,10 @@ const bidirectionalIndexOf = (buffer, val, byteOffset, encoding, dir) => {
   if (Number.isNaN(byteOffset)) byteOffset = dir ? 0 : lengthOf(buffer);
   byteOffset = Math.trunc(byteOffset);
 
-  if (typeof val === 'number') return searchBytes(buffer, lengthOf(buffer), Uint8Array.of((val >>> 0) & 0xff), byteOffset, dir, 1);
+  if (typeof val === 'number') {
+    const length = lengthOf(buffer), start = indexOfOffset(length, byteOffset, 1, dir);
+    return start < 0 ? -1 : findByte(buffer, length, val & 0xff, start, dir);
+  }
 
   const ops = encoding === undefined ? encodingOps.utf8 : getEncodingOps(encoding), length = lengthOf(buffer);
   if (typeof val === 'string') {
@@ -445,7 +448,7 @@ const _fill = (buf, value, offset, end, encoding) => {
     const byte = value & 0xff;
     // converting it can have made the buffer shorter
     if (end > lengthOf(buf)) throw errBufferOutOfBounds();
-    return fill.call(buf, byte, offset, end);
+    return fillBytes(buf, offset, end, byte) ? buf : fill.call(buf, byte, offset, end);
   }
   const bytes = ops === undefined ? bytesOf(value) : encode(value, ops), n = sizeOf(bytes), to = bytesOf(buf);
   if (n === 0) throw errInvalidArgValue('value', value);
