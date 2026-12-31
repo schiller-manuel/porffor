@@ -1,8 +1,8 @@
 // node's TextEncoder and TextDecoder: utf-8, utf-16le, utf-16be and windows-1252
 import '../c-helpers.js';
-import { StringDecoder } from '../string_decoder.js';
-import { encodeUtf8, decodeUtf8, decodeLatin1, isUtf8Bytes, concatBytes } from './bytes.js';
+import { roomOf, encodeUtf8, decodeUtf8, decodeLatin1, decodeUtf16le, swapBytes, isUtf8Bytes, concatBytes } from './bytes.js';
 import { errEncodingInvalidEncodedData, errEncodingNotSupported, errInvalidArgType } from './errors.js';
+import { validateString } from './validators.js';
 
 const labels = {
   'utf-8': [ 'unicode-1-1-utf-8', 'unicode11utf8', 'unicode20utf8', 'utf8', 'utf-8', 'x-unicode20utf8' ],
@@ -20,9 +20,15 @@ const cp1252 = [
 ];
 
 const parseInput = input => {
-  if (input instanceof ArrayBuffer || input instanceof SharedArrayBuffer) return new Uint8Array(input);
-  if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-  throw errInvalidArgType('input', [ 'ArrayBuffer', 'ArrayBufferView' ], input);
+  const isView = ArrayBuffer.isView(input);
+  if (!isView && !(input instanceof ArrayBuffer || input instanceof SharedArrayBuffer)) throw errInvalidArgType('input', [ 'ArrayBuffer', 'ArrayBufferView' ], input);
+  // none where they are gone, a DataView throws then
+  let length = 0;
+  try {
+    length = input.byteLength;
+  } catch {}
+  if (length === 0) return new Uint8Array(0);
+  return isView ? new Uint8Array(input.buffer, input.byteOffset, length) : new Uint8Array(input);
 };
 
 // bytes at the end that start a utf-8 sequence more data could finish
@@ -41,6 +47,12 @@ const unfinishedUtf8 = bytes => {
   return next >= lower && next <= upper ? pos + 1 : 0;
 };
 
+// the same for utf-16, high is where the high byte of a unit stands
+const unfinishedUtf16 = (bytes, high) => {
+  const odd = bytes.length % 2, last = bytes.length - odd - 2;
+  return last >= 0 && (bytes[last + high] & 0xfc) === 0xd8 ? odd + 2 : odd;
+};
+
 export class TextEncoder {
   get encoding() {
     return 'utf-8';
@@ -52,8 +64,10 @@ export class TextEncoder {
 
   // whole characters that fit, as utf-8
   encodeInto(src, dest) {
+    validateString(src, 'src');
     let units = 0, bytes = 0;
-    const cap = dest.length;
+    const size = roomOf(dest), cap = Math.max(size, 0);
+    if (size < 0 && !(dest instanceof Uint8Array)) throw errInvalidArgType('dest', 'Uint8Array', dest);
     Porffor.c`{
   u32 used;
   ${bytes} = porf_node_utf8_into(${src}, (u8*)porf_node_u8(${dest}), (size_t)porf_jv_val(${cap}), &used);
@@ -69,7 +83,6 @@ export class TextDecoder {
   #ignoreBOM;
   #bomSeen = false;
   #pending = null;
-  #utf16;
 
   constructor(encoding = 'utf-8', options = undefined) {
     encoding = `${encoding}`;
@@ -77,7 +90,6 @@ export class TextDecoder {
     if (this.#encoding === undefined) throw errEncodingNotSupported(encoding);
     this.#fatal = !!options?.fatal;
     this.#ignoreBOM = !!options?.ignoreBOM;
-    if (this.#encoding.startsWith('utf-16')) this.#utf16 = new StringDecoder('utf-16le');
   }
 
   get encoding() {
@@ -93,51 +105,40 @@ export class TextDecoder {
   }
 
   decode(input = new Uint8Array(0), options = undefined) {
-    let bytes = parseInput(input);
     const stream = !!options?.stream;
-    let out;
-    if (this.#encoding === 'windows-1252') {
-      out = decodeLatin1(bytes, 0, bytes.length).replace(/[\x80-\x9f]/g, c => String.fromCharCode(cp1252[c.charCodeAt(0) - 0x80]));
-    } else if (this.#utf16) {
-      // swapped to little endian, an odd byte waits for its pair
-      if (this.#encoding === 'utf-16be') {
-        if (this.#pending !== null) {
-          bytes = concatBytes([ this.#pending, bytes ]);
-          this.#pending = null;
-        }
-        if (stream && bytes.length % 2) {
-          this.#pending = bytes.slice(bytes.length - 1);
-          bytes = bytes.subarray(0, bytes.length - 1);
-        }
-        const swapped = bytes.slice();
-        for (let i = 0; i + 1 < bytes.length; i += 2) {
-          swapped[i] = bytes[i + 1];
-          swapped[i + 1] = bytes[i];
-        }
-        bytes = swapped;
-      }
-      out = stream ? this.#utf16.write(bytes) : this.#utf16.end(bytes);
-      if (this.#fatal && !out.isWellFormed()) throw errEncodingInvalidEncodedData(this.#encoding);
-      out = out.toWellFormed();
-    } else {
-      if (this.#pending !== null) {
-        bytes = concatBytes([ this.#pending, bytes ]);
-        this.#pending = null;
-      }
-      if (stream) {
-        const tail = unfinishedUtf8(bytes);
-        if (tail > 0) {
-          this.#pending = bytes.slice(bytes.length - tail);
-          bytes = bytes.subarray(0, bytes.length - tail);
-        }
-      }
-      if (this.#fatal && !isUtf8Bytes(bytes, bytes.length)) {
-        this.#pending = null;
-        throw errEncodingInvalidEncodedData('utf-8');
-      }
-      out = decodeUtf8(bytes, 0, bytes.length);
+    let bytes = parseInput(input);
+    if (this.#pending !== null) {
+      bytes = concatBytes([ this.#pending, bytes ]);
+      this.#pending = null;
+    }
+    const encoding = this.#encoding, wide = encoding.startsWith('utf-16'), big = encoding === 'utf-16be';
+    const tail = wide ? unfinishedUtf16(bytes, big ? 0 : 1) : stream && encoding === 'utf-8' ? unfinishedUtf8(bytes) : 0;
+    let rest = null;
+    if (tail > 0) {
+      if (stream) rest = bytes.slice(bytes.length - tail);
+      bytes = bytes.subarray(0, bytes.length - tail);
     }
 
+    const length = bytes.length;
+    let out;
+    if (wide) {
+      if (big) {
+        bytes = bytes.slice();
+        swapBytes(bytes, length, 2);
+      }
+      const cut = !stream && tail > 0;
+      out = decodeUtf16le(bytes, 0, length);
+      if (this.#fatal && (cut || !out.isWellFormed())) throw errEncodingInvalidEncodedData(encoding);
+      out = out.toWellFormed();
+      if (cut) out += '\ufffd';
+    } else if (encoding === 'utf-8') {
+      if (this.#fatal && !isUtf8Bytes(bytes, length)) throw errEncodingInvalidEncodedData(encoding);
+      out = decodeUtf8(bytes, 0, length);
+    } else {
+      out = decodeLatin1(bytes, 0, length).replace(/[\x80-\x9f]/g, c => String.fromCharCode(cp1252[c.charCodeAt(0) - 0x80]));
+    }
+
+    this.#pending = rest;
     // a byte order mark only counts at the start of the stream
     const atStart = !this.#bomSeen;
     this.#bomSeen = stream && (this.#bomSeen || out.length > 0);
