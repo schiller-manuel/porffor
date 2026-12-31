@@ -368,8 +368,8 @@ export const __Porffor_array_fixed = (arr: any[]): i32 => {
   const u: i32 = __Porffor_object_underlyingPtr(arr);
   if (u == 0) return 0;
   if ((Porffor.IR.loadU8(u, 4) & 0b0110) != 0b0110) return 0;
-  const slot: i32 = __Porffor_object_find(u as object, 'length', __Porffor_object_hash('length'));
-  return slot != 0 && (__Porffor_object_slotFlags(u as object, slot - 1) & 0b1000) == 0 ? 2 : 1;
+  // length is the first property of its own an array gets
+  return (__Porffor_object_slotFlags(u as object, 0) & 0b1000) == 0 ? 2 : 1;
 };
 // 0b0100: raw JSON objects, 0b0010 as well when elements are sealed
 export const __Porffor_array_mark = (arr: any, bits: i32): void => {

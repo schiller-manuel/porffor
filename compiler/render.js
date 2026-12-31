@@ -2649,7 +2649,7 @@ static int porf_gc_dictionary_valid(i32 body) {
   const u32 block_size = porf_gc_block_size(entries);
   if (block_size < 80u) return 0;
   const u32 tag = *(u8*)(MEM + entries + 19);
-  if ((tag & 0xe0u) != 0xa0u) return 0;
+  if ((tag & 0xa0u) != 0xa0u) return 0;
   const u64 capacity = 1ull << (tag & 31u);
   return *(u32*)(MEM + body) <= capacity && capacity * 20ull <= (u64)block_size;
 }

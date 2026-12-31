@@ -25,7 +25,7 @@
 //   private - 0b10000, also on deleted entries (null symbols)
 //  value - type (u8, 1)
 //  key - type (u8, 1)
-//  padding (u8, 1): 0xa0 | log2 of the capacity in the first entry
+//  padding (u8, 1): 0xa0 | log2 of the capacity in the first entry, and 0x40 once the object is known to be frozen
 // 20-byte stride means the value payload is only 8-aligned every other entry: it needs unaligned loads/stores
 // objects with a capacity of 16+ (a power of 2) keep a key index after their entries:
 //  capacity * 2 slots of entry index + 1 (0 empty), open addressed by key hash, u16 or u32 past 32768
@@ -1543,6 +1543,26 @@ export const __Porffor_object_freezeKnown = (obj: any): boolean => {
   Porffor.IR.storeU8(obj, 4, Porffor.IR.loadU8(obj, 4) | 0b0001);
   Porffor.IR.storeU16(obj, 6, to);
   return true;
+};
+
+// nothing makes a frozen object anything else again
+export const __Porffor_object_entriesFrozen = (obj: any): boolean => (Porffor.IR.loadU8(Porffor.IR.loadI32(obj, 12), 19) & 0x40) != 0;
+
+export const __Porffor_object_freezeEntries = (obj: any): void => {
+  if (__Porffor_object_entriesFrozen(obj)) return;
+  __Porffor_object_icInvalidate(obj);
+  Porffor.IR.storeU8(obj, 4, Porffor.IR.loadU8(obj, 4) | 0b0001);
+  const entries: i32 = Porffor.IR.loadI32(obj, 12);
+  const size: i32 = Porffor.IR.loadI32(obj, 0);
+  Porffor.c`{
+    u8* e = MEM + (u32)${entries};
+    e[19] |= 0x40u;
+    for (const u8* const end = e + (u32)${size} * 20ull; e < end; e += 20) {
+      const u32 h = *(const u32*)e, f = e[16];
+      e[16] = (u8)(f & 16u ? f : f & 21u);
+      porf_accessor_keys[h >> 5 & 63] |= 1u << (h & 31);
+    }
+  }`;
 };
 
 export const __Porffor_object_freezeLearn = (from: i32, to: i32): void => {

@@ -606,11 +606,26 @@ export const __Object_isExtensible = (obj: any): boolean => {
 };
 
 
+export const __Porffor_object_freezeOwn = (obj: any): void => {
+  const shape: i32 = Porffor.IR.loadU16(obj, 6);
+  if (shape == 0) return __Porffor_object_freezeEntries(obj);
+  if (__Porffor_object_freezeKnown(obj)) return;
+  Porffor.IR.storeU8(obj, 4, Porffor.IR.loadU8(obj, 4) | 0b0001);
+  __Porffor_object_overrideAllFlags(obj, 0b0000, 0b10101);
+  __Porffor_object_markAllSetKeys(obj);
+  __Porffor_object_freezeLearn(shape, Porffor.IR.loadU16(obj, 6));
+};
+
 export const __Object_freeze = <T>(obj: T): T => {
-  let shape: i32 = 0;
-  if (Porffor.type(obj) == Porffor.TYPES.object) if (Porffor.IR.ptr(obj) != 0) {
-    if (__Porffor_object_freezeKnown(obj)) return obj;
-    shape = Porffor.IR.loadU16(obj, 6);
+  if (Porffor.type(obj) == Porffor.TYPES.object) {
+    if (Porffor.IR.ptr(obj) != 0) __Porffor_object_freezeOwn(obj);
+    return obj;
+  }
+
+  if (Porffor.type(obj) == Porffor.TYPES.array) {
+    __Porffor_array_mark(obj, 0b0110);
+    __Porffor_object_freezeOwn(__Porffor_object_underlying(obj));
+    return obj;
   }
 
   // make inextensible
@@ -618,19 +633,31 @@ export const __Object_freeze = <T>(obj: T): T => {
 
   // make all properties non-configurable and non-writable (if data descriptor)
   Porffor.object.overrideAllFlags(obj, 0b0000, 0b10101);
-  if (Porffor.type(obj) == Porffor.TYPES.array) __Porffor_array_mark(obj, 0b0110);
   __Porffor_object_markAllSetKeys(obj);
-  if (shape != 0) __Porffor_object_freezeLearn(shape, Porffor.IR.loadU16(obj, 6));
 
   return obj;
 };
 
+// objects of their own properties
+export const __Porffor_object_isFrozenOwn = (obj: any): boolean => {
+  if ((Porffor.IR.loadU8(obj, 4) & 0b0001) == 0) return false;
+  const shape: i32 = Porffor.IR.loadU16(obj, 6);
+  if (shape != 0) return shape == 1 || (__Porffor_object_shapeKind(shape) & 8) == 0;
+  if (__Porffor_object_entriesFrozen(obj)) return true;
+  if (!__Porffor_object_checkAllFlags(obj, 0b1010, 0b0010, 0, 0)) return false;
+  const entries: i32 = Porffor.IR.loadI32(obj, 12);
+  Porffor.IR.storeU8(entries, 19, Porffor.IR.loadU8(entries, 19) | 0x40);
+  return true;
+};
+
 export const __Object_isFrozen = (obj: any): boolean => {
-  // null has no flags
-  if (Porffor.type(obj) == Porffor.TYPES.object) {
-    if ((Porffor.IR.loadU8(obj, 4) & 0b0001) == 0) return Porffor.IR.ptr(obj) == 0;
-    const shape: i32 = Porffor.IR.loadU16(obj, 6);
-    if (shape != 0) return shape == 1 || (__Porffor_object_shapeKind(shape) & 8) == 0;
+  if (Porffor.type(obj) == Porffor.TYPES.object) return Porffor.IR.ptr(obj) == 0 || __Porffor_object_isFrozenOwn(obj);
+
+  if (Porffor.type(obj) == Porffor.TYPES.array) {
+    const own: i32 = __Porffor_object_underlyingPtr(obj);
+    if (own == 0) return false;
+    if (!__Porffor_object_isFrozenOwn(own as object)) return false;
+    return __Porffor_array_fixed(obj as any[]) == 2 || !__Porffor_array_anyElement(obj as any[]);
   }
 
   if (!Porffor.object.isObject(obj)) {
@@ -641,8 +668,6 @@ export const __Object_isFrozen = (obj: any): boolean => {
   if (!Porffor.object.isInextensible(obj)) {
     return false;
   }
-
-  if (Porffor.type(obj) == Porffor.TYPES.array) if (__Porffor_array_fixed(obj as any[]) != 2) if (__Porffor_array_anyElement(obj as any[])) return false;
 
   // check all properties are non-configurable and non-writable (if data descriptor)
   return Porffor.object.checkAllFlags(obj, 0b1010, 0b0010, 0, 0);
