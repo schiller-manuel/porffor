@@ -1122,6 +1122,8 @@ export const __Object_prototype___proto__$set = function (this: any, proto: any)
 export const __Object_prototype_isPrototypeOf = function (this: any, obj: any): boolean {
   if (!Porffor.object.isObject(obj)) return false;
   if (this == null) throw new TypeError('This is nullish, expected object');
+  // these get here only when they don't inherit from it
+  if (Porffor.comptime.flag`blandTexts`) if (Porffor.type(obj) == Porffor.TYPES.__porffor_typed) return false;
 
   let proto: any = Porffor.object.getPrototypeWithHidden(obj, Porffor.type(obj));
   while (proto != null) {

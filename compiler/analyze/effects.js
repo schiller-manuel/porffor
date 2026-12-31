@@ -647,7 +647,7 @@ const asObject = (a, i, x = UNDEF) => {
   if (x.f & NIL) { const made = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'empty'); a.expose(made); r = join(r, objOf(made)); }
   return r;
 };
-OTHERS.Object = (a, c, i, t, [ x ]) => { expose(a, x); return asObject(a, i, x); };
+OTHERS.Object = (a, c, i, t, [ x ]) => { expose(a, x && withFlags(x, x.f, x.o.filter(y => !isTyped(y)))); return asObject(a, i, x); };
 // any of the methods all objects have
 OTHERS['Object.prototype.*'] = (a, c, i, t, args) => {
   const [ x, f ] = args;
@@ -659,8 +659,10 @@ OTHERS['Object.prototype.*'] = (a, c, i, t, args) => {
   r = join(r, a.wrapped(t));
   // __lookupGetter__ and __lookupSetter__
   if (x?.f & S && !x.s) for (const k of [ 'get', 'set' ]) r = join(r, objOf(a.someNative(k)));
-  plain(a, args.slice(0, 1));
-  expose(a, t, ...args);
+  // made text or given back, and asked what it inherits from
+  const looked = x && withFlags(x, x.f, x.o.filter(y => !bland(a, y) || a.chain(y).some(p => t.o.includes(p))));
+  if (looked) plain(a, [ looked ]);
+  expose(a, t, looked);
   // a getter can give the tag
   for (const y of t.o) if (known(y) && a.has(y, a.TAG)) a.lookup(y, a.TAG, c, i);
   for (const y of t.o) {
