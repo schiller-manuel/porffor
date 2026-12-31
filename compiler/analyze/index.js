@@ -237,7 +237,7 @@ const poolsOf = (it, protos, made) => {
     if (k !== undefined) return k;
     k = null;
     if (v.kind === 'array') { if (!v.closed && !v.props.size && v.proto === it.realm.ArrayPrototype && !v.elems.includes(HOLE)) k = '[' + v.elems.reduce((r, x) => { const k = kind(x); return k < r ? k : r; }, '~~~'); }
-      else if (v.kind === 'host' && v.data && !v.props.size) k = `<${v.type}`;
+      else if (v.kind === 'host' && v.data && ordinary(it.realm, v)) k = `<${v.type}`;
       else if (v.kind === 'object' && [ ...v.props.values() ].every(p => p.e && !p.get && !p.set && !!p.ro === (v.closed === 'freeze') && !!p.fixed === (v.closed === 'freeze' || v.closed === 'seal'))) k = `${v.closed ?? ''}${v.proto?.id}\0${[ ...v.props.keys() ].join('\0')}`;
     shapes.set(v, k);
     return k;
@@ -518,7 +518,10 @@ export class Analysis {
       if (pool) c.insts = pool; else { c.single = o; c.insts.push(o); }
       for (const x of c.insts) this.byObj.set(x, c);
       for (const x of c.insts) for (const [ k, v ] of x.data) { this.write(c.held, this.avOf(k)); this.write(c.kept, this.avOf(v)); }
-      if (o.props.size) this.loosen(c);
+      if (!ordinary(this.realm, o)) {
+        c.proto = o.proto && this.clsOf(o.proto);
+        this.loosen(c);
+      }
       return c;
     }
     if (o.made && !o.closed && o.proto && !this.protos.has(o)) {
@@ -550,7 +553,7 @@ export class Analysis {
     c.insts.push(o);
     c.proto = o.proto ? this.clsOf(o.proto) : null;
     if (o.elems) c.least = o.elems.length;
-    if (kind === 'regexp' && !canMatch(o.source, o.flags)) this.expose(c);
+    if (kind === 'error' || kind === 'regexp' && !canMatch(o.source, o.flags)) this.expose(c);
     if (kind === 'func') {
       c.fn = o.fn;
       c.env = this.envOf(o.env);
