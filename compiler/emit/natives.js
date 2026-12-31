@@ -1,7 +1,7 @@
 import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, BOOL, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, BIGINT, LENGTH, TIME, ELEMENTS, join, constOf, onlyBig, isBot, isTyped, int, withFlags, objOf, bigint, endsOf } from '../analyze/value.js';
 import { hintOf, turns, regexOf, isDate, asked, ASKS } from '../analyze/natives.js';
 import { valueRep, isWord, SIZE, CTYPE } from './layout.js';
-import { hex } from './heap.js';
+import { hex, boxBits } from './heap.js';
 import { KIND, ARRAY_B } from './index.js';
 import { textOf } from './regex.js';
 import { TYPES } from '../types.js';
@@ -832,7 +832,16 @@ const keyOf = (b, v) => {
   return f & (S | NUM | NZ | BIG) ? { key } : { key, hash: b.temp('u32', `porf_hash_word((u32)${key})`), find };
 };
 for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
-  const map = type.endsWith('Map'), weak = type.startsWith('Weak');
+  const map = type.endsWith('Map'), weak = type.startsWith('Weak'), id = TYPES[type.toLowerCase()];
+  // from: another one, list: what it will be filled with
+  table[type] = (b, i, t, [ from, list ]) => {
+    b.link.include('__Porffor_hashtableNew');
+    b.link.uses(id);
+    const x = from?.av.o.length ? from : list, at = x?.av.o.length ? boxed(b, x) : null;
+    const typed = at && !(x.av.f & ~NIL) && x.av.o.every(y => y.kind === 'array' && isTyped(y)), few = `PORF_TABLE_FEW(LEN((u32)${at}))`;
+    const made = !at ? `new(${id})` : x === from ? `copied(${id}, (u32)${at})` : typed ? `new_for(${id}, ${x.av.f ? `ISOBJECT(${at}) ? ${few} : 0` : few})` : `new_from(${id}, ${at})`;
+    return box(b.av(i), `(${hex(boxBits(id))} | (u64)porf_table_${made})`);
+  };
   const on = (name, f) => { table[`${type}.prototype.${name}`] = (b, i, t, args) => {
     const k = arg(b, args, 0), v = arg(b, args, 1);
     if (t.av.f || !t.av.o.length || t.av.o.some(o => o.kind !== 'host' || o.type !== type) || [ k, v ].some(x => x.av.f & ARGS)) none();
@@ -1014,7 +1023,7 @@ const apart = (b, i, name, f, thisv, args) => {
   return own ? bool(out) : box(b.full(i), out);
 };
 export const emitNative = (b, i, name, thisv, args, isNew) => {
-  const how = b.howCalled(i), f = how.general || name.startsWith('String.prototype.') && b.odd(thisv) || isNew && !/^(Array|Object|Date)$/.test(name) && !(name in ELEMENTS) ? null : table[name];
+  const how = b.howCalled(i), f = how.general || name.startsWith('String.prototype.') && b.odd(thisv) || isNew && !/^(Array|Object|Date|(Weak)?(Map|Set))$/.test(name) && !(name in ELEMENTS) ? null : table[name];
   if (f && how.apart && name in ASKS && !isNew) return apart(b, i, name, f, thisv, args);
   const mapped = f ? forTyped(b, i, name, args) : args;
   if (mapped.some(x => isBot(x.av))) { b.line('__builtin_unreachable();'); return b.em.constV(undefined); }

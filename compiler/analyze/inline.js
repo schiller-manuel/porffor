@@ -126,7 +126,8 @@ const ARRAY = {
     for (; u > 0; u--) ADD(a, undefined);
     return a; }`
 };
-const fill = add => () => `(x) { const r = new this(); if (x !== undefined && x !== null) for (const v of x) ${add} return r; }`;
+// what it is made from is no more than its room here
+const fill = add => () => `(x) { const r = new this(undefined, x); if (x !== undefined && x !== null) for (const v of x) ${add} return r; }`;
 const pair = `{ if ((typeof v !== 'object' || v === null) && typeof v !== 'function') throw new TypeError('Iterator contains non-object'); r.set(v[0], v[1]); }`;
 const NEW = { Set: fill('r.add(v);'), WeakSet: fill('r.add(v);'), Map: fill(pair), WeakMap: fill(pair) };
 const from_ = (argc, x, i) => argc > 2 ? `f.call(t, ${x}, ${i})` : argc > 1 ? `f(${x}, ${i})` : x;
@@ -174,6 +175,8 @@ export const constructs = name => COLLECTIONS.has(name) || name in ELEMENTS;
 const goneOver = (a, v) => !(v.f & ~S) && (v.f | v.o.length) > 0 && v.o.every(x => x.kind === 'array' ? known(x) : x.kind === 'host' ? x.type in ELEMENTS || !x.leaked && (x.gives || (x.type === 'Set' || x.type === 'Map') && !x.loose) :
   isTyped(x) && !a.gotten(x, a.ITERATOR) && (f => !f.f && f.o.length > 0 && f.o.every(y => y.kind === 'func'))(a.lookup(x, a.ITERATOR)));
 const builtin = (a, type, key) => { const p = a.clsOf(a.realm[type + 'Prototype']), f = a.lookup(p, key); return !f.f && f.o.length === 1 && f.o[0].native === `${type}.prototype.${key}` && !a.gotten(p, key); };
+// made from another one of the same type nothing has to be looked up or called
+export const copies = (a, type, v) => !type.startsWith('Weak') && !v.f && v.o.length > 0 && v.o.every(x => x.type === type && x.held && !x.leaked && !x.loose) && builtin(a, type, type === 'Map' ? 'set' : 'add');
 const justLength = (a, x) => isTyped(x) && x.kind === 'object' && a.listing(x) && !x.extra && !x.accessors && !x.insts.some(o => o.props.size > 1) && [ ...x.fields.values() ].every(f => !f.exists || f.name === 'length') && !a.has(x, a.ITERATOR) && !a.finds(x, a.ITERATOR) &&
   (l => (l.f & NUM) !== 0 && !(l.f & ~(NUM | NZ)) && !l.o.length)(a.lookup(x, 'length'));
 const goesBy = (a, x, native) => { const f = a.lookup(x, a.ITERATOR); return !f.f && f.o.length === 1 && f.o[0].native === native; };
@@ -217,7 +220,7 @@ export const covers = (a, name, thisv, args) => {
     }
     return true;
   }
-  if (COLLECTIONS.has(name)) return args.length === 1 && builtin(a, name, name.endsWith('Map') ? 'set' : 'add') && goneOver(a, withFlags(args[0], ~NIL));
+  if (COLLECTIONS.has(name)) return args.length === 1 && builtin(a, name, name.endsWith('Map') ? 'set' : 'add') && !copies(a, name, args[0]) && goneOver(a, withFlags(args[0], ~NIL));
   if (name in ELEMENTS) return args.length === 1 && otherKinds(args[0], [ name ]) && name + ' typed';
   if (/^(Object|Map)\.groupBy$/.test(name)) return args.length > 1 && goneOver(a, args[0]) && callable(a, args[1]) && builtin(a, 'Array', 'push') && (name[0] === 'O' || [ 'get', 'set' ].every(k => builtin(a, 'Map', k)));
   if (name === 'Array.from') {

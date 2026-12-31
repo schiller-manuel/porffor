@@ -311,8 +311,8 @@ export const takes = path => {
   if (!looked.has(path)) {
     const own = libraryName(path), name = [ path, own, own.replace(/^__\w+Array_/, '__TypedArray_'), own.replace(/^__\w+Error_/, '__Error_') ].find(x => places().get(x)?.function);
     const params = name ? definition(name).params.map(x => x[0]) : [ '#rest' ], n = params.filter(x => x[0] !== '#').length;
-    // what Intl puts in place of these takes locales
-    looked.set(path, /\.(toLocale|localeCompare)/.test(path) || params.includes('#rest') || !n && params.includes('#argc') ? Infinity : n);
+    // what Intl puts in place of these takes locales. maps and sets are also told what will be put in, see NEW in inline.js
+    looked.set(path, /\.(toLocale|localeCompare)/.test(path) || params.includes('#rest') || !n && params.includes('#argc') ? Infinity : /^(Weak)?(Map|Set)$/.test(path) ? 2 : n);
   }
   return looked.get(path);
 };

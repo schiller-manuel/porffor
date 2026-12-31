@@ -37,13 +37,27 @@ export const __Set_prototype_forEach = function (this: Set, callbackFn: any, thi
 export const Set = function (iterable: any): Set {
   if (!new.target) throw new TypeError("Constructor Set requires 'new'");
 
-  const out: Set = __Porffor_hashtableNew(Porffor.TYPES.set);
+  const out: Set = __Porffor_hashtableNew(Porffor.TYPES.set, iterable);
 
   if (iterable != null) {
     // a subclass's adder is looked up on its prototype
     if (new.target !== Set) __Porffor_object_setPrototypeFromConstructor(out, new.target);
     const adder: any = __Porffor_object_get(out, 'add');
     if (typeof adder != 'function') throw new TypeError('Set.prototype.add is not a function');
+
+    if (adder === __Set_prototype_add) if (__Porffor_iterator_inPlace(Porffor.type(iterable))) {
+      if (Porffor.type(iterable) == Porffor.TYPES.set) {
+        __Porffor_hashtableCopy(out, iterable);
+        return out;
+      }
+
+      if (Porffor.type(iterable) == Porffor.TYPES.array) {
+        for (let i: i32 = 0; (i = __Porffor_hashtableFill(out, iterable, i)) < (iterable as any[]).length; i++) {
+          __Porffor_hashtableSet(out, iterable[i], undefined);
+        }
+        return out;
+      }
+    }
 
     for (const x of iterable) {
       if (adder === __Set_prototype_add) Porffor.callThis(__Set_prototype_add, out, x);
@@ -115,8 +129,8 @@ export const __Porffor_set_close = (iter: any[]): void => {
 };
 
 export const __Porffor_set_copy = (set: Set): Set => {
-  const out: Set = __Porffor_hashtableNew(Porffor.TYPES.set);
-  for (const x of set) Porffor.callThis(__Set_prototype_add, out, x);
+  const out: Set = __Porffor_hashtableNew(Porffor.TYPES.set, set);
+  __Porffor_hashtableCopy(out, set);
   return out;
 };
 

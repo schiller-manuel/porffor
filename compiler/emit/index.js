@@ -2287,7 +2287,8 @@ export class Body {
         }
       }
       if (opts.list) return this.nativeList(i, x.native, fv, thisv, opts.list, done, opts.isNew);
-      args = (args.length > takes(x.native) ? args.slice(0, takes(x.native)) : args);
+      // but what our own texts give is looked at: the room for a set, see `fill`
+      if (args.length > takes(x.native) && !(opts.isNew && this.c.fn.written === x.native)) args = args.slice(0, takes(x.native));
       const own = x.native === 'Function.prototype.bind' ? a.binderFor(this.c, i, thisv.av, args.map(x => x.av)) : a.library(this.c, i, x.native, thisv.av, args.map(x => x.av), !!opts.isNew);
       if (own) {
         const maker = a.maker(x.native, opts.isNew);

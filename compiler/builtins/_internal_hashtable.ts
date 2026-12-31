@@ -46,8 +46,24 @@ export const __Porffor_hashtableClear = (container: any): void => {
   Porffor.c`porf_table_clear(${table});`;
 };
 
-export const __Porffor_hashtableNew = (type: i32): i32 => {
+// from: what it is made from, for its room
+export const __Porffor_hashtableNew = (type: i32, from: any = undefined): i32 => {
   let table: i32 = 0;
-  Porffor.c`${table} = porf_table_new(${type});`;
+  Porffor.c`${table} = porf_table_new_from(${type}, porf_pack(${from}));`;
   return table;
+};
+
+// all entries of another one of the same type
+export const __Porffor_hashtableCopy = (container: any, from: any): void => {
+  const table: i32 = Porffor.IR.ptr(container);
+  const other: i32 = Porffor.IR.ptr(from);
+  Porffor.c`porf_table_copy(${table}, ${other});`;
+};
+
+// adds what an array holds from an index on, gives where it stopped: the end or an element that isn't simply there
+export const __Porffor_hashtableFill = (container: any, from: any[], index: i32): i32 => {
+  const table: i32 = Porffor.IR.ptr(container);
+  const array: i32 = Porffor.IR.ptr(from);
+  Porffor.c`${index} = porf_table_fill(${table}, ${array}, ${index});`;
+  return index;
 };

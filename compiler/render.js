@@ -6827,7 +6827,7 @@ ${st}PORF_NOINLINE void porf_table_grow(u32 table) {
       for (u32 k = 0; k < n; k++) porf_table_slot(MEM + slots, mask, hashes[k] = had[k], k);
       t->slots = slots; t->mask = mask; t->first = 0;
       porf_gc_card_fast(table);
-      if (was != 0) porf_gc_free_last(before, 8 * (was + 8));
+      if (before != table + 32u) porf_gc_free_last(before, 8 * (was + 8));
       return;
     }
   }
@@ -6975,6 +6975,81 @@ ${st}u32 porf_table_new(u32 type) {
   *PORF_TABLE(table) = (porf_table){ keys, vals, table + 32, 0, 0, 0, keys + 16, vals + 16 };
   memset(MEM + table + 32, 0, 8);
   return table;
+}
+// with room for n entries, up to 48 of them in its own blocks
+${st}PORF_NOINLINE u32 porf_table_new_for(u32 type, u32 n) {
+  if (n <= 6) return porf_table_new(type);
+  u32 mask = 8;
+  while (PORF_TABLE_ROOM(mask) < n) mask = mask * 2 + 8;
+  const u32 room = PORF_TABLE_ROOM(mask), near = mask <= 56 ? mask : 0, own = PORF_TABLE_ROOM(near);
+  const u32 keys = porf_arr_new(0, own), vals = type == ${TYPES.map} || type == ${TYPES.weakmap} ? porf_arr_new(0, own) : 0u;
+  const u32 table = porf_alloc(32 + 8 * (near + 8), type);
+  porf_table* const t = PORF_TABLE(table);
+  *t = (porf_table){ keys, vals, table + 32, near, 0, 0, keys + 16, vals + 16 };
+  porf_zero(MEM + table + 32, near + 8);
+  if (near == mask) return table;
+  porf_table_room(keys, room);
+  t->key = PORF_ARR_ENT(keys);
+  if (vals != 0) { porf_table_room(vals, room); t->val = PORF_ARR_ENT(vals); }
+  const u32 slots = porf_alloc(8 * (mask + 8), ${TYPES.bytestring});
+  porf_zero(MEM + slots, mask + 8);
+  t->slots = slots; t->mask = mask;
+  porf_gc_card_fast(table);
+  return table;
+}
+// n entries stored at once
+static void porf_table_filled(u32 a, u32 n) {
+  PORF_ARR_LEN(a) = (i32)n;
+${prefs.gc === false ? '' : `  const u32 ent = PORF_ARR_ENT(a);
+  if (ent == a + 16u) porf_gc_card_fast(a);
+    else if (porf_gc_old_block(ent)) for (u32 c = ent >> 9; c << 9 < ent + (n << 3); c++) porf_gc_cards[c] = 1;
+`}}
+// all that another one holds, together with its slots when it has as many
+${st}PORF_NOINLINE void porf_table_copy(u32 table, u32 from) {
+  porf_table *const t = PORF_TABLE(table), *const f = PORF_TABLE(from);
+  const u32 n = (u32)PORF_ARR_LEN(f->keys), mask = f->mask, empty = PORF_ARR_LEN(t->keys) == 0;
+  if (empty && f->gone == 0 && t->mask == mask) {
+    memcpy(MEM + t->key, MEM + f->key, n << 3);
+    if (t->vals != 0) { memcpy(MEM + t->val, MEM + f->val, n << 3); porf_table_filled(t->vals, n); }
+    memcpy(MEM + t->slots, MEM + f->slots, 5 * (mask + 8) + (n << 2));
+    porf_table_filled(t->keys, n);
+    return;
+  }
+  for (u32 i = f->first; i < n; i++) {
+    const jsbits key = ((const jsbits*)(MEM + f->key))[i];
+    if (key == ~0ull) continue;
+    const u32 hash = ((const u32*)(MEM + f->slots + 5 * (mask + 8)))[i];
+    const jsbits value = t->vals != 0 ? ((const jsbits*)(MEM + f->val))[i] : JV_UNDEFINED_BITS;
+    porf_table_set(table, empty ? -1 : porf_table_find_hashed(table, key, hash), key, hash, value);
+  }
+}
+// room for a list, but many of its elements can be equal
+#define PORF_TABLE_FEW(n) ((u32)(n) < 48u ? (u32)(n) : 48u)
+// with room for what it will be made from
+${st}u32 porf_table_new_from(u32 type, jsbits from) {
+  const u32 at = (u32)from, of = (u32)(from >> 43 ^ JV_PATTERN >> 43);
+  if (of == ${TYPES.array}) return porf_table_new_for(type, PORF_TABLE_FEW(PORF_ARR_LEN(at)));
+  return porf_table_new_for(type, of == ${TYPES.set} || of == ${TYPES.map} ? (u32)PORF_ARR_LEN(PORF_TABLE(at)->keys) - PORF_TABLE(at)->gone : 0);
+}
+${st}u32 porf_table_copied(u32 type, u32 from) {
+  const u32 table = porf_table_new_for(type, (u32)PORF_ARR_LEN(PORF_TABLE(from)->keys) - PORF_TABLE(from)->gone);
+  porf_table_copy(table, from);
+  return table;
+}
+// adds the elements of an array, for maps its pairs, up to one that has to be looked at: gives which
+${st}PORF_NOINLINE u32 porf_table_fill(u32 table, u32 a, u32 i) {
+  const int pairs = PORF_TABLE(table)->vals != 0;
+  for (; porf_arr_has_own(a, i); i++) {
+    jsbits key = *(const jsbits*)(MEM + PORF_ARR_ENT(a) + ((u64)i << 3)), value = JV_UNDEFINED_BITS;
+    if (pairs) {
+      const u32 pair = (u32)key;
+      if (key >> 43 != (JV_PATTERN >> 43 | ${TYPES.array}) || !porf_arr_has_own(pair, 0) || !porf_arr_has_own(pair, 1)) break;
+      key = porf_pack(porf_arr_get(pair, 0));
+      value = porf_arr_pack(porf_arr_get(pair, 1));
+    } else if ((key & PORF_ROPE_BITS) == PORF_ROPE_BITS) key = porf_pack(porf_arr_get(a, i));
+    porf_table_set_any(table, key, value);
+  }
+  return i;
 }
 
 ` : ''}${getIc ? `// what a site keeps of own data at shape & 7: shape >> 2 inverted, so an empty word fits no object, then where the type and the value are.
