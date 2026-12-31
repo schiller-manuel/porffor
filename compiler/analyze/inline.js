@@ -116,8 +116,13 @@ const justLength = (a, x) => isTyped(x) && x.kind === 'object' && a.listing(x) &
   (l => (l.f & NUM) !== 0 && !(l.f & ~(NUM | NZ)) && !l.o.length)(a.lookup(x, 'length'));
 const typed = (v, kinds) => v.o.every(x => isTyped(x) && kinds.includes(x.kind));
 const callable = (a, f) => f !== undefined && !f.f && f.o.length > 0 && !a.callsAny(f) && f.o.every(x => x.kind === 'func' || x.kind === 'native');
+// the function and what it gets as this, by f.call
+const called = (a, f, t) => callable(a, f) && (t === undefined || builtin(a, 'Function', 'call'));
+const given = (a, key, args) => called(a, args[0], key.startsWith('reduce') ? undefined : args[1]);
 // these only look at the array, the same for arrays of the general form
 const LOOKS = /^(map|filter|forEach|some|every|find\w*|reduce\w*|includes|indexOf|at)$/;
+// the methods these call
+const CALLS = { __proto__: null, concat: [ 'slice', 'push' ], unshift: [ 'push' ], splice: [ 'push', 'pop' ], sort: [ 'push', 'slice' ], toSorted: [ 'sort' ] };
 
 // how to replace
 const replaces = (a, key, thisv, [ by, to ]) => {
@@ -139,8 +144,8 @@ export const covers = (a, name, thisv, args) => {
   if (name.startsWith('Array.prototype.')) {
     const key = name.slice(16);
     if (!Object.hasOwn(ARRAY, key) || thisv.f || !thisv.o.length || !typed(thisv, [ 'array' ]) && !(LOOKS.test(key) && a.above.length === 0 && thisv.o.every(x => x.kind === 'array' && known(x)))) return false;
-    if (ANOTHER.test(key) && !a.makesArrays(thisv)) return false;
-    if (CALLING.has(key)) return callable(a, args[0]);
+    if (ANOTHER.test(key) && !a.makesArrays(thisv) || CALLS[key]?.some(k => !builtin(a, 'Array', k))) return false;
+    if (CALLING.has(key)) return given(a, key, args);
     switch (key) {
       case 'sort': case 'toSorted': return !args.length || callable(a, args[0]);
       case 'includes': case 'indexOf': case 'lastIndexOf': case 'at': case 'splice': return args.every((x, i) => !(i < 2 && key === 'splice' || i > 0 || key === 'at') || !(x.f & ~(NUM | U)) && !x.o.length);
@@ -149,9 +154,9 @@ export const covers = (a, name, thisv, args) => {
     return true;
   }
   if (COLLECTIONS.has(name)) return args.length === 1 && builtin(a, name, name.endsWith('Map') ? 'set' : 'add') && goneOver(a, withFlags(args[0], ~NIL));
-  if (/^(Object|Map)\.groupBy$/.test(name)) return args.length > 1 && goneOver(a, args[0]) && callable(a, args[1]) && (name[0] === 'O' || [ 'get', 'set' ].every(k => builtin(a, 'Map', k)));
+  if (/^(Object|Map)\.groupBy$/.test(name)) return args.length > 1 && goneOver(a, args[0]) && callable(a, args[1]) && builtin(a, 'Array', 'push') && (name[0] === 'O' || [ 'get', 'set' ].every(k => builtin(a, 'Map', k)));
   if (name === 'Array.from') {
-    if (thisv.f || !thisv.o.length || !args.length || thisv.o.some(x => x !== a.clsOf(a.realm.globals.get('Array'))) || args.length > 1 && !callable(a, args[1])) return false;
+    if (thisv.f || !thisv.o.length || !args.length || thisv.o.some(x => x !== a.clsOf(a.realm.globals.get('Array'))) || args.length > 1 && !called(a, args[1], args[2])) return false;
     return goneOver(a, args[0]) ? 'Array.from over' : !args[0].f && args[0].o.length > 0 && args[0].o.every(x => justLength(a, x)) && 'Array.from length';
   }
   if (name.startsWith(IN_CONTEXT)) return Object.hasOwn(CONTEXT, name.slice(IN_CONTEXT.length)) && !thisv.f && thisv.o.length > 0 && thisv.o.every(x => x.type === '__Porffor_AsyncLocalStorage' && !x.loose) && callable(a, args[name.endsWith('run') ? 1 : 0]);
@@ -159,7 +164,7 @@ export const covers = (a, name, thisv, args) => {
 };
 
 // on arrays nothing is known about
-export const looks = (a, key, args) => CALLING.has(key) && LOOKS.test(key) && a.above.length === 0 && callable(a, args[0]);
+export const looks = (a, key, args) => CALLING.has(key) && LOOKS.test(key) && a.above.length === 0 && given(a, key, args);
 
 // what x.bind(this, …) gives can be written out, not for a function bound again and again
 export const binds = (a, x) => x.kind === 'func' && !(x.fn.bound > 2) && !x.fn.titled && !x.anyName && (!x.leaked || isBot(a.read(a.fnNames))) && [ 'name', 'length' ].every(k => { const f = a.field(x, k); a.read(f); return !f.exists; });
