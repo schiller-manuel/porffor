@@ -382,8 +382,11 @@ const PLAIN = { __proto__: null, host: /^length$/, array: /^(length|index|input|
 const WRAPPERS = { __proto__: null, String: STRING, Number: V.NUMBER, Boolean: BOOLEAN };
 // what is own and enumerable of these is known
 const LISTED = new Set([ 'object', 'func', 'array' ]);
-// bound functions can be given what has no meaning for functions
-const adorns = (x, key) => !!x.bound && !x.leaked && !isSymbolName(key) && !/^(\d.*|name|length|prototype|caller|arguments|__proto__)$/.test(key);
+// bound functions and promises can be given what has no meaning for them
+const adorns = (x, key) => !!(x.bound || x.value) && !x.leaked && !isSymbolName(key) && !(x.bound ? /^(\d.*|name|length|prototype|caller|arguments|__proto__)$/ : /^(\d.*|then|catch|finally|constructor|toString|toLocaleString|valueOf|toJSON|__proto__)$/).test(key);
+const isKnownPromise = x => x.kind === 'host' && !!x.value && !x.leaked;
+// whatever happened to them they can't be called
+const uncallable = x => x.kind === 'object' || x.kind === 'array' || x.kind === 'regexp' || x.kind === 'error' || x.kind === 'host' && !!(x.value || x.held);
 // objects of the runtime have nothing of their own to list, given something they leak
 const nothingOwn = x => !!(x.held || x.gives || x.value || x.bound) && !x.insts.some(o => o.props.size);
 // whether listed says all it has
@@ -797,7 +800,7 @@ export class Analysis {
     if (c === this.watched) throw SHARED;
     if (c.loose || this.frozen) return;
     // always are, whatever is in them
-    if (c.kind === 'host' && !c.leaked && (c.held || c.gives || c.bound)) return;
+    if (c.kind === 'host' && !c.leaked && (c.held || c.gives || c.bound || c.value)) return;
     if (!known(c) || this.fromUnknown(c) || c.fn?.title === null) return this.loosen(c);
     c.loose = true;
     this.loosenings++;
@@ -1149,7 +1152,13 @@ export class Analysis {
     });
     if (says(this.clsOf(this.realm.RegExpPrototype))) return true;
     for (const x of v.o) if (known(x)) for (let p = x; p && !p.realm; p = p.proto) if (p.protoSlot || (x.kind === 'regexp' ? says(p) : this.has(p, names[0]))) return true;
-    return ((v.f & O) !== 0 || v.o.some(x => !known(x))) && this.defined.has(names[0]);
+    return ((v.f & O) !== 0 || v.o.some(x => !known(x) && !(symbol === 'species' && isKnownPromise(x) && this.ownPromises()))) && this.defined.has(names[0]);
+  }
+  // whether promises are still asked for the constructor of the language, which gives itself
+  ownPromises() {
+    const { f, o } = this.lookup(this.clsOf(this.realm.PromisePrototype), 'constructor'), said = this.field(this.clsOf(this.realm.globals.get('Promise')), this.SPECIES);
+    this.read(said);
+    return !said.exists && !f && o.length === 1 && o[0].native === 'Promise';
   }
   renamed(k, v) {
     if (this.renames || !(k.f & (S | O)) || k.f === S && k.s || !(v.f & O) && !v.o.some(x => x.kind === 'func' || x.kind === 'native' || x.kind === 'host')) return;
@@ -3617,7 +3626,7 @@ export class Analysis {
       if (o.kind === 'array' && this.goneOver(o)) { this.loosen(o); this.unknown(); r = join(r, ANY); }
         else if (V.isWalked(o)) r = join(r, this.stepped(o));
         else if (o.gives && !o.leaked && this.plainIterators()) { this.resumes(o); r = join(r, this.read(o.gives)); }
-        else if (known(o) && this.contains(o, this.ITERATOR) === false) { this.expose(o); this.throws('TypeError'); }
+        else if ((known(o) || isKnownPromise(o)) && this.contains(o, this.ITERATOR) === false) { this.expose(o); this.throws('TypeError'); }
         else if (o.kind === 'native' && !this.field(o, this.ITERATOR).exists && isBot(this.wildAt(this.ITERATOR)) && V.constOf(this.lookup(this.clsOf(this.realm.FunctionPrototype), this.ITERATOR))) this.throws('TypeError');
         else { this.loosen(o); this.unknown(); r = join(r, ANY); }
     }
@@ -4003,7 +4012,7 @@ export class Analysis {
     let r = BOT;
     const any = this.callsAny(f);
     if (any) {
-      const list = f.o.filter(x => !isTyped(x) && !(known(x) && x.kind !== 'func'));
+      const list = f.o.filter(x => !isTyped(x) && !uncallable(x));
       if (list.length < f.o.length) this.throws('TypeError');
       if (!(f.f & O) && list.every(x => x.kind === 'func' || x.kind === 'native' || x.bound && !x.leaked)) r = this.callKnown(list.filter(x => x.kind === 'func'), thisv, args);
         else { this.escape(f); r = this.callUnknown([ thisv, ...args ]); }
@@ -4013,7 +4022,7 @@ export class Analysis {
       if (x.kind === 'native' && any) { r = join(r, generalCall(this, c, i, x.native, thisv, taken(x.native, args), false)); continue; }
       if (x.kind === 'native') { r = join(r, this.native(c, i, x.native, thisv, args, false, lits)); continue; }
       if (x.bound && !x.leaked) { r = join(r, this.callBound(x, args)); continue; }
-      if (x.kind === 'host') { r = join(r, this.callUnknown([ thisv, ...args ])); continue; }
+      if (x.kind === 'host' && !uncallable(x)) { r = join(r, this.callUnknown([ thisv, ...args ])); continue; }
       if (x.kind !== 'func') { this.throws('TypeError'); continue; }
       if (any && !isTyped(x)) continue;
       if (newt === UNDEF && x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) { this.throws('TypeError'); continue; }
