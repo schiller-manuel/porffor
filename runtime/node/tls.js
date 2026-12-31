@@ -202,7 +202,7 @@ const ctxSet = (ctx, which, value, passphrase) => {
   Porffor.c`{
   SSL_CTX *c = (SSL_CTX*)(u64)porf_jv_val(${ctx});
   X509_STORE *store = SSL_CTX_get_cert_store(c);
-  BIO *b = BIO_new_mem_buf(porf_node_u8(${value}), (i32)*(u32*)(MEM + porf_jv_ptr(${value})));
+  BIO *b = BIO_new_mem_buf(porf_node_u8(${value}), (i32)porf_node_length(${value}));
   char *pass = porf_jv_type(${passphrase}) == 0 ? NULL : porf_node_bytes(${passphrase}, NULL);
   X509 *cert = NULL;
   EVP_PKEY *key = NULL;
@@ -364,7 +364,7 @@ const connNew = (ctx, server, requestCert, rejectUnauthorized, servername, alpn,
     free(s);
   }
   if (porf_jv_type(${alpn}) != 0) {
-    const u32 len = *(u32*)(MEM + porf_jv_ptr(${alpn}));
+    const u32 len = porf_node_length(${alpn});
     if (porf_jv_val(${server})) {
       t->alpn = memcpy(malloc(len), porf_node_u8(${alpn}), len);
       t->alpn_len = len;
@@ -402,7 +402,7 @@ const connFree = conn => {
 };
 
 const connFeed = (conn, data) => {
-  Porffor.c`BIO_write(((porf_tls*)(u64)porf_jv_val(${conn}))->rbio, porf_node_u8(${data}), (i32)*(u32*)(MEM + porf_jv_ptr(${data})));`;
+  Porffor.c`BIO_write(((porf_tls*)(u64)porf_jv_val(${conn}))->rbio, porf_node_u8(${data}), (i32)porf_node_length(${data}));`;
 };
 
 // 1 done, 0 needs more data, 2 waits for SNICallback, -1 failed
@@ -476,7 +476,7 @@ const connRead = conn => {
 const connWrite = (conn, data) => {
   let ok = 1;
   Porffor.c`{
-  const u32 len = *(u32*)(MEM + porf_jv_ptr(${data}));
+  const u32 len = porf_node_length(${data});
   ERR_clear_error();
   if (len > 0 && SSL_write(((porf_tls*)(u64)porf_jv_val(${conn}))->ssl, porf_node_u8(${data}), (i32)len) <= 0) {
     ${ok} = 0;
@@ -594,7 +594,7 @@ const sslSetSession = (ssl, der) => {
   let ok = 0;
   Porffor.c`{
   const unsigned char *data = (const unsigned char*)porf_node_u8(${der});
-  SSL_SESSION *session = d2i_SSL_SESSION(NULL, &data, (long)*(u32*)(MEM + porf_jv_ptr(${der})));
+  SSL_SESSION *session = d2i_SSL_SESSION(NULL, &data, (long)porf_node_length(${der}));
   ${ok} = session && SSL_set_session((SSL*)(u64)porf_jv_val(${ssl}), session) == 1;
   SSL_SESSION_free(session);
   if (!${ok}) porf_tls_take_error();

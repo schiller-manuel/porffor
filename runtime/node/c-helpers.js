@@ -264,6 +264,12 @@ static i32 porf_node_size(jsval v) {
   return size <= rest && rest >= 0 ? size : -1;
 }
 
+// the same for C that takes any length, none instead of -1
+static inline u32 porf_node_length(jsval v) {
+  const i32 n = porf_node_size(v);
+  return n < 0 ? 0 : (u32)n;
+}
+
 // how many of them can be written, -2 where the memory can't change
 static i32 porf_node_room(jsval v) {
   const i32 n = porf_node_size(v), *view = (const i32*)(MEM + porf_jv_ptr(v));
