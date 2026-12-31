@@ -2095,7 +2095,7 @@ export class Analysis {
         let yes = (o.f & O) !== 0, no = yes;
         if (o.f & ~O) this.throws('TypeError');
         for (const x of o.o) {
-          if (x.kind === 'array' && isTyped(x) && this.numbers(k) && o.o.every(y => y.kind === 'array') && isBot(this.read(x.extra))) { yes = no = true; continue; }
+          if (x.kind === 'array' && isTyped(x) && this.numbers(k) && o.o.every(y => y.kind === 'array') && (!(k.f & ~(I | NZ)) && k.lo >= 0 && k.hi < 2 ** 32 - 1 || isBot(this.read(x.extra)))) { yes = no = true; continue; }
           const r = s && typeof s.v === 'string' && !/^\d|^__proto__$/.test(s.v) && !this.it.late.has(s.v) ? this.contains(x, s.v) : null;
           if (r === null && isTyped(x) && (s || !this.searched(x, k))) this.expose(x);
           if (r !== false) yes = true;
@@ -3435,7 +3435,8 @@ export class Analysis {
           x.stored = true;
           continue;
         }
-        if (k.f & ~(I | NZ) || k.lo < 0 || k.hi >= 2 ** 32 - 1) this.write(x.extra, v);
+        // one with a layout has no room for as many
+        if (k.f & ~(I | NZ) || k.lo < 0 || k.hi >= 2 ** 32 - 1 && (this.asking(x), x.loose)) this.write(x.extra, v);
         if (!(k.f & NUM)) continue;
         this.write(x.elem, v);
         if (i.x !== 'sure' && (x.resized || !(k.hi < x.least))) { this.write(x.elem, UNDEF); x.grows = true; }
