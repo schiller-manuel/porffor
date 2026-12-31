@@ -1588,7 +1588,7 @@ ${st}jsval porf_call_dynamic_arr(jsval fn, jsval thisv, jsval newtv, jsval arr) 
     // units read the arena base as a constant: nothing using it shares a function with its init
     refer(cur, entry);
     emit(`PORF_NOINLINE static void porf_start(void) {\n  porf_data_init();\n  ${fnSym(entry)}();\n}\n` +
-      `int main(int argc, char** argv) {\n  porf_init(argc, argv);\n  ${gcEnabled ? 'volatile int porf_stack_anchor = 0;\n  porf_c_stack_top = (void*)&porf_stack_anchor;\n  ' : ''}porf_stack_find();\n  porf_start();\n  return 0;\n}\n`);
+      `int main(int argc, char** argv) {\n  porf_init(argc, argv);\n  ${gcEnabled ? 'volatile int porf_stack_anchor = 0;\n  porf_c_stack_top = (void*)&porf_stack_anchor;\n  porf_scrub(65536); // the loader was here\n  ' : ''}porf_stack_find();\n  porf_start();\n  return 0;\n}\n`);
   }
 
   if (!split) return text.join('');
@@ -1878,6 +1878,10 @@ const PORF_GC_ALLOC = (shifts, frames, promises, parses) => {
   }
 
   return `static u32 porf_heap_top = 0;
+// where it starts: behind the numbers programs count with, and before what texts and doubles look like by halves.
+// what looks like an address on the stack counts as one, and a stray one keeps all that was ever linked behind it
+#define PORF_HEAP_LOW 0x21000000u
+static u32 porf_heap_low = 0;
 static u64 porf_heap_committed = 0;
 
 #define PORF_GC_SPAGE 8192u
@@ -2038,7 +2042,7 @@ static void porf_commit(u64 end) {
 }
 
 // the heap skips offsets that look like halves of addresses or doubles, false conservative roots
-static u32 porf_gc_alias[4][2];
+static u32 porf_gc_alias[6][2];
 static u64 porf_gc_skipped = 0;
 static __attribute__((minsize)) void porf_gc_alias_init(void) {
 #if defined(__APPLE__) && !defined(__TINYC__)
@@ -2059,10 +2063,12 @@ static __attribute__((minsize)) void porf_gc_alias_init(void) {
 #else
   const u64 lo = 0, hi = 0;
 #endif
-  // libraries are next to each other
-  const u64 sp = (u64)(uintptr_t)__builtin_frame_address(0), lib = (u64)(uintptr_t)&mmap;
-  const u64 at[4][2] = { { lo, hi }, { sp - 8388608u, sp + 65536u }, { lib - 4194304u, lib + 8388608u }, { 0x3FE00000u, 0x41F00000u } };
-  for (u32 i = 0; i < 4u; i++) {
+  // libraries are next to each other, so is their data, and so are the small blocks of malloc
+  void* const block = malloc(32);
+  const u64 sp = (u64)(uintptr_t)__builtin_frame_address(0), lib = (u64)(uintptr_t)&mmap, data = (u64)(uintptr_t)stdout, small = (u64)(uintptr_t)block;
+  free(block);
+  const u64 at[6][2] = { { lo, hi }, { sp - 8388608u, sp + 65536u }, { lib - 4194304u, lib + 8388608u }, { data - 4194304u, data + 29360128u }, { small - 1048576u, small + 4194304u }, { 0x3FE00000u, 0x41F00000u } };
+  for (u32 i = 0; i < 6u; i++) {
     if (at[i][1] <= at[i][0] || (at[i][0] >> 32) != ((at[i][1] - 1u) >> 32)) continue;
     porf_gc_alias[i][0] = (u32)at[i][0] & ~PORF_GC_SPAGE_MASK;
     porf_gc_alias[i][1] = ((u32)(at[i][1] - 1u) | PORF_GC_SPAGE_MASK) + 1u;
@@ -2070,10 +2076,15 @@ static __attribute__((minsize)) void porf_gc_alias_init(void) {
 }
 
 ${ARENA_MAP}static __attribute__((noinline, minsize)) void porf_arena_init(void) {
-  porf_heap_top = porf_heap_base;
+  porf_heap_low = porf_heap_base;
   porf_gc_alias_init();
   porf_heap_committed = PORF_CAN_DECOMMIT ? 0ull : (u64)PORF_ARENA_RESERVE;
   porf_commit(porf_heap_base + 65536u);
+  if (PORF_CAN_DECOMMIT && porf_heap_committed < PORF_HEAP_LOW) {
+    porf_heap_committed = porf_heap_low = PORF_HEAP_LOW;
+    porf_commit(porf_heap_low + 65536u);
+  }
+  porf_heap_top = porf_heap_low;
 
   const size_t kinds_bytes = (size_t)(PORF_ARENA_RESERVE >> 4);
   const size_t bits_bytes = (size_t)(PORF_ARENA_RESERVE >> 4 >> 3);
@@ -2187,7 +2198,7 @@ static u64 porf_gc_used_history[8];
 static i64 porf_gc_used_history_slot[8];
 static i64 porf_gc_now_ms(void);
 static u64 porf_gc_used_bytes(void) {
-  return (u64)(porf_heap_top - porf_heap_base) - (u64)porf_gc_free_page_count * PORF_GC_SPAGE - porf_gc_skipped;
+  return (u64)(porf_heap_top - porf_heap_low) - (u64)porf_gc_free_page_count * PORF_GC_SPAGE - porf_gc_skipped;
 }
 static void porf_gc_record_used(void) {
   const i64 slot = porf_gc_now_ms() / 125;
@@ -2203,9 +2214,14 @@ static u64 porf_gc_soon_used(void) {
   return most > used ? most - used : 0ull;
 }
 static i64 porf_gc_survival;
+// bytes of pages that can still be claimed
+static u64 porf_gc_headroom(void) {
+  return (PORF_HEAP_LIMIT > (u64)porf_heap_top ? PORF_HEAP_LIMIT - (u64)porf_heap_top : 0ull) + (porf_heap_low - porf_heap_base) +
+    (u64)porf_gc_free_page_count * PORF_GC_SPAGE;
+}
 // past 1GB a full gc is due once a quarter of the headroom is claimed
 static inline i64 porf_gc_near_limit_claim(void) {
-  const u64 headroom = PORF_HEAP_LIMIT > (u64)porf_heap_top ? PORF_HEAP_LIMIT - (u64)porf_heap_top : 0ull;
+  const u64 headroom = porf_gc_headroom();
   return (headroom >> 2) > 67108864ull ? (i64)(headroom >> 2) : 67108864ll;
 }
 // the last full gc found most of what was promoted alive
@@ -2229,6 +2245,9 @@ static __attribute__((noinline)) void porf_gc_note(void) {
   __asm__ volatile("stp x19, x20, [%0]\\n\\tstp x21, x22, [%0, #16]\\n\\tstp x23, x24, [%0, #32]\\n\\tstp x25, x26, [%0, #48]\\n\\tstp x27, x28, [%0, #64]\\n\\tstr x29, [%0, #80]\\n\\t"
     "stp d8, d9, [%0, #96]\\n\\tstp d10, d11, [%0, #112]\\n\\tstp d12, d13, [%0, #128]\\n\\tstp d14, d15, [%0, #144]" : : "r"(to) : "memory");
   porf_gc_stack_from = (const u64*)__builtin_frame_address(0);
+#elif defined(__TINYC__)
+  // keeps no values in registers over calls
+  porf_gc_stack_from = (const u64*)__builtin_frame_address(1);
 #endif
 }
 static __attribute__((noinline)) void porf_gc_enter(void (*run)(i64), i64 with) {
@@ -2236,6 +2255,7 @@ static __attribute__((noinline)) void porf_gc_enter(void (*run)(i64), i64 with) 
   const int noted = porf_gc_stack_from != NULL;
   if (!noted) porf_gc_note();
   run(with);
+  porf_scrub(16384); // and what calls before this one left there, frames to come have gaps it would show in
   if (!noted) porf_gc_stack_from = NULL;
 }
 static int porf_gc_full_due(i64 additional_claimed) {
@@ -2250,7 +2270,7 @@ static int porf_gc_full_due(i64 additional_claimed) {
   // not all that was claimed, minor gcs free most of it again
   const i64 grown = (i64)(porf_gc_used_bytes() - porf_gc_used_then) + additional_claimed;
   return grown > (i64)live_limit || porf_gc_promoted_since_full > (i64)promoted_limit ||
-    (porf_heap_top > 1073741824u && grown > porf_gc_near_limit_claim());
+    (porf_heap_top - porf_heap_low > 1073741824u && grown > porf_gc_near_limit_claim());
 }
 
 static u32 porf_gc_run_cursor = 0;
@@ -2284,7 +2304,7 @@ static u32 porf_gc_pool_run(u32 npg) {
     return porf_gc_run_cache[npg][--porf_gc_run_cache_len[npg]];
   if (porf_gc_free_page_count < npg || npg >= porf_gc_no_run) return 0;
   u32 lo = 0;
-  const u32 base = porf_heap_base >> PORF_GC_SPAGE_SHIFT;
+  const u32 base = porf_heap_low >> PORF_GC_SPAGE_SHIFT;
   const u32 top = porf_heap_top >> PORF_GC_SPAGE_SHIFT;
   u32 resume = porf_gc_run_cursor;
   if (resume < base || resume >= top) resume = base;
@@ -2314,6 +2334,14 @@ static u32 porf_gc_pool_run(u32 npg) {
   return lo;
 }
 
+// what is below, once there is no more room above
+static int porf_gc_open_low(void) {
+  if (!PORF_CAN_DECOMMIT || porf_heap_low == porf_heap_base || mprotect(MEM, porf_heap_low, PROT_READ | PROT_WRITE) != 0) return 0;
+  for (u32 pg = porf_heap_base >> PORF_GC_SPAGE_SHIFT; pg < porf_heap_low >> PORF_GC_SPAGE_SHIFT; pg++) porf_gc_free_page_release(pg);
+  porf_heap_low = porf_heap_base;
+  return 1;
+}
+
 static u32 porf_gc_claim_pages(u32 npg) {
   u32 lo = porf_gc_pool_run(npg);
   if (lo == 0 && npg > 1u) {
@@ -2326,13 +2354,14 @@ static u32 porf_gc_claim_pages(u32 npg) {
       lo = porf_gc_pool_run(npg);
     }
     if (lo == 0) {
-      if ((u64)porf_heap_top + (u64)npg * PORF_GC_SPAGE > PORF_HEAP_LIMIT) {
+      if ((u64)porf_heap_top + (u64)npg * PORF_GC_SPAGE > PORF_HEAP_LIMIT && porf_gc_open_low()) lo = porf_gc_pool_run(npg);
+      if (lo == 0 && (u64)porf_heap_top + (u64)npg * PORF_GC_SPAGE > PORF_HEAP_LIMIT) {
         porf_gc_collect(0);
         lo = porf_gc_pool_run(npg);
         if (lo == 0 && (u64)porf_heap_top + (u64)npg * PORF_GC_SPAGE > PORF_HEAP_LIMIT) return 0;
       }
       if (lo == 0) {
-        for (u32 i = 0; i < 4u; i++) {
+        for (u32 i = 0; i < 6u; i++) {
           if (porf_heap_top >= porf_gc_alias[i][1] || (u64)porf_heap_top + (u64)npg * PORF_GC_SPAGE <= porf_gc_alias[i][0]) continue;
           porf_gc_skipped += porf_gc_alias[i][1] - porf_heap_top;
           porf_heap_top = porf_gc_alias[i][1];
@@ -2482,8 +2511,8 @@ static int porf_gc_refill_window(i32 ci) {
 ${st}u32 porf_alloc_slow(u32 bytes, u32 typeId);
 ${sti}u32 porf_alloc_window(u32 ci, u32 size, u32 typeId) {
   struct porf_gc_window* w = &porf_gc_active[ci];
-  const u32 cur = w->cur;
-  if (cur < w->end) {
+  if (w->cur < w->end) {
+    const u32 cur = w->cur;
     w->cur = cur + size;
     porf_gc_kinds[cur >> 4] = porf_gc_kind_for_type(typeId);
     if (typeId == 0u) porf_zero(MEM + cur, size);
@@ -3732,7 +3761,7 @@ static void porf_gc_cons_mark_block(i32 body) {
   for (u32 off = 0; off + 8u <= size; off += 8u) porf_gc_cons_f64(*(f64*)(MEM + body + off));
 }
 static void porf_gc_cons_candidate(u32 c) {
-  if (c < porf_heap_base || c >= porf_heap_top) return;
+  if (c < porf_heap_low || c >= porf_heap_top) return;
   const u32 pg = c >> PORF_GC_SPAGE_SHIFT;
   const u8 k = porf_gc_page_kind[pg];
   u32 base;
@@ -3747,10 +3776,26 @@ static void porf_gc_cons_candidate(u32 c) {
   } else return;
   porf_gc_cons_mark_block((i32)base);
 }
+// a random number functions of the libraries leave on the stack
+#ifdef __APPLE__
+extern long __stack_chk_guard[8];
+#endif
+static u64 porf_gc_canary(void) {
+#ifdef __APPLE__
+  return (u64)__stack_chk_guard[0];
+#elif defined(__linux__) && defined(__x86_64__) && !defined(__TINYC__)
+  u64 x;
+  __asm__("movq %%fs:40, %0" : "=r"(x));
+  return x;
+#else
+  return 0;
+#endif
+}
 static void porf_gc_cons_scan_range(const u64* lo, const u64* hi) {
+  const u64 canary = porf_gc_canary();
   for (const u64* w = lo; w < hi; w++) {
     const u64 v = *w;
-    if (v == 0) continue;
+    if (v == 0 || v == canary) continue;
     porf_gc_cons_candidate((u32)v);
     porf_gc_cons_candidate((u32)(v >> 32));
     // absolute pointers, for MEM off a 4GB boundary
@@ -3836,7 +3881,7 @@ static void porf_gc_scan_card(u32 card) {
 }
 
 static void porf_gc_scan_cards(void) {
-  const u32 c_lo = porf_heap_base >> 9;
+  const u32 c_lo = porf_heap_low >> 9;
   const u32 c_hi = porf_heap_top >> 9;
   for (u32 cw = c_lo & ~7u; cw < c_hi; cw += 8u) {
     u64 w8;
@@ -3935,7 +3980,7 @@ static void porf_gc_discard_range(u32 start, u32 end) {
 }
 
 static void porf_gc_retreat_heap_top(void) {
-  while (porf_heap_top > porf_heap_base) {
+  while (porf_heap_top > porf_heap_low) {
     const u32 pg = (porf_heap_top >> PORF_GC_SPAGE_SHIFT) - 1u;
     if ((porf_gc_free_pages[pg >> 6] & (1ull << (pg & 63u))) == 0u) break;
     porf_gc_free_pages[pg >> 6] &= ~(1ull << (pg & 63u));
@@ -3947,7 +3992,7 @@ static void porf_gc_retreat_heap_top(void) {
 static void porf_gc_discard_free_runs(u32 min_run) {
   const u32 top = porf_heap_top >> PORF_GC_SPAGE_SHIFT;
   u32 run_start = 0, run_len = 0;
-  for (u32 pg = porf_heap_base >> PORF_GC_SPAGE_SHIFT; pg < top; pg++) {
+  for (u32 pg = porf_heap_low >> PORF_GC_SPAGE_SHIFT; pg < top; pg++) {
     if ((porf_gc_free_pages[pg >> 6] & (1ull << (pg & 63u))) != 0u) {
       if (run_len == 0) run_start = pg;
       run_len++;
@@ -3964,7 +4009,7 @@ static void porf_gc_maybe_trim_memory(void) {
   const u64 keep_slack = 16u * 1024u * 1024u + porf_gc_soon_used();
 
   u64 wanted64 = ((u64)porf_heap_top + keep_slack + trim_granule - 1ull) & ~((u64)trim_granule - 1ull);
-  const u64 min_committed = ((u64)porf_heap_base + 65536ull + trim_granule - 1ull) & ~((u64)trim_granule - 1ull);
+  const u64 min_committed = ((u64)porf_heap_low + 65536ull + trim_granule - 1ull) & ~((u64)trim_granule - 1ull);
   if (wanted64 < min_committed) wanted64 = min_committed;
   if (wanted64 >= porf_heap_committed) return;
 
@@ -4021,8 +4066,7 @@ static i64 porf_gc_budget(void) {
     if (grown > 134217728ll) grown = 134217728ll;
     if (grown > budget) budget = grown;
   }
-  const u64 headroom = PORF_HEAP_LIMIT > (u64)porf_heap_top ? PORF_HEAP_LIMIT - (u64)porf_heap_top : 0ull;
-  const i64 max_budget = (i64)(headroom >> 2);
+  const i64 max_budget = (i64)(porf_gc_headroom() >> 2);
   if (max_budget < budget) budget = max_budget > 1048576ll ? max_budget : 1048576ll;
   return budget;
 }
@@ -4089,7 +4133,7 @@ ${st}void porf_gc_usage(f64* used, f64* total) {
   for (i32 ci = 0; ci < PORF_GC_NCLASSES; ci++) porf_gc_publish_window(ci);
   *used = *total = 0;
   const u32 top = porf_heap_top >> PORF_GC_SPAGE_SHIFT;
-  for (u32 pg = porf_heap_base >> PORF_GC_SPAGE_SHIFT; pg < top; pg++) {
+  for (u32 pg = porf_heap_low >> PORF_GC_SPAGE_SHIFT; pg < top; pg++) {
     if (porf_gc_page_kind[pg] == 0) continue;
     *total += PORF_GC_SPAGE;
     if (porf_gc_page_kind[pg] != PORF_GC_PK_SMALL) {
@@ -4147,11 +4191,11 @@ static void porf_gc_collect_now(i64 minor) {
   porf_gc_minor_mode = minor;
   porf_gc_record_used();
   // edges that wait are too late for porf_gc_scan_young_seen, which only matters when young ones stay young
-  porf_gc_prefetching = porf_gc_promote && porf_heap_top - porf_heap_base - porf_gc_skipped > 33554432u;
+  porf_gc_prefetching = porf_gc_promote && porf_heap_top - porf_heap_low - porf_gc_skipped > 33554432u;
   const i64 before = (i64)porf_gc_last_live_bytes, gained = porf_gc_promoted_since_full;
   if (!minor) {
     porf_gc_promoted_since_full = 0;
-    porf_gc_clear_marks(porf_heap_base, porf_heap_top);
+    porf_gc_clear_marks(porf_heap_low, porf_heap_top);
   }
   porf_gc_static_marks_len = 0;
   if (porf_gc_static_marks != NULL) memset(porf_gc_static_marks, 0, (size_t)porf_gc_static_marks_cap * sizeof(*porf_gc_static_marks));
@@ -4195,7 +4239,7 @@ static void porf_gc_collect_now(i64 minor) {
       porf_gc_pages[porf_gc_touched.items[i]].flags &= (u8)~PORF_GC_PF_TOUCHED;
     porf_gc_touched.len = 0;
     const u32 top = porf_heap_top >> PORF_GC_SPAGE_SHIFT;
-    for (u32 pg = porf_heap_base >> PORF_GC_SPAGE_SHIFT; pg < top; pg++) {
+    for (u32 pg = porf_heap_low >> PORF_GC_SPAGE_SHIFT; pg < top; pg++) {
       const u8 k = porf_gc_page_kind[pg];
       if (k == PORF_GC_PK_SMALL) {
         if ((porf_gc_pages[pg].flags & PORF_GC_PF_TAIL) != 0u) continue;
@@ -4206,7 +4250,7 @@ static void porf_gc_collect_now(i64 minor) {
     porf_gc_last_live_bytes = live_bytes;
     porf_gc_record_live(live_bytes);
     porf_gc_live_bytes = live_bytes;
-    memset(porf_gc_cards + (porf_heap_base >> 9), 0, (size_t)((porf_heap_top - porf_heap_base) >> 9) + 1);
+    memset(porf_gc_cards + (porf_heap_low >> 9), 0, (size_t)((porf_heap_top - porf_heap_low) >> 9) + 1);
     porf_gc_run_cache_drain();
     porf_gc_retreat_heap_top();
     porf_gc_used_then = porf_gc_used_bytes();
@@ -5059,18 +5103,22 @@ static u32 porf_str_builder_last = 0;
 static uintptr_t porf_gc_stack_lo = UINTPTR_MAX;
 
 // @file gc
+// zero the stack below, so stale words don't become false roots
+${st}__attribute__((noinline)) void porf_scrub(size_t depth) {
+  u8* pad = __builtin_alloca(depth);
+  memset(pad, 0, depth);
+  __asm__ volatile("" : : "r"(pad) : "memory");
+}
 ${prefs.gc === false ? PORF_BUMP_ALLOC() : PORF_GC_ALLOC(shifts, frames, promises, parses)}
 // @file
 
-// zero the stack below before blocking, as deep as a gc has scanned, so stale words don't become false roots
-${st}__attribute__((noinline)) void porf_scrub_stack(void) {
+// before blocking, as deep as a gc has scanned
+${st}void porf_scrub_stack(void) {
   const uintptr_t here = (uintptr_t)__builtin_frame_address(0);
   size_t depth = here > porf_gc_stack_lo ? here - porf_gc_stack_lo + 1024 : 0;
   if (depth < 16384) depth = 16384;
   if (depth > 262144) depth = 262144;
-  u8* pad = __builtin_alloca(depth);
-  memset(pad, 0, depth);
-  __asm__ volatile("" : : "r"(pad) : "memory");
+  porf_scrub(depth);
 }
 
 // event loop waits: an idle collection that comes due meanwhile runs then
