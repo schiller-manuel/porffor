@@ -353,7 +353,6 @@ ${st}void porf_promise_element(u32 p, u32 i, jsbits value, u32 state, u32 decide
   a->resolved = 1;
   a->job = state == 2u ? PORF_JOB_REJECT : PORF_JOB_THEN;
   a->result = value;
-  porf_gc_card_fast(p);
   porf_promise_enqueue(p);
 }
 
@@ -420,36 +419,45 @@ ${usesCoro ? `    if (a->job == PORF_JOB_CORO) {
     } else porf_promise_reject(p, porf_pack(porf_exception));
   }
 
-  while (left == 0 && porf_promise_job_len != 0 && *settled == 0) {
-    const u32 p = porf_promise_job_queue[porf_promise_job_head];
-    porf_promise_job_head = (porf_promise_job_head + 1u) & (porf_promise_job_cap - 1u);
-    porf_promise_job_len--;
-
+  while (left == 0 && porf_jobs.next != porf_jobs.end && *settled == 0) {
+    const u32 p = *porf_jobs.next++;
     porf_promise* const a = PORF_PROMISE(p);
     const u32 job = a->job, handler = a->handler;
+    const jsbits value = a->result;
     porf_async_context = a->context;
     running = p;
+    if (__builtin_expect(job == PORF_JOB_THEN, 1)) {
+      // without a card it can't keep that any longer
+      a->result = 0;
+      a->job = 0;
+      porf_promise_resolve(p, handler == 0 ? porf_unpack(value) : porf_call1(porf_box((f64)handler, ${TYPES.function}), JV_UNDEFINED, porf_unpack(value)));
+      continue;
+    }
     if (job == PORF_JOB_MICROTASK) {
       porf_call0(porf_box((f64)handler, ${TYPES.function}), JV_UNDEFINED);
       continue;
     }
     if (job >= PORF_JOB_THENABLE) {
-      if (job == PORF_JOB_CALL || handler != 0 || !${promiseFunc('isPlain')}(porf_unpack(a->result))) { left = p; break; }
-      porf_promise_follow(p, (u32)a->result);
+      if (job == PORF_JOB_CALL || handler != 0 || !${promiseFunc('isPlain')}(porf_unpack(value))) {
+        porf_gc_card_fast(p);
+        left = p;
+        break;
+      }
+      porf_promise_follow(p, (u32)value);
       continue;
     }
 ${usesCoro ? `    if (job == PORF_JOB_CORO) {
       porf_coro_call* const c = (porf_coro_call*)a;
+      a->result = 0;
       porf_direct = settled;
-      if (porf_coro_call_step(c, porf_unpack(a->result), a->state == 2u)) porf_promise_resolve(c->job.waiting, c->result);
+      if (porf_coro_call_step(c, porf_unpack(value), a->state == 2u)) porf_promise_resolve(c->job.waiting, c->result);
         else porf_coro_await(c);
       continue;
     }
 ` : ''}\
     a->job = 0;
-    if (job == PORF_JOB_REJECT) porf_promise_reject(p, a->result);
-    else if (job == PORF_JOB_SETTLE) porf_promise_settle(p, a->result, 1);
-    else porf_promise_resolve(p, handler == 0 ? porf_unpack(a->result) : porf_call1(porf_box((f64)handler, ${TYPES.function}), JV_UNDEFINED, porf_unpack(a->result)));
+    if (job == PORF_JOB_REJECT) porf_promise_reject(p, value);
+      else porf_promise_settle(p, value, 1);
   }
 
   porf_try_depth = depth;
@@ -3081,7 +3089,10 @@ ${promises ? `static void porf_gc_mark_promise_job(u32 job) {
 
 static void porf_gc_mark_promise_jobs(void) {
   porf_gc_mark_jsbits(porf_async_context);
-  for (u32 i = 0; i < porf_promise_job_len; i++) porf_gc_mark_promise_job(porf_promise_job_queue[(porf_promise_job_head + i) & (porf_promise_job_cap - 1u)]);
+  for (const u32* job = porf_jobs.next; job != porf_jobs.end; job++) {
+    porf_gc_mark_promise_job(*job);
+    porf_gc_mark_jsbits(PORF_PROMISE(*job)->result);
+  }
   for (u32 i = porf_promise_unhandled_head; i < porf_promise_unhandled_len; i++) porf_gc_mark_js((f64)porf_promise_unhandled[i], ${TYPES.promise});
 }
 
@@ -4693,11 +4704,9 @@ static inline PORF_ALWAYS_INLINE jsval porf_unpack(jsbits b) { return (jsval){ b
 
 ${promises ? `// of the running job
 static jsbits porf_async_context = JV_UNDEFINED_BITS;
-// a ring
-static u32* porf_promise_job_queue = NULL;
-static u32 porf_promise_job_head = 0;
-static u32 porf_promise_job_len = 0;
-static u32 porf_promise_job_cap = 0;
+// what runs next, up to the end. the collector looks into them whatever their age: a value put there needs no card
+struct porf_job_list { u32* next; u32* end; u32* limit; u32* start; };
+static struct porf_job_list porf_jobs = { 0 };
 // rejected ones nobody handled so far
 static u32* porf_promise_unhandled = NULL;
 static u32 porf_promise_unhandled_head = 0;
@@ -9094,7 +9103,7 @@ static jsval porf_promise_combine(u32 from, u32 decides);
 ` : ''}\
 
 static inline u32 porf_promise_new(jsbits result, u32 state) {
-  const u32 p = porf_alloc(sizeof(porf_promise), ${TYPES.promise});
+  const u32 p = PORF_SMALL(32u, ${TYPES.promise});
   porf_promise* const a = PORF_PROMISE(p);
   a->result = result;
   a->waiting = 0;
@@ -9105,54 +9114,58 @@ static inline u32 porf_promise_new(jsbits result, u32 state) {
   return p;
 }
 
-static PORF_NOINLINE void porf_promise_grow_jobs(void) {
-  const u32 cap = porf_promise_job_cap == 0 ? 64u : porf_promise_job_cap * 2u;
-  u32* const to = (u32*)malloc((size_t)cap * sizeof(u32));
+// at the end: what ran makes room when that is half of it
+static PORF_NOINLINE void porf_promise_make_room(void) {
+  const size_t n = (size_t)(porf_jobs.end - porf_jobs.next), had = (size_t)(porf_jobs.limit - porf_jobs.start), cap = had == 0 ? 64 : n * 2 > had ? had * 2 : had;
+  u32* const to = cap == had ? porf_jobs.start : (u32*)malloc(cap * sizeof(u32));
   if (!to) abort();
-  for (u32 i = 0; i < porf_promise_job_len; i++) to[i] = porf_promise_job_queue[(porf_promise_job_head + i) & (porf_promise_job_cap - 1u)];
-  free(porf_promise_job_queue);
-  porf_promise_job_queue = to;
-  porf_promise_job_cap = cap;
-  porf_promise_job_head = 0;
+  if (n != 0) memmove(to, porf_jobs.next, n * sizeof(u32));
+  if (cap != had) free(porf_jobs.start);
+  porf_jobs.start = porf_jobs.next = to;
+  porf_jobs.end = to + n;
+  porf_jobs.limit = to + cap;
 }
+// clang for ARM saves registers below the stack when such a function needs many itself
+static PORF_RARE void porf_promise_more_jobs(void) { porf_promise_make_room(); }
 static inline void porf_promise_enqueue(u32 job) {
-  if (__builtin_expect(porf_promise_job_len == porf_promise_job_cap, 0)) porf_promise_grow_jobs();
-  porf_promise_job_queue[(porf_promise_job_head + porf_promise_job_len++) & (porf_promise_job_cap - 1u)] = job;
+  if (__builtin_expect(porf_jobs.end == porf_jobs.limit, 0)) porf_promise_more_jobs();
+  *porf_jobs.end++ = job;
 }
 
 // what the job waited for was settled
-static void porf_promise_queue(u32 job, jsbits value, u32 state) {
+static inline void porf_promise_queue(u32 job, jsbits value, u32 state) {
   porf_promise* const a = PORF_PROMISE(job);
-  if (a->job == PORF_JOB_CORO) a->state = (u8)state;
-${combining ? `  else if (a->job >= PORF_JOB_ELEMENT) {
+${combining ? `  if (a->job >= PORF_JOB_ELEMENT) {
     porf_promise_element(a->handler, (u32)a->result, value, state, a->job & 3u);
     return;
   }
 ` : ''}\
+  if (a->job == PORF_JOB_CORO) a->state = (u8)state;
   else if (state == 2u) {
     a->handler = (u32)a->result;
     if (a->handler == 0) a->job = PORF_JOB_REJECT;
   }
   a->result = value;
-  porf_gc_card_fast(job);
   porf_promise_enqueue(job);
 }
 
-static void porf_promise_settle(u32 p, jsbits value, u32 state) {
-  porf_promise* const a = PORF_PROMISE(p);
-  const u32 last = a->waiting;
-  a->result = value;
-  a->state = (u8)state;
-  porf_gc_card_fast(p);
-  if (last == 0) return;
-  // they stay its own meanwhile: what allSettled makes for one can collect
+// they stay the promise's own until all know: what allSettled makes for one can collect
+static PORF_NOINLINE void porf_promise_tell(u32 p, u32 last, jsbits value, u32 state) {
   for (u32 job = PORF_PROMISE(last)->next;;) {
     const u32 next = PORF_PROMISE(job)->next;
     porf_promise_queue(job, value, state);
     if (job == last) break;
     job = next;
   }
-  a->waiting = 0;
+  PORF_PROMISE(p)->waiting = 0;
+}
+static inline void porf_promise_settle(u32 p, jsbits value, u32 state) {
+  porf_promise* const a = PORF_PROMISE(p);
+  const u32 last = a->waiting;
+  a->result = value;
+  a->state = (u8)state;
+  if ((u32)value >= porf_heap_base) porf_gc_card_fast(p);
+  if (last != 0) porf_promise_tell(p, last, value, state);
 }
 
 static PORF_NOINLINE void porf_promise_grow_unhandled(void) {
@@ -9192,7 +9205,7 @@ static void porf_promise_handle(u32 p) {
 static const u8 porf_always = 0;
 static const u8 porf_never = 1;
 static const u8* porf_direct = &porf_never;
-static inline i32 porf_goes_on(const u8* direct) { return *direct == 0 && porf_promise_job_len == 0; }
+static inline i32 porf_goes_on(const u8* direct) { return *direct == 0 && porf_jobs.next == porf_jobs.end; }
 // what is awaited turned into its value, 0 while it has none
 static inline i32 porf_promise_ready(jsbits* value) {
   if (*value >> 43 != (JV_PATTERN >> 43 | ${TYPES.promise}u)) return 1;
@@ -9204,13 +9217,14 @@ static inline i32 porf_promise_ready(jsbits* value) {
   return 1;
 }
 
-static void porf_promise_attach(u32 p, u32 job) {
+static inline void porf_promise_attach(u32 p, u32 job) {
   porf_promise* const a = PORF_PROMISE(p);
-  porf_promise_handle(p);
   if (a->state != 0) {
+    porf_promise_handle(p);
     porf_promise_queue(job, a->result, a->state);
     return;
   }
+  a->handled = 1;
   if (a->waiting == 0) PORF_PROMISE(job)->next = job;
   else {
     porf_promise* const last = PORF_PROMISE(a->waiting);
@@ -9221,17 +9235,21 @@ static void porf_promise_attach(u32 p, u32 job) {
   porf_gc_card_fast(p);
 }
 
-// the job waits for a promise, any other value is as good as fulfilled
-static jsval porf_promise_then(jsval value, jsval ok, jsval error, u32 job) {
-  const jsbits other = porf_jv_is(error, ${TYPES.function}) ? porf_pack(error) : 0, bits = porf_jv_is(value, ${TYPES.promise}) ? 0 : porf_pack(value);
-  const u32 p = porf_promise_new(other, 0);
+// a job for when a promise is settled. ok, error: functions, 0 for none
+static PORF_NOINLINE u32 porf_promise_after(u32 of, u32 ok, u32 error, u32 job) {
+  const u32 p = porf_promise_new(error == 0 ? 0 : porf_pack(porf_box_ptr(error, ${TYPES.function})), 0);
   porf_promise* const a = PORF_PROMISE(p);
   a->job = (u8)job;
   a->context = porf_async_context;
-  a->handler = porf_jv_is(ok, ${TYPES.function}) ? porf_jv_ptr(ok) : 0;
-  if (porf_jv_is(value, ${TYPES.promise})) porf_promise_attach(porf_jv_ptr(value), p);
-    else porf_promise_queue(p, bits, 1);
-  return porf_box((f64)p, ${TYPES.promise});
+  a->handler = ok;
+  porf_promise_attach(of, p);
+  return p;
+}
+static inline u32 porf_promise_handler(jsval f) { return porf_jv_is(f, ${TYPES.function}) ? porf_jv_ptr(f) : 0; }
+// any other value is as good as fulfilled
+static jsval porf_promise_then(jsval value, jsval ok, jsval error, u32 job) {
+  const u32 of = porf_jv_is(value, ${TYPES.promise}) ? porf_jv_ptr(value) : porf_promise_new(porf_pack(value), 1);
+  return porf_box((f64)porf_promise_after(of, porf_promise_handler(ok), porf_promise_handler(error), job), ${TYPES.promise});
 }
 static void porf_promise_microtask(jsval callback, jsval error) {
   const jsbits bits = porf_pack(error);

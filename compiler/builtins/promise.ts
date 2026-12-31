@@ -695,7 +695,7 @@ export const __Porffor_promise_awaitSync = (value: any): any => {
 
   // jobs queued before ours run first
   let queued: i32 = 0;
-  Porffor.c`${queued} = (i32)porf_promise_job_len;`;
+  Porffor.c`${queued} = porf_jobs.next != porf_jobs.end;`;
   if (queued == 0) {
     if (settled) return promise;
     __Porffor_promise_setHandled(promise);
