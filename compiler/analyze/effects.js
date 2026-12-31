@@ -553,6 +553,13 @@ for (const [ x, parts ] of [ [ 'Error', [ 'name', 'message' ] ], [ 'RegExp', [ '
   return STRING;
 };
 for (const x of [ 'hasOwnProperty', 'propertyIsEnumerable' ]) OTHERS['Object.prototype.' + x] = (a, c, i, t, args) => { plain(a, args); expose(a, t); return BOOLEAN; };
+// objects are given back
+const asObject = (a, i, x = UNDEF) => {
+  let r = join(withFlags(x, x.f & O), a.wrapped(x));
+  if (x.f & NIL) { const made = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'empty'); a.expose(made); r = join(r, objOf(made)); }
+  return r;
+};
+OTHERS.Object = (a, c, i, t, [ x ]) => { expose(a, x); return asObject(a, i, x); };
 // any of the methods all objects have
 OTHERS['Object.prototype.*'] = (a, c, i, t, args) => {
   const [ x, f ] = args;
@@ -560,8 +567,7 @@ OTHERS['Object.prototype.*'] = (a, c, i, t, args) => {
   if (t.f & O || f && (f.f & O || f.o.some(y => y.kind !== 'object' && y.kind !== 'array'))) return null;
   let r = join(join(BOOLEAN, MAYBE_STRING), withFlags(t, 0));
   // constructor
-  if (x) r = join(join(r, withFlags(x, x.f & O)), a.wrapped(x));
-  if (!x || x.f & NIL) { const made = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'empty'); a.expose(made); r = join(r, objOf(made)); }
+  r = join(r, asObject(a, i, x));
   r = join(r, a.wrapped(t));
   // __lookupGetter__ and __lookupSetter__
   if (x?.f & S && !x.s) for (const k of [ 'get', 'set' ]) r = join(r, objOf(a.someNative(k)));
