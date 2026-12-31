@@ -1798,6 +1798,10 @@ export class Body {
   }
   unlessNumber(v, rep, code) { return rep === 'box' && v.av.f & NUM ? `if (!ISNUM(${code})) ` : ''; }
   heapValue(v) { return v.av.o.some(x => x.alloc || x.ctor || !x.insts.length) || (v.av.f & S && (!v.av.s || v.av.s.some(x => this.a.built.has(x)))) || (v.av.f & (O | BIG | SYM)) !== 0; }
+  callSetter(i, key, f, self, v) {
+    if (isBot(f.av)) { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot set property ${key} which has only a getter`)); return; }
+    this.callValue(i, f, self, [ v ], r => { if (r.effect) this.line(r.code + ';'); });
+  }
   setprop(i, key = i.x, v = this.val(i.a[1]), o = this.receiver(i)) {
     if (isBot(o.av)) return;
     if (isPrivate(key)) { o = this.ownPrivate(o, key); if (isBot(o.av)) return; }
@@ -1813,10 +1817,7 @@ export class Body {
     }, (f, classes) => {
       if (!f) return;
       if (f === 'ro') { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot assign to read only property '${key}'`)); return; }
-      if (f.sets) {
-        if (isBot(f.sets.av)) { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot set property ${key} which has only a getter`)); return; }
-        return this.callValue(i, f.sets, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, [ v ], r => { if (r.effect) this.line(r.code + ';'); });
-      }
+      if (f.sets) return this.callSetter(i, key, f.sets, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, v);
       if (f === 'more') return this.line(`${this.em.typedSet()}(TYPED_B | ${o.code}, ${this.em.str(key)}, ${this.em.conv(v, 'box')});`);
       if (f.kind === 'array') { this.line(`arr_setlen(${o.code}, ${KIND[this.em.rep(f.elem)]}, ${this.f64(v)});`); return; }
       this.store(f, o.code, this.layout.group(f).off, v);

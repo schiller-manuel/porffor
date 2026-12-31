@@ -694,7 +694,15 @@ export default B => {
           q => from(q))), h => from(this.builtin('__Object_getPrototypeOf', [ h ])));
       }
       case 'superset': {
-        const p = any(this.temp('u64', em.conv(this.builtin('__Object_getPrototypeOf', [ v(0) ]), 'box'))), key = constOf(v(2).av) ? v(2) : any(this.temp('u64', em.conv(this.builtin('__ecma262_ToPropertyKey', [ v(2) ]), 'box')));
+        const how = this.c.nodes[i.id]?.sets, name = String(constOf(v(2).av)?.v);
+        if (how === 'own') return this.setprop(i, name, v(3), v(1));
+        if (how) return this.dispatch(v(0).av.o, v(0).code, c => this.parent(c, v(0).code), p => this.dispatch(p.av.o, p.code, c => {
+          const f = this.accessor(c, name);
+          return { text: `set${f.id} ${c.id}`, v: this.live(c, f.setter, p.code) };
+        }, f => this.callSetter(i, name, f, v(1), v(3))));
+        const p = any(this.temp('u64', em.conv(this.builtin('__Object_getPrototypeOf', [ v(0) ]), 'box')));
+        this.line(`if (UNLIKELY(${p.code} == NULL_B)) ${this.throwText('TypeError', 'Cannot set property of null')}`);
+        const key = constOf(v(2).av) ? v(2) : any(this.temp('u64', em.conv(this.builtin('__ecma262_ToPropertyKey', [ v(2) ]), 'box')));
         const ok = this.builtin('__Porffor_object_setWithReceiver', [ p, key, v(3), v(1) ], BOOLEAN);
         if (!this.f.strict) return this.line(`(void)${em.conv(ok, 'b')};`);
         return this.line(`if (!${em.conv(ok, 'b')}) ${this.throwText('TypeError', 'Cannot assign to read only property')}`);
