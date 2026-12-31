@@ -153,7 +153,8 @@ export const added = i => {
   }
   return false;
 };
-export const tested = i => i.uses.some(u => u.op === 'refine' || u.op === 'br' || u.op === 'typeof' || (u.op === 'un' && u.x === '!') ||
+// what a property says about the object it's read from doesn't ask whether there is one
+export const tested = i => i.uses.some(u => u.op === 'refine' && (typeof u.x === 'string' || tested(u)) || u.op === 'br' || u.op === 'typeof' || (u.op === 'un' && u.x === '!') ||
   (u.op === 'bin' && u.x[1] === '=' && u.x !== '<=' && u.x !== '>='));
 
 export const litOf = i => i.op === 'global' && !i.x.typeof && /^((Big)?(Int|Uint)\d+(Clamped)?|Float\d+)Array$/.test(i.x.name ?? i.x) ? 'global ' + (i.x.name ?? i.x) : i.op === 'const' && (i.x === null || typeof i.x !== 'object') ? `${typeof i.x} ${Object.is(i.x, -0) ? '-0' : i.x}` : null;
@@ -287,9 +288,18 @@ const poolsOf = (it, protos, made) => {
   for (const l of work) { work.delete(l); inside(l); }
   return pools;
 };
+// what is the same value, with more known of it
+const passedOn = i => {
+  const all = new Set([ i ]);
+  for (let n = 0; n !== all.size;) {
+    n = all.size;
+    for (const x of all) for (const u of x.uses) if (u.op === 'phi' ? u.a.every(y => all.has(y)) : (u.op === 'refine' || u.op === 'tdz') && u.a[0] === x && !u.a.includes(x, 1)) all.add(u);
+  }
+  return all;
+};
 // uses of a list of arguments that need no object: length, an index, what a call spreads, going over it, slice.call(arguments, n)
-const onlyRead = i => i.uses.every(u => u.op === 'getprop' ? u.x === 'length' : u.op === 'getelem' ? u.a[1] !== i : u.op === 'rt' ? u.x.name === 'getiter' || u.x.name === 'pushall' && u.a[0] !== i :
-  u.a.every((x, n) => x !== i || n === (u.op !== 'callm' ? LISTS[u.op] : u.x.key === 'apply' ? 2 : u.x.key === 'call' && (u.a.length < 3 || u.a.length < 4 && u.a[2].op === 'const' && u.a[2].x >= 0 && Number.isInteger(u.a[2].x)) ? 1 : -1)));
+const onlyRead = (i, all = passedOn(i)) => [ ...all ].every(i => i.uses.every(u => all.has(u) || (u.op === 'getprop' ? u.x === 'length' : u.op === 'getelem' ? u.a[1] !== i : u.op === 'rt' ? u.x.name === 'getiter' || u.x.name === 'pushall' && u.a[0] !== i :
+  u.a.every((x, n) => x !== i || n === (u.op !== 'callm' ? LISTS[u.op] : u.x.key === 'apply' ? 2 : u.x.key === 'call' && (u.a.length < 3 || u.a.length < 4 && u.a[2].op === 'const' && u.a[2].x >= 0 && Number.isInteger(u.a[2].x)) ? 1 : -1)))));
 // whether a value is the arguments object of the function it's in
 export const isOwnList = i => {
   while (i.op === 'refine' || i.op === 'tdz') [ i ] = i.a;
@@ -2031,7 +2041,9 @@ export class Analysis {
         }
         if (i.a.length > 1 && isBot(val(1))) return BOT;
         let r;
-        if (i.x.yes !== undefined) {
+        if (i.x.of !== undefined) r = this.owners(v, i.x, i.a.length > 1 ? val(1) : null);
+        else if (i.x.in !== undefined) r = this.having(v, i.x.in, val(1), i.a.length > 2 ? val(2) : null);
+        else if (i.x.yes !== undefined) {
           let by = val(1);
           if (i.x.key !== null) by = by.f & ~NIL ? ANY : by.o.reduce((r, o) => join(r, this.lookup(o, i.x.key)), BOT);
           r = by.f & O || !by.o.length ? v : by.o.reduce((r, o) => join(r, passing(this, o, i.x, told(o, i.x, v))), BOT);
@@ -2092,12 +2104,12 @@ export class Analysis {
       case 'in': {
         const k = val(0), o = val(1);
         if (isBot(k) || isBot(o)) return BOT;
-        const s = k.sym ? { v: symbolName(k.sym) } : constOf(k);
+        const s = k.sym || constOf(k), key = this.nameIn(k);
         let yes = (o.f & O) !== 0, no = yes;
         if (o.f & ~O) this.throws('TypeError');
         for (const x of o.o) {
           if (x.kind === 'array' && isTyped(x) && this.numbers(k) && o.o.every(y => y.kind === 'array') && (!(k.f & ~(I | NZ)) && k.lo >= 0 && k.hi < 2 ** 32 - 1 || isBot(this.read(x.extra)))) { yes = no = true; continue; }
-          const r = s && typeof s.v === 'string' && !/^\d|^__proto__$/.test(s.v) && !this.it.late.has(s.v) ? this.contains(x, s.v) : null;
+          const r = key !== null ? this.contains(x, key) : null;
           if (r === null && isTyped(x) && (s || !this.searched(x, k))) this.expose(x);
           if (r !== false) yes = true;
           if (r !== true) no = true;
@@ -2537,6 +2549,31 @@ export class Analysis {
       any = r;
     }
     return any ?? false;
+  }
+  // what of v fits, a class or the prototype of a kind of values
+  part(v, fits, nothing) {
+    let drop = nothing ? 0 : NIL;
+    for (const t of [ S, NUM, BOOL, BIG, SYM ]) if (v.f & t && !fits(this.primitiveProto(t)[0], t)) drop |= t === NUM ? NUM | NZ : t;
+    const o = v.o.filter(x => { if (fits(x, 0)) return true; this.asking(x); return false; });
+    return V.withFlags(v, ~drop, o.length === v.o.length ? v.o : o);
+  }
+  // what can have had such a property: x in x.key === by
+  owners(v, { of, how, maybe }, by) {
+    const may = x => !isBot(V.refine(how, x, by));
+    if (by) for (const x of by.o) if (!x.leaked && !x.realm) this.asking(x);
+    return this.part(v, (x, t) => may(t === S && of === 'length' ? LENGTH : this.lookup(x, of)), maybe && may(UNDEF));
+  }
+  // what can have a key, or not: x in key in x, also in key in Object(x)
+  having(v, yes, k, object) {
+    if (object && isBot(object)) return BOT;
+    if (object && (object.f || object.o.some(x => x.native !== 'Object'))) return v;
+    const key = this.nameIn(k), fits = x => key === null || this.contains(x, key) !== !yes;
+    return object ? this.part(v, fits, fits(this.clsOf(this.realm.ObjectPrototype))) : this.part(V.withFlags(v, ~(S | NUM | NZ | BOOL | BIG | SYM)), fits, false);
+  }
+  // a key known well enough to say whether an object has it
+  nameIn(k) {
+    const key = k.sym ? symbolName(k.sym) : constOf(k)?.v;
+    return typeof key === 'string' && !/^\d|^__proto__$/.test(key) && !this.it.late.has(key) ? key : null;
   }
   numbers(k) { return (k.f & NUM) !== 0 && !(k.f & ~(NUM | NZ)) && !k.o.length; }
   // enumerable keys, own then inherited. null when unknown

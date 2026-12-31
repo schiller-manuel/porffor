@@ -709,11 +709,12 @@ export default (fn, body, rootScope) => {
       case 'ChainExpression': {
         const saved = chain, t = {}, end = block();
         chain = { t, end };
-        write(t, expr(node.expression));
+        const v = expr(node.expression);
+        write(t, v);
         jump(end);
         seal(end); start(end);
         chain = saved;
-        return read(t);
+        return read(t) === v ? v : comes(read(t), node, v);
       }
       case 'MemberExpression':
         if (node.object.type === 'MemberExpression' && node.object.property.name === 'TYPES' && isIntrinsic(node.object)) return constant(TYPES[node.property.name]);
@@ -749,7 +750,7 @@ export default (fn, body, rootScope) => {
         write(t, k);
         jump(end);
         start(R);
-        if (lib || op === '??') { if (node.left.type === 'Identifier') refineVar(node.left, op === '??' ? '==' : op === '&&' ? 'truthy' : 'falsy', op === '??' ? constant(null) : null); }
+        if (lib || op === '??') { if (node.left.type === 'Identifier') refineVar(node.left, op === '??' ? '==' : op === '&&' ? 'truthy' : 'falsy', ...op === '??' ? [ constant(null) ] : NONE); }
           else learn(node.left, l, op === '&&');
         const r = expr(node.right);
         write(t, r);
@@ -926,11 +927,11 @@ export default (fn, body, rootScope) => {
     cur = null;
   };
 
-  const refineVar = (node, how, other = null) => {
+  const refineVar = (node, how, ...others) => {
     const b = node._b;
     if (!b || inEnv(b) && !steady(b)) return;
     if (lib && isInt(read(b).t)) return;
-    write(b, emit('refine', other ? [ read(b), other ] : [ read(b) ], how));
+    write(b, emit('refine', [ read(b), ...others ], how));
   };
   const narrow = (is, type) => {
     const v = is.of, strip = x => { while (x.op === 'refine') x = x.a[0]; return x; };
@@ -987,7 +988,23 @@ export default (fn, body, rootScope) => {
     branch(v, t, f);
     for (const side of [ t, f ]) { start(side); learn(node, v, side === t); jump(side === t ? T : F); }
   };
-  const bare = v => { while (v.op === 'refine' || v.op === 'tdz') v = v.a[0]; return v; };
+  // the value itself, also where branches that leave it alone meet
+  const bare = v => {
+    while (v.op === 'refine' || v.op === 'tdz') v = v.a[0];
+    if (v.op !== 'phi' || lib) return v;
+    const seen = new Set([ v ]);
+    let same = null;
+    for (const phi of seen) {
+      if (!phi.a.length || seen.size > 16) return v;
+      for (let x of phi.a) {
+        while (x.op === 'refine' || x.op === 'tdz') x = x.a[0];
+        if (x.op === 'phi') seen.add(x);
+          else if (same && x !== same) return v;
+          else same = x;
+      }
+    }
+    return same ?? v;
+  };
   const read1 = (node, v) => {
     const b = node._b;
     return b && (!inEnv(b) || steady(b)) && (read(b) === v || !lib && bare(read(b)) === bare(v));
@@ -1002,16 +1019,39 @@ export default (fn, body, rootScope) => {
     const b = node.argument._b, now = b && (!inEnv(b) || steady(b)) && bare(read(b));
     if (now?.steps && now.op === 'bin' && now.a[0] === v) refineVar(node.argument, 'after ' + how, constant(c.x + now.a[1].x));
   };
+  // what a property says about the variable it was read from: x.kind === 'a', also x?.kind
+  const owner = (node, v, how, ...others) => {
+    if (lib) return;
+    let x = skip(node), maybe = false;
+    v = bare(v);
+    if (x.type === 'ChainExpression') {
+      const from = made.get(v);
+      if (from?.node !== x) return;
+      x = skip(x.expression); v = bare(from.l); maybe = true;
+    }
+    // what is less or more only says that there is one
+    if (x.type !== 'MemberExpression' || x.computed || x._priv || v.op !== 'getprop' || v.x !== x.property.name || !maybe && /^[<>]/.test(how)) return;
+    const o = skip(x.object);
+    if (o.type === 'Identifier' && read1(o, v.a[0])) refineVar(o, { of: v.x, how, maybe }, ...others);
+  };
+  // key in x, also key in Object(x)
+  const holds = (node, k, o, yes) => {
+    const x = skip(node), at = x.type === 'CallExpression' && bare(o).op === 'call' && x.arguments.length === 1 ? skip(x.arguments[0]) : null;
+    if (at) { if (at.type === 'Identifier' && read1(at, bare(o).a[2])) refineVar(at, { in: yes }, k, bare(o).a[0]); }
+      else if (x.type === 'Identifier' && read1(x, o)) refineVar(x, { in: yes }, k);
+  };
   const learn = (node, v, yes) => {
     const x = operandVar(node), from = made.get(bare(v));
     if (x && read1(x, v)) refineVar(x, yes ? 'truthy' : 'falsy');
+    owner(node, v, yes ? 'truthy' : 'falsy');
     if (yes) stepped(node, v, '!==', { op: 'const', x: 0 });
     if (!from) return;
     const { type, operator, left, right, argument } = from.node;
     if (type === 'LogicalExpression') {
       if (operator === '&&' === yes) { learn(left, from.l, yes); learn(right, from.r, yes); }
-    } else if (type === 'BinaryExpression') { if (operator !== 'in') compared(left, right, operator, from.l, from.r, yes); }
+    } else if (type === 'BinaryExpression') { if (operator === 'in') holds(right, from.l, from.r, yes); else compared(left, right, operator, from.l, from.r, yes); }
       else if (type === 'CallExpression') asked(from.node, bare(v), yes);
+      else if (type === 'ChainExpression') { if (yes) learn(skip(from.node.expression), from.l, yes); }
       else if (operator === '!') learn(argument, from.l, !yes);
   };
   const compared = (left, right, op, l, r, yes) => {
@@ -1019,6 +1059,7 @@ export default (fn, body, rootScope) => {
     if (/^[=!]/.test(op)) for (const [ x, v, c ] of [ [ left, l, r ], [ right, r, l ] ]) {
       const from = made.get(bare(v)), of = lib ? x.type === 'UnaryExpression' && x.operator === 'typeof' ? x.argument : null : from?.node.operator === 'typeof' ? skip(from.node.argument) : null;
       if (of?.type === 'Identifier' && (lib || read1(of, from.l))) refineVar(of, op[0] === '=' === yes ? 'typeof' : '!typeof', c);
+        else if (of) owner(of, from.l, op[0] === '=' === yes ? 'typeof' : '!typeof', c);
       // f(x) === false
       if (c.op !== 'const' || typeof c.x !== 'boolean' || op.length < 3 || !from) continue;
       if (from.node.type === 'CallExpression') asked(from.node, bare(v), op[0] === '=' === yes, c.x);
@@ -1027,7 +1068,8 @@ export default (fn, body, rootScope) => {
     if (lib && [ left, right ].some(x => x.type === 'UnaryExpression' && x.operator === 'typeof')) return;
     if (lv && read1(lv, l)) refineVar(lv, yes ? op : NEG[op], r);
     if (rv && op !== 'instanceof' && read1(rv, r)) refineVar(rv, yes ? FLIP[op] : NEG[FLIP[op]], l);
-    if (op !== 'instanceof') { stepped(left, l, yes ? op : NEG[op], r); stepped(right, r, yes ? FLIP[op] : NEG[FLIP[op]], l); }
+    if (op === 'instanceof') return;
+    for (const [ x, v, how, other ] of [ [ left, l, yes ? op : NEG[op], r ], [ right, r, yes ? FLIP[op] : NEG[FLIP[op]], l ] ]) { stepped(x, v, how, other); owner(x, v, how, other); }
   };
   // what a function says about its arguments
   const asked = (node, v, yes, is) => {
@@ -1524,8 +1566,39 @@ const finish = (blocks, guards, read) => {
   const users = new Map(), queue = [];
   for (const b of order) for (const phi of b.phis) {
     queue.push(phi);
-    for (const v of phi.a) if (v.op === 'phi' && v !== phi) { const l = users.get(v); if (l) l.push(phi); else users.set(v, [ phi ]); }
+    for (let v of phi.a) {
+      while (v.op === 'refine' || v.op === 'tdz') v = v.a[0];
+      if (v.op === 'phi' && v !== phi) { const l = users.get(v); if (l) l.push(phi); else users.set(v, [ phi ]); }
+    }
   }
+  // what conditions told about a value is nothing new where all their outcomes meet, there it's the value again
+  const told = v => v.op === 'refine' || v.op === 'tdz';
+  const before = v => { const { b } = v; while (told(v) && v.b === b) v = get(v.a[0]); return v; };
+  const otherwise = b => b.preds.length === 1 && b.preds[0].succs.find(x => x !== b && x.preds.length === 1);
+  const from = (phi, x) => {
+    const all = new Set(phi.a);
+    for (let v of all) {
+      while (v !== x && v !== phi && told(v)) v = get(v.a[0]);
+      if (v === x || v === phi) continue;
+      if (v.op !== 'phi' || all.size > 32) return false;
+      for (const y of v.a) all.add(get(y));
+    }
+    return true;
+  };
+  const merged = phi => {
+    if (!phi.a.some(v => told(v) || v.op === 'phi')) return null;
+    const all = new Set(phi.a);
+    for (const v of all) {
+      if (v !== phi && v.t === phi.t && from(phi, v)) return v;
+      if (all.size > 32) return null;
+      if (v.op === 'phi') for (const x of v.a) all.add(get(x));
+        else if (told(v)) {
+          const b = otherwise(v.b), x = before(v);
+          if (b) for (const y of all) if (y.b === b && told(y) && before(y) === x) { all.add(x); break; }
+        }
+    }
+    return null;
+  };
   while (queue.length) {
     const phi = queue.pop();
     if (replaced.has(phi)) continue;
@@ -1535,7 +1608,8 @@ const finish = (blocks, guards, read) => {
       if (v === phi || v === same) continue;
       if (same) { trivial = false; } else same = v;
     }
-    if (!trivial || !same) continue;
+    if (!trivial) same = merged(phi);
+    if (!same) continue;
     replaced.set(phi, same);
     const l = users.get(phi);
     if (!l) continue;

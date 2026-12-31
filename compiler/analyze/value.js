@@ -484,7 +484,10 @@ export const refine = (how, a, b) => {
         r = lo > hi ? without(r, I | D | NZ) : new AV(r.f, lo, hi, r.s, r.o, r.inst);
       }
       if (r.f & BIG && !((r.f | b.f) & (I | D)) && typeof b.lo === 'bigint') r = constOf(withFlags(r, BIG, NO_OBJS)) && r.lo !== b.lo ? without(r, BIG) : new AV(r.f, b.lo, b.hi, r.s, r.o, r.inst);
-      if (r.f & S && b.s) r = new AV(r.f, r.lo, r.hi, r.s ? r.s.filter(x => b.s.includes(x)) : b.s, r.o, r.inst);
+      if (r.f & S && b.s) {
+        const s = r.s ? r.s.filter(x => b.s.includes(x)) : b.s;
+        r = s.length ? new AV(r.f, r.lo, r.hi, s, r.o, r.inst) : without(r, S);
+      }
       if (r.o.length === 1) {
         const inst = b.inst ?? (r.o[0] === a.o[0] ? a.inst : null);
         if (inst !== r.inst) r = new AV(r.f, r.lo, r.hi, r.s, r.o, inst);
