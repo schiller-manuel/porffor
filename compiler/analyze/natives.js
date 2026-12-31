@@ -453,10 +453,7 @@ const turned = (a, c, i, name, thisv, args) => args.map((x, k) => {
   const typed = x.o.filter(V.isTyped), hint = typed.length && turns(name, k, thisv, args);
   if (!hint || refuses(a, name, k, x)) return x;
   if (a.now && !a.frozen) for (const o of typed) (o.askers ??= new Set()).add(a.now);
-  const node = a.now, was = node?.general;
-  if (node) node.general = false;
-  try { return typed.reduce((r, o) => join(r, a.toPrim(c, i, o, hint)), V.withFlags(x, -1, x.o.filter(o => !V.isTyped(o)))); }
-  finally { if (node) node.general = was || node.general; }
+  return typed.reduce((r, o) => join(r, a.toPrim(c, i, o, hint)), V.withFlags(x, -1, x.o.filter(o => !V.isTyped(o))));
 });
 // what a value inherits from
 export const above = (a, v) => {

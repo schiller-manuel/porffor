@@ -911,7 +911,7 @@ export const rejoin = (b, i) => {
 };
 
 export const emitNative = (b, i, name, thisv, args, isNew) => {
-  const f = b.isGeneral(i) && !b.converting || name.startsWith('String.prototype.') && b.odd(thisv) || isNew && !/^(Array|Object|Date)$/.test(name) && !(name in ELEMENTS) ? null : table[name];
+  const f = b.howCalled(i).general || name.startsWith('String.prototype.') && b.odd(thisv) || isNew && !/^(Array|Object|Date)$/.test(name) && !(name in ELEMENTS) ? null : table[name];
   const mapped = f ? args.map((x, k) => (x.av.o.length || x.av.f & O) && hintOf(name, k) ? b.primitive(i, x, hintOf(name, k)) : x) : args;
   if (mapped.some(x => isBot(x.av))) { b.line('__builtin_unreachable();'); return b.em.constV(undefined); }
   if (f) {
@@ -922,11 +922,7 @@ export const emitNative = (b, i, name, thisv, args, isNew) => {
   const avs = args.map(x => x.av);
   if (!isNew) args = args.map((x, k) => {
     const hint = x.av.o.some(isTyped) && turns(name, k, thisv.av, avs);
-    if (!hint) return x;
-    b.converting = true;
-    x = b.primitive(i, x, hint);
-    b.converting = false;
-    return x;
+    return hint ? b.primitive(i, x, hint) : x;
   });
   b.genericNative(i, name, thisv, args, isNew, r => { out = r; });
   return out;
