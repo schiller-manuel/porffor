@@ -3248,6 +3248,7 @@ const tidy = s => s.replace(/\b(?:porf_unpack|up_obj|up_num)\((?:porf_pack|pk_ob
   .replace(/\((?:porf_pack|pk_obj|pk_num)\((\w+)\) >> 43\) == \(PROXY_B >> 43\)/g, `$1.type == ${TYPES.proxy}`)
   // the other way around clang warns about the parentheses around it
   .replace(/\((?:porf_pack|pk_obj|pk_num)\((\w+)\) >> 43\) == \((0x[0-9a-f]+)ull >> 43\)/g, (_, x, bits) => `${Number(BigInt(bits) >> 43n & 0xFFn)} == ${x}.type`)
+  .replace(/\bISBUFFER\((?:porf_pack|pk_obj|pk_num)\((\w+)\)\)/g, 'ISBUFFER_J($1)')
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) TDZ_B\b/g, `$1.type $2 ${TYPES.__porffor_closureenv}`)
   .replace(/\(u32\)(?:porf_pack|pk_obj|pk_num)\((\w+)\)/g, '(u32)$1.val');
 // of C's types

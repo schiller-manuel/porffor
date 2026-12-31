@@ -26,6 +26,14 @@ let t = turns[0], s = '';
 for (let i = 0; i < 12; i++) { s += t[i % 3] + ' '; t = turns[(i >> 1) % 4]; }
 say(s);
 
+// from a variable every function sees
+let shared = null;
+const share = o => { shared = o; };
+const sharedTotal = n => { let s = 0; for (let i = 0; i < n; i++) s += shared[i] * 2; return s; };
+const sharedKinds = n => { let s = ''; for (let i = 0; i < n; i++) { const x = shared[i]; s += typeof x === 'object' ? '- ' : x + ' '; } return s; };
+const sharedCount = () => { let n = 0; for (let i = 0; i < shared.length; i++) { if (shared[i] !== undefined) n++; if (i > 50) break; } return n; };
+for (const o of things) { share(o); say(sharedTotal(3), sharedKinds(4), sharedCount()); }
+
 const want = [
   'object 1,2,3,,,,,',
   '2 12 32 -1381485408 0',
@@ -116,7 +124,34 @@ const want = [
   'TypeError',
   'TypeError',
   'TypeError',
-  '1 2 3 a b 6 4 8 undefined 1 2 c '
+  '1 2 3 a b 6 4 8 undefined 1 2 c ',
+  '12 1 2 3 undefined  3',
+  'NaN 1 undefined 3 undefined  2',
+  'NaN 0 0 NaN 2.5  4',
+  'NaN undefined undefined undefined undefined  1',
+  'NaN 1 2 undefined undefined  2',
+  'NaN 6 7 undefined undefined  2',
+  'NaN a text put together 2 text put together 2! undefined  3',
+  'NaN - - - undefined  4',
+  'NaN p l a i  5',
+  'NaN t e x t  19',
+  'NaN z w ö l  11',
+  'NaN undefined undefined undefined undefined  0',
+  'NaN 9 8 undefined undefined  2',
+  'NaN 0.5 0 undefined undefined  2',
+  '0 0 0 0 undefined  3',
+  'NaN zero 1 undefined undefined  2',
+  'NaN a b c undefined  3',
+  'NaN undefined undefined undefined undefined  0',
+  'NaN undefined undefined undefined undefined  0',
+  'NaN undefined undefined undefined undefined  0',
+  'NaN 1 two undefined undefined  2',
+  'NaN 1 7 undefined undefined  2',
+  '18 1 1 7 undefined  3',
+  '6 1 1 1 1  5',
+  '6 1 1 1 1  6',
+  '6 1 1 1 1  9',
+  '6 1 1 1 1  17'
 ];
 let wrong = 0;
 for (let i = 0; i < Math.max(said.length, want.length); i++) if (said[i] !== want[i]) { wrong++; console.log(`got      ${said[i]}\nexpected ${want[i]}`); }

@@ -201,7 +201,9 @@ export default (Body, Emitter) => {
       this.line('}');
       return;
     }
-    const b = this.temp('u64', this.em.conv(o, 'box')), box = k.av.f & ~(NUM | NZ) || k.av.o.length ? this.temp('u64', this.em.conv(k, 'box')) : null;
+    // what isn't packed yet only is for the seldom cases
+    const from = this.em.conv(o, 'box'), b = /^(?:porf_pack|pk_obj)\(\w+\)$/.test(from) ? from : this.temp('u64', from);
+    const box = k.av.f & ~(NUM | NZ) || k.av.o.length ? this.temp('u64', this.em.conv(k, 'box')) : null;
     const at = box ? `ISNUM(${box}) ? d2idx(UD(${box})) : -1` : this.index(k), number = this.fast && this.v.checks.has(i) && !(this.av(i).f & ~(NUM | NZ)) && !this.av(i).o.length;
     const array = !o.av.f && o.av.o.every(x => x.kind === 'array'), stored = `arr_${number ? 'number' : this.held(i) ? 'object' : 'stored'}((u32)${b}, (u64)(${at}))`;
     const x = this.temp('u64', array ? stored : `(${b} >> 43) == (${ARRAY_B} >> 43) ? ${stored} : 0`);
