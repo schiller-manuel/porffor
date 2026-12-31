@@ -5313,9 +5313,12 @@ ${st}PORF_NOINLINE u32 porf_obj_small_slow(u32 head, u32 bytes) { return porf_ob
 #if PORF_GC_ENABLED
 #define PORF_ROOM(bytes) __builtin_expect(porf_gc_active[((bytes) >> 4) - 1u].cur < porf_gc_active[((bytes) >> 4) - 1u].end, 1)
 #define PORF_SMALL(bytes, typeId) porf_alloc_window(((bytes) >> 4) - 1u, bytes, typeId)
+// in place whatever the size, which is known mostly
+#define PORF_PLACED(bytes, typeId) (__builtin_constant_p(bytes) ? porf_alloc_window(porf_gc_cls_lut[((bytes) + 7u) >> 3], porf_gc_cls_size[porf_gc_cls_lut[((bytes) + 7u) >> 3]], typeId) : porf_alloc(bytes, typeId))
 #else
 #define PORF_ROOM(bytes) 1
 #define PORF_SMALL(bytes, typeId) porf_alloc(bytes, typeId)
+#define PORF_PLACED(bytes, typeId) porf_alloc(bytes, typeId)
 #endif
 ${st}PORF_NOINLINE u32 porf_arr_small(i32 len) { return PORF_ROOM(48u) ? porf_arr_start(PORF_SMALL(48u, ${TYPES.array}), len) : porf_arr_small_slow(len); }
 // head: how many properties it has and has room for, up to eight. their values and its shape are still to be set
@@ -6703,6 +6706,7 @@ ${sti}i32 porf_key_eq(jsbits had, jsbits key) {
   return *(u32*)p == n && memcmp(p + 4, q + 4, key >> 50 & 1 ? n : (size_t)n * 2) == 0;
 }
 // the entry or -1, eight slots at a time. those in use come first, so the subtraction never borrows for a lower free one
+// and all are in use when the last one is
 // deep: 1 for strings${bigints ? ', 2 for BigInts, 3 for those with one digit, 4 below 0' : ''}
 ${sti}PORF_ALWAYS_INLINE i32 porf_table_look(u32 table, jsbits key, u32 hash, const int deep) {
   const porf_table* const t = PORF_TABLE(table);
@@ -6722,7 +6726,7 @@ ${bigints ? `      if (deep > 1 && PORF_BIG_BOXED(had)) {
         if (deep == 2 ? porf_big_eq(PORF_BIG_AT((u32)had), PORF_BIG_AT((u32)key)) : b->d[0] == key && b->len == 1 && (b->neg != 0) == (deep == 4)) return (i32)i;
       }
 ` : ''}    }
-    if ((~w & 0x8080808080808080ull) != 0) return -1;
+    if ((i64)w >= 0) return -1;
   }
 }
 ${sti}i32 porf_table_find(u32 table, jsbits key, u32 hash) { return porf_table_look(table, key, hash, 0); }
@@ -6769,7 +6773,7 @@ ${sti}PORF_ALWAYS_INLINE i32 porf_table_seek(u32 table, jsbits key, u32 hash, u3
       if (i >> 31) __builtin_unreachable();
       return (i32)i;
     }
-    if ((~w & 0x8080808080808080ull) == 0) continue;
+    if ((i64)w < 0) continue;
     if (!set) return -1;
     const u32 i = (u32)PORF_ARR_LEN(t->keys);
     if (i == PORF_TABLE_ROOM(mask)) return -2;
@@ -6854,8 +6858,15 @@ ${st}i32 porf_table_find_any(u32 table, jsbits key) {
 ${sti}void porf_table_slot(u8* slots, u32 mask, u32 hash, u32 entry) {
   u32 at = hash & mask;
   u64 w;
-  while ((~(w = porf_load8(slots + at)) & 0x8080808080808080ull) == 0) at = (at + 8) & mask;
+  while ((i64)(w = porf_load8(slots + at)) < 0) at = (at + 8) & mask;
   porf_table_take(slots, mask, at, w, hash, entry);
+}
+// a list for keys or values. nobody looks behind its length but at the first one, so only that is zeroed
+${sti}PORF_ALWAYS_INLINE u32 porf_table_list(u32 cap) {
+  const u32 a = PORF_PLACED(16 + (cap << 3), ${TYPES.array});
+  PORF_ARR_LEN(a) = 0; PORF_ARR_ENT(a) = a + 16; PORF_ARR_CAP(a) = (i32)cap; PORF_ARR_UNDERLYING(a) = 0;
+  *(jsbits*)(MEM + a + 16) = 0;
+  return a;
 }
 // for those who are still going over them: which were deleted, and the new ones as capacity
 static void porf_table_replaced(u32 old, u32 keys) {
@@ -7046,7 +7057,7 @@ ${st}void porf_table_clear(u32 table) {
   porf_table* const t = PORF_TABLE(table);
   const u32 old = t->keys, before = t->slots;
   if (PORF_ARR_LEN(old) == 0) return;
-  const u32 keys = porf_arr_new(0, 6);
+  const u32 keys = porf_table_list(6);
   PORF_ARR_LEN(old) = 0;
   porf_table_replaced(old, keys);
   if (t->vals != 0) porf_arr_set_len(t->vals, 0);
@@ -7056,28 +7067,27 @@ ${st}void porf_table_clear(u32 table) {
   porf_gc_card_fast(table);
   porf_gc_free_large(before);
 }
-${st}u32 porf_table_new(u32 type) {
-  const u32 keys = porf_arr_new(0, 6), vals = type == ${TYPES.map} || type == ${TYPES.weakmap} ? porf_arr_new(0, 6) : 0u;
-  const u32 table = porf_alloc(96, type);
-  *PORF_TABLE(table) = (porf_table){ keys, vals, table + 32, 0, 0, 0, keys + 16, vals + 16 };
-  memset(MEM + table + 32, 0, 8);
+// one with up to 48 entries, all but the lists in one block
+${sti}PORF_ALWAYS_INLINE u32 porf_table_near(u32 type, u32 mask) {
+  const u32 cap = PORF_TABLE_ROOM(mask), keys = porf_table_list(cap), vals = type == ${TYPES.map} || type == ${TYPES.weakmap} ? porf_table_list(cap) : 0u;
+  const u32 table = PORF_PLACED(32 + 8 * (mask + 8), type);
+  *PORF_TABLE(table) = (porf_table){ keys, vals, table + 32, mask, 0, 0, keys + 16, vals + 16 };
+  // the slots, and more behind few of them
+  memset(MEM + table + 32, 0, 64);
   return table;
 }
-// with room for n entries, up to 48 of them in its own blocks
+${st}PORF_NOINLINE u32 porf_table_new(u32 type) { return porf_table_near(type, 0); }
+// with room for n entries
 ${st}PORF_NOINLINE u32 porf_table_new_for(u32 type, u32 n) {
   if (n <= 6) return porf_table_new(type);
-  u32 mask = 8;
-  while (PORF_TABLE_ROOM(mask) < n) mask = mask * 2 + 8;
-  const u32 room = PORF_TABLE_ROOM(mask), near = mask <= 56 ? mask : 0, own = PORF_TABLE_ROOM(near);
-  const u32 keys = porf_arr_new(0, own), vals = type == ${TYPES.map} || type == ${TYPES.weakmap} ? porf_arr_new(0, own) : 0u;
-  const u32 table = porf_alloc(32 + 8 * (near + 8), type);
+  if (n <= 12) return porf_table_near(type, 8);
+  if (n <= 24) return porf_table_near(type, 24);
+  if (n <= 48) return porf_table_near(type, 56);
+  const u32 mask = (8u << (32 - __builtin_clz((n - 1) / 6))) - 8, room = PORF_TABLE_ROOM(mask), table = porf_table_new(type);
   porf_table* const t = PORF_TABLE(table);
-  *t = (porf_table){ keys, vals, table + 32, near, 0, 0, keys + 16, vals + 16 };
-  porf_zero(MEM + table + 32, near + 8);
-  if (near == mask) return table;
-  porf_table_room(keys, room);
-  t->key = PORF_ARR_ENT(keys);
-  if (vals != 0) { porf_table_room(vals, room); t->val = PORF_ARR_ENT(vals); }
+  porf_table_room(t->keys, room);
+  t->key = PORF_ARR_ENT(t->keys);
+  if (t->vals != 0) { porf_table_room(t->vals, room); t->val = PORF_ARR_ENT(t->vals); }
   const u32 slots = porf_alloc(8 * (mask + 8), ${TYPES.bytestring});
   porf_zero(MEM + slots, mask + 8);
   t->slots = slots; t->mask = mask;
@@ -7126,14 +7136,24 @@ ${st}u32 porf_table_copied(u32 type, u32 from) {
 // adds the elements of an array, for maps its pairs, up to one that has to be looked at: gives which
 ${st}PORF_NOINLINE u32 porf_table_fill(u32 table, u32 a, u32 i) {
   const int pairs = PORF_TABLE(table)->vals != 0;
-  for (; porf_arr_has_own(a, i); i++) {
-    jsbits key = *(const jsbits*)(MEM + PORF_ARR_ENT(a) + ((u64)i << 3)), value = JV_UNDEFINED_BITS;
+  const u32 len = (u32)PORF_ARR_LEN(a), cap = (u32)PORF_ARR_CAP(a), n = len < cap ? len : cap;
+  const jsbits* const from = (const jsbits*)(MEM + PORF_ARR_ENT(a));
+  for (; i < n && from[i] != 0; i++) {
+    u32 of = a, at = i;
+    jsbits key = from[i], value = JV_UNDEFINED_BITS;
     if (pairs) {
-      const u32 pair = (u32)key;
-      if (key >> 43 != (JV_PATTERN >> 43 | ${TYPES.array}) || !porf_arr_has_own(pair, 0) || !porf_arr_has_own(pair, 1)) break;
-      key = porf_pack(porf_arr_get(pair, 0));
-      value = porf_arr_pack(porf_arr_get(pair, 1));
-    } else if ((key & PORF_ROPE_BITS) == PORF_ROPE_BITS) key = porf_pack(porf_arr_get(a, i));
+      of = (u32)key; at = 0;
+      if (key >> 43 != (JV_PATTERN >> 43 | ${TYPES.array}) || PORF_ARR_LEN(of) < 2 || PORF_ARR_CAP(of) < 2) break;
+      const jsbits* const pair = (const jsbits*)(MEM + PORF_ARR_ENT(of));
+      key = pair[0]; value = pair[1];
+      if (key == 0 || value == 0) break;
+      if ((value & PORF_ROPE_BITS) == PORF_ROPE_BITS) value = porf_arr_pack(porf_arr_get(of, 1));
+    }
+    if (PORF_KEY_TEXT(key)) { porf_table_set_string(table, key, value); continue; }
+    if (PORF_KEY_NUM(key) || (key & 1ull << 42) == 0) {
+      const u32 hash = PORF_KEY_NUM(key) ? porf_hash_num(porf_bits_to_f64(key)) : porf_hash_word((u32)key);
+      if (porf_table_seek(table, porf_key_any(key), hash, ~0u, 1, value) != -2) continue;
+    } else if ((key & PORF_ROPE_BITS) == PORF_ROPE_BITS) key = porf_pack(porf_arr_get(of, at));
     porf_table_set_any(table, key, value);
   }
   return i;
