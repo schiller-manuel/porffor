@@ -994,6 +994,16 @@ class Matcher {
 }
 
 export const hasNames = source => /\(\?<(?![=!])/.test(source);
+// the groups that take part in all of its matches
+const always = n => {
+  switch (n.t) {
+    case 'group': return [ n.i, ...always(n.b) ];
+    case 'seq': return n.list.flatMap(always);
+    case 'rep': return n.min ? always(n.b) : [];
+    case 'look': return n.neg ? [] : always(n.b);
+  }
+  return [];
+};
 const compilable = new Map();
 // false, or its groups
 export const canMatch = (source, flags) => {
@@ -1003,7 +1013,7 @@ export const canMatch = (source, flags) => {
     try {
       const re = parse(source, flags);
       new Matcher(new RegexCompiler(), re, true, true, flags.includes('y')).write('x');
-      r = re.groups < 127 && { count: re.groups, names: re.names };
+      r = re.groups < 127 && { count: re.groups, names: re.names, always: new Set(always(re.ast)) };
     } catch { r = false; }
     compilable.set(key, r);
   }

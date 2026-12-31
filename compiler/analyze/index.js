@@ -4,7 +4,7 @@ import { HObj, HOLE, FLAGS, Moment } from './interp.js';
 import build, { TDZ as UNSET, reaching, tries } from './build.js';
 import * as V from './value.js';
 import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, NIL, ANY, OBJECT, PRIMITIVE, UNDEF, NULL, STRING, BOOLEAN, LENGTH, TIME, join, objOf, constAV, constOf, isBot, isPrivate, isSymbolName, symbolName } from './value.js';
-import { nativeCall, generalCall, SPREADS, PRINTS } from './natives.js';
+import { nativeCall, generalCall, takesPart, SPREADS, PRINTS } from './natives.js';
 import { COLLECTIONS, covers, looks, instance, binds, binder } from './inline.js';
 import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, given, taken } from './effects.js';
 import { gives, resultOf } from './returns.js';
@@ -683,9 +683,10 @@ export class Analysis {
     return v.f & U ? join(v, this.gapOf()) : v;
   }
   arrayAt(node, name) { return this.siteCls('array', node, this.realm.ArrayPrototype, name); }
-  pairAt(node, ...values) {
-    const cls = this.arrayAt(node, 'pair');
+  // an array of these, each with a slot of its own while all arrays made here have as many
+  madeOf(cls, values) {
     cls.elem.of = cls;
+    if (cls.at && cls.at.length !== values.length) this.mix(cls);
     if (!cls.changed) cls.at ??= values.map((_, n) => { const s = new Slot(`${cls.name}[${n}]`); s.part = cls.elem; return s; });
     values.forEach((v, n) => {
       this.write(cls.elem, v, true);
@@ -693,6 +694,7 @@ export class Analysis {
     });
     return objOf(cls);
   }
+  pairAt(node, ...values) { return this.madeOf(this.arrayAt(node, 'pair'), values); }
   errorCls(name, node = null) {
     const c = this.keyed(`error ${name} ${node === null ? '' : node._site ??= nextSite++}`, () => {
       const c = this.newCls('error', this.clsOf(this.realm[name + 'Prototype']), name);
@@ -2157,13 +2159,8 @@ export class Analysis {
       }
       case 'array': {
         const cls = this.arrayAt(i.x);
-        cls.elem.of = cls;
-        if (i.a.length > 8 || !i.a.length || cls.at && cls.at.length !== i.a.length || i.a.some(x => x.x === HOLE)) this.mix(cls);
-        if (!cls.changed) cls.at ??= i.a.map((_, n) => { const s = new Slot(`${cls.name}[${n}]`); s.part = cls.elem; return s; });
-        for (let n = 0; n < i.a.length; n++) {
-          this.write(cls.elem, i.a[n].x === HOLE ? UNDEF : val(n), true);
-          if (cls.at) this.write(cls.at[n], val(n));
-        }
+        if (i.a.length > 8 || !i.a.length || i.a.some(x => x.x === HOLE)) this.mix(cls);
+        this.madeOf(cls, i.a.map((x, n) => x.x === HOLE ? UNDEF : val(n)));
         // only general arrays know a hole from undefined
         if (i.a.some(x => x.x === HOLE)) { cls.holed = true; this.loosen(cls); }
         return objOf(cls);
@@ -2204,7 +2201,7 @@ export class Analysis {
         const list = i.a.map((_, n) => val(n));
         if (list.some(isBot)) return BOT;
         const own = found(i.x.path);
-        if (own) return own;
+        if (own) return i.x.path === 'regex.group' && takesPart(list[0], constOf(list[2]).v) ? STRING : own;
         if (!/^fast/.test(i.x.path)) for (const v of list) this.escape(v);
         const r = i.t ? knownAs(i.t) : this.libraryOp(c, i);
         if (r.f & O) this.unknown();

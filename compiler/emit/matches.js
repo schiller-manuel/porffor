@@ -99,9 +99,9 @@ export default B => {
     if (i.x === 'input') return this.assign(i, { av: STRING, rep: 'box', code: v + '.s' });
     const k = i.op === 'getprop' ? 0 : constOf(this.av(i.a[1])).v, n = groups.indexOf(k), at = `${v}.at[${n * 2}]`;
     if (i.op === 'getprop') return this.assign(i, { av: LENGTH, rep: 'i32', code: at });
-    if (!this.em.extra.some(x => x.text === GROUP)) this.em.extra.push({ text: GROUP });
-    const code = `hit_text(${v}.s, ${at}, ${v}.at[${n * 2 + 1}])`, kept = again.includes(k) && `${v}.texts[${again.indexOf(k)}]`;
+    const sure = !(this.av(i).f & U) && !this.checked(i), code = `${sure ? 'str_sub' : 'hit_text'}(${v}.s, ${at}, ${v}.at[${n * 2 + 1}])`, kept = again.includes(k) && `${v}.texts[${again.indexOf(k)}]`;
+    if (!sure && !this.em.extra.some(x => x.text === GROUP)) this.em.extra.push({ text: GROUP });
     if (kept) this.line(`if (!${kept}) ${kept} = ${code};`);
-    this.assign(i, { av: k ? join(STRING, UNDEF) : STRING, rep: 'box', code: kept || code });
+    this.assign(i, { av: sure ? STRING : join(STRING, UNDEF), rep: 'box', code: kept || code });
   };
 };

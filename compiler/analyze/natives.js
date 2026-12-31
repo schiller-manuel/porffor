@@ -1,7 +1,7 @@
 // what builtins return and do to the abstract heap
 import { SHARED } from '../syntax/scope.js';
 import { ERRORS } from '../library/names.js';
-import { hasNames } from '../emit/regex.js';
+import { canMatch, hasNames } from '../emit/regex.js';
 import { known } from './index.js';
 import { canBeArray } from './tests.js';
 import * as V from './value.js';
@@ -122,14 +122,16 @@ const elems = (a, t) => {
   for (const x of arrays(t)) e = join(e, a.read(x.elem));
   return e;
 };
+const groupsOf = v => v.o.map(o => { const { source, flags } = regexOf(o); return canMatch(source, flags) || bail('an expression without code'); });
+// whether a group takes part in every match
+export const takesPart = (v, k) => v.o.every(o => { const { source, flags } = o.single ?? o, all = canMatch(source, flags); return all && all.always.has(k); });
 const matchArray = (a, i, v) => {
   if (v.o.some(o => regexOf(o).flags.includes('d'))) bail('where groups are');
-  const c = a.arrayAt(i.x.node, 'match');
-  if (!c.named && v.o.some(o => hasNames(regexOf(o).source))) { c.named = true; for (const n of c.unnamed ?? []) a.push(n); }
-  a.write(c.elem, STRING);
-  a.write(c.elem, UNDEF);
+  const c = a.arrayAt(i.x.node, 'match'), all = groupsOf(v), n = Math.max(...all.map(x => x.count));
+  if (!c.named && all.some(x => x.names.size)) { c.named = true; for (const n of c.unnamed ?? []) a.push(n); }
   c.match = true;
-  return objOf(c);
+  if (all.some(x => x.count < n)) a.mix(c);
+  return a.madeOf(c, [ STRING, ...Array.from({ length: n }, (_, k) => takesPart(v, k + 1) ? STRING : join(STRING, UNDEF)) ]);
 };
 
 export const regexOf = o => {
@@ -276,7 +278,10 @@ export const heap = {
   'String.prototype.split': (a, c, i, t, args) => {
     if (args.length > 1) bail('split with a limit');
     const r = a.arrayAt(i.x.node, 'split');
-    if (args[0]?.o.length) { matching(a, args[0]); a.write(r.elem, UNDEF); }
+    if (args[0]?.o.length) {
+      matching(a, args[0]);
+      if (groupsOf(args[0]).some(x => x.always.size < x.count)) a.write(r.elem, UNDEF);
+    }
     a.write(r.elem, STRING);
     return objOf(r);
   },
