@@ -510,8 +510,10 @@ natives['Array.prototype.fill'] = (it, t, a) => { if (a.length > 1) throw new St
 natives['Array.prototype.sort'] = (it, t, a) => {
   const l = whole(arr(t).elems);
   if (l.includes(undefined)) throw new Stop('sort');
-  if (a[0] !== undefined) replace(it, t, l.slice().sort((x, y) => it.toNum(it.call(a[0], undefined, [ x, y ]))));
-    else { const keyed = l.map(v => [ it.toStr(v), v ]); replace(it, t, keyed.sort((x, y) => x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0).map(x => x[1])); }
+  const sorted = a[0] !== undefined ? l.slice().sort((x, y) => it.toNum(it.call(a[0], undefined, [ x, y ]))) :
+    l.map(v => [ it.toStr(v), v ]).sort((x, y) => x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0).map(x => x[1]);
+  // what was added meanwhile stays
+  replace(it, t, [ ...sorted, ...t.elems.slice(sorted.length) ]);
   return t;
 };
 const usual = (it, t) => { if (t instanceof HObj && t !== it.realm.globals.get('Array')) throw new Stop('another kind of array'); };
