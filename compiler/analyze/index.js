@@ -787,7 +787,6 @@ export class Analysis {
     this.loosenings++;
     if (!c.realm) c.leaked = true;
       else this.unleash(c);
-    if (c.realm && this.secrets !== null) this.secrets.met(this.realm.paths.get(c.single) ?? c.native ?? 'other');
     this.retire(c);
     c.why = this.loosening ? this.root_ : this.root_ = this.now;
     c.crowd = this.crowd;
@@ -827,6 +826,7 @@ export class Analysis {
     if (MOVES.test(c.native)) this.write(this.strays, ANY);
       else if (c.native === 'Reflect.construct') this.strayed = true;
       else if (/^Proxy/.test(c.native)) this.answersAll();
+    this.secrets?.met(this.realm.paths.get(c.single) ?? c.native ?? 'other');
   }
   crowded() {
     if (!this.now) return false;
@@ -3066,7 +3066,7 @@ export class Analysis {
   getProp(c, i, o, key) {
     if (this.secrets !== null) {
       if (isSymbolName(key)) { const r = this.secrets.read(o, key); if (r !== null) return r; }
-      if (key === 'for' && o.f & O) this.secrets.openRegistry();
+      this.secrets.named(o, key);
     }
     if (this.given.has(key) && general(o)) this.giveOut(key, null, this.realm.global);
     let r = BOT;
@@ -5234,7 +5234,7 @@ const oneVersion = (a, modes) => {
     if (!wide && (!own.size || size <= SMALL && own.size < 3)) continue;
     let mode;
     if (wide) mode = 'general';
-    else if ([ ...own ].some(c => c.argc !== null && fn.rest !== null || given(c).some(s => knows(s.av)))) {
+    else if ([ ...own ].some(c => c.argc !== null && fn.rest !== null || c.secrets !== null || given(c).some(s => knows(s.av)))) {
       if (own.size === 1 || size * (own.size - 1) <= ([ ...own ].some(c => c.within !== null) ? 4 * MUCH : MUCH)) continue;
       mode = 'shared';
     } else if (open) {

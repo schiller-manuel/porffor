@@ -60,8 +60,10 @@ export class Secrets {
   check(c, i) {
     const from = takes(i), { a } = i;
     for (let n = 0; n < a.length && n < from; n++) { const { sym } = c.vals[a[n].id]; if (sym) this.reveal(sym); }
-    if (i.op === 'callm') if (isSymbolName(i.x.key)) this.reveal(symbolOf(i.x.key)); else if (i.x.key === 'for' && c.vals[a[0].id].f & O) this.openRegistry();
+    if (i.op === 'callm') if (isSymbolName(i.x.key)) this.reveal(symbolOf(i.x.key)); else this.named(c.vals[a[0].id], i.x.key);
   }
+  // Symbol.for of what can be Symbol
+  named(o, key) { if (key === 'for' && (o.f & O || o.o.some(x => x.some))) this.openRegistry(); }
   // null when there is nothing special about it
   read(o, key) {
     const { a } = this, s = this.of(symbolOf(key));
@@ -96,7 +98,7 @@ export class Secrets {
   }
   // unknown code can use this part of the language, '' is all of it
   met(path) {
-    if (!path || /^Symbol(\.for|\.prototype)?$/.test(path)) this.openRegistry();
+    if (!path || /^Symbol(\.for)?$/.test(path)) this.openRegistry();
     if (!path || /^Proxy(\.|$)/.test(path)) this.openProxies();
   }
   // the arguments that are one: a function gets a version for these, others never see them
