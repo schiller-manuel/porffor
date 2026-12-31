@@ -5,7 +5,7 @@ import build, { TDZ as UNSET, reaching, tries } from './build.js';
 import * as V from './value.js';
 import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, NIL, ANY, OBJECT, PRIMITIVE, UNDEF, NULL, STRING, BOOLEAN, LENGTH, TIME, join, objOf, constAV, constOf, isBot, isPrivate, isSymbolName, symbolName } from './value.js';
 import { nativeCall, generalCall, takesPart, SPREADS, PRINTS } from './natives.js';
-import { COLLECTIONS, covers, looks, instance, binds, binder } from './inline.js';
+import { constructs, covers, looks, instance, binds, binder } from './inline.js';
 import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, given, taken } from './effects.js';
 import { gives, resultOf } from './returns.js';
 import { ANOTHER, ERRORS, kindOf } from '../library/names.js';
@@ -4428,14 +4428,15 @@ export class Analysis {
   maker(name, isNew) { return isNew || name === 'Map.groupBy' ? this.avOf(this.realm.globals.get(isNew ? name : 'Map')) : null; }
   // a builtin written out for one call, null when left to the runtime
   library(c, i, name, thisv, args, isNew = false) {
-    if (!c.fn || !i || isNew !== COLLECTIONS.has(name)) return null;
+    if (!c.fn || !i || isNew !== constructs(name)) return null;
     const ctx = this.context(c), key = `library ${name} ${args.length} ${c.fn.id} ${i.id}${ctx ? ' in ' + ctx.id : ''}`;
     if (this.frozen) return c.nodes[i.id]?.general ? null : this.byKey.get(key) ?? null;
     const n = this.node(c, i);
     if (n.general) return null;
     let f = this.byKey.get(key);
     const how = covers(this, name, thisv, args);
-    if (!how || f && f.how !== how) {
+    // what one leaves to the runtime isn't written out in it again
+    if (!how || how === c.fn.written || f && f.how !== how) {
       if (/^\w*Array\.from$/.test(name) && f?.callers?.has(n)) { n.general = true; f.callers.delete(n); if (!f.callers.size) f.retired = true; }
       return null;
     }
