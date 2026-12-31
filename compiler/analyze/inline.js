@@ -105,7 +105,7 @@ const ARRAY = {
   // the function can change the array, so it works on a copy
   sort: argc => `(f) { const l = this.length, a = ROOM(l);
     let u = 0, h = 0;
-    for (let i = 0; i < l; i++) { const x = AT(this, i); if (x !== undefined) ADD(a, x); else if (i in this) u++; else h++; }
+    for (let i = 0; i < l; i++) { const x = AT(this, i); if (x !== undefined) ADD(a, x); else if (i in this) u = u + 1 | 0; else h = h + 1 | 0; }
     ${order(argc)}
     const m = Math.min(n, this.length), e = n + u | 0;
     for (let i = 0; i < m; i++) PUT(this, i, AT(a, i));
@@ -188,6 +188,9 @@ const called = (a, f, t) => callable(a, f) && (t === undefined || builtin(a, 'Fu
 const given = (a, key, args) => called(a, args[0], key.startsWith('reduce') ? undefined : args[1]);
 // these only look at the array, the same for arrays of the general form
 const LOOKS = /^(map|filter|forEach|some|every|find\w*|reduce\w*|includes|indexOf|at)$/;
+// and these go over it once or twice, what they put in order is a list of their own
+const SORTS = /^(sort|toSorted)$/;
+const forAny = key => LOOKS.test(key) || SORTS.test(key);
 // the methods these call
 const CALLS = { __proto__: null, concat: [ 'slice', 'push' ], unshift: [ 'push' ], splice: [ 'push', 'pop' ], sort: [ 'push' ] };
 
@@ -210,7 +213,7 @@ export const covers = (a, name, thisv, args) => {
   }
   if (name.startsWith('Array.prototype.')) {
     const key = name.slice(16);
-    if (!Object.hasOwn(ARRAY, key) || thisv.f || !thisv.o.length || !typed(thisv, [ 'array' ]) && !(LOOKS.test(key) && a.above.length === 0 && thisv.o.every(x => x.kind === 'array' && known(x)))) return false;
+    if (!Object.hasOwn(ARRAY, key) || thisv.f || !thisv.o.length || !typed(thisv, [ 'array' ]) && !(forAny(key) && a.above.length === 0 && thisv.o.every(x => x.kind === 'array' && known(x)))) return false;
     if (ANOTHER.test(key) && !a.makesArrays(thisv) || CALLS[key]?.some(k => !builtin(a, 'Array', k))) return false;
     if (CALLING.has(key)) return given(a, key, args);
     switch (key) {
@@ -242,7 +245,7 @@ export const covers = (a, name, thisv, args) => {
 };
 
 // on arrays nothing is known about
-export const looks = (a, key, args) => CALLING.has(key) && LOOKS.test(key) && a.above.length === 0 && given(a, key, args);
+export const looks = (a, key, args) => a.above.length === 0 && (CALLING.has(key) && LOOKS.test(key) && given(a, key, args) || SORTS.test(key) && callable(a, args[0]) && builtin(a, 'Array', 'push'));
 
 // what x.bind(this, …) gives can be written out, not for a function bound again and again
 // others than constructors don't say whether something is an instance, only generators have any
@@ -310,6 +313,6 @@ export const instance = (name, argc, unit) => {
   const fn = ast.body[0].expression._f;
   fn.unit = unit;
   fn.written = name;
-  fn.goesOver = COLLECTIONS.has(name) || /^((Typed)?Array\.from (over|list)|\S+ typed|(Object|Map)\.groupBy|Proxy\.revocable)$/.test(name) || name.startsWith('Array.prototype.') && LOOKS.test(name.slice(16));
+  fn.goesOver = COLLECTIONS.has(name) || /^((Typed)?Array\.from (over|list)|\S+ typed|(Object|Map)\.groupBy|Proxy\.revocable)$/.test(name) || name.startsWith('Array.prototype.') && forAny(name.slice(16));
   return fn;
 };
