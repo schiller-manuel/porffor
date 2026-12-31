@@ -74,6 +74,12 @@ static inline __attribute__((always_inline)) int slice_is(slice v, u32 n, u64 te
   return ((str_word(v.s, v.at) ^ text) << (64 - n * 8)) == 0;
 }
 static NOINLINE double slice_num(slice v) {
+  if (!SWIDE(v.s)) {
+    const u8 *x = slice_chars(v);
+    u32 m = 0, k = 0;
+    while (k < v.n && k < 9 && (u8)(x[k] - '0') < 10) m = m * 10 + (x[k++] - '0');
+    if (k == v.n) return m;
+  }
   v = slice_trim(v, 3);
   double d;
   if (!SWIDE(v.s) && porf_dec(slice_chars(v), slice_chars(v) + v.n, 1, &d)) return d;
