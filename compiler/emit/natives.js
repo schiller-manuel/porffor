@@ -725,9 +725,12 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
   const on = (name, f) => { table[`${type}.prototype.${name}`] = (b, i, t, args) => {
     const k = arg(b, args, 0), v = arg(b, args, 1);
     if (t.av.f || !t.av.o.length || t.av.o.some(o => o.kind !== 'host' || o.type !== type) || [ k, v ].some(x => x.av.f & ARGS)) none();
-    // others can't be held weakly
-    if (weak && /^[sa]/.test(name) && k.av.f & ~(O | SYM)) none();
     b.link.include('__Porffor_hashtableNew');
+    // others can't be held weakly
+    if (weak && /^[sa]/.test(name) && k.av.f & ~(O | SYM)) {
+      const x = boxed(b, k);
+      b.line(`if (UNLIKELY(!ISOBJECT(${x})${k.av.f & SYM ? ` && (${x} >> 43) != (JV_PATTERN >> 43 | ${TYPES.symbol})` : ''})) ${b.throwText('TypeError', `Value in ${type} needs to be an object or symbol`)}`);
+    }
     return f(b, b.temp('u32', `(u32)${b.em.conv(t, 'box')}`), k, v, t);
   }; };
   const found = (b, m, v) => {

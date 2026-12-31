@@ -300,7 +300,6 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
   const map = type.endsWith('Map'), held = t => { if (t.f || t.o.some(x => x.kind !== 'host' || x.type !== type)) bail(type + ' method'); return t.o; };
   const get = (a, t) => held(t).reduce((r, x) => join(r, a.read(x.kept)), UNDEF);
   const put = (a, t, k = UNDEF, v = UNDEF) => {
-    if (type.startsWith('Weak')) for (const x of k.o) a.expose(x); // checked to be objects
     for (const x of held(t)) { a.write(x.held, k); a.write(x.kept, v); }
   };
   const all = [
