@@ -1506,6 +1506,7 @@ export const __Porffor_object_getPrototypeWithHidden = (obj: any, trueType: i32)
   const objectProto: any = __Porffor_object_getPrototype(obj);
   if (Porffor.type(objectProto) != Porffor.TYPES.undefined) return objectProto;
 
+  if (trueType == Porffor.TYPES.object) return __Object_prototype;
   return __Porffor_object_getHiddenPrototype(trueType);
 };
 

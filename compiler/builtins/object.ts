@@ -419,16 +419,28 @@ export const __Porffor_object_inherits = (obj: any, proto: any): boolean => {
 
 // instanceof a builtin constructor, proto is 0 if nothing read its prototype
 export const __Porffor_object_instanceofType = (obj: any, type: i32, proto: i32): boolean => {
-  const t: i32 = Porffor.type(obj);
-  if (t == type) {
-    // nothing set on it, or on any other of its type
-    let changed: i32 = 0;
-    if (t == Porffor.TYPES.array) changed = Porffor.IR.loadI32(obj, 12);
-      else if (t == Porffor.TYPES.function) changed = Porffor.IR.loadI32(obj, 8);
-      else Porffor.c`${changed} = porf_own_props[(u32)${t} & 255u];`;
-    if (changed == 0) return true;
-  }
-  if (t == Porffor.TYPES.object) if (Porffor.IR.ptr(obj) != 0) if (Porffor.IR.loadU8(obj, 5) == Porffor.TYPES.undefined) return false;
+  let list: i32 = 0;
+  if (Porffor.comptime.flag`hasObject.__Array_prototype`) list = Porffor.IR.ptr(__Array_prototype);
+  let is: i32 = -1;
+  Porffor.c`{
+    const u32 t = (u32)${obj}.type;
+    if (t == (u32)${type}) {
+      // nothing set on it, or on any other of its type
+      if (t == 72u ? *(const u32*)(MEM + (u32)${obj}.val + 12) == 0 : t == 6u ? *(const u32*)(MEM + (u32)${obj}.val + 8) == 0 : !porf_own_props[t & 255u]) ${is} = 1;
+    } else if (t <= 5u || (t & 127u) == 67u) ${is} = 0;
+    else if (t == 7u || t == 72u) {
+      u32 o = (u32)${obj}.val;
+      // what is set on an array has the array's prototype, 0 is the usual one
+      if (t == 72u && ((o = *(const u32*)(MEM + o + 12)) == 0 || MEM[o + 5] == 0)) o = (u32)${list};
+      ${is} = 0;
+      while (o != 0 && MEM[o + 5] != 0) {
+        if (MEM[o + 5] != 7) { ${is} = -1; break; }
+        o = *(const u32*)(MEM + o + 8);
+        if (o != 0 && o == (u32)${proto}) { ${is} = 1; break; }
+      }
+    }
+  }`;
+  if (is >= 0) return is != 0;
   return __Porffor_object_instanceofTypeWalk(obj, type, proto);
 };
 
@@ -442,6 +454,14 @@ export const __Porffor_object_instanceofTypeWalk = (obj: any, type: i32, proto: 
 
     let next: i32 = 0;
     let nextType: i32 = Porffor.TYPES.undefined;
+    if (Porffor.comptime.flag`hasFunc.Proxy`) {
+      if (t == Porffor.TYPES.proxy) {
+        const above: any = __Porffor_proxy_getPrototypeOf(obj);
+        next = Porffor.IR.ptr(above);
+        nextType = Porffor.type(above);
+        ptr = 0;
+      }
+    }
     if (ptr != 0) {
       next = Porffor.IR.loadI32(ptr, 8);
       nextType = Porffor.IR.loadU8(ptr, 5);
