@@ -1,11 +1,11 @@
-import { sizeOf, roomOf, base64ByteLength, writeBase64, writeUtf8, encodeLatin1, writeLatin1, writeUtf16le, writeHex, utf8Length, utf8DecodedLength, decodeUtf8, decodeLatin1, decodeAscii, decodeUtf16le, normalizeEncoding, isUtf8Bytes, findBytes, repeatBytes, swapBytes, compareAt, readIntAt, writeIntAt, readFloatAt, writeFloatAt } from './internal/bytes.js';
+import { sizeOf, roomOf, base64ByteLength, writeBase64, writeUtf8, encodeLatin1, writeLatin1, writeUtf16le, writeHex, utf8Length, utf8DecodedLength, decodeUtf8, decodeLatin1, decodeAscii, decodeUtf16le, normalizeEncoding, isUtf8Bytes, findBytes, repeatBytes, swapBytes, compareAt, moveBytes, readIntAt, writeIntAt, readFloatAt, writeFloatAt } from './internal/bytes.js';
 import { codedError, errBufferOutOfBounds, errInvalidArgType, errInvalidBufferSize, errInvalidArgValue, errOutOfRange, errStringTooLong, errUnknownEncoding } from './internal/errors.js';
 import { validateInteger, validateNumber, validateString } from './internal/validators.js';
 import { Blob, File } from './internal/blob.js';
 import { DOMException } from './internal/domexception.js';
 
 // programs can replace or remove these
-const toBase64 = Uint8Array.prototype.toBase64, toHex = Uint8Array.prototype.toHex;
+const toBase64 = Uint8Array.prototype.toBase64, toHex = Uint8Array.prototype.toHex, fill = Uint8Array.prototype.fill;
 const fromBase64 = Uint8Array.fromBase64;
 
 export const kMaxLength = 2 ** 53 - 1;
@@ -235,22 +235,27 @@ Buffer.isEncoding = function isEncoding(encoding) {
 };
 
 Buffer.concat = function concat(list, length) {
-  if (length === undefined) {
-    length = 0;
-    for (let i = 0; i < list.length; i++) length += list[i].byteLength;
+  if (!Array.isArray(list)) throw errInvalidArgType('list', 'Array', list);
+  if (list.length === 0) return make(0);
+  if (length !== undefined) validateOffset(length, 'length');
+  let total = 0;
+  for (let i = 0; i < list.length; i++) {
+    const buf = list[i], n = sizeOf(buf);
+    if (n > 0) total += n;
+      else if (!(buf instanceof Uint8Array)) throw errInvalidArgType(`list[${i}]`, [ 'Buffer', 'Uint8Array' ], buf);
   }
+  length ??= total;
 
-  const buffer = new FastBuffer(length);
+  const buffer = make(length, true);
   let pos = 0;
-  for (let i = 0; i < list.length && pos < length; i++) {
-    const buf = list[i];
-    if (pos + buf.byteLength > length) {
-      buffer.set(buf.subarray(0, length - pos), pos);
-      break;
+  for (let i = 0; i < list.length && pos <= length; i++) {
+    const buf = list[i], n = Math.max(sizeOf(buf), 0), rest = length - pos;
+    if (!moveBytes(buffer, pos, buf, 0, Math.min(n, rest))) {
+      fill.call(buffer, 0, pos, pos + n).set(n > rest ? buf.subarray(0, rest) : buf, pos);
     }
-    buffer.set(buf, pos);
-    pos += buf.byteLength;
+    pos += n;
   }
+  if (pos < length) fill.call(buffer, 0, pos);
   return buffer;
 };
 
@@ -266,22 +271,24 @@ Buffer.byteLength = byteLength;
 
 const proto = Buffer.prototype;
 
-proto.copy = function copy(target, targetStart = 0, sourceStart = 0, sourceEnd = this.byteLength) {
-  targetStart = toInteger(targetStart, 0);
-  sourceStart = toInteger(sourceStart, 0);
-  sourceEnd = toInteger(sourceEnd, 0);
+proto.copy = function copy(target, targetStart, sourceStart, sourceEnd) {
+  let source = this;
+  if (sizeOf(source) < 0 || sizeOf(target) < 0) {
+    if (!ArrayBuffer.isView(source)) throw errInvalidArgType('source', [ 'Buffer', 'Uint8Array' ], source);
+    if (!ArrayBuffer.isView(target)) throw errInvalidArgType('target', [ 'Buffer', 'Uint8Array' ], target);
+    source = bytesOf(source);
+    target = bytesOf(target);
+  }
+  targetStart = targetStart === undefined ? 0 : toInteger(targetStart, 0);
   if (targetStart < 0) throw errOutOfRange('targetStart', '>= 0', targetStart);
-  if (sourceStart < 0 || sourceStart > this.byteLength) throw errOutOfRange('sourceStart', `>= 0 && <= ${this.byteLength}`, sourceStart);
+  sourceStart = sourceStart === undefined ? 0 : toInteger(sourceStart, 0);
+  const size = Math.max(sizeOf(source), 0);
+  if (sourceStart < 0 || sourceStart > size) throw errOutOfRange('sourceStart', `>= 0 && <= ${size}`, sourceStart);
+  sourceEnd = sourceEnd === undefined ? size : toInteger(sourceEnd, 0);
   if (sourceEnd < 0) throw errOutOfRange('sourceEnd', '>= 0', sourceEnd);
-  if (targetStart >= target.byteLength || sourceStart >= sourceEnd) return 0;
 
-  if (sourceEnd - sourceStart > target.byteLength - targetStart) sourceEnd = sourceStart + target.byteLength - targetStart;
-  const nb = Math.min(sourceEnd - sourceStart, this.byteLength - sourceStart);
-  if (nb <= 0) return 0;
-
-  const source = bytesOf(this).subarray(sourceStart, sourceStart + nb);
-  bytesOf(target).set(source.buffer === target.buffer ? source.slice() : source, targetStart);
-  return nb;
+  const n = Math.min(sourceEnd - sourceStart, sizeOf(target) - targetStart, sizeOf(source) - sourceStart);
+  return n > 0 && moveBytes(target, targetStart, source, sourceStart, n) ? n : 0;
 };
 
 proto.toString = function toString(encoding, start, end) {

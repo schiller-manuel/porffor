@@ -270,6 +270,11 @@ static i32 porf_node_room(jsval v) {
   return n > 0 && view[0] < 0 && *(const i32*)(MEM + (u32)(view[1] - view[2])) == 0x7ffffffe ? -2 : n;
 }
 
+// where n bytes of a Uint8Array are, NULL unless all of them are there (and can change)
+static u8 *porf_node_span(jsval v, f64 at, f64 n, int write) {
+  return at >= 0 && n >= 0 && at + n <= (write ? porf_node_room(v) : porf_node_size(v)) ? (u8*)porf_node_u8(v) + (size_t)at : NULL;
+}
+
 // a view of n bytes, inheriting from what another one without own properties does
 static jsval porf_node_view(jsval like, u32 n, u32 data, u32 offset) {
   const u32 type = (u32)porf_jv_type(like), out = porf_alloc(16, type);

@@ -54,6 +54,20 @@ export const roomOf = view => {
   return n;
 };
 
+// does nothing and returns false where a view doesn't have the bytes or can't change
+export const moveBytes = (to, at, from, start, n) => {
+  let done = 0;
+  Porffor.c`{
+  const f64 n = porf_jv_val(${n});
+  u8 *p = porf_node_span(${to}, porf_jv_val(${at}), n, 1), *s = porf_node_span(${from}, porf_jv_val(${start}), n, 0);
+  if (p != NULL && s != NULL) {
+    memmove(p, s, (size_t)n);
+    ${done} = 1;
+  }
+}`;
+  return done === 1;
+};
+
 export const concatBytes = chunks => {
   let length = 0;
   for (const chunk of chunks) length += chunk.byteLength;
