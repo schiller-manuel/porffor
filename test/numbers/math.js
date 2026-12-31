@@ -146,6 +146,10 @@ same(any(2) ** any('3'), 8, "2 ** '3'");
 same(any(2n) ** any(3n), 8n, '2n ** 3n');
 const base = 3, squared = base ** 2;
 same(squared, 9, '3 ** 2');
+for (const x of [ 0, -0, NaN, Infinity, -Infinity, 0.1, -3, 1e200, -1e-200, 2 ** 53 - 1 ]) {
+  same(any(x) ** any(2), x * x, `${x} ** 2`);
+  same(Math.pow(any(x), any(2)), x * x, `pow(${x}, 2)`);
+}
 same(Math.imul(any(0xffffffff), any(5)), -5, 'imul(2 ** 32 - 1, 5)');
 same(Math.imul(any('3'), any(4)), 12, "imul('3', 4)");
 same(Math.atan2(any(0), any(-0)), Math.PI, 'atan2(0, -0)');
