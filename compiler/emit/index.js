@@ -1019,14 +1019,11 @@ export class Body {
     if (this.hit(i)) { if (raw.hit !== 'v' + i.id) this.line(`v${i.id} = ${raw.hit};`); return; }
     const check = checks && join(av, raw.av) !== av;
     if (check) {
-      const none = av.f & U && av.f & NUM, after = (this.after(i) || !!raw.done) && !this.again(i), given = !(av.f & ~(none ? NUM | NZ | U : NUM | NZ)) && (!none || rep === 'f64') && !intish(av) && !after && raw.rep === 'box' && this.wideCode(raw.code);
-      if (given) {
-        this.line(`if (UNLIKELY(!JISNUM(${given})${none ? ` && ${given}.type != ${TYPES.undefined}` : ''})) ${this.exit(i)}`);
-        const n = this.em.conv({ av: NUMBER, rep: 'f64', code: given + '.val' }, rep, av);
-        if (!this.isConst(i)) this.set(i, none ? `JISNUM(${given}) ? ${n} : UNDEF_D` : n);
-        return;
-      }
-      const char = raw.rep === 'box' && this.char(i), n = char && this.temp('int', this.charOf(raw.code)), t = char ? this.textOf(i, n) : this.temp(CTYPE[raw.rep], raw.code);
+      const none = av.f & U && av.f & NUM, after = (this.after(i) || !!raw.done) && !this.again(i);
+      const char = raw.rep === 'box' && this.char(i), n = char && this.temp('int', this.charOf(raw.code));
+      // what isn't packed yet is tested without
+      const own = raw.rep === 'box' && !char ? bare(raw.code) : null, pair = own && (/^\w+$/.test(own) ? own : this.temp('jsval', own)), pack = av => `${packer(av)}(${pair})`;
+      const t = char ? this.textOf(i, n) : pair ? pack(raw.av) : this.temp(CTYPE[raw.rep], raw.code);
       const to = this.slow.rep(i), toAv = this.slow.av(i);
       const out = after ? this.exit(i, { av: toAv, rep: to, code: 'r' + i.id }) : this.exit(i);
       if (after && to !== 'x') (this.results ??= new Map()).set(i, to);
@@ -1034,15 +1031,15 @@ export class Body {
       const leave = after && to !== 'x' ? `{ r${i.id} = ${this.em.conv({ ...raw, code: t }, to, this.slow.told(i))}; ${out} }` : out;
       if (intish(av)) {
         const wide = av.hi >= 2 ** 31 || av.lo < -(2 ** 31), known = !(raw.av.f & D) && raw.av.lo >= av.lo && raw.av.hi <= av.hi;
-        const minus = d => this.c.nz?.[i.id] ? ` || BD(${d}) == 1ull << 63` : '';
+        const minus = d => this.c.nz?.[i.id] ? ` || BD(${d}) == 1ull << 63` : '', other = pair ? `!JISNUM(${pair}) || ` : '';
         // the integer in a double, or a way out
         const whole = d => {
           if (known || wide) {
-            this.line(`if (UNLIKELY(${known ? `${d} != ${d}` : `!(${d} >= ${cnum(Math.max(av.lo, -(2 ** 53)))} && ${d} <= ${cnum(Math.min(av.hi, 2 ** 53))}) || (double)(i64)${d} != ${d}`}${minus(d)})) ${leave}`);
+            this.line(`if (UNLIKELY(${other}${known ? `${d} != ${d}` : `!(${d} >= ${cnum(Math.max(av.lo, -(2 ** 53)))} && ${d} <= ${cnum(Math.min(av.hi, 2 ** 53))}) || (double)(i64)${d} != ${d}`}${minus(d)})) ${leave}`);
             return { av, rep: wide ? 'i64' : 'i32', code: `(${wide ? 'i64' : 'int'})${d}` };
           }
           const n = this.temp('int', `d2x(${d})`);
-          this.line(`if (UNLIKELY((double)${n} != ${d}${minus(d)})) ${leave}`);
+          this.line(`if (UNLIKELY(${other}(double)${n} != ${d}${minus(d)})) ${leave}`);
           return { av, rep: 'i32', code: n };
         };
         if (raw.rep === 'ti') this.line(`if (UNLIKELY(!${/^(M\((?!\w+, LOCAL)|\(\(struct)/.test(raw.code) ? 'ISIM' : 'ISI'}(${t}))) ${leave}`);
@@ -1058,10 +1055,10 @@ export class Body {
       }
       if (av.f === S && !av.o.length) {
         this.line(`if (UNLIKELY(${char ? `${n} == -1` : `!ISSTR(${t})`})) ${leave}`);
-        set(this.em.conv({ av, rep: 'box', code: t }, rep, av));
+        set(this.em.conv({ av, rep: 'box', code: pair ? pack(av) : t }, rep, av));
         return;
       }
-      if (!(av.f & ~(none ? NUM | NZ | U : NUM | NZ)) && (raw.av.f & ~(NUM | NZ | U) || raw.av.o.length)) {
+      if (!(av.f & ~(none ? NUM | NZ | U : NUM | NZ)) && (pair || raw.av.f & ~(NUM | NZ | U) || raw.av.o.length)) {
         if (raw.rep !== 'box') { this.line(leave); return; }
         this.line(`if (UNLIKELY(!ISNUM(${t})${none ? ` && ${t} != JV_UNDEFINED_BITS` : ''})) ${leave}`);
         set(this.em.conv({ av: none ? av : NUMBER, rep: 'f64', code: `${none ? 'UDU' : 'UD'}(${t})` }, rep, av));
@@ -3216,15 +3213,20 @@ const wrapped = code => {
 // without numbers and big integers it is much shorter
 export const packer = av => !(av.f & (NUM | NZ | BIG)) ? 'pk_obj' : !(av.f & ~(NUM | NZ)) && !av.o.length ? 'pk_num' : 'porf_pack';
 const PACKED = /(?:porf_pack|pk_obj|pk_num)\(/;
+// what is packed there
+const bare = code => {
+  const m = /^(?:porf_pack|pk_obj|pk_num)(?=\()/.exec(code)?.[0].length;
+  return m && wrapped(code.slice(m)) ? code.slice(m + 1, -1) : null;
+};
 export const unpacked = (code, av = null) => {
   if (code === 'JV_UNDEFINED_BITS') return 'JV_UNDEFINED';
   if (code.startsWith('porf_big_pack(') && wrapped(code.slice(13))) return `porf_big_box${code.slice(13)}`;
-  const m = /^(?:porf_pack|pk_obj|pk_num)(?=\()/.exec(code)?.[0].length;
-  if (m && wrapped(code.slice(m))) return code.slice(m + 1, -1);
+  const own = bare(code);
+  if (own !== null) return own;
   return code.startsWith('BD((double)') && wrapped(code.slice(2)) ? `porf_box_num${code.slice(2)}` : `${av ? { pk_obj: 'up_obj', pk_num: 'up_num', porf_pack: 'porf_unpack' }[packer(av)] : 'porf_unpack'}(${code})`;
 };
 const tidy = s => s.replace(/\b(?:porf_unpack|up_obj|up_num)\((?:porf_pack|pk_obj|pk_num)\((\w+)\)\)/g, '$1')
-  .replace(/\b(ISSTR|ISNIL|ISOBJECT|ISTYPED|ISNUM|ISBOOL|ISFUNC|SLEN|UD|box_true)\((?:porf_pack|pk_obj|pk_num)\((\w+)\)\)/g, 'J$1($2)')
+  .replace(/\b(ISSTR|ISNIL|ISOBJECT|ISTYPED|ISNUM|ISBOOL|ISFUNC|SLEN|UD|UDU|box_true)\((?:porf_pack|pk_obj|pk_num)\((\w+)\)\)/g, 'J$1($2)')
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) (BOOL_B\b|\(BOOL_B \| 1\))(?! \|)/g, (_, x, op, k) => `${op === '==' ? '' : '!'}porf_is_const(${x}, ${TYPES.boolean}, ${k === 'BOOL_B' ? 0 : 1}u)`)
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) JV_UNDEFINED_BITS\b/g, `$1.type $2 ${TYPES.undefined}`)
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) NULL_B\b/g, (_, x, op) => `${op === '==' ? '' : '!'}JISNULL(${x})`)
