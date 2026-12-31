@@ -192,7 +192,9 @@ export class Emitter {
     this.allocs = new Map();
     this.lateWides = [];
     this.moments = [];
-    this.shifts = false;
+    this.shifts = this.frames = false;
+    this.walk = this.steppers = null; // see stepper in ops.js
+    this.stepped = 0;
     this.statics = new Map();
     this.helpers = main?.helpers ?? new Map();
     this.lasts = new Map();
@@ -549,7 +551,7 @@ export class Emitter {
       seg: image.seg, types: Array.from({ length: last.cid }, (_, i) => types[i] ?? '{0}'), slots: slots.length ? slots : [ 0 ], roots: [ 0, ...image.roots ], used: this.link.types, shifts: this.shifts,
       tables: regexps.done.size ? regexps.tables() : null, matchers: regexps.text, extra: [ ...this.extra.map(x => x.text), ...regexps.listed.size ? [ regexps.lookup() ] : [] ].join('\n')
     });
-    return { text, matchers: this.regexps.text, kinds: new Map(groups.map(g => [ g.id, CTYPE[layout.repOf(g)] ])), makers: this.makers, shifts: this.shifts };
+    return { text, matchers: this.regexps.text, kinds: new Map(groups.map(g => [ g.id, CTYPE[layout.repOf(g)] ])), makers: this.makers, shifts: this.shifts, frames: this.frames };
   }
 }
 
@@ -617,7 +619,7 @@ export class Body {
     this.fast = slow !== null;
     // all are set here so objects have one shape
     this.f = this.first = this.used = this.at = this.out = this.liveIn = this.catches = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
-    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.spots = this.unsure = this.small = this.tests = this.places = this.part = this.handlers = undefined;
+    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.spots = this.unsure = this.small = this.tests = this.places = this.laters = this.part = this.handlers = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
     this.carries = new Map(); // see carry.js
@@ -2863,7 +2865,7 @@ export class Body {
     for (let n = 0; n < this.tries; n++) out.push(`i32 tf${n};`);
     for (const [ i, rep ] of this.results ?? []) out.push(`${CTYPE[rep]} r${i.id};`);
     for (const [ i, x ] of this.c.appends ?? []) if (x.get === i && !x.general) out.push(`u64 g${i.id} = 0;`);
-    for (const [ n, t ] of this.moreVars ?? []) out.push(t.startsWith('struct') ? `${t} ${n};` : `${t} ${n} = ${t === 'jsval' ? 'JV_UNDEFINED' : 0};`);
+    for (const [ n, t ] of this.moreVars ?? []) out.push(/^(struct|union) /.test(t) ? `${t} ${n};` : `${t} ${n} = ${t === 'jsval' ? 'JV_UNDEFINED' : 0};`);
     return out.join(' ');
   }
   // where little computed is needed any more, the rest goes into its own function
