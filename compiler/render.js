@@ -6524,7 +6524,7 @@ static inline u32 porf_hash_mix(u64 x) {
   x *= PORF_HASH;
   return (u32)((x ^ x >> 32) * PORF_HASH >> 32) | 0x80000000u;
 }
-${st}PORF_NOINLINE u32 porf_hash_long(const u8* p, u32 n) {
+${sti}PORF_ALWAYS_INLINE u32 porf_hash_eights(const u8* p, u32 n) {
   u64 h = n;
   for (; n > 8; n -= 8, p += 8) {
     h = (h ^ porf_load8(p)) * PORF_HASH;
@@ -6532,12 +6532,13 @@ ${st}PORF_NOINLINE u32 porf_hash_long(const u8* p, u32 n) {
   }
   return porf_hash_mix(h ^ porf_load8(p + n - 8));
 }
+${st}PORF_NOINLINE u32 porf_hash_long(const u8* p, u32 n) { return porf_hash_eights(p, n); }
 // n bytes behind the length. turned by half a byte, digits in one part can't undo those in the other
-${sti}u32 porf_hash_bytes(const u8* p, u32 n) {
-  if (n > 12) return porf_hash_long(p + 4, n);
+${sti}u32 porf_hash_short(const u8* p, u32 n) {
   const u64 end = porf_load8(p + PORF_TEXT_LAST(n)) << PORF_TEXT_SHIFT(n);
   return porf_hash_mix(porf_load8(p) << PORF_TEXT_SHIFT(n) ^ (end << 28 | end >> 36));
 }
+${sti}u32 porf_hash_bytes(const u8* p, u32 n) { return n > 12 ? porf_hash_long(p + 4, n) : porf_hash_short(p, n); }
 // as the same string with a byte per character when that is enough
 ${st}PORF_NOINLINE u32 porf_hash_wide(u32 text) {
   const u32 n = *(u32*)(MEM + text);
@@ -6559,7 +6560,7 @@ ${sti}i32 porf_short_eq(const u8* p, const u8* q, u32 n) {
 }
 // the same for longer ones
 ${sti}i32 porf_long_eq(const u8* p, const u8* q, u32 n) {
-  if (*(const u32*)p != n) return 0;
+  if (*(const u32*)p != *(const u32*)q) return 0;
   for (u32 i = 4; i < n - 4u; i += 8) if (porf_load8(p + i) != porf_load8(q + i)) return 0;
   return porf_load8(p + n - 4u) == porf_load8(q + n - 4u);
 }
@@ -6598,6 +6599,13 @@ ${st}u32 porf_hash_text(jsbits key) {
   const u8* const p = MEM + (u32)key;
   return key >> 50 & 1 ? porf_hash_bytes(p, *(u32*)p) : porf_hash_wide((u32)key);
 }
+// key is a string
+${sti}i32 porf_key_eq(jsbits had, jsbits key) {
+  if ((had ^ key) >> 32 != 0) return (had >> 43 | 128) == (JV_PATTERN >> 43 | ${TYPES.bytestring}) && porf_str_eq(porf_unpack(had), porf_unpack(key));
+  const u8 *const p = MEM + (u32)had, *const q = MEM + (u32)key;
+  const u32 n = *(u32*)q;
+  return *(u32*)p == n && memcmp(p + 4, q + 4, key >> 50 & 1 ? n : (size_t)n * 2) == 0;
+}
 // the entry or -1, eight slots at a time. those in use come first, so the subtraction never borrows for a lower free one
 // deep: 1 for strings${bigints ? ', 2 for BigInts, 3 for those with one digit, 4 below 0' : ''}
 ${sti}PORF_ALWAYS_INLINE i32 porf_table_look(u32 table, jsbits key, u32 hash, const int deep) {
@@ -6612,7 +6620,7 @@ ${sti}PORF_ALWAYS_INLINE i32 porf_table_look(u32 table, jsbits key, u32 hash, co
       const u32 i = *(const u32*)(slots + mask + 8 + ((at + ((u32)__builtin_ctzll(m) >> 3)) << 2));
       const jsbits had = keys[i];
       if (${bigints ? 'deep < 3 && ' : ''}had == key) return (i32)i;
-      if (deep == 1 && (had >> 43 | 128) == (JV_PATTERN >> 43 | ${TYPES.bytestring}) && porf_str_eq(porf_unpack(had), porf_unpack(key))) return (i32)i;
+      if (deep == 1 && porf_key_eq(had, key)) return (i32)i;
 ${bigints ? `      if (deep > 1 && PORF_BIG_BOXED(had)) {
         const porf_bigint* const b = (porf_bigint*)(MEM + (u32)had);
         if (deep == 2 ? porf_big_eq(PORF_BIG_AT((u32)had), PORF_BIG_AT((u32)key)) : b->d[0] == key && b->len == 1 && (b->neg != 0) == (deep == 4)) return (i32)i;
@@ -6622,37 +6630,80 @@ ${bigints ? `      if (deep > 1 && PORF_BIG_BOXED(had)) {
   }
 }
 ${sti}i32 porf_table_find(u32 table, jsbits key, u32 hash) { return porf_table_look(table, key, hash, 0); }
-// i: an entry that may be it
-${st}PORF_NOINLINE i32 porf_table_find_long(u32 table, jsbits key, u32 hash, u32 i) {
-  const jsbits had = *(jsbits*)(MEM + PORF_TABLE(table)->key + (i << 3));
-  if ((had ^ key) >> 32 == 0) {
-    const u8 *p = MEM + (u32)had, *q = MEM + (u32)key;
-    const u32 n = *(u32*)q;
-    if (*(u32*)p == n && memcmp(p + 4, q + 4, key >> 50 & 1 ? n : (size_t)n * 2) == 0) return (i32)i;
-  }
-  return porf_table_look(table, key, hash, 1);
+${sti}void porf_table_put(u32 table, u32 entry, jsbits value) {
+  const u32 at = PORF_TABLE(table)->val + (entry << 3);
+  *(jsbits*)(MEM + at) = value;
+  PORF_TABLE_CARD(at);
 }
-// nearly always the first with the same byte is it, so this has no loop and only calls to end with
-// q is where the string is when it has n <= 12 characters of a byte
-${sti}PORF_ALWAYS_INLINE i32 porf_table_find_short(u32 table, jsbits key, u32 hash, const u8* q, u32 n) {
-  const porf_table* const t = PORF_TABLE(table);
-  const u8* const slots = MEM + t->slots;
-  const u32 mask = t->mask, at = hash & mask;
-  const u64 w = porf_load8(slots + at), x = w ^ (u64)(hash >> 24) * 0x0101010101010101ull;
-  const u64 m = (0x8080808080808080ull - x) & ~x & 0x8080808080808080ull;
-  u32 i = 0;
-  if (m != 0) {
-    i = *(const u32*)(slots + mask + 8 + ((at + ((u32)__builtin_ctzll(m) >> 3)) << 2));
-    const jsbits had = ((const jsbits*)(MEM + t->key))[i];
-    if (had == key) return (i32)i;
-    const u8* const p = MEM + (u32)had;
-    if (n <= 12 && had >> 32 == key >> 32 && porf_short_eq(p, q, n)) return (i32)i;
-  } else if ((~w & 0x8080808080808080ull) != 0) return -1;
-  return porf_table_find_long(table, key, hash, i);
+// all of a new entry but its slot
+${sti}void porf_table_add(porf_table* t, u32 i, jsbits key, u32 hash, jsbits value) {
+  const u32 at = i << 3;
+  PORF_ARR_LEN(t->keys) = (i32)i + 1;
+  *(jsbits*)(MEM + t->key + at) = key;
+  PORF_TABLE_CARD(t->key + at);
+  *(u32*)(MEM + t->slots + 5 * (t->mask + 8) + (i << 2)) = hash;
+  if (t->vals == 0) return;
+  PORF_ARR_LEN(t->vals) = (i32)i + 1;
+  *(jsbits*)(MEM + t->val + at) = value;
+  PORF_TABLE_CARD(t->val + at);
+}
+// the first with the same byte is nearly always it: -2 when that isn't so and when there is no room for a new one
+// n: the bytes of a string, ~0 for other keys. value: what set puts there
+${sti}PORF_ALWAYS_INLINE i32 porf_table_seek(u32 table, jsbits key, u32 hash, u32 n, const int set, jsbits value) {
+  porf_table* const t = PORF_TABLE(table);
+  u8* const slots = MEM + t->slots;
+  const u32 mask = t->mask;
+  const u64 like = (u64)(hash >> 24) * 0x0101010101010101ull;
+  for (u32 at = hash & mask;; at = (at + 8) & mask) {
+    const u64 w = porf_load8(slots + at), x = w ^ like, m = (0x8080808080808080ull - x) & ~x & 0x8080808080808080ull;
+    if (m != 0) {
+      const u32 i = *(const u32*)(slots + mask + 8 + ((at + ((u32)__builtin_ctzll(m) >> 3)) << 2));
+      const jsbits had = ((const jsbits*)(MEM + t->key))[i];
+      if (had != key) {
+        const u8 *const p = MEM + (u32)had, *const q = MEM + (u32)key;
+        if (n == ~0u || had >> 32 != key >> 32 || !(n > 12 ? porf_long_eq(p, q, n) : porf_short_eq(p, q, n))) return -2;
+      }
+      if (set && t->vals != 0) porf_table_put(table, i, value);
+      if (i >> 31) __builtin_unreachable();
+      return (i32)i;
+    }
+    const u64 left = ~w & 0x8080808080808080ull;
+    if (left == 0) continue;
+    if (!set) return -1;
+    const u32 i = (u32)PORF_ARR_LEN(t->keys);
+    if (i == PORF_TABLE_ROOM(mask)) return -2;
+    at += (u32)__builtin_ctzll(left) >> 3;
+    slots[at] = (u8)like;
+    ((u32*)(slots + mask + 8))[at] = i;
+    porf_table_add(t, i, key, hash, value);
+    return 0;
+  }
+}
+// hash: 0 when it isn't known yet
+${st}PORF_NOINLINE i32 porf_table_look_text(u32 table, jsbits key, u32 hash) { return porf_table_look(table, key, hash != 0 ? hash : porf_hash_text(key), 1); }
+${sti}u32 porf_text_bytes(jsbits key) { return *(u32*)(MEM + (u32)key) << (~key >> 50 & 1); }
+// of a string with n bytes, 0 for one of two bytes a character that can have the hash of one with a byte
+${sti}PORF_ALWAYS_INLINE u32 porf_hash_near(jsbits key, u32 n) {
+  const u8* const p = MEM + (u32)key;
+  return !(key >> 50 & 1) && (n == 0 || p[5] == 0) ? 0 : n > 12 ? porf_hash_eights(p + 4, n) : porf_hash_short(p, n);
 }
 ${st}i32 porf_table_find_text(u32 table, jsbits key, u32 hash) {
+  const i32 i = porf_table_seek(table, key, hash, porf_text_bytes(key), 0, 0);
+  return i != -2 ? i : porf_table_look_text(table, key, hash);
+}
+// only calls to end with
+${st}PORF_NOINLINE i32 porf_table_find_long(u32 table, jsbits key) {
+  const u32 n = porf_text_bytes(key), hash = porf_hash_near(key, n);
+  const i32 i = hash != 0 ? porf_table_seek(table, key, hash, n, 0, 0) : -2;
+  return i != -2 ? i : porf_table_look_text(table, key, hash);
+}
+${st}i32 porf_table_find_string(u32 table, jsbits key) {
   const u8* const q = MEM + (u32)key;
-  return porf_table_find_short(table, key, hash, q, key >> 50 & 1 ? *(u32*)q : 13u);
+  const u32 n = *(u32*)q;
+  if (!(key >> 50 & 1) || n > 12) return porf_table_find_long(table, key);
+  const u32 hash = porf_hash_short(q, n);
+  const i32 i = porf_table_seek(table, key, hash, n, 0, 0);
+  return i != -2 ? i : porf_table_look_text(table, key, hash);
 }
 ${bigints ? `// BigInts by their lowest 64 bits and the digits above
 ${sti}u32 porf_hash_low(u64 h) {
@@ -6695,8 +6746,7 @@ ${sti}i32 porf_table_find_hashed(u32 table, jsbits key, u32 hash) {
 }
 ${st}PORF_NOINLINE i32 porf_table_find_rest(u32 table, jsbits key) { return porf_table_find_hashed(table, key, porf_hash_any(key)); }
 ${st}i32 porf_table_find_any(u32 table, jsbits key) {
-  const u8* const q = MEM + (u32)key;
-  if (key >> 43 == (JV_PATTERN >> 43 | ${TYPES.bytestring}) && *(u32*)q <= 12) return porf_table_find_short(table, key, porf_hash_bytes(q, *(u32*)q), q, *(u32*)q);
+  if (PORF_KEY_TEXT(key)) return porf_table_find_string(table, key);
   if (!PORF_KEY_NUM(key)) return porf_table_find_rest(table, key);
   const f64 x = porf_bits_to_f64(key);
   return porf_table_find(table, porf_key_num(x), porf_hash_num(x));
@@ -6749,7 +6799,10 @@ ${st}PORF_NOINLINE void porf_table_grow(u32 table) {
   u32* const hashes = (u32*)(MEM + slots + 5 * (mask + 8));
   memset(MEM + slots, 0, mask + 8);
   u32 k = 0;
-  for (u32 i = 0; i < n; i++) {
+  if (t->gone == 0) {
+    memcpy(hashes, had, (size_t)n * 4);
+    for (; k < n; k++) porf_table_slot(MEM + slots, mask, had[k], k);
+  } else for (u32 i = 0; i < n; i++) {
     if (from[i] == ~0ull) continue;
     const u32 hash = had[i];
     to[k] = from[i];
@@ -6778,33 +6831,42 @@ ${st}PORF_NOINLINE u32 porf_table_append_grown(u32 table, jsbits key, u32 hash, 
 }
 ${sti}u32 porf_table_append(u32 table, jsbits key, u32 hash, jsbits value) {
   porf_table* const t = PORF_TABLE(table);
-  const u32 i = (u32)PORF_ARR_LEN(t->keys), at = i << 3;
+  const u32 i = (u32)PORF_ARR_LEN(t->keys);
   if (i == PORF_TABLE_ROOM(t->mask)) return porf_table_append_grown(table, key, hash, value);
-  PORF_ARR_LEN(t->keys) = (i32)i + 1;
-  *(jsbits*)(MEM + t->key + at) = key;
-  PORF_TABLE_CARD(t->key + at);
-  *(u32*)(MEM + t->slots + 5 * (t->mask + 8) + (i << 2)) = hash;
   porf_table_slot(MEM + t->slots, t->mask, hash, i);
-  if (t->vals == 0) return i;
-  PORF_ARR_LEN(t->vals) = (i32)i + 1;
-  *(jsbits*)(MEM + t->val + at) = value;
-  PORF_TABLE_CARD(t->val + at);
+  porf_table_add(t, i, key, hash, value);
   return i;
-}
-${sti}void porf_table_put(u32 table, u32 entry, jsbits value) {
-  const u32 at = PORF_TABLE(table)->val + (entry << 3);
-  *(jsbits*)(MEM + at) = value;
-  PORF_TABLE_CARD(at);
 }
 // the entry found, or a new one when that is -1
 ${sti}void porf_table_set(u32 table, i32 entry, jsbits key, u32 hash, jsbits value) {
   if (entry < 0) (void)porf_table_append(table, key, hash, value);
     else if (PORF_TABLE(table)->vals != 0) porf_table_put(table, (u32)entry, value);
 }
+${st}PORF_NOINLINE void porf_table_set_text(u32 table, jsbits key, u32 hash, jsbits value) {
+  if (hash == 0) hash = porf_hash_text(key);
+  porf_table_set(table, porf_table_look(table, key, hash, 1), key, hash, value);
+}
+${st}PORF_NOINLINE void porf_table_set_long(u32 table, jsbits key, jsbits value) {
+  const u32 n = porf_text_bytes(key), hash = porf_hash_near(key, n);
+  if (hash == 0 || porf_table_seek(table, key, hash, n, 1, value) == -2) porf_table_set_text(table, key, hash, value);
+}
+${st}void porf_table_set_string(u32 table, jsbits key, jsbits value) {
+  const u8* const q = MEM + (u32)key;
+  const u32 n = *(u32*)q;
+  if (!(key >> 50 & 1) || n > 12) { porf_table_set_long(table, key, value); return; }
+  const u32 hash = porf_hash_short(q, n);
+  if (porf_table_seek(table, key, hash, n, 1, value) == -2) porf_table_set_text(table, key, hash, value);
+}
+${st}PORF_NOINLINE void porf_table_set_again(u32 table, jsbits key, u32 hash, jsbits value) { porf_table_set(table, porf_table_find(table, key, hash), key, hash, value); }
+${st}void porf_table_set_same(u32 table, jsbits key, u32 hash, jsbits value) {
+  if (porf_table_seek(table, key, hash, ~0u, 1, value) == -2) porf_table_set_again(table, key, hash, value);
+}
 ${st}void porf_table_set_any(u32 table, jsbits key, jsbits value) {
+  if (PORF_KEY_TEXT(key)) { porf_table_set_string(table, key, value); return; }
   key = porf_key_any(key);
   const u32 hash = porf_hash_any(key);
-  porf_table_set(table, porf_table_find_hashed(table, key, hash), key, hash, value);
+${bigints ? `  if (PORF_BIG_BOXED(key)) { porf_table_set(table, porf_table_find_block(table, key, hash), key, hash, value); return; }
+` : ''}  porf_table_set_same(table, key, hash, value);
 }
 // the gc finds what weak ones hold only through them, from the first entry that may be young
 ${st}void porf_table_set_weak(u32 table, jsbits key, jsbits value) {

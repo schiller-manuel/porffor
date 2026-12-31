@@ -823,8 +823,9 @@ const keyOf = (b, v) => {
   }
   const key = boxed(b, v);
   if (f === S && !o.length) {
-    const hash = b.temp('u32', constOf(v.av) ? '0' : `porf_hash_text(${key})`);
-    if (constOf(v.av)) b.line(`{ static u32 h; if (UNLIKELY(!h)) h = porf_hash_text(${key}); ${hash} = h; }`);
+    if (!constOf(v.av)) return { key, text: true };
+    const hash = b.temp('u32', '0');
+    b.line(`{ static u32 h; if (UNLIKELY(!h)) h = porf_hash_text(${key}); ${hash} = h; }`);
     return { key, hash, find: 'porf_table_find_text' };
   }
   if (onlyBig(v.av)) return { key, hash: b.temp('u32', `porf_hash_big(${key})`), find: 'porf_table_find_big' };
@@ -844,8 +845,8 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
     return f(b, b.temp('u32', `(u32)${b.em.conv(t, 'box')}`), k, v, t, b.spotOf(i));
   }; };
   const found = (b, m, v) => {
-    const { key, hash, find, look } = keyOf(b, v);
-    return find ? `${find}(${m}, ${look ?? key}, ${hash})` : `porf_table_find_any(${m}, ${key})`;
+    const { key, hash, find, look, text } = keyOf(b, v);
+    return find ? `${find}(${m}, ${look ?? key}, ${hash})` : `porf_table_find_${text ? 'string' : 'any'}(${m}, ${key})`;
   };
   // kept for the next call with the same key, see spots.js
   const spotted = (b, m, k, spot) => {
@@ -879,22 +880,24 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
   });
   on(map ? 'set' : 'add', (b, m, k, v, t, spot) => {
     if (spot) spotted(b, m, k, spot);
-    const { key, hash, find, look } = spot ? {} : keyOf(b, k), x = map ? boxed(b, v) : 'JV_UNDEFINED_BITS';
+    const { key, hash, find, look, text } = spot ? {} : keyOf(b, k), x = map ? boxed(b, v) : 'JV_UNDEFINED_BITS';
     // entries of 0 are holes
     const value = map && v.av.f & NUM ? `(${x} ? ${x} : JV_ZERO_BITS)` : x;
     if (spot) {
       if (map) b.line(`if (${spot.at} > 1) porf_table_put(${m}, ${spot.at} - 2, ${value});`);
       b.line(map ? 'else {' : `if (${spot.at} < 2) {`);
-      let { key, hash } = keyOf(b, k);
-      if (!hash) { key = b.temp('u64', `porf_key_any(${key})`); hash = `porf_hash_any(${key})`; }
+      let { key, hash, text } = keyOf(b, k);
+      if (text) hash = `porf_hash_text(${key})`;
+        else if (!hash) { key = b.temp('u64', `porf_key_any(${key})`); hash = `porf_hash_any(${key})`; }
       b.line(`${spot.told ? `${spot.at} = 2 + ` : ''}porf_table_append(${m}, ${key}, ${hash}, ${value});`);
       b.line('}');
-    } else if (weak || !find) b.line(`porf_table_set_${weak ? 'weak' : 'any'}(${m}, ${key}, ${value});`);
+    } else if (weak || !find) b.line(`porf_table_set_${weak ? 'weak' : text ? 'string' : 'any'}(${m}, ${key}, ${value});`);
       else if (look) {
         const at = b.temp('i32', `${find}(${m}, ${look}, ${hash})`);
         b.line(`if (${at} < 0) (void)porf_table_append(${m}, ${key}, ${hash}, ${value});`);
         if (map) b.line(`else porf_table_put(${m}, (u32)${at}, ${value});`);
       }
+      else if (find === 'porf_table_find') b.line(`porf_table_set_same(${m}, ${key}, ${hash}, ${value});`);
       else b.line(`porf_table_set(${m}, ${find}(${m}, ${key}, ${hash}), ${key}, ${hash}, ${value});`);
     return t;
   });
