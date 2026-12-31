@@ -320,7 +320,7 @@ export default B => {
       if (this.countedOver(i)) { const v = this.viewOf(i); if (v?.kind) v.some = true; }
       if (i.op === 'getelem' || i.op === 'setelem' || i.op === 'callm' && this.bytesOf(i)) {
         const v = this.viewOf(i), at = v && sum(i.a[1]);
-        if (!at || i.op === 'getelem' && !this.used.has(i)) continue;
+        if (!at || i.op === 'getelem' && !this.used.has(i) || this.inRange(i)) continue;
         const n = length(v, b, v.bytes && i.x.key[0] === 's'), size = v.bytes ? parseInt(i.x.key.match(/\d+/)[0]) / 8 : 1;
         work.push([ i, [ plus(plus(n, at, -1), only(-size)), at ], b, true ]);
       } else if (checked.has(i) && !this.small.has(i)) { const goals = limits(i); if (goals) work.push([ i, goals, b, false ]); }
