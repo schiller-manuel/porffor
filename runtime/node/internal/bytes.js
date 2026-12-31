@@ -39,6 +39,13 @@ export const writeUtf8 = (view, s, at, length) => {
   return n;
 };
 
+// how many bytes a Uint8Array has, whatever a program made of its length, -1 for others and where there are none any more
+export const sizeOf = view => {
+  let n = -1;
+  Porffor.c`${n} = porf_node_size(${view});`;
+  return n;
+};
+
 export const concatBytes = chunks => {
   let length = 0;
   for (const chunk of chunks) length += chunk.byteLength;

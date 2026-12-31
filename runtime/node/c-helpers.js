@@ -5,10 +5,11 @@ Porffor.c`
 #include <sys/resource.h>
 #include <sys/utsname.h>
 
-// TYPES.string, TYPES.bytestring, TYPES.array
+// TYPES.string, TYPES.bytestring, TYPES.array, TYPES.uint8array
 #define PORF_NODE_STRING 67
 #define PORF_NODE_BYTESTRING 195
 #define PORF_NODE_ARRAY 72
+#define PORF_NODE_UINT8ARRAY 81
 
 // the top bit of every byte, and what is set in units that are not ascii
 #define PORF_NODE_HIGH 0x8080808080808080ull
@@ -242,6 +243,60 @@ static char *porf_node_latin1(jsval v, size_t *len) {
 // typed array data
 static char *porf_node_u8(jsval v) {
   return (char*)(MEM + *(u32*)(MEM + porf_jv_ptr(v) + 4) + 4);
+}
+
+// how many bytes a Uint8Array has now, -1 for others, detached ones and those that end outside of their buffer
+static i32 porf_node_size(jsval v) {
+  if (porf_jv_type(v) != PORF_NODE_UINT8ARRAY) return -1;
+  // the buffer starts with its length, which is -1 once detached
+  const i32 *view = (const i32*)(MEM + porf_jv_ptr(v)), n = view[0], all = *(const i32*)(MEM + (u32)(view[1] - view[2] - 4));
+  if (n >= 0 || all < 0) return all < 0 ? -1 : n;
+  // -1 goes to the end of the buffer, -2 - length can get outside of it
+  const i32 rest = all - view[2], size = n == -1 ? rest : -2 - n;
+  return size <= rest && rest >= 0 ? size : -1;
+}
+
+// a view of n bytes, inheriting from what another one without own properties does
+static jsval porf_node_view(jsval like, u32 n, u32 data, u32 offset) {
+  const u32 type = (u32)porf_jv_type(like), out = porf_alloc(16, type);
+  u32 *view = (u32*)(MEM + out);
+  view[0] = n;
+  view[1] = data;
+  view[2] = offset;
+  view[3] = ((u32*)(MEM + porf_jv_ptr(like)))[3];
+  return porf_box((f64)out, type);
+}
+
+// the same with bytes of its own, which are cleared unless all of them get written
+static jsval porf_node_make(jsval like, size_t n, int clear) {
+  const u32 buffer = porf_alloc((u32)n + 8, clear ? 0 : PORF_NODE_BYTESTRING);
+  ((u32*)(MEM + buffer))[0] = (u32)n;
+  ((u32*)(MEM + buffer))[1] = 0x7fffffff;
+  return porf_node_view(like, (u32)n, buffer + 4, 0);
+}
+
+// n bytes of a Uint8Array from start on in the same memory, undefined where that needs more checks
+static jsval porf_node_part(jsval like, jsval v, f64 start, f64 n) {
+  const u32 *view = (const u32*)(MEM + porf_jv_ptr(v));
+  if (!(start >= 0 && n >= 0 && start + n <= porf_node_size(v)) || (i32)view[0] < 0) return JV_UNDEFINED;
+  return porf_node_view(like, (u32)n, view[1] + (u32)start, view[2] + (u32)start);
+}
+
+// a copy of a Uint8Array, undefined likewise
+static jsval porf_node_copy(jsval like, jsval v) {
+  const i32 n = porf_node_size(v);
+  if (n < 0) return JV_UNDEFINED;
+  const jsval out = porf_node_make(like, (size_t)n, 0);
+  porf_copy((u8*)porf_node_u8(out), (const u8*)porf_node_u8(v), (size_t)n);
+  return out;
+}
+
+// js string -> its utf-8 in a view like another one
+static jsval porf_node_encode(jsval like, jsval v) {
+  const size_t n = porf_node_utf8_len(v);
+  const jsval out = porf_node_make(like, n, 0);
+  porf_node_utf8_write(v, (u8*)porf_node_u8(out), n);
+  return out;
 }
 
 // next code point of utf-8, invalid sequences become U+FFFD

@@ -1,4 +1,4 @@
-import { base64ByteLength, decodeBase64, encodeUtf8, writeUtf8, encodeLatin1, encodeUtf16le, utf8Length, utf8DecodedLength, decodeUtf8, decodeLatin1, decodeAscii, decodeUtf16le, normalizeEncoding, isUtf8Bytes, findBytes, repeatBytes, swapBytes, compareAt, readIntAt, writeIntAt, readFloatAt, writeFloatAt } from './internal/bytes.js';
+import { sizeOf, base64ByteLength, decodeBase64, encodeUtf8, writeUtf8, encodeLatin1, encodeUtf16le, utf8Length, utf8DecodedLength, decodeUtf8, decodeLatin1, decodeAscii, decodeUtf16le, normalizeEncoding, isUtf8Bytes, findBytes, repeatBytes, swapBytes, compareAt, readIntAt, writeIntAt, readFloatAt, writeFloatAt } from './internal/bytes.js';
 import { codedError, errBufferOutOfBounds, errInvalidArgType, errInvalidBufferSize, errInvalidArgValue, errOutOfRange, errStringTooLong, errUnknownEncoding } from './internal/errors.js';
 import { validateInteger, validateNumber, validateString } from './internal/validators.js';
 import { Blob, File } from './internal/blob.js';
@@ -18,9 +18,32 @@ export const constants = Object.defineProperties({}, {
 const validateOffset = (value, name, min = 0, max = kMaxLength) => validateInteger(value, name, min, max);
 
 const isAnyArrayBuffer = value => value instanceof ArrayBuffer || value instanceof SharedArrayBuffer;
-const bytesOf = view => view instanceof Uint8Array ? view : new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
 
 class FastBuffer extends Uint8Array {}
+
+// others are made like it
+let first;
+const like = () => first ??= new FastBuffer();
+const make = size => {
+  if (!(size >= 0 && size <= 0x7fffff00)) return new FastBuffer(size);
+  let out;
+  Porffor.c`${out} = porf_node_make(${like()}, (size_t)porf_jv_val(${size}), 1);`;
+  return out;
+};
+
+// the bytes of any view
+const bytesOf = view => {
+  if (sizeOf(view) >= 0) return view;
+  if (!ArrayBuffer.isView(view)) throw codedError(TypeError, 'ERR_INVALID_ARG_TYPE', 'argument must be a buffer');
+  return view.byteLength > 0 ? new Uint8Array(view.buffer, view.byteOffset, view.byteLength) : make(0);
+};
+
+// some bytes of a buffer in the same memory, undefined where that takes the constructor
+const part = (buf, start, length) => {
+  let out;
+  Porffor.c`${out} = porf_node_part(${like()}, ${buf}, porf_jv_val(${start}), porf_jv_val(${length}));`;
+  return out;
+};
 
 // hex decoding stops at the first invalid pair
 const decodeHex = s => {
@@ -66,10 +89,10 @@ const slice = (buf, encoding, start, end) => {
     case 'latin1': return decodeLatin1(buf, start, end);
     case 'ascii': return decodeAscii(buf, start, end);
     case 'utf16le': return decodeUtf16le(buf, start, end - (end - start) % 2);
-    case 'hex': return toHex.call(buf.subarray(start, end));
-    case 'base64': return toBase64.call(buf.subarray(start, end));
-    case 'base64url': return toBase64.call(buf.subarray(start, end), { alphabet: 'base64url', omitPadding: true });
   }
+  const bytes = part(buf, start, end - start) ?? new Uint8Array(buf.buffer, buf.byteOffset + start, end - start);
+  if (encoding === 'hex') return toHex.call(bytes);
+  return encoding === 'base64' ? toBase64.call(bytes) : toBase64.call(bytes, { alphabet: 'base64url', omitPadding: true });
 };
 
 // writes whole characters only, returning the bytes written
@@ -110,9 +133,9 @@ const fromString = (string, encoding) => {
     if (ops === undefined) throw errUnknownEncoding(encoding);
     if (ops !== encodingOps.utf8) return Object.setPrototypeOf(ops.encode(string), Buffer.prototype);
   }
-  const n = utf8Length(string), buf = new FastBuffer(n);
-  Porffor.c`porf_node_utf8_write(${string}, (u8*)porf_node_u8(${buf}), (size_t)porf_jv_val(${n}));`;
-  return buf;
+  let out;
+  Porffor.c`${out} = porf_node_encode(${like()}, ${string});`;
+  return out;
 };
 
 const fromArrayBuffer = (obj, byteOffset, length) => {
@@ -137,7 +160,12 @@ const fromArrayBuffer = (obj, byteOffset, length) => {
   return new FastBuffer(obj, byteOffset, length);
 };
 
-const fromArrayLike = obj => obj.length <= 0 ? new FastBuffer() : new FastBuffer(obj);
+const fromArrayLike = obj => {
+  if (obj.length <= 0) return make(0);
+  let out;
+  Porffor.c`${out} = porf_node_copy(${like()}, ${obj});`;
+  return out ?? new FastBuffer(obj);
+};
 
 const fromObject = obj => {
   if (obj.length !== undefined || isAnyArrayBuffer(obj.buffer)) {
@@ -170,14 +198,14 @@ Buffer.from = function from(value, encodingOrOffset, length) {
 
 Buffer.alloc = function alloc(size, fill, encoding) {
   validateNumber(size, 'size', 0, kMaxLength);
-  const buf = new FastBuffer(size);
+  const buf = make(size);
   if (fill !== undefined && fill !== 0 && size > 0) return _fill(buf, fill, 0, buf.length, encoding);
   return buf;
 };
 
 Buffer.allocUnsafe = function allocUnsafe(size) {
   validateNumber(size, 'size', 0, kMaxLength);
-  return new FastBuffer(size);
+  return make(size);
 };
 Buffer.allocUnsafeSlow = Buffer.allocUnsafe;
 
@@ -470,7 +498,8 @@ proto.subarray = function subarray(start, end) {
   const srcLength = this.length;
   start = adjustOffset(start, srcLength);
   end = end !== undefined ? adjustOffset(end, srcLength) : srcLength;
-  return new FastBuffer(this.buffer, this.byteOffset + start, end > start ? end - start : 0);
+  const length = end > start ? end - start : 0;
+  return part(this, start, length) ?? new FastBuffer(this.buffer, this.byteOffset + start, length);
 };
 
 // unlike Uint8Array, a Buffer slice shares memory
