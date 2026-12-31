@@ -133,6 +133,13 @@ const FROM = {
   __proto__: null,
   'Array.from over': argc => argc < 1 ? null : `(x, f, t) { const r = []; let i = 0; for (const v of x) { ADD(r, ${from_(argc, 'v', 'i')}); i++; } return r; }`,
   'Array.from length': argc => argc < 1 ? null : `(x, f, t) { const n = Math.trunc(x.length), r = ROOM(n); for (let i = 0; i < n; i++) ADD(r, ${from_(argc, 'undefined', 'i')}); return r; }`,
+  // all values are there before the first call
+  'TypedArray.from list': () => '(x) { return new this(x); }',
+  'TypedArray.from over': argc => `(x, f, t) { if (x === undefined || x === null) throw new TypeError('Argument cannot be nullish'); const v = [ ...x ], n = v.length, r = new this(n); for (let i = 0; i < n; i++) r[i] = ${from_(argc, 'AT(v, i)', 'i')}; return r; }`,
+  // of at most as many characters
+  'TypedArray.from text': argc => `(x, f, t) { const r = new this(x.length); let i = 0; for (const v of x) { r[i] = ${from_(argc, 'v', 'i')}; i++; } if (i === x.length) return r; const s = new this(i); for (let j = 0; j < i; j++) s[j] = r[j]; return s; }`,
+  'TypedArray.from length': argc => `(x, f, t) { const n = Math.max(Math.trunc(x.length) || 0, 0), r = new this(n); for (let i = 0; i < n; i++) r[i] = ${from_(argc, 'undefined', 'i')}; return r; }`,
+  'TypedArray.of': argc => `(${list(argc, 'x')}) { const r = new this(${argc}); ${each(argc, (x, i) => `r[${i}] = ${x};`)} return r; }`,
   'Object.groupBy': () => '(x, f) { const r = { __proto__: null }; let i = 0; for (const v of x) (r[f(v, i++)] ??= []).push(v); return r; }',
   'Map.groupBy': () => '(x, f) { const r = new this(); let i = 0; for (const v of x) { const k = f(v, i++), l = r.get(k); if (l) l.push(v); else r.set(k, [ v ]); } return r; }'
 };
@@ -162,6 +169,7 @@ const goneOver = (a, v) => !(v.f & ~S) && (v.f | v.o.length) > 0 && v.o.every(x 
 const builtin = (a, type, key) => { const p = a.clsOf(a.realm[type + 'Prototype']), f = a.lookup(p, key); return !f.f && f.o.length === 1 && f.o[0].native === `${type}.prototype.${key}` && !a.gotten(p, key); };
 const justLength = (a, x) => isTyped(x) && x.kind === 'object' && a.listing(x) && !x.extra && !x.accessors && !x.insts.some(o => o.props.size > 1) && [ ...x.fields.values() ].every(f => !f.exists || f.name === 'length') && !a.has(x, a.ITERATOR) && !a.finds(x, a.ITERATOR) &&
   (l => (l.f & NUM) !== 0 && !(l.f & ~(NUM | NZ)) && !l.o.length)(a.lookup(x, 'length'));
+const goesBy = (a, x, native) => { const f = a.lookup(x, a.ITERATOR); return !f.f && f.o.length === 1 && f.o[0].native === native; };
 const typed = (v, kinds) => v.o.every(x => isTyped(x) && kinds.includes(x.kind));
 const callable = (a, f) => f !== undefined && !f.f && f.o.length > 0 && !a.callsAny(f) && f.o.every(x => x.kind === 'func' || x.kind === 'native');
 // the function and what it gets as this, by f.call
@@ -206,6 +214,15 @@ export const covers = (a, name, thisv, args) => {
   if (name === 'Array.from') {
     if (thisv.f || !thisv.o.length || !args.length || thisv.o.some(x => x !== a.clsOf(a.realm.globals.get('Array'))) || args.length > 1 && !called(a, args[1], args[2])) return false;
     return goneOver(a, args[0]) ? 'Array.from over' : !args[0].f && args[0].o.length > 0 && args[0].o.every(x => justLength(a, x)) && 'Array.from length';
+  }
+  if (/^\w+Array\.(from|of)$/.test(name)) {
+    if (thisv.f || !thisv.o.length || !thisv.o.every(x => x.kind === 'native' && x.native in ELEMENTS)) return false;
+    if (name.endsWith('.of')) return 'TypedArray.of';
+    const [ x, f ] = args;
+    if (!x || f && !called(a, f, args[2])) return false;
+    if (!f && !x.f && x.o.length && x.o.every(y => y.kind === 'array' ? known(y) && goesBy(a, y, 'Array.prototype.values') : y.kind === 'host' && y.type in ELEMENTS)) return 'TypedArray.from list';
+    if (f && x.f === S && !x.o.length && goesBy(a, a.clsOf(a.realm.StringPrototype), 'String.prototype.Symbol.iterator')) return 'TypedArray.from text';
+    return goneOver(a, withFlags(x, ~NIL)) ? 'TypedArray.from over' : !x.f && x.o.length > 0 && x.o.every(y => justLength(a, y)) && 'TypedArray.from length';
   }
   if (name.startsWith(IN_CONTEXT)) return Object.hasOwn(CONTEXT, name.slice(IN_CONTEXT.length)) && !thisv.f && thisv.o.length > 0 && thisv.o.every(x => x.type === '__Porffor_AsyncLocalStorage' && !x.loose) && callable(a, args[name.endsWith('run') ? 1 : 0]);
   return false;
@@ -278,6 +295,6 @@ export const instance = (name, argc, unit) => {
   resolve(ast, { module: true });
   const fn = ast.body[0].expression._f;
   fn.unit = unit;
-  fn.goesOver = COLLECTIONS.has(name) || /^(Array\.from over|(Object|Map)\.groupBy)$/.test(name) || name.startsWith('Array.prototype.') && LOOKS.test(name.slice(16));
+  fn.goesOver = COLLECTIONS.has(name) || /^((Typed)?Array\.from (over|list)|(Object|Map)\.groupBy)$/.test(name) || name.startsWith('Array.prototype.') && LOOKS.test(name.slice(16));
   return fn;
 };

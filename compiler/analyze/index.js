@@ -4436,7 +4436,7 @@ export class Analysis {
     let f = this.byKey.get(key);
     const how = covers(this, name, thisv, args);
     if (!how || f && f.how !== how) {
-      if (name === 'Array.from' && f?.callers?.has(n)) { n.general = true; f.callers.delete(n); if (!f.callers.size) f.retired = true; }
+      if (/^\w*Array\.from$/.test(name) && f?.callers?.has(n)) { n.general = true; f.callers.delete(n); if (!f.callers.size) f.retired = true; }
       return null;
     }
     if (!f) {
