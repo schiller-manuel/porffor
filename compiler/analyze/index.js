@@ -8,7 +8,7 @@ import { nativeCall, generalCall, takesPart, SPREADS, PRINTS } from './natives.j
 import { constructs, covers, looks, instance, binds, binder } from './inline.js';
 import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, given, taken } from './effects.js';
 import { gives, resultOf } from './returns.js';
-import { settled, later } from './proxies.js';
+import { settled, later, startOf, checkPairs } from './proxies.js';
 import { Secrets, keyOf as secretKey } from './secrets.js';
 import { ANOTHER, ERRORS, kindOf } from '../library/names.js';
 import { TYPES } from '../types.js';
@@ -115,7 +115,7 @@ export class Cls {
     this.linked = this.symbols = this.listed = this.named = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.strayed = this.going = this.calling = this.nameRead = this.rewrites = this.unleashed = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = this.marks = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = this.some = this.wraps = undefined;
-    this.how = this.callers = this.callable = this.bound = this.heir = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = this.turned = undefined;
+    this.how = this.direct = this.callers = this.callable = this.bound = this.heir = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = this.turned = undefined;
   }
 }
 
@@ -435,6 +435,7 @@ export class Analysis {
     this.fixedSeen = 0; // properties found that can't be written
     this.root = root;
     this.targets = new Set(); // of proxies, only traps get to see them
+    this.pairs = new Map(); // calls of new Proxy -> which target has which handler
     this.targetsShown = false; // the library reads them for util.inspect
     this.secrets = null; // only with proxies
     this.absent = new Set(); // fields earlier rounds found to be read before they are set
@@ -1960,6 +1961,7 @@ export class Analysis {
       for (const c of this.classes) if (c.kind === 'array' && !c.realm) this.loosen(c);
     for (const c of this.classes) if (isTyped(c) && c.listed && (c.extra && !isBot(c.extra.av) || [ ...c.fields.values() ].some(f => f.exists && f.absent && f.listed && !isPrivate(f.name) && !isSymbolName(f.name)))) this.expose(c);
     for (const x of this.targets) if (isTyped(x)) if (!settled(this, x)) this.expose(x); else if (later(x).length) this.throws('TypeError');
+    checkPairs(this);
     this.now = null;
   }
   // finds the prototype at runtime, false when it can't
@@ -4626,10 +4628,12 @@ export class Analysis {
       f = this.keyed(key, () => this.newCls('func', this.clsOf(this.realm.FunctionPrototype), 'func_' + fn.name));
       f.fn = fn;
       f.how = how;
+      f.direct = true;
       f.ctx = ctx;
     }
     (f.callers ??= new Set()).add(n);
     f.retired = false;
+    if (!startOf(c, i, args)) f.direct = false;
     // a proxy can be made for any target
     for (const x of name === 'Proxy.revocable' ? args.slice(1) : [ thisv, ...args ]) for (const o of x.o) if (!o.realm) { (o.askers ??= new Set()).add(n); (o.lent ??= new Map()).set(n, f); }
     return f;
