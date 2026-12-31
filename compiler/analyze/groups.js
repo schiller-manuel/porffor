@@ -91,7 +91,7 @@ OTHERS['Function.prototype.*'] = (a, c, i, t, args) => {
     const applied = bound && a.applyBack(c, i, f, self, join(lists, NULL));
     if (!applied) return null;
     let r = joined(STRING, bound, applied, a.callBack(f, self, args.slice(1)), args.length ? BOT : OBJECT);
-    if (others.o.length) { expose(a, f, others); r = join(r, a.callMany(c, i, f, self, held(a, c, i, others), others)); }
+    if (others.o.length) { expose(a, f, others); r = join(r, a.callMany(c, i, f, self, a.many(held(a, c, i, others)), true)); }
     return r;
   } finally { depth--; }
 };
