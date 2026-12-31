@@ -5080,7 +5080,29 @@ PORF_NORETURN ${st}void porf_arr_oom(u64 slots) {
   abort();
 }
 
-${st}u32 porf_arr_new(i32 len, i32 cap) {
+${sti}u32 porf_arr_start(u32 a, i32 len) {
+  PORF_ARR_LEN(a) = len; PORF_ARR_ENT(a) = a + 16; PORF_ARR_CAP(a) = 4; PORF_ARR_UNDERLYING(a) = 0;
+  memset(MEM + a + 16, 0, 32);
+  return a;
+}
+${sti}u32 porf_obj_start(u32 o, u32 head) {
+  *(u32*)(MEM + o) = head; *(u32*)(MEM + o + 4) = 1u << 16; *(u32*)(MEM + o + 8) = 0; *(u32*)(MEM + o + 12) = o + 16;
+  return o;
+}
+// what is small and of a known size has no frame, only where its window is used up. the first classes are 16 bytes apart
+${st}PORF_NOINLINE u32 porf_arr_small_slow(i32 len) { return porf_arr_start(porf_alloc(48u, ${TYPES.array}), len); }
+${st}PORF_NOINLINE u32 porf_obj_small_slow(u32 head, u32 bytes) { return porf_obj_start(porf_alloc(bytes, ${TYPES.object}), head); }
+#if PORF_GC_ENABLED
+#define PORF_ROOM(bytes) __builtin_expect(porf_gc_active[((bytes) >> 4) - 1u].cur < porf_gc_active[((bytes) >> 4) - 1u].end, 1)
+#define PORF_SMALL(bytes, typeId) porf_alloc_window(((bytes) >> 4) - 1u, bytes, typeId)
+#else
+#define PORF_ROOM(bytes) 1
+#define PORF_SMALL(bytes, typeId) porf_alloc(bytes, typeId)
+#endif
+${st}PORF_NOINLINE u32 porf_arr_small(i32 len) { return PORF_ROOM(48u) ? porf_arr_start(PORF_SMALL(48u, ${TYPES.array}), len) : porf_arr_small_slow(len); }
+// head: how many properties it has and has room for, up to eight. their values and its shape are still to be set
+${st}PORF_NOINLINE u32 porf_obj_small(u32 head, u32 bytes) { return PORF_ROOM(bytes) ? porf_obj_start(PORF_SMALL(bytes, ${TYPES.object}), head) : porf_obj_small_slow(head, bytes); }
+${st}u32 porf_arr_room(i32 len, i32 cap) {
   if (cap < len) cap = len;
   if (cap < 4) cap = 4;
   if ((u64)cap > (PORF_HEAP_LIMIT >> 3)) porf_arr_oom((u64)cap);
@@ -5088,6 +5110,9 @@ ${st}u32 porf_arr_new(i32 len, i32 cap) {
   PORF_ARR_LEN(a) = len; PORF_ARR_ENT(a) = a + 16; PORF_ARR_CAP(a) = cap; PORF_ARR_UNDERLYING(a) = 0;
   porf_zero(MEM + a + 16, (size_t)cap << 3);
   return a;
+}
+${sti}u32 porf_arr_new(i32 len, i32 cap) {
+  return len <= 4 && cap <= 4 ? porf_arr_small(len) : porf_arr_room(len, cap);
 }
 
 
@@ -5256,10 +5281,9 @@ ${st}void porf_arr_set_append(u32 a, u32 i, jsval v) {
 }
 
 ${st}u32 porf_arr_of(u32 n, const jsval* v) {
-  const u32 cap = n < 4 ? 4 : n, a = porf_alloc(16 + (cap << 3), ${TYPES.array});
-  PORF_ARR_LEN(a) = (i32)n; PORF_ARR_ENT(a) = a + 16; PORF_ARR_CAP(a) = (i32)cap; PORF_ARR_UNDERLYING(a) = 0;
+  const u32 a = n > 4 ? porf_alloc(16 + (n << 3), ${TYPES.array}) : porf_arr_small((i32)n);
+  if (n > 4) { PORF_ARR_LEN(a) = (i32)n; PORF_ARR_ENT(a) = a + 16; PORF_ARR_CAP(a) = (i32)n; PORF_ARR_UNDERLYING(a) = 0; }
   jsbits* ent = (jsbits*)(MEM + a + 16);
-  if (n < 4) memset(ent, 0, 32);
   for (u32 i = 0; i < n; i++) ent[i] = porf_arr_pack(v[i]);
   return a;
 }
