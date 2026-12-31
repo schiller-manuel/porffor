@@ -1,4 +1,4 @@
-// for in over arrays: only indices that are there, also when the loop takes some away.
+// for in over arrays: only indices that are there, also when the loop takes some away, and the names of a match.
 const said = [], say = (...a) => { said.push(a.map(String).join(' ')); };
 const later = x => process.argv.length > 99 ? null : x;
 const keys = (a, does = () => {}) => { let s = ''; for (const k in a) { does(k); s += k + ' '; } return s + a.length; };
@@ -29,6 +29,15 @@ say(keys(some, () => { delete some[later(1)]; }), 1 in some);
   for (const k in short) { shorten(); s += k; }
   say(s);
 }
+{ // a match has names as well
+  const text = later('ab'), m = /(b)(x)?/.exec(text);
+  let s = '';
+  for (const k in m) s += k + ':' + m[k] + ' ';
+  for (const k in text.match(/b|(c)/)) s += k + ' ';
+  for (const k in text.match(/\w/g)) s += k + ' ';
+  for (const k in /(c)/.exec(text)) s += k;
+  say(s + m.length);
+}
 
 const want = [
   'string3 string5  6',
@@ -44,7 +53,8 @@ const want = [
   '00 01 ',
   '0 1 2 3 1 2 0 1 2 3',
   '0 2 3 false',
-  '010'
+  '010',
+  '0:b 1:b 2:undefined index:1 input:ab groups:undefined 0 1 index input groups 0 1 3'
 ];
 let wrong = 0;
 for (let i = 0; i < Math.max(said.length, want.length); i++) if (said[i] !== want[i]) { wrong++; console.log(`got      ${said[i]}\nexpected ${want[i]}`); }
