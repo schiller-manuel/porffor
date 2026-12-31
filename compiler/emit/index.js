@@ -2350,7 +2350,17 @@ export class Body {
     }, o => {
       if (!(o.av.f & O) && !o.av.o.length && f.o.length && !f.f && f.o.every(x => x.kind === 'native' || x.kind === 'func')) return this.assign(i, this.em.constV(false));
       const layout = x => { const p = isTyped(x) && this.a.lookup(x, 'prototype'); return p && !p.f && p.o.every(isTyped); };
-      if (!f.f && f.o.every(layout) || !(o.av.f & O) && o.av.o.every(x => this.a.isInstance(x, f) === false)) return this.assign(i, this.em.constV(false));
+      // not even proxies have such a prototype, but theirs is asked for
+      const none = () => {
+        if (this.link.proxies() && (o.av.f & O || o.av.o.some(x => x.type === TYPES.proxy))) {
+          const b = this.temp('u64', this.em.conv(o, 'box'));
+          this.line(`if ((${b} >> 43) == (PROXY_B >> 43)) {`);
+          this.genericNative(i, 'Object.prototype.isPrototypeOf', { av: OBJECT, rep: 'jv', code: this.link.object('__Object_prototype').text }, [ { ...o, rep: 'box', code: b } ], false, () => {});
+          this.line('}');
+        }
+        this.assign(i, this.em.constV(false));
+      };
+      if (!f.f && f.o.every(layout) || !(o.av.f & O) && o.av.o.every(x => this.a.isInstance(x, f) === false)) return none();
       const right = this.val(i.a[1]);
       this.split(right, r => this.dispatch(r.av.o, r.code, c => c.kind !== 'func' ? { text: 'no', v: null } : c.fn.prototyped || !isBot(this.a.field(c, 'prototype').av) ? this.source(c, 'prototype', r.code) : { text: 'none', v: { none: true } }, p => {
         // arrow functions and methods have no prototype unless given one
@@ -2359,10 +2369,10 @@ export class Body {
           return this.assign(i, this.em.constV(false));
         }
         if (!p) return this.line(this.throwText('TypeError', 'instanceof right-hand side is not a function'));
-        if (isBot(p.av) || !p.av.f && p.av.o.every(isTyped)) return this.assign(i, this.em.constV(false));
+        if (isBot(p.av) || !p.av.f && p.av.o.every(isTyped)) return none();
         const b = this.temp('u64', this.em.conv(p, 'box'));
         this.line(`if (ISTYPED(${b})) {`);
-        this.assign(i, this.em.constV(false));
+        none();
         if (p.av.f & ~O) {
           this.line(`} else if (!ISOBJECT(${b})) {`);
           this.line(`if (ISOBJECT(${this.em.conv(o, 'box')})) ${this.throwText('TypeError', "Function has non-object prototype in instanceof check")}`);

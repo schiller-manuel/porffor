@@ -9,6 +9,7 @@ import { COLLECTIONS, covers, looks, instance, binds, binder } from './inline.js
 import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, taken } from './effects.js';
 import { gives, resultOf } from './returns.js';
 import { ANOTHER, ERRORS } from '../library/names.js';
+import { TYPES } from '../types.js';
 import { canMatch } from '../emit/regex.js';
 import { SHARED, strings } from '../syntax/scope.js';
 import { MEMBERS } from '../library/names.js';
@@ -2391,7 +2392,7 @@ export class Analysis {
   }
   // null when unknown, SOME when another of the class can be one
   isInstance(o, f) {
-    if (f.f & O || o.gives || o.leaked && o.kind === 'object' || f.o.some(x => this.has(x, this.HAS_INSTANCE))) return null;
+    if (f.f & O || o.gives || o.leaked && o.kind === 'object' || o.type === TYPES.proxy || f.o.some(x => this.has(x, this.HAS_INSTANCE))) return null;
     let any;
     for (const x of f.o) {
       if (x.kind !== 'func' && x.kind !== 'native') return null;
