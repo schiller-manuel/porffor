@@ -6,7 +6,7 @@ import { ERRORS } from '../library/names.js';
 import { ANOTHER, CALLING, MUTATING } from '../library/names.js';
 import { takes } from '../library/index.js';
 import * as V from './value.js';
-import { ARGS, isBot, isPrivate, OBJECT, symbolName, constAV, SYMBOL, AV, BOT, U, S, I, NAN, O, TDZ, NIL, N, ANY, UNDEF, NULL, STRING, NUMBER, BOOLEAN, LENGTH, join, objOf, constOf, int, withFlags } from './value.js';
+import { ARGS, isBot, isPrivate, isTyped, OBJECT, symbolName, constAV, SYMBOL, AV, BOT, U, S, I, NAN, O, TDZ, NIL, N, ANY, UNDEF, NULL, STRING, NUMBER, BOOLEAN, LENGTH, join, objOf, constOf, int, withFlags } from './value.js';
 
 const MAYBE_STRING = join(STRING, UNDEF), INDEX = int(-1, 2 ** 30);
 export const expose = (a, ...list) => { for (const v of list) if (v) for (const x of v.o) if (!x.realm) a.expose(x); };
@@ -108,16 +108,24 @@ const runs = (a, x, seen, good) => {
   if (all[0].o.some(y => y.native === 'Error.prototype.toString')) for (const k of [ 'name', 'message' ]) converts(a, a.lookup(x, k), seen, good);
   return true;
 };
-// good: ones already found to
-export const converts = (a, v, seen = new Set(), good = new Set()) => {
+// it becomes the text all objects have, whatever else is in it
+const bland = (a, x) => {
+  if (!isTyped(x) || x.kind !== 'object' || a.has(x, a.TO_PRIMITIVE) || a.gotten(x, a.TAG)) return false;
+  const tag = a.lookup(x, a.TAG);
+  if (tag.f & ~U || tag.o.length) return false;
+  for (const m of [ 'toString', 'valueOf' ]) { const f = a.lookup(x, m); if (a.gotten(x, m) || f.f || f.o.length !== 1 || f.o[0].native !== 'Object.prototype.' + m) return false; }
+  return a.bland = true;
+};
+// good: ones already found to. inside: what is in a list, only its text matters
+export const converts = (a, v, seen = new Set(), good = new Set(), inside = false) => {
   if (v.o.length || v.f & O) a.unknown();
-  for (const y of v.o) if (!y.realm && !seen.has(y)) {
+  for (const y of v.o) if (!y.realm && !seen.has(y) && !(inside && bland(a, y))) {
     seen.add(y);
     const all = new Set();
     if (quiet(a, y, all, good)) for (const x of all) good.add(x);
     else if (!runs(a, y, seen, good)) { a.loosen(y); continue; }
     a.expose(y);
-    if (y.kind === 'array' && known(y)) converts(a, a.read(y.elem), seen, good);
+    if (y.kind === 'array' && known(y)) converts(a, a.read(y.elem), seen, good, true);
   }
 };
 export const plain = (a, args, but = -1) => args.forEach((x, k) => {
@@ -194,14 +202,14 @@ const ARRAY = {
     if (f.f & ~O || on.o.length < f.o.length) a.lookup(x, a.TAG);
     return join(r, a.callBack(on, objOf(x), []));
   }, STRING),
-  join: (a, c, i, t, args) => { plain(a, args); converts(a, elements(a, t)); return STRING; },
+  join: (a, c, i, t, args) => { plain(a, args); converts(a, elements(a, t), undefined, undefined, true); return STRING; },
   fill: (a, c, i, t, args) => { plain(a, args.slice(1)); stores(a, c, i, t, args.length ? args.slice(0, 1) : [ UNDEF ]); return withFlags(t, 0); },
   map: goes((a, i, r) => list(a, i, r)), filter: goes((a, i, r, e) => list(a, i, e)), forEach: goes(() => UNDEF), some: goes(() => BOOLEAN), every: goes(() => BOOLEAN),
   find: goes((a, i, r, e) => e), findLast: goes((a, i, r, e) => e), findIndex: goes(() => INDEX), findLastIndex: goes(() => INDEX),
   flatMap: goes((a, i, r) => expose(a, r) ?? list(a, i, spread(a, r))),
   flat: (a, c, i, t, args) => { if (args.length) return null; const e = elements(a, t); expose(a, e); return list(a, i, spread(a, e)); },
   reduce, reduceRight: reduce,
-  sort: (a, c, i, t, args) => { const e = elements(a, t); if (args.length && (args[0].f !== U || args[0].o.length)) converts(a, calls(a, args[0], UNDEF, [ e, e ])); else converts(a, e); stores(a, c, i, t, [], true); return withFlags(t, 0); },
+  sort: (a, c, i, t, args) => { const e = elements(a, t); if (args.length && (args[0].f !== U || args[0].o.length)) converts(a, calls(a, args[0], UNDEF, [ e, e ])); else converts(a, e, undefined, undefined, true); stores(a, c, i, t, [], true); return withFlags(t, 0); },
   toSorted: (a, c, i, t, args) => { if (!args.length) return null; const e = elements(a, t); converts(a, calls(a, args[0], UNDEF, [ e, e ])); return list(a, i, e); }
 };
 

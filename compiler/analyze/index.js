@@ -473,6 +473,7 @@ export class Analysis {
     this.reached = false; // see checkTouched
     this.walkers = new Set(); // instructions that count on untouched
     this.instances = new Slot('instances'); // unknown functions are asked for theirs
+    this.bland = false; // objects with a layout are in arrays the library makes text of, see bland in effects.js
     this.fnNames = new Slot('fn[name]'); // some function nothing is known of got another name or length
     this.methodUsers = new Map();
     for (const keys of it.touched.values()) for (const k of keys) this.defined.add(k);

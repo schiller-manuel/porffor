@@ -12,6 +12,8 @@ export const __ecma262_SameValueZero = (x: any, y: any): boolean => {
 // https://tc39.es/ecma262/#sec-toprimitive
 export const __ecma262_ToPrimitive = (input: any, hint: any): any => {
   if (!Porffor.object.isObject(input)) return input;
+  // of these only ones that become this get here
+  if (Porffor.comptime.flag`blandTexts`) if (Porffor.type(input) == Porffor.TYPES.__porffor_typed) return '[object Object]';
 
   const exoticToPrim: any = input[Symbol.toPrimitive];
   if (exoticToPrim != null) {
