@@ -202,6 +202,8 @@ const LANGUAGE = new Set([ ...Object.values(MEMBERS).flat().flatMap(x => x.split
 const isFrom = i => i.op === 'callm' && i.x.key === 'from' && i.a.length === 2;
 export const known = x => !x.leaked && !x.realm && (x.kind === 'object' || x.kind === 'array' || x.kind === 'func' || x.kind === 'regexp' || x.kind === 'error');
 const general = o => (o.f & O) !== 0 || o.o.some(x => !isTyped(x) && !x.realm);
+// one of the language's own objects nothing was added to
+const ordinary = (realm, o) => !o.props.size && o.proto === realm[o.type + 'Prototype'];
 
 // what kind of thing arrays hold, roughly
 const sortOf = av => av.o.length ? av.o.reduce((r, x) => { const k = x.ctor ? x.name : x.kind; return r === '' || k < r ? k : r; }, '') : av.f & S ? 'text' : av.f & NUM ? 'number' : '';
@@ -454,10 +456,13 @@ export class Analysis {
     let c = this.byObj.get(o);
     if (c) return c;
     if (o.list) {
-      const { type, props: { size } } = o, promise = type === 'Promise';
-      this.byObj.set(o, c = promise ? this.promiseCls() : this.host(type, size ? `${type} ${o.id}` : type, !size));
+      const { type } = o, promise = type === 'Promise', plain = ordinary(this.realm, o);
+      this.byObj.set(o, c = promise ? this.promiseCls() : this.host(type, plain ? type : `${type} ${o.id}`, plain));
       if (promise) { this.promised(c); this.write(c.value, this.avOf(o.list.value)); }
-      if (size) { c.insts.push(o); this.loosen(c); }
+      if (plain) return c;
+      c.insts.push(o);
+      c.proto = o.proto && this.clsOf(o.proto);
+      this.loosen(c);
       return c;
     }
     const pool = this.pools.get(o);
