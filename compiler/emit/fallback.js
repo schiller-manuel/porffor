@@ -188,16 +188,29 @@ export default (Body, Emitter) => {
   // instead of a shape, for objects that are one
   const DICTIONARY = 2; // no object has this shape
   const nameOf = k => { const x = constOf(k.av); return x && typeof x.v === 'string' && String(Number(x.v)) !== x.v ? x.v : null; };
-  B.genericElem = function (i, o, k) {
+  // text: when o could be one, what a key has to be then and what writes the result
+  B.genericElem = function (i, o, k, text = null) {
     const name = nameOf(k);
     if (name !== null) return this.genericGet(i, o, name);
-    if (!(k.av.f & NUM) || !this.used.has(i) || this.known(i) || !this.repeats(i) || isPlain(o.av)) return this.otherElem(i, o, k, isPlain(o.av));
+    if (!(k.av.f & NUM) || !this.used.has(i) || this.known(i) || !this.repeats(i) || isPlain(o.av)) {
+      if (!text) return this.otherElem(i, o, k, isPlain(o.av));
+      this.line(`if (ISSTR(${this.em.conv(o, 'box')}) && ${text.key}) {`);
+      text.gives(o);
+      this.line('} else {');
+      this.otherElem(i, o, k, isPlain(o.av));
+      this.line('}');
+      return;
+    }
     const b = this.temp('u64', this.em.conv(o, 'box')), box = k.av.f & ~(NUM | NZ) || k.av.o.length ? this.temp('u64', this.em.conv(k, 'box')) : null;
-    const at = box ? `ISNUM(${box}) ? d2idx(UD(${box})) : -1` : this.index(k);
-    const array = !o.av.f && o.av.o.every(x => x.kind === 'array'), stored = `${this.held(i) ? 'arr_object' : 'arr_stored'}((u32)${b}, (u64)(${at}))`;
+    const at = box ? `ISNUM(${box}) ? d2idx(UD(${box})) : -1` : this.index(k), number = this.fast && this.v.checks.has(i) && !(this.av(i).f & ~(NUM | NZ)) && !this.av(i).o.length;
+    const array = !o.av.f && o.av.o.every(x => x.kind === 'array'), stored = `arr_${number ? 'number' : this.held(i) ? 'object' : 'stored'}((u32)${b}, (u64)(${at}))`;
     const x = this.temp('u64', array ? stored : `(${b} >> 43) == (${ARRAY_B} >> 43) ? ${stored} : 0`);
     this.line(`if (LIKELY(${x} != 0)) {`);
     this.assign(i, { av: this.full(i), rep: 'box', code: x });
+    if (text) {
+      this.line(`} else if (ISSTR(${b}) && ${text.key}) {`);
+      text.gives({ ...o, rep: 'box', code: b });
+    }
     if (this.full(i).f & NUM && !array) {
       const d = `d${this.temps++}`;
       this.line(`} else { double ${d}; if (ISBUFFER(${b}) && typed_elem(${b}, (u64)(${at}), &${d})) {`);

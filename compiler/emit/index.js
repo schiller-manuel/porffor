@@ -2022,8 +2022,10 @@ export class Body {
       if (!inherits && o.av.f === S && !o.av.o.length && !(k.av.f & ~(NUM | NZ)) && !k.av.o.length) return skip ? undefined : text(o, k);
       if (!inherits && o.av.f & S && k.av.f & NUM && !skip) {
         const kn = k.rep === 'box' ? `ISNUM(${k.code})` : k.av.f & U ? `${k.rep === 'ti' ? k.code : `BD(${k.code})`} != UNDEF_N` : '1';
-        this.line(`if (${o.av.f === S && !o.av.o.length ? kn : `ISSTR(${this.em.conv(o, 'box')}) && ${kn}`}) {`);
-        text(o, { ...k, av: withFlags(k.av, NUM | NZ, []) });
+        const gives = o => text(o, { ...k, av: withFlags(k.av, NUM | NZ, []) });
+        if (o.av.f !== S || o.av.o.length) return this.genericElem(i, o, k, { key: kn, gives });
+        this.line(`if (${kn}) {`);
+        gives(o);
         this.line('} else {');
         this.genericElem(i, o, k);
         this.line('}');

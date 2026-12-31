@@ -590,6 +590,12 @@ static inline __attribute__((always_inline)) u64 arr_object(u32 a, u64 i) {
   const u64 b = *(const u64*)(MEM + PORF_ARR_ENT(a) + (i << 3));
   return LIKELY((b >> 43) == (NULL_B >> 43)) || (b & (JV_PATTERN | 1ull << 42)) != (JV_PATTERN | 1ull << 42) ? b : 0;
 }
+// and numbers first
+static inline __attribute__((always_inline)) u64 arr_number(u32 a, u64 i) {
+  if (i >= (u32)PORF_ARR_CAP(a)) return 0;
+  const u64 b = *(const u64*)(MEM + PORF_ARR_ENT(a) + (i << 3));
+  return LIKELY(b - 1 < JV_PATTERN - 1) || (b & (JV_PATTERN | 1ull << 42)) != (JV_PATTERN | 1ull << 42) ? b : 0;
+}
 ${Object.keys(KEPT).some(x => used.has(TYPES[x])) ? `// one of a typed array, when it is there
 #define ISBUFFER(b) (((b) >> 43) - ${hex(tag(TYPES.uint8clampedarray) >> 43n)} < ${TYPES.float64array - TYPES.uint8clampedarray + 1}u)
 static inline __attribute__((always_inline)) int typed_elem(u64 b, u64 i, double* v) {
