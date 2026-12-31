@@ -72,7 +72,13 @@ const ARRAY = {
       } }
       for (let i = 0; i < n; i++) if (i < this.length) PUT(this, i, AT(a, i)); else this.push(AT(a, i));
       if (u) for (let i = n; i < n + u; i++) if (i < this.length) PUT(this, i, undefined); else this.push(undefined);
-      if (h) { this.length = n + u; this.length = l; }
+      // gaps go last, what f added stays behind them
+      if (h) {
+        const k = this.length, b = ROOM(k - l);
+        for (let i = l; i < k; i++) ADD(b, AT(this, i));
+        this.length = n + u; this.length = k;
+        for (let i = l; i < k; i++) { const x = AT(b, i - l); if (x !== undefined) PUT(this, i, x); }
+      }
       return this; }`;
   },
   toSorted: argc => `(f) { const r = ROOM(this.length); for (let i = 0; i < this.length; i++) ADD(r, AT(this, i)); return r.sort(${argc ? 'f' : ''}); }`
