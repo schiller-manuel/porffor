@@ -711,7 +711,7 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
   const map = type.endsWith('Map'), weak = type.startsWith('Weak');
   const on = (name, f) => { table[`${type}.prototype.${name}`] = (b, i, t, args) => {
     const k = arg(b, args, 0), v = arg(b, args, 1);
-    if (t.av.f || !t.av.o.length || t.av.o.some(o => o.kind !== 'host' || o.type !== type) || [ k, v ].some(x => x.av.f & ARGS || x.av.o.some(o => o.kind === 'regexp'))) none();
+    if (t.av.f || !t.av.o.length || t.av.o.some(o => o.kind !== 'host' || o.type !== type) || [ k, v ].some(x => x.av.f & ARGS)) none();
     // others can't be held weakly
     if (weak && /^[sa]/.test(name) && k.av.f & ~(O | SYM)) none();
     b.link.include('__Porffor_hashtableNew');
@@ -787,7 +787,6 @@ export const emitNative = (b, i, name, thisv, args, isNew) => {
     args = mapped;
   }
   let out = b.em.constV(undefined);
-  args = args.map(x => x.av.o.some(o => o.kind === 'regexp' && isTyped(o)) ? b.copied(x) : x);
   const avs = args.map(x => x.av);
   if (!isNew) args = args.map((x, k) => {
     const hint = x.av.o.some(isTyped) && turns(name, k, thisv.av, avs);
