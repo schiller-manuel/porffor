@@ -1077,6 +1077,7 @@ export class Analysis {
     if (c.kind === 'func' && key === 'prototype' && !c.single && c.fn.prototyped) {
       this.there(f);
       f.e = false;
+      f.ro = !!c.fn.cls;
       f.av = objOf(this.protoOf(c));
     }
     if (f.exists && (key === this.TO_PRIMITIVE || key === this.HAS_INSTANCE || key === this.TAG || key === this.ITERATOR)) for (const r of this.implicit.readers) this.push(r);
