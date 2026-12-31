@@ -104,9 +104,9 @@ export default (Body, Emitter) => {
   B.give = function (i, node) {
     if (this.used.has(i) && !this.known(i)) this.assign(i, this.gen(node, this.full(i))); else this.genVoid(node);
   };
-  B.isGeneral = function (i) { return !!i && !!this.c.nodes[i.id]?.general; };
+  B.isGeneral = function (i) { return !!i && !!this.v.nodes[i.id]?.general; };
   // how a native is called there, or while a class becomes a primitive there
-  B.howCalled = function (i) { const n = i && this.c.nodes[i.id]; return (this.converting ? n?.turns?.get(this.converting) : n) ?? {}; };
+  B.howCalled = function (i) { const n = i && this.v.nodes[i.id]; return (this.converting ? n?.turns?.get(this.converting) : n) ?? {}; };
 
   E.ownName = function (name) { const own = libraryName(name); return this.link.isName(own) ? own : null; };
   E.realmNode = function (o) {
