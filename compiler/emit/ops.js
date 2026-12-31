@@ -681,7 +681,7 @@ export default B => {
       case 'delglobal': return this.give(i, { type: 'UnaryExpression', operator: 'delete', prefix: true, argument: memberAt(ident('globalThis'), literal(i.x.key)) });
       case 'superget': {
         const home = v(0), self = v(1), k = constOf(v(2).av);
-        if (skip && k && !(this.av(i).f & O)) return;
+        if (skip && k && !(this.av(i).f & O) && !home.av.o.some(x => x.protoSlot ? x.protoSlot.av.f & NIL : !x.proto)) return;
         const from = proto => {
           const p = k ? proto : any(this.temp('u64', em.conv(proto, 'box'))), key = k ? v(2) : any(this.temp('u64', em.conv(this.builtin('__ecma262_ToPropertyKey', [ v(2) ]), 'box')));
           done(this.builtin('__Porffor_object_getWithReceiver', [ p, key, self ], this.full(i)));
