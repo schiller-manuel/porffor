@@ -1431,6 +1431,8 @@ export class Body {
     if (!loose && only(a, S) && only(b, S)) return `${not}str_eq(${x}, ${y})`;
     const plain = f => [ a, b ].some(v => !(v.av.f & ~f) && v.av.o.every(isTyped));
     if (!loose && plain(NIL | BOOL)) return `(${x} ${op[0]}= ${y})`;
+    // objects are only equal to themselves
+    if (!loose && [ a, b ].some(v => !(v.av.f & ~(NIL | BOOL | SYM | O)))) return this.wideCode(x) || this.wideCode(y) ? `${not}jv_same(${unpacked(x, a.av)}, ${unpacked(y, b.av)})` : `(${x} ${op[0]}= ${y})`;
     if (loose && [ a, b ].every(v => !(v.av.f & ~NIL) && v.av.o.every(isTyped))) return `${not}(${x} == ${y} || (ISNIL(${x}) && ISNIL(${y})))`;
     if (!loose && isNum(b)) { const n = this.num(b); return `${not}(ISNUM(${x}) && UD(${x}) == ${n.rep === 'f64' ? n.code : `(double)${n.code}`})`; }
     const packed = x => this.wideCode(x) ? `pk_obj(${this.wideCode(x)})` : x;

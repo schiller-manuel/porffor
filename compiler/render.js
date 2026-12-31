@@ -6289,7 +6289,9 @@ ${bigints ? `  if (ta == ${TYPES.bigint}) return porf_big_eq(porf_big_of(a), por
 ${sti}PORF_ALWAYS_INLINE i32 porf_strict_eq(jsval a, jsval b) {
 ${bigints ? `  // a BigInt's bits can look like -0 or NaN
   if (a.type == ${TYPES.bigint}) return b.type == ${TYPES.bigint} && porf_big_eq(porf_big_of(a), porf_big_of(b));
-` : ''}  return a.type == b.type && (a.val == b.val || porf_jv_is_num(a)) ? a.val == b.val : porf_strict_eq_call(a, b);
+` : ''}  if (a.type == b.type && (a.val == b.val || !a.type)) return 1;
+  // only texts can be equal without being the same
+  return (a.type | 128) == ${TYPES.bytestring} && (b.type | 128) == ${TYPES.bytestring} ? porf_strict_eq_call(a, b) : 0;
 }
 
 #define PORF_HASH 0x1E3779B185EBCA87ull
