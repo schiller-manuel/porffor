@@ -336,7 +336,7 @@ ${cases.map(([ types, f ]) => `    ${types.map(x => `case ${T(x)}:`).join(' ')} 
       fresh.forEach(t => taken.add(t));
       if (!fresh.length) continue;
       const call = x === '__Function_prototype_call' ? `Porffor.invoke(r${args.map(a => ', ' + a).join('') || ', undefined'})` : `Porffor.callThis(${[ x, 'r', ...args ].join(', ')})`;
-      const own = !hides ? '' : owner === 'Array' ? 'Porffor.IR.loadI32(r, 12) == 0' : !PRIMITIVES.has(owner) || other ? '__Porffor_object_hasUnderlying(r) == 0' : '';
+      const own = !hides ? '' : owner === 'Array' || TYPED_ARRAYS.includes(types[0]) ? 'Porffor.IR.loadI32(r, 12) == 0' : !PRIMITIVES.has(owner) || other ? '__Porffor_object_hasUnderlying(r) == 0' : '';
       // functions with properties find it by name
       if (own && x === '__Function_prototype_call') direct = `  if (f === ${x}) return ${call};\n`;
       const plain = fresh.filter(t => t !== other), boxed = hides ? fresh.filter(t => t === other) : [];

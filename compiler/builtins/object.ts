@@ -432,7 +432,7 @@ export const __Porffor_object_instanceofType = (obj: any, type: i32, proto: i32)
     const u32 t = (u32)${obj}.type;
     if (t == (u32)${type}) {
       // nothing set on it, or on any other of its type
-      if (t == 72u ? *(const u32*)(MEM + (u32)${obj}.val + 12) == 0 : t == 6u ? *(const u32*)(MEM + (u32)${obj}.val + 8) == 0 : !porf_own_props[t & 255u]) ${is} = 1;
+      if (t == 72u || t - 80u < 12u ? *(const u32*)(MEM + (u32)${obj}.val + 12) == 0 : t == 6u ? *(const u32*)(MEM + (u32)${obj}.val + 8) == 0 : !porf_own_props[t & 255u]) ${is} = 1;
     } else if (t <= 5u || (t & 127u) == 67u) ${is} = 0;
     else if (t == 7u || t == 72u) {
       u32 o = (u32)${obj}.val;

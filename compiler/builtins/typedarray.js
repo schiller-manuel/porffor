@@ -1,5 +1,5 @@
 export default () => {
-  // typedarray layout: length (i32, -1 if length-tracking, -2 - length when it can go out of bounds), dataPtr (i32, buffer + 4 + byteOffset), byteOffset (i32), 0 (i32)
+  // typedarray layout: length (i32, -1 if length-tracking, -2 - length when it can go out of bounds), dataPtr (i32, buffer + 4 + byteOffset), byteOffset (i32), own object (i32)
 
   const ctors = [ 'Uint8Clamped', 'Uint8', 'Int8', 'Uint16', 'Int16', 'Uint32', 'Int32', 'BigUint64', 'BigInt64', 'Float16', 'Float32', 'Float64' ];
 

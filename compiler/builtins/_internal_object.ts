@@ -969,10 +969,15 @@ export const __Porffor_underlyingRebuild = (): void => {
   }
 };
 
+export const __Porffor_object_isTypedArray = (type: i32): boolean => Porffor.fastAnd(type >= Porffor.TYPES.uint8clampedarray, type <= Porffor.TYPES.float64array);
+
 export const __Porffor_object_underlyingPtr = (_obj: any): i32 => {
   const objType: i32 = Porffor.type(_obj);
-  // arrays and functions hold theirs
+  // arrays, typed arrays and functions hold theirs
   if (objType == Porffor.TYPES.array) return Porffor.IR.loadI32(_obj, 12);
+  if (Porffor.comptime.flag`hasType.typedarray`) {
+    if (__Porffor_object_isTypedArray(objType)) return Porffor.IR.loadI32(_obj, 12);
+  }
   if (objType == Porffor.TYPES.function) return Porffor.IR.loadI32(_obj, 8);
   if (underlyingStore == 0) return 0;
   let seen: i32 = 0;
@@ -1142,6 +1147,20 @@ export const __Porffor_object_underlying = (_obj: any): any => {
   if (objType == Porffor.TYPES.object) return _obj;
 
   if (objType > 0x05) {
+    if (Porffor.comptime.flag`hasType.typedarray`) {
+      if (__Porffor_object_isTypedArray(objType)) {
+        const own: i32 = Porffor.IR.loadI32(_obj, 12);
+        if (own != 0) if (!__Porffor_object_isShared(own)) return own as object;
+        const made: object = __Porffor_object_new(4);
+        if (own != 0) {
+          Porffor.IR.storeI32(made, 4, Porffor.IR.loadI32(own, 4));
+          Porffor.IR.storeI32(made, 8, Porffor.IR.loadI32(own, 8));
+        }
+        __Porffor_object_holdOwn(_obj, objType, Porffor.IR.ptr(made));
+        return made;
+      }
+    }
+
     if (Porffor.fastOr(objType == Porffor.TYPES.array, objType == Porffor.TYPES.function)) {
       const cached: i32 = __Porffor_object_underlyingPtr(_obj);
       if (cached != 0) return cached as object;
@@ -1378,6 +1397,33 @@ export const __Porffor_object_mayHaveIndex = (obj: any): boolean => {
   return false;
 };
 
+export const __Porffor_object_holdOwn = (obj: any, type: i32, own: i32): void => {
+  Porffor.IR.storeI32(obj, 12, own);
+  Porffor.IR.gcBarrier(obj, type);
+  Porffor.c`porf_own_props[${type}] = 1;`;
+};
+
+// what has nothing of its own but another prototype shares the object that says so, which has no room for properties
+export const __Porffor_object_isShared = (own: i32): boolean => Porffor.fastAnd(Porffor.IR.loadU16(own, 2) == 0, Porffor.IR.loadU16(own, 6) != 0);
+
+// 64 times [prototype, its shared object], gone with every collection
+let sharedOwn: i32 = 0;
+export const __Porffor_object_sharedOf = (proto: any): i32 => {
+  const ptr: i32 = Porffor.IR.ptr(proto);
+  if (Porffor.fastOr(Porffor.type(proto) != Porffor.TYPES.object, ptr == 0)) return 0;
+  const at: i32 = ((ptr >> 4) & 63) * 8;
+  if (sharedOwn != 0) if (Porffor.IR.loadI32(sharedOwn + at, 0) == ptr) return Porffor.IR.loadI32(sharedOwn + at, 4);
+
+  const made: object = __Porffor_object_new(0);
+  Porffor.IR.storeU16(made, 2, 0);
+  __Porffor_object_setPrototype(made, proto);
+  if (Porffor.IR.loadU16(made, 6) == 0) return 0;
+  if (sharedOwn == 0) sharedOwn = Porffor.malloc(512);
+  Porffor.IR.storeI32(sharedOwn + at, 0, ptr);
+  Porffor.IR.storeI32(sharedOwn + at, 4, Porffor.IR.ptr(made));
+  return Porffor.IR.ptr(made);
+};
+
 export const __Porffor_object_setPrototype = (obj: any, proto: any): void => {
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(obj) == Porffor.TYPES.proxy) {
@@ -1388,6 +1434,18 @@ export const __Porffor_object_setPrototype = (obj: any, proto: any): void => {
   if (Porffor.type(obj) != Porffor.TYPES.object) {
     // elements it doesn't have yet can be another matter then
     if (Porffor.type(obj) == Porffor.TYPES.array) if (__Porffor_object_isObject(proto)) if (__Porffor_object_mayHaveIndex(proto)) __Porffor_array_mark(obj, 0b0100);
+    if (Porffor.comptime.flag`hasType.typedarray`) {
+      if (__Porffor_object_isTypedArray(Porffor.type(obj))) {
+        const own: i32 = Porffor.IR.loadI32(obj, 12);
+        if (own == 0 || __Porffor_object_isShared(own)) {
+          const shared: i32 = __Porffor_object_sharedOf(proto);
+          if (shared != 0) {
+            __Porffor_object_holdOwn(obj, Porffor.type(obj), shared);
+            return;
+          }
+        }
+      }
+    }
     obj = __Porffor_object_underlying(obj);
     if (Porffor.type(obj) != Porffor.TYPES.object) return;
   }
