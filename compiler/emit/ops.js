@@ -110,7 +110,7 @@ export default B => {
     return { typed, array, str: (av.f & (S | O)) !== 0, other, own, bad: av.f & ~(S | O), record: other || array && how === null };
   };
   const onlyText = ({ typed, array, str, own, record }) => str && !typed && !array && !own.length && !record;
-  const tagged = (b, type) => `(${b} >> 43 & 0xFF) == ${type}`;
+  const tagged = (b, type) => `ISTAG(${b}, ${type})`;
   const sole = ({ typed, array, str, own, bad, record }) => !record && !bad && typed + array + str + own.length === 1;
   const tests = (em, b, { typed, array, str, own }) => [ typed && [ `ISTYPED(${b})`, 0 ], array && [ tagged(b, TYPES.array), 1 ], str && [ `ISSTR(${b})`, 2 ], ...own.map((x, n) => [ tagged(b, em.hostType(x)), 4 + n ]) ].filter(Boolean);
   // how: as keys(), values() or entries() of it do

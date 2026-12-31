@@ -160,13 +160,13 @@ export default (Body, Emitter) => {
   B.privateCheck = function (o, key) {
     const code = this.temp('u64', this.em.conv(o, 'box'));
     this.line('{ static u32 seen;');
-    this.line(`if (UNLIKELY(${code} < JV_PATTERN || ((u32)(${code} >> 43) & 0xFF) != ${TYPES.object} || !seen || *(u16*)(MEM + (u32)${code} + 6) != seen)) {`);
+    this.line(`if (UNLIKELY(!ISTAG(${code}, ${TYPES.object}) || !seen || *(u16*)(MEM + (u32)${code} + 6) != seen)) {`);
     this.line(`seen = (u32)${this.em.conv(this.builtin('__Porffor_private_check', [ { av: o.av, rep: 'box', code }, this.em.constV(key) ], NUMBER), 'f64')};`);
     this.line('} }');
   };
   B.byProxy = function (o, proxy, other) {
     const x = { ...o, rep: 'box', code: this.temp('u64', this.em.conv(o, 'box')) };
-    this.line(`if (UNLIKELY(((u32)(${x.code} >> 43) & 0xFF) == ${TYPES.proxy})) {`);
+    this.line(`if (UNLIKELY(ISTAG(${x.code}, ${TYPES.proxy}))) {`);
     proxy(x);
     this.line('} else {');
     other(x);
@@ -624,7 +624,7 @@ export default (Body, Emitter) => {
   const box2 = [ { name: '#o', type: C.u64 }, { name: '#k', type: C.u64 } ];
   const key = b => {
     const big = b.em.link.bigints();
-    b.line(`if (UNLIKELY(JMAYOBJECT(porf_unpack(tk))${big ? ` || (tk >> 43 & 0xFF) == ${TYPES.bigint}` : ''})) {`);
+    b.line(`if (UNLIKELY(JMAYOBJECT(porf_unpack(tk))${big ? ` || ISTAG(tk, ${TYPES.bigint})` : ''})) {`);
     b.line(`tk = ${b.em.conv(b.builtin(big ? '__ecma262_ToPropertyKey' : '__ecma262_ToPrimitive_String', [ { av: ANY, rep: 'box', code: 'tk' } ]), 'box')};`);
     b.line('}');
   };
@@ -660,7 +660,7 @@ export default (Body, Emitter) => {
         if (l) l.push(name); else starts.set(at, [ name ]);
       }
       const is = x => /^[\x00-\xff]{1,8}$/.test(x) ? `str_is(ts, ${x.length}, 0x${[ ...x ].map(c => c.charCodeAt(0).toString(16).padStart(2, '0')).reverse().join('')}ull)` : `str_eq_slow(ts, ${this.str(x)})`;
-      b.line(`if ((ts >> 43 & 0xFF) != ${TYPES.symbol}) switch (SLEN(ts) ? SLEN(ts) << 8 | *SCHARS(ts) : 0) {`);
+      b.line(`if (!ISTAG(ts, ${TYPES.symbol})) switch (SLEN(ts) ? SLEN(ts) << 8 | *SCHARS(ts) : 0) {`);
       for (const [ at, names ] of starts) b.line(`case ${at}: ${names.map(x => `if (${is(x)}) return ${this.nameIds.get(x)};`).join(' ')} break;`);
       b.line('}');
       b.line('return 0;');
@@ -675,7 +675,7 @@ export default (Body, Emitter) => {
     b.line('if (r < 2 && (ISSTR(tk) || ISNUM(tk))) { (void)str_seal(tk); asked[at].key = tk; asked[at].cls = cls; asked[at].count = porf_gc_count; asked[at].yes = r; }');
     b.line('return r & 1;');
   };
-  const text = b => `const u64 s = (tk >> 43 & 0xFF) == ${TYPES.symbol} ? tk : box_str(tk);`;
+  const text = b => `const u64 s = ISTAG(tk, ${TYPES.symbol}) ? tk : box_str(tk);`;
   // whether an object has such a property itself
   E.typedHas = function (av) {
     for (const c of av.o) this.asked.add(c);
@@ -850,7 +850,7 @@ export default (Body, Emitter) => {
     return this.helper('#typed_set', [ ...box2, { name: '#v', type: C.u64 } ], C.none, b => {
       const { layout } = this;
       key(b);
-      b.line(`const u32 o = (u32)to; const u64 s = (tk >> 43 & 0xFF) == ${TYPES.symbol} ? tk : box_str(tk);`);
+      b.line(`const u32 o = (u32)to; const u64 s = ISTAG(tk, ${TYPES.symbol}) ? tk : box_str(tk);`);
       b.line('switch (CID(o)) {');
       for (const c of layout.types) if (c.more) {
         b.line(`case ${c.cid}: {`);

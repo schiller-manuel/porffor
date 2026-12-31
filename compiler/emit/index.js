@@ -1810,7 +1810,7 @@ export class Body {
     const kinds = buffers(o.av), b = this.em.conv(o, 'box'), at = this.temp('i64', this.index(k)), p = this.temp('u32', `(u32)${b}`), n = this.temp('i32', `BUFLEN(${p})`);
     this.line(`if (LIKELY(${at} >= 0 && ${at} < ${n})) {`);
     kinds.forEach((kind, x) => {
-      if (kinds.length > 1) this.line(`${x ? 'else ' : ''}${x === kinds.length - 1 ? '' : `if (((${b}) >> 43 & 0xFF) == ${this.em.hostType(kind)}) `}{`);
+      if (kinds.length > 1) this.line(`${x ? 'else ' : ''}${x === kinds.length - 1 ? '' : `if (ISTAG(${b}, ${this.em.hostType(kind)})) `}{`);
       what(kind, `M(El_${ELEMENTS[kind].c}, BUFELS(${p}), ${at} * ${ELEMENTS[kind].size})`);
       if (kinds.length > 1) this.line('}');
     });
@@ -2610,7 +2610,7 @@ export class Body {
     return this.genericThisValue(v);
   }
   primitiveTest(f, x) {
-    return [ [ NUM | NZ, `ISNUM(${x})` ], [ S, `ISSTR(${x})` ], [ BOOL, `ISBOOL(${x})` ], [ SYM, `(${x} >> 43 & 0xFF) == ${TYPES.symbol}` ], [ BIG, `(${x} >> 43 & 0xFF) == ${TYPES.bigint}` ] ].filter(k => f & k[0]).map(k => k[1]).join(' || ');
+    return [ [ NUM | NZ, `ISNUM(${x})` ], [ S, `ISSTR(${x})` ], [ BOOL, `ISBOOL(${x})` ], [ SYM, `ISTAG(${x}, ${TYPES.symbol})` ], [ BIG, `ISTAG(${x}, ${TYPES.bigint})` ] ].filter(k => f & k[0]).map(k => k[1]).join(' || ');
   }
   typeOf(i) {
     const v = this.val(i.a[0]), av = this.av(i), str = s => this.em.constV(s);
@@ -2621,7 +2621,7 @@ export class Body {
     }, v => {
       if (v.av.f & O || v.av.o.length) return this.genericTypeof(i, v);
       const x = this.em.conv(v, 'box'), kinds = [ [ NUM, `ISNUM(${x})`, 'number' ], [ S, `ISSTR(${x})`, 'string' ], [ U, `${x} == JV_UNDEFINED_BITS`, 'undefined' ], [ BOOL, `ISBOOL(${x})`, 'boolean' ], [ N, `${x} == NULL_B`, 'object' ],
-        [ SYM, `(${x} >> 43 & 0xFF) == ${TYPES.symbol}`, 'symbol' ], [ BIG, '1', 'bigint' ] ].filter(k => v.av.f & k[0]);
+        [ SYM, `ISTAG(${x}, ${TYPES.symbol})`, 'symbol' ], [ BIG, '1', 'bigint' ] ].filter(k => v.av.f & k[0]);
       this.assign(i, { av, rep: 'box', code: kinds.reduceRight((r, [ , test, name ]) => r === null ? this.em.str(name) : `(${test} ? ${this.em.str(name)} : ${r})`, null) });
     });
   }

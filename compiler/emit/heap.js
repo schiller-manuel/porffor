@@ -91,6 +91,8 @@ enum { EL4 = 1, ELREF = 2, EL8 = 3, ELBOX = 4 };
 static inline __attribute__((always_inline)) u64 BD(double d) { u64 x; memcpy(&x, &d, 8); return x; }
 static inline __attribute__((always_inline)) double DB(u64 x) { double d; memcpy(&d, &x, 8); return d; }
 #define UNDEF_D DB(UNDEF_N)
+// all of the upper bits: those of the type alone are also in numbers such as 1.009765625
+#define ISTAG(x, type) (((x) >> 43) == (JV_PATTERN >> 43 | (type)))
 static inline __attribute__((always_inline)) int ISTYPED(u64 x) { return (x >> 43) == (TYPED_B >> 43); }
 static inline __attribute__((always_inline)) int ISSTR(u64 x) { return ((x >> 43) | 0x80) == (EMPTY_B >> 43); }
 static inline __attribute__((always_inline)) int ISBOOL(u64 x) { return (x >> 43) == (BOOL_B >> 43); }
