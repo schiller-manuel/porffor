@@ -356,7 +356,11 @@ const PLAIN = { __proto__: null, host: /^length$/, array: /^(length|index|input|
 // primitives with an object for them
 const WRAPPERS = { __proto__: null, String: STRING, Number: V.NUMBER, Boolean: BOOLEAN };
 // what is own and enumerable of these is known
-export const LISTED = new Set([ 'object', 'func', 'array' ]);
+const LISTED = new Set([ 'object', 'func', 'array' ]);
+// objects of the runtime have nothing of their own to list, given something they leak
+const nothingOwn = x => !!(x.held || x.gives || x.value || x.bound) && !x.insts.some(o => o.props.size);
+// whether listed says all it has
+export const listable = x => known(x) ? LISTED.has(x.kind) : x.kind === 'native' ? x.realm : x.kind === 'host' && !x.leaked && nothingOwn(x);
 export const WRAPPED = S | NUM | NZ | BOOL | BIG | SYM;
 // what an expression of inline C gives, text after the variable
 const IN_C = [ [ /^porf_(node_(str|cstr|utf16le)|bstr_of|num_to_(str|radix|fixed|exponential|precision))\(/, STRING ], [ /^porf_ada_take\(/, join(STRING, UNDEF) ], [ /^JV_UNDEFINED$/, UNDEF ] ];
@@ -394,6 +398,8 @@ export class Analysis {
     this.wilds = new Map(); // given to the language's own objects: ? under names only known at runtime, .name, .1 numbered ones, . all; f before it for its functions
     this.wildSeen = new Slot('realm[?] seen'); // what runtime modules can see of those
     this.wildOn = new Set(); // objects those can be on
+    this.adorned = new Set(); // functions of the language the program gave something
+    this.overNatives = new Set(); // instructions that count on these
     this.strays = new Slot('strays'); // whether unknown objects get other prototypes
     this.strewn = new Slot('?[?]'); // given to unknown objects under names only known at runtime
     this.strewnSymbols = new Slot('?[symbol]');
@@ -904,8 +910,10 @@ export class Analysis {
   // false when it can be more than that
   // give(name, value) for all of its own that is enumerable, null for names only known at runtime and what they can be
   listed(y, give) {
+    if (y.realm) return this.listedNative(y, give);
     this.expose(y);
     this.asking(y);
+    if (y.kind === 'host') return;
     if (this.now) (y.enumerated ??= new Set()).add(this.now);
     this.ownFields(y);
     for (const f of [ ...y.fields.values() ]) if (f.exists && f.listed && !isPrivate(f.name)) give(f.name, f.accessor ? this.gives(f, y) : this.read(f));
@@ -913,11 +921,24 @@ export class Analysis {
     if (y.extra && !isBot(this.read(y.extra))) give(null, this.read(y.extra), this.lateNames(y));
     if (y.anyAccess) give(null, this.gives(y.anyAccess, y), this.lateNames(y));
   }
+  // functions of the language have what the program gave them
+  listedNative(y, give) {
+    if (y.some) {
+      if (this.now) this.overNatives.add(this.now);
+      for (const o of this.it.touched.keys()) if (o.native) this.adorned.add(this.clsOf(o));
+      if (isBot(this.wildAt(null, y))) { for (const x of this.adorned) this.listedNative(x, give); return; }
+    }
+    const list = y.some ? null : this.keysOf(y, [], true), shown = ([ k, p ]) => p.e && p.exists !== false && isSymbolName(k);
+    if (list && !y.insts.some(o => [ ...o.props ].some(shown)) && ![ ...y.fields ].some(shown)) for (const k of list) give(k, this.lookup(y, k));
+      else { this.unknown(); give(null, this.anything(), ANY); }
+  }
   // what it was given under names only known at runtime can be called
   lateNames(x) { return x.kind === 'array' ? V.textOf(V.NUMBERS & (x.anyText ? x.facts : V.ALL_FACTS)) : join(V.textOf(x.facts), x.anySymbol ? V.SYMBOL : BOT); }
   copyAll(to, from) {
-    if (to.f || !to.o.every(x => x.kind === 'object' && known(x)) || from.f & (S | O) && !(from.f & O) || !from.o.every(x => LISTED.has(x.kind) && known(x))) return false;
+    if (to.f || !to.o.every(x => x.kind === 'object' && known(x)) || !from.o.every(listable)) return false;
     for (const x of to.o) this.expose(x);
+    // each character of a text
+    if (from.f & S && !(from.f & O)) for (const x of to.o) this.setAny(x, STRING, V.textOf(V.DIGITS));
     if (from.f & O) { this.unknown(); for (const x of to.o) this.setAny(x, ANY, ANY); }
     for (const y of from.o) this.listed(y, (k, v, any) => { for (const x of to.o) if (k === null) this.setAny(x, v, any); else this.writeField(this.field(x, k), v); });
     return true;
@@ -1051,6 +1072,7 @@ export class Analysis {
     // what was written under names only known at runtime can be there already
     if (!f.exists && this.wild(f.cls, f.name)) { f.absent = true; this.write(f, this.read(f.cls.extra)); }
     f.exists = true;
+    if (f.cls.realm && f.cls.kind === 'native') { this.adorned.add(f.cls); for (const n of this.overNatives) this.push(n); }
     this.indexed(f);
     this.maybeGone(f);
     if (f.cls.realm ? this.now : f.cls.leaked && !implicit(f)) this.defines(f.name);

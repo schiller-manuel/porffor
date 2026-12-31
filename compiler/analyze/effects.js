@@ -1,6 +1,6 @@
 // what builtins done by the runtime give and do with general objects, others can do anything
 import { hasNames } from '../emit/regex.js';
-import { Slot, known, LISTED } from './index.js';
+import { Slot, known, listable } from './index.js';
 import { above, elementsOf, written, GENERAL } from './natives.js';
 import { ERRORS } from '../library/names.js';
 import { ANOTHER, CALLING } from '../library/names.js';
@@ -160,8 +160,8 @@ const ARRAY = {
 
 // all it has, null when that is not known
 const own = (a, v) => {
-  if (v.f & S || !v.o.every(x => known(x) && LISTED.has(x.kind))) return null;
-  let r = v.f & O ? ANY : BOT;
+  if (!v.o.every(listable)) return null;
+  let r = v.f & O ? ANY : v.f & S ? STRING : BOT;
   for (const x of v.o) a.listed(x, (k, v) => { r = join(r, v); });
   return r;
 };
@@ -330,9 +330,11 @@ export const OTHERS = {
     for (const x of own.o) if (!x.realm) a.expose(x);
     for (const from of args.slice(1)) {
       if (own.o.length) {
-        if (from.f & (S | O) || !from.o.every(x => LISTED.has(x.kind) && known(x))) return null;
+        if (from.f & O || !from.o.every(listable)) return null;
         let some = false;
-        for (const y of from.o) a.listed(y, (k, v, any) => { if (k !== null) a.setProp(c, i, own, k, v); else if (own.o.every(x => known(x) && x.kind !== 'func')) for (const x of own.o) a.setAny(x, v, any); else some = true; });
+        const put = (k, v, any) => { if (k !== null) a.setProp(c, i, own, k, v); else if (own.o.every(x => known(x) && x.kind !== 'func')) for (const x of own.o) a.setAny(x, v, any); else some = true; };
+        if (from.f & S) put(null, STRING, V.textOf(V.DIGITS));
+        for (const y of from.o) a.listed(y, put);
         if (some) return null;
       }
       if (rest.o.length && !a.copyAll(rest, from)) return null;
@@ -450,7 +452,7 @@ export const OTHERS = {
     return o;
   },
   'Object.defineProperties': (a, c, i, t, [ o, d ]) => {
-    if (!d || d.f & (S | O) || !d.o.every(x => known(x) && LISTED.has(x.kind))) return null;
+    if (!d || d.f & (S | O) || !d.o.every(listable)) return null;
     if (d.f & NIL) a.throws('TypeError');
     let all = true;
     for (const x of d.o) a.listed(x, (k, v, any) => { all &&= OTHERS['Object.defineProperty'](a, c, i, t, [ o, k === null ? any : constAV(k), v ]) !== null; });
