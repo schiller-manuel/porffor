@@ -2017,9 +2017,6 @@ export const __Porffor_object_get_icOther = (_obj: any, key: i32, slot: i32): an
       if (obj != 0) Porffor.c`u32 at;
       if (porf_ic_has((u32)${obj}, (u32)${slot}, &at)) return porf_ic_own((u32)${obj}, at);`;
         else if (tag == 0) {
-          if (Porffor.comptime.flag`hasFunc.Proxy`) {
-            if (type == Porffor.TYPES.proxy) if (Porffor.IR.loadI32(_obj, 0) == 2) return __Porffor_proxy_get(_obj, __Porffor_object_icKey(key), _obj);
-          }
           if (Porffor.fastOr(type == Porffor.TYPES.bytestring, type == Porffor.TYPES.number)) {
             const absent: i32 = Porffor.IR.loadI32(slot, 72);
             if (Porffor.fastAnd((absent >> 2) == icEpoch, (absent & __Porffor_object_icTypeBit(type)) != 0)) return undefined;
