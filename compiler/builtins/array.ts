@@ -2205,7 +2205,10 @@ export const __Porffor_array_sortItems = (O: any, len: number, comparefn: any, s
     const arr: any[] = O;
     for (let i: i32 = 0; i < len; i++) {
       if (__Porffor_array_has(arr, i)) items[n++] = arr[i];
-        else if (Porffor.fastOr(!skipHoles, __Porffor_array_hasProperty(arr, i))) items[n++] = __Porffor_object_get(arr, i);
+        else {
+          if (skipHoles) if (!__Porffor_array_hasProperty(arr, i)) continue;
+          items[n++] = __Porffor_object_get(arr, i);
+        }
     }
   } else {
     for (let k: number = 0; k < len; k++) {
@@ -2218,7 +2221,8 @@ export const __Porffor_array_sortItems = (O: any, len: number, comparefn: any, s
       //   i. Let kValue be ? Get(obj, Pk).
       //   ii. Append kValue to items.
       // e. Set k to k + 1.
-      if (Porffor.fastOr(!skipHoles, __Porffor_array_hasProperty(O, k))) items[n++] = O[k];
+      if (skipHoles) if (!__Porffor_array_hasProperty(O, k)) continue;
+      items[n++] = O[k];
     }
   }
 
