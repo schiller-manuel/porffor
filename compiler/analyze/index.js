@@ -2349,6 +2349,8 @@ export class Analysis {
   likely(v, i, k) {
     if (!v.o.length || v.f & O || v.o.some(x => x.loose && !x.realm)) return v;
     const method = i.op === 'callm' ? i.x.key : null;
+    // as likely as the others
+    if (i.x === 'length' && v.f & S) return v;
     if (method && v.f & S && v.o.every(x => !this.lookup(x, method).o.length)) return V.withFlags(v, S, []);
     let list = v.o;
     if (k) { if (k.f & NUM) list = v.o.filter(x => x.kind === 'array'); }

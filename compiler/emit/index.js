@@ -989,10 +989,11 @@ export class Body {
     if (this.hit(i)) { if (raw.hit !== 'v' + i.id) this.line(`v${i.id} = ${raw.hit};`); return; }
     const check = this.fast && this.v.checks.has(i) && join(av, raw.av) !== av;
     if (check) {
-      const after = (this.after(i) || !!raw.done) && !this.again(i), given = !(av.f & ~(NUM | NZ)) && !intish(av) && !after && raw.rep === 'box' && this.wideCode(raw.code);
+      const none = av.f & U && av.f & NUM, after = (this.after(i) || !!raw.done) && !this.again(i), given = !(av.f & ~(none ? NUM | NZ | U : NUM | NZ)) && (!none || rep === 'f64') && !intish(av) && !after && raw.rep === 'box' && this.wideCode(raw.code);
       if (given) {
-        this.line(`if (UNLIKELY(!JISNUM(${given}))) ${this.exit(i)}`);
-        if (!this.isConst(i)) this.set(i, this.em.conv({ av: NUMBER, rep: 'f64', code: given + '.val' }, rep, av));
+        this.line(`if (UNLIKELY(!JISNUM(${given})${none ? ` && ${given}.type != ${TYPES.undefined}` : ''})) ${this.exit(i)}`);
+        const n = this.em.conv({ av: NUMBER, rep: 'f64', code: given + '.val' }, rep, av);
+        if (!this.isConst(i)) this.set(i, none ? `JISNUM(${given}) ? ${n} : UNDEF_D` : n);
         return;
       }
       const char = raw.rep === 'box' && this.char(i), n = char && this.temp('int', this.charOf(raw.code)), t = char ? this.textOf(i, n) : this.temp(CTYPE[raw.rep], raw.code);
@@ -1030,10 +1031,10 @@ export class Body {
         set(this.em.conv({ av, rep: 'box', code: t }, rep, av));
         return;
       }
-      if (!(av.f & ~(NUM | NZ)) && (raw.av.f & ~(NUM | NZ | U) || raw.av.o.length)) {
+      if (!(av.f & ~(none ? NUM | NZ | U : NUM | NZ)) && (raw.av.f & ~(NUM | NZ | U) || raw.av.o.length)) {
         if (raw.rep !== 'box') { this.line(leave); return; }
-        this.line(`if (UNLIKELY(!ISNUM(${t}))) ${leave}`);
-        set(this.em.conv({ av: NUMBER, rep: 'f64', code: `UD(${t})` }, rep, av));
+        this.line(`if (UNLIKELY(!ISNUM(${t})${none ? ` && ${t} != JV_UNDEFINED_BITS` : ''})) ${leave}`);
+        set(this.em.conv({ av: none ? av : NUMBER, rep: 'f64', code: `${none ? 'UDU' : 'UD'}(${t})` }, rep, av));
         return;
       }
       if (!(av.f & U) && raw.av.f & U) {
