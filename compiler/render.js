@@ -3352,6 +3352,10 @@ static void porf_gc_clean_keys(void) {
 // shapes live forever, minor collections skip the first *old
 static void porf_gc_mark_shapes(i32 table, i32 count, i32* old) {
   if (table == 0) return;
+#ifdef PORF_IC_SITES
+  // shapes don't keep the prototype they stand for, another can get its memory
+  if (!porf_gc_minor_mode || porf_ic_young) porf_ic_forget();
+#endif
   porf_gc_mark_raw(table);
   i32 i = porf_gc_minor_mode && *old > 4 ? *old : 4;
   if (porf_gc_promote) *old = count;
@@ -4511,7 +4515,31 @@ static u8 porf_index_keys;
 typedef struct { jsbits key; u16 shape, next; u32 len, found, at, epoch, added; } porf_key_slot;
 static porf_key_slot porf_key_slots[2048];
 static u8 porf_keys_young;
-static u8 porf_keys_none;
+${getIc ? `#define PORF_IC_SITES 1
+// sites that know more than own data, linked by their last words, and whether that's of a prototype a minor collection can free
+static u32 porf_ic_sites;
+static u8 porf_ic_young;
+// how often prototypes that aren't flagged yet are asked until the next one is, each makes everything known about others stale
+static i32 porf_ic_wait = 64;
+static i32 porf_ic_waited = 64;
+static void porf_ic_keep(u32 slot, u32 shape, u32 at) {
+  u32* const s = (u32*)(MEM + slot);
+  s[shape & 7u] = (shape >> 2u ^ 16382u) << 18u | at;
+  if (s[19] != 0) return;
+  s[19] = porf_ic_sites | 1u;
+  porf_ic_sites = slot;
+}
+static void porf_ic_forget(void) {
+  u32 slot = porf_ic_sites;
+  porf_ic_sites = porf_ic_young = 0;
+  while (slot != 0) {
+    u32* const s = (u32*)(MEM + slot);
+    for (u32 i = 0; i < 8u; i++) if ((s[i] >> 18u & 1u) == i >> 2u) s[i] = 0;
+    slot = s[19] & ~1u;
+    s[19] = 0;
+  }
+}
+` : ''}static u8 porf_keys_none;
 // found: index + 1 | flags << 16 or 0, or nobody up the prototype chain has it: for good (see porf_root_lacks), in that epoch.
 // next: the shape with it added, which nobody up there prevents in the epoch 'added'
 #define PORF_KEY_NONE 0x40000000u
@@ -6654,11 +6682,11 @@ ${st}u32 porf_table_new(u32 type) {
   return table;
 }
 
-` : ''}${getIc ? `// what a site keeps of own data at shape & 7: the rest of the shape inverted, so an empty word fits no object, then where the type and the value are.
-// There is room for those up to index 226
+` : ''}${getIc ? `// what a site keeps of own data at shape & 7: shape >> 2 inverted, so an empty word fits no object, then where the type and the value are.
+// There is room for those up to index 119. With the lowest bit of shape >> 2 as it is the prototype has them there, or nothing if all are ones
 ${sti}u32 porf_ic_word(u32 shape, u32 i) {
   const u32 g = i >> 3u;
-  return (shape >> 3u ^ 8191u) << 19u | (i + g * 64u) << 8u | (i + g + 1u);
+  return (shape >> 2u ^ 16383u) << 18u | (i + g * 64u) << 8u | (i + g + 1u);
 }
 ${sti}u32 porf_ic_index(u32 word) {
   const u32 at = (word & 255u) - 1u;
@@ -6667,11 +6695,11 @@ ${sti}u32 porf_ic_index(u32 word) {
 ${sti}i32 porf_ic_has(u32 o, u32 slot, u32* at) {
   const u32 w = *(const u32*)(MEM + o + 4u);
   *at = ((const u32*)(MEM + slot))[w >> 16u & 7u];
-  return (w ^ *at) >= 0xfff80000u;
+  return (w ^ *at) >= 0xfffc0000u;
 }
 ${sti}jsval porf_ic_own(u32 o, u32 at) {
   const u8* const v = MEM + *(const u32*)(MEM + o + 12u);
-  return porf_box(((const f64*)v)[at & 255u], v[at >> 8u & 2047u]);
+  return porf_box(((const f64*)v)[at & 255u], v[at >> 8u & 1023u]);
 }
 PORF_CC jsval ${getIc}(jsval, i32, i32);
 PORF_CC jsval ${getIcOther}(jsval, i32, i32);
@@ -6679,9 +6707,12 @@ ${proxyGet ? `PORF_CC jsval ${proxyGet}(jsval, jsval, jsval);
 #define PORF_IC_KEY(k) porf_box((f64)((u32)(k) & ~1u), (k) & 1 ? ${TYPES.symbol} : ${TYPES.bytestring})
 ` : ''}// where code repeats the site is asked in place, and these are for the rest
 ${st}PORF_NOINLINE PORF_CC jsval porf_ic_miss(jsval o, i32 key, i32 slot) {
-  if (o.type == ${TYPES.object}) PORF_TAIL(porf_ic_miss, ${getIc}(o, key, slot));
   ${proxyGet ? `if (o.type == ${TYPES.proxy}) return ${proxyGet}(o, PORF_IC_KEY(key), o);
-  ` : ''}PORF_TAIL(porf_ic_miss, ${getIcOther}(o, key, slot));
+  ` : ''}if (o.type != ${TYPES.object}) PORF_TAIL(porf_ic_miss, ${getIcOther}(o, key, slot));
+  const u8* const p = MEM + (u32)o.val;
+  const u32 w = *(const u32*)(p + 4), at = ((const u32*)(MEM + (u32)slot))[w >> 16u & 7u];
+  if ((w ^ at) >> 18u == 16382u) return (at | 0xfffc0000u) == ~0u ? JV_UNDEFINED : porf_ic_own(*(const u32*)(p + 8), at);
+  PORF_TAIL(porf_ic_miss, ${getIc}(o, key, slot));
 }
 // numbers, bigints and ropes, out of line as unpacking them calls
 ${st}PORF_NOINLINE PORF_CC jsval porf_ic_miss_number(jsbits b, i32 key, i32 slot) { return ${getIcOther}(porf_unpack(b), key, slot); }
