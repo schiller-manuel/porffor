@@ -1,6 +1,6 @@
 // operations the analysis knows too little about, as syntax over values that exist
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
-import { LENGTH, AV, ARGS, U, S, I, NZ, O, BIG, SYM, BOOL, NUM, NIL, ANY, OBJECT, STRING, NUMBER, BOOLEAN, PRIMITIVE, BIGINT, join, constAV, constOf, isBot, isTyped, isPlain, isPrivate, isSymbolName, symbolOf, symbolName, withFlags, objOf, isStatic, TDZ, canBe } from '../analyze/value.js';
+import { LENGTH, AV, ARGS, U, S, I, NZ, O, BIG, SYM, BOOL, NUM, NIL, ANY, OBJECT, STRING, NUMBER, BOOLEAN, PRIMITIVE, BIGINT, join, constAV, constOf, isBot, isTyped, isPlain, isPrivate, isSymbolName, symbolOf, symbolName, withFlags, objOf, isStatic, buffers, TDZ, canBe } from '../analyze/value.js';
 import { valueRep, SIZE, CTYPE } from './layout.js';
 import { TYPES } from '../types.js';
 import { C, piece, num32 } from './c.js';
@@ -215,7 +215,7 @@ export default (Body, Emitter) => {
   };
   // looked: it isn't an element of an array or a buffer
   B.otherElem = function (i, o, k, looked = false) {
-    const int = k.rep === 'i32' || k.rep === 'i64', number = !(k.av.f & ~(NUM | NZ)) && !k.av.o.length && k.rep !== 'box' && !looked, node = number ? { type: 'Value', v: { av: this.full(i), rep: 'box', code: `${this.em.elemAt(int)}(${this.em.conv(o, 'box')}, ${int ? this.em.conv(k, 'i64') : this.f64(k)})`, effect: true } } : memberAt(this.operand(o), this.operand(k)), hidden = this.a.unasked().filter(c => !this.full(i).o.includes(c));
+    const int = k.rep === 'i32' || k.rep === 'i64', number = !(k.av.f & ~(NUM | NZ)) && !k.av.o.length && k.rep !== 'box' && !looked, node = number ? { type: 'Value', v: { av: this.full(i), rep: 'box', code: `${this.em.elemAt(int)}(${this.em.conv(o, 'box')}, ${int ? this.em.conv(k, 'i64') : this.f64(k)})`, effect: true } } : memberAt(this.operand(o), this.operand(k)), hidden = number && buffers(o.av) ? [] : this.a.unasked().filter(c => !this.full(i).o.includes(c));
     if (!hidden.length || !this.used.has(i) || this.known(i)) return number && (!this.used.has(i) || this.known(i)) ? this.line(`(void)${node.v.code};`) : this.give(i, node);
     // nothing says the program makes such a name, calling the result says so
     const r = this.gen(node, this.full(i)), b = this.temp('u64', this.em.conv(r, 'box')), text = 'Function on a builtin object was looked up by a name made at runtime';
