@@ -1,9 +1,9 @@
 import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, BOOL, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, BIGINT, LENGTH, TIME, ELEMENTS, join, constOf, onlyBig, isBot, isTyped, int, withFlags, objOf, bigint, endsOf } from '../analyze/value.js';
-import { hintOf, turns, regexOf, isDate, isPoint, asked, ASKS } from '../analyze/natives.js';
+import { hintOf, turns, regexOf, groupsAt, isDate, isPoint, asked, ASKS } from '../analyze/natives.js';
 import { valueRep, isWord, SIZE, CTYPE } from './layout.js';
 import { hex, boxBits } from './heap.js';
 import { KIND, ARRAY_B } from './index.js';
-import { textOf } from './regex.js';
+import { textOf, canMatch } from './regex.js';
 import { TYPES } from '../types.js';
 
 const ref = (av, code) => ({ av, rep: 'ref', code, effect: true });
@@ -699,7 +699,7 @@ const regex = (b, v, caps, none_ = null, split = false) => {
   const { regexps } = b.em, of = list.map(regexOf).map(({ source, flags }) => ({ source, flags: split ? flags.replace('y', '') : flags }));
   const all = compiled => sel((o, k) => compiled(of[k].source, of[k].flags), nil && none_ && `(${code} == 1 ? ${compiled(none_, '')} : ${compiled('null', '')})`);
   const re = {
-    code, list,
+    code, list, nil,
     get fn() { return all((source, flags) => regexps.compile(source, flags, caps)); },
     get part() { return all((source, flags) => regexps.compilePart(source, flags, caps)); },
     global: sel(o => regexOf(o).flags.includes('g') ? 1 : 0, 0),
@@ -803,7 +803,23 @@ const matchResult = (b, i, re, v) => {
   if (b.hit(i)) return b.madeHit(i, ok, on, re);
   const c = madeAt(b, i, 'match'), rest = `${c.cid}, ${c.size}, ${KIND[b.em.rep(c.elem)]}, ${re.groups}`;
   if (on.slice) extra(b, PART);
-  return ref(b.av(i), `(${ok} ? ${on.slice ? `rx_array_at(${on.slice}, ${rest})` : `rx_array(${on.s}, ${rest})`} : 0u)`);
+  const made = `(${ok} ? ${on.slice ? `rx_array_at(${on.slice}, ${rest})` : `rx_array(${on.s}, ${rest})`} : 0u)`;
+  if (!c.groups.stored) return ref(b.av(i), made);
+  const a = b.temp('u32', made), of = re.list.map(o => { const { source, flags } = regexOf(o), { names } = canMatch(source, flags); return names.size ? groupsAt(b.a, i, names) : null; });
+  b.line(`if (${a}) {`);
+  for (const g of new Set(of)) if (g) {
+    const those = re.list.filter((_, k) => of[k] === g), only = those.length < of.length || re.nil;
+    if (only) b.line(`if (${re.nil ? `${re.code} >= 8 && ` : ''}(${those.map(o => `CID(${re.code}) == ${o.cid}`).join(' || ')})) {`);
+    const o = b.temp('u32', `${b.em.allocator(g)}()`), e = b.temp('u32', `ELS(${a})`);
+    for (const [ k, n ] of g.names) {
+      const f = b.a.field(g, k);
+      if (f.stored) b.store(f, o, b.layout.group(f).off, { av: f.av, rep: 'box', code: `M(Raw8, ${e}, ${8 + n * 8})` }, 'only');
+    }
+    b.store(c.groups, a, b.layout.group(c.groups).off, { av: objOf(g), rep: 'ref', code: o });
+    if (only) b.line('}');
+  }
+  b.line('}');
+  return ref(b.av(i), a);
 };
 for (const x in math1) table[x] = (b, i, t, args) => dbl(`${math1[x]}(${b.f64(arg(b, args, 0))})`);
 for (const [ name, op ] of [ [ 'Math.max', '>' ], [ 'Math.min', '<' ] ]) table[name] = (b, i, t, args) => {

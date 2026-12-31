@@ -112,8 +112,8 @@ export class Cls {
     this.protoSlot = null; // for prototypes only known at runtime
     this.owner = null; // the class or version it is only there for
     // all are set here so objects have one shape
-    this.linked = this.symbols = this.listed = this.named = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.shorter = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.strayed = this.going = this.calling = this.nameRead = this.rewrites = this.unleashed = false;
-    this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = this.marks = undefined;
+    this.linked = this.symbols = this.listed = this.grouped = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.shorter = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.strayed = this.going = this.calling = this.nameRead = this.rewrites = this.unleashed = false;
+    this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.groups = this.names = this.deleted = this.marks = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = this.some = this.wraps = undefined;
     this.how = this.direct = this.callers = this.callable = this.bound = this.heir = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = this.turned = undefined;
   }
@@ -810,6 +810,7 @@ export class Analysis {
       if (c.anyAccess) for (const s of [ c.anyAccess.getter, c.anyAccess.setter ]) this.looseSlot(s, true);
       if (c.kept) this.looseSlot(c.kept);
       if (c.gives) this.looseSlot(c.gives, true);
+      if (c.groups) this.looseSlot(c.groups, true);
       if (c.sent) { this.looseSlot(c.sent); this.looseSlot(c.ends, true); this.looseSlot(c.owner.thrown, true); }
       if (c.bound?.takes) this.write(c.bound.takes, ANY);
         else if (c.bound) for (const s of [ c.bound.f, c.bound.self, ...c.bound.args ]) this.looseSlot(s, true);
@@ -863,7 +864,7 @@ export class Analysis {
       for (const o of c.insts) for (const k of o.props.keys()) this.field(c, k);
       for (const f of c.fields.values()) { this.exposeSlot(f, f.name === 'prototype' && c.kind === 'func'); for (const s of [ f.getter, f.setter ]) if (s) this.exposeSlot(s, true); }
       for (const s of [ c.elem, c.extra ]) if (s) this.exposeSlot(s);
-      if (c.protoSlot) this.exposeSlot(c.protoSlot, true);
+      for (const s of [ c.protoSlot, c.groups ]) if (s) this.exposeSlot(s, true);
       for (const n of [ ...c.enumerated ?? [], ...c.askers ?? [], ...c.numbered ?? [] ]) this.push(n);
       if (c.proto && !c.proto.realm) this.expose(c.proto);
       const of = c.maker ?? (c.single?.protoOf ? this.clsOf(c.single.protoOf) : null);
@@ -2927,9 +2928,9 @@ export class Analysis {
       // what makes it says so when it is looked at again
       if (o.loose) return this.field(o, key).exists ? this.find(o, o, key, c, i, recv) : this.read(this.field(o, key));
       if (key === 'index' || key === 'input') { o.asked = true; if (key === 'input') o.input = true; return key === 'index' ? LENGTH : STRING; }
-      if (key === 'groups' && !o.named && this.now) (o.unnamed ??= new Set()).add(this.now);
-      if (key === 'indices' || key === 'groups' && !o.named) return UNDEF;
-      if (key === 'groups') this.expose(o);
+      if (key === 'indices') return UNDEF;
+      o.grouped = true;
+      return this.read(o.groups);
     }
     if (o.gives && !o.sent && !o.leaked && key === 'return' && this.plainIterators() && isBot(this.strewnAs(key))) { this.asking(o); return UNDEF; }
     if (o.gives) { this.loosen(o); this.unknown(); return ANY; }
@@ -4434,7 +4435,7 @@ export class Analysis {
     if (this.frozen) return;
     const by = new Map();
     for (const x of list) if (x.alloc && known(x) && !x.insts.length && !x.match && !x.protoSlot && !x.accessors && (x.kind === 'array' && (!isBot(x.elem.av) || list.length > URGENT) || x.kind === 'object' && x.keys !== undefined && !x.ctor && !x.late)) {
-      const k = (x.loose ? '~' : '') + (x.kind === 'array' ? `[${x.changed || !x.at ? '' : x.at.length} ${sortOf(x.elem.av)}` : `${x.proto?.id} ${x.keys.map(k => `${k}:${sortOf(x.fields.get(k)?.av ?? BOT)}`).join()}`), l = by.get(k);
+      const k = (x.loose ? '~' : '') + (x.kind === 'array' ? `[${x.changed || !x.at ? '' : x.at.length} ${sortOf(x.elem.av)}` : `${x.proto?.id} ${x.keys.map(k => `${k}:${x.names?.get(k) ?? ''}${sortOf(x.fields.get(k)?.av ?? BOT)}`).join()}`), l = by.get(k);
       if (l) l.push(x); else by.set(k, [ x ]);
     }
     for (const l of by.values()) {
@@ -5188,7 +5189,7 @@ const checkInit = a => {
       if (calling(c, i, name)) follow(c, i, cls, new Map());
         else if (!cls.leaked) escape(cls, new Map()); // something calls it for the program
   }
-  for (const c of a.classes) if (c.kind === 'object' && !c.leaked && c.key?.startsWith('object ') && !c.ctor && !c.keys && !c.from) escape(c, new Map());
+  for (const c of a.classes) if (c.kind === 'object' && !c.leaked && c.key?.startsWith('object ') && !c.ctor && (c.names || !c.keys && !c.from)) escape(c, c.names ?? new Map());
 
   // objects list their keys in the order they got them, all of one class have to agree on it
   const follows = n => followed.has(n) || n.c.cls?.how !== undefined && [ ...n.c.cls.callers ].every(x => x.c.dropped || follows(x));

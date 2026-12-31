@@ -119,12 +119,12 @@ export default (B, E) => {
   B.mayBeSlice = function (i) {
     if (!this.cutsLater(i) || i.t || !this.used.has(i) || this.isConst(i) || !only(this.av(i), S)) return false;
     // a group of a match, see matches.js
-    if (i.op === 'getelem') return !this.checked(i) && !this.isConst(i.a[0]) && !!this.hit(i.a[0]);
+    if (i.op === 'getelem' || this.namesGroup(i)) return !this.checked(i) && !this.isConst(i.a[0]) && !!this.hit(i.a[0]);
     if (i.op === 'getvar' || i.op === 'getprop') return !this.checked(i);
     return passes(i) || i.op === 'param' ? !this.char(i) && !this.spares.has(i) && !this.tabled.has(i) && !this.c.appends?.has(i) : this.cutsText(i);
   };
   // before mayBeSlice can tell
-  B.cutsLater = function (i) { return GIVES.has(i.op) || i.op === 'param' && !!this.em.cuts?.has(this.c.args[i.x]) || this.holdsPart(i); };
+  B.cutsLater = function (i) { return GIVES.has(i.op) || this.namesGroup(i) || i.op === 'param' && !!this.em.cuts?.has(this.c.args[i.x]) || this.holdsPart(i); };
   // those that get to each other are all slices or none is. made: something may need them as texts
   B.sliced = function (i) {
     if (!this.cutsLater(i) || !this.spares) return null;

@@ -79,7 +79,6 @@ export const matched = (a, i, by, some = false) => {
   const r = list(a, i, MAYBE_STRING, 'match'), [ c ] = r.o, groups = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'groups');
   c.match = true;
   groups.proto = null;
-  if (!c.named) { c.named = true; for (const n of c.unnamed ?? []) a.push(n); }
   a.expose(groups);
   a.setAny(groups, MAYBE_STRING, STRING);
   for (const [ k, v ] of [ [ 'index', LENGTH ], [ 'input', STRING ], [ 'groups', join(objOf(groups), UNDEF) ], [ 'indices', by && flagged(a, by, 'd') === false ? UNDEF : ANY ] ]) {

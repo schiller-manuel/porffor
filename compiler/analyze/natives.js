@@ -2,7 +2,7 @@
 import { SHARED } from '../syntax/scope.js';
 import { ERRORS } from '../library/names.js';
 import { canMatch, hasNames } from '../emit/regex.js';
-import { known, LOOKS } from './index.js';
+import { Field, known, LOOKS } from './index.js';
 import { canBeArray } from './tests.js';
 import * as V from './value.js';
 import { effects, iterator, pairs, converts, arr, CUSTOM, refuses } from './effects.js';
@@ -159,11 +159,28 @@ const elems = (a, t) => {
 const groupsOf = v => v.o.map(o => { const { source, flags } = regexOf(o); return canMatch(source, flags) || bail('an expression without code'); });
 // whether a group takes part in every match
 export const takesPart = (v, k) => v.o.every(o => { const { source, flags } = o.single ?? o, all = canMatch(source, flags); return all && all.always.has(k); });
+// the object with the groups that have a name, for each list of names
+export const groupsAt = (a, i, names) => {
+  const c = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'groups ' + [ ...names ].map(([ k, n ]) => n + k).join());
+  c.proto = null;
+  c.names = names;
+  c.keys ??= [ ...names.keys() ];
+  return c;
+};
 const matchArray = (a, i, v) => {
   if (v.o.some(o => regexOf(o).flags.includes('d'))) bail('where groups are');
   const c = a.arrayAt(i.x.node, 'match'), all = groupsOf(v), n = Math.max(...all.map(x => x.count));
-  if (!c.named && all.some(x => x.names.size)) { c.named = true; for (const n of c.unnamed ?? []) a.push(n); }
+  if (all.some(x => x.names.has('__proto__'))) bail('a group that would be the prototype');
   c.match = true;
+  c.groups ??= new Field('groups', c);
+  for (const { names, always } of all) {
+    if (!names.size) { a.write(c.groups, UNDEF); continue; }
+    const g = groupsAt(a, i, names);
+    a.asking(g);
+    if (g.loose) a.expose(c);
+    for (const [ k, n ] of names) a.writeField(a.field(g, k), always.has(n) ? STRING : join(STRING, UNDEF), true);
+    a.write(c.groups, objOf(g));
+  }
   if (all.some(x => x.count < n)) a.mix(c);
   return a.madeOf(c, [ STRING, ...Array.from({ length: n }, (_, k) => takesPart(v, k + 1) ? STRING : join(STRING, UNDEF)) ]);
 };
@@ -330,7 +347,9 @@ export const heap = {
       a.write(c.elem, STRING);
       return join(NULL, objOf(c));
     }
-    return join(NULL, matchArray(a, i, args[0]));
+    const r = matchArray(a, i, args[0]);
+    if (args[0].f) a.write(r.o[0].groups, UNDEF);
+    return join(NULL, r);
   },
   'String.prototype.replace': (a, c, i, t, args) => {
     if (args[0]?.o.some(o => /y/.test(regexOf(o).flags))) bail('sticky');
@@ -694,9 +713,8 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
     const seen = new Set(), look = v => {
       for (const y of v.o) if (!y.realm && !seen.has(y)) {
         seen.add(y);
-        if (y.match && y.named) a.expose(y);
         if (!V.isTyped(y)) { a.open(y); continue; }
-        if (y.match) { y.asked = y.input = true; if (a.now) (y.unnamed ??= new Set()).add(a.now); }
+        if (y.match) { y.asked = y.input = y.grouped = true; look(a.read(y.groups)); }
         if (y.accessors) { a.loosen(y); continue; }
         if (a.now && !a.frozen) (y.enumerated ??= new Set()).add(a.now);
         if (y.ctor || y.heir) for (let p = y.proto; p && !p.realm; p = y.heir && p.proto) {

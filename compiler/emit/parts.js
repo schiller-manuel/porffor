@@ -20,7 +20,7 @@ export const findGiven = (a, layout) => {
     seen.add(x);
     if (x.op === 'phi') return x.a.some((y, n) => c.edges[x.b.first + n] && isPart(c, y, seen));
     if (passes(x)) return isPart(c, x.a[0], seen);
-    return x.op === 'param' ? fed.has(c.args[x.x]) : x.op === 'callm' ? CUTS.test(x.x.key) : x.op === 'getelem' ? c.vals[x.a[0].id].o.some(o => o.match) : readsPart(a, layout, c.vals, x);
+    return x.op === 'param' ? fed.has(c.args[x.x]) : x.op === 'callm' ? CUTS.test(x.x.key) : x.op === 'getelem' ? c.vals[x.a[0].id].o.some(o => o.match) : x.op === 'getprop' && !!c.vals[x.a[0].id].o?.some(o => o.names) || readsPart(a, layout, c.vals, x);
   };
   for (let n = -1; n !== fed.size;) {
     n = fed.size;

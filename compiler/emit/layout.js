@@ -253,7 +253,7 @@ export class Layout {
       c.printed = c.whole = true;
       for (const f of c.fields.values()) if (f.exists) { f.stored = true; this.printed(f.av); }
       if (c.elem) this.printed(c.elem.av);
-      if (c.extra) this.printed(c.extra.av);
+      for (const s of [ c.extra, c.groups ]) if (s) this.printed(s.av);
     }
   }
   // what JSON.stringify reads
@@ -365,6 +365,13 @@ export class Layout {
         s.exists = s.stored = true;
         (c.live ??= []).push(s);
         this.group(s);
+      }
+      if (c.grouped && !isBot(c.groups.av) && !this.isConst(c.groups.av)) {
+        const f = c.groups;
+        f.exists = f.stored = c.asked = true;
+        // undefined, as in all new arrays, until it is set
+        this.group(f).rep = 'box';
+        (c.live ??= []).push(f);
       }
       if (c.kind === 'func' && c.protoSlot) {
         const f = c.up = new Field('#up', c);
