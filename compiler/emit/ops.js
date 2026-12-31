@@ -357,6 +357,7 @@ export default B => {
     for (const i of this.c.ssa.instrs) {
       if (!this.v.reach[i.b.id] || !this.used.has(i)) continue;
       if (this.walks(i)) this.folded.add(i);
+      if (i.op === 'callm' && i.x.key === 'join') this.unsplit(i);
       if (i.op !== 'rt' || i.x.name !== 'itervalue' || i.uses.length !== 1 || this.link.ownArrayIterator() || this.slow && !this.slow.folded.has(i)) continue;
       const [ of ] = i.a, from = this.av(of.a[0]);
       if (from.o.some(x => x.sent) || this.a.opens(this.v, of, from)) continue;

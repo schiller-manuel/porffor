@@ -778,6 +778,39 @@ for (const x in ELEMENTS) table[x] = (b, i, t, [ list ]) => {
   return r;
 };
 
+const REJOIN = `
+// the parts between one text with another one between them
+static NOINLINE u64 str_rejoin(u64 s, u64 from, u64 to) {
+  const u32 n = SLEN(s), m = SLEN(from);
+  if (m == 1 && SLEN(to) == 1) return str_replace(s, from, to, 1);
+  const u32 count = m ? str_finds(s, from, 0, -1) : n > 1 ? str_finds(s, from, 1, n - 1) : 0;
+  return count ? str_fill(s, to, count, 2, 0) : s;
+}
+static NOINLINE u64 str_reversed(u64 s) {
+  const u32 n = SLEN(s), wide = SWIDE(s);
+  if (n < 2) return s;
+  const u32 r = str_new(n, wide);
+  if (wide) for (u32 i = 0; i < n; i++) ((u16*)(MEM + r + 4))[i] = ((const u16*)SCHARS(s))[n - 1 - i];
+    else for (u32 i = 0; i < n; i++) MEM[r + 4 + i] = SCHARS(s)[n - 1 - i];
+  return STR_B(r, wide);
+}`, RX_REJOIN = `
+static NOINLINE u64 rx_rejoin(rx_fn f, u64 s, u64 to) {
+  const u32 count = SLEN(s) ? rx_spots(f, s, 0, -1, 1, 1) : 0;
+  return count ? str_fill(s, to, count, 2, 0) : s;
+}`;
+// see unsplit in strings.js
+export const rejoin = (b, i) => {
+  const back = i.a[0].x.key === 'reverse', x = back ? i.a[0].a[0] : i.a[0], [ s, by ] = x.a.map(x => b.val(x));
+  if (s.av.f & NIL) b.throwNil(s, x);
+  const text = b.temp('u64', b.str({ ...s, av: withFlags(s.av, S) }));
+  extra(b, REJOIN);
+  if (back) return string(`str_reversed(${text})`);
+  const to = b.str(i.a[1] ? b.val(i.a[1]) : b.em.constV(',')), re = by.av.o.length ? regex(b, by, true, null, true) : { text: by };
+  if (re.text) return string(`str_rejoin(${text}, ${b.str(re.text)}, ${to})`);
+  extra(b, RX_REJOIN);
+  return string(`rx_rejoin(${re.fn}, ${text}, ${to})`);
+};
+
 export const emitNative = (b, i, name, thisv, args, isNew) => {
   const f = b.isGeneral(i) && !b.converting || name.startsWith('String.prototype.') && b.odd(thisv) || isNew && !/^(Array|Object|Date)$/.test(name) && !(name in ELEMENTS) ? null : table[name];
   const mapped = f ? args.map((x, k) => (x.av.o.length || x.av.f & O) && hintOf(name, k) ? b.primitive(i, x, hintOf(name, k)) : x) : args;

@@ -1,9 +1,10 @@
 // sums are made at once, growing strings are extended in place
 // such a string is sealed before anything else can see it
 import { ARRAY_B } from './index.js';
-import { AV, STRING, S, I, O, BIG, SYM, NUM, NZ, ARGS, constOf, isTyped } from '../analyze/value.js';
+import { AV, STRING, S, I, O, BIG, SYM, NUM, NZ, NIL, ARGS, constOf, isTyped, withFlags } from '../analyze/value.js';
 import { addsTo, COPIES } from '../analyze/index.js';
 import { tries } from '../analyze/build.js';
+import { regexOf } from '../analyze/natives.js';
 import { C, num32, piece } from './c.js';
 import { hashOf } from './general.js';
 import { valueRep } from './layout.js';
@@ -193,6 +194,23 @@ export default (B, E) => {
     // the general version goes on from where the fast one leaves, which is before a part that can be done again
     for (const i of this.c.ssa.instrs) if (this.used.has(i) && this.partial(i) && this.used.has(i.uses[0]) && (!this.slow || this.slow.folded.has(i) || this.again(i))) this.folded.add(i);
   };
+  // s.split(x).join(y) and s.split('').reverse().join('') make no array
+  B.unsplit = function (i) {
+    const is = (i, name) => {
+      if (i.op !== 'callm' || !name.endsWith('.' + i.x.key) || this.isGeneral(i)) return false;
+      const list = this.a.methods(this.v, withFlags(this.av(i.a[0]), ~NIL), i.x.key), f = list[0]?.[1];
+      return list.length === 1 && !f.f && f.o.length === 1 && f.o[0].native === name;
+    };
+    const [ a, to ] = i.a, back = is(a, 'Array.prototype.reverse'), x = back ? a.a[0] : a, made = back ? [ x, a ] : [ x ], { ins } = i.b;
+    if (!is(i, 'Array.prototype.join') || i.a.length > 2 || !is(x, 'String.prototype.split') || x.a.length !== 2 || x.b !== i.b) return;
+    if (made.some(x => x.uses.length > 1 || this.checked(x) || this.av(x).f)) return;
+    // all of it happens at the join
+    if (ins.slice(ins.indexOf(x) + 1, ins.indexOf(i)).some(x => !made.includes(x) && this.effect(x))) return;
+    const [ s, by ] = x.a.map(x => this.av(x)), empty = av => constOf(av)?.v === '';
+    if (!strOnly(withFlags(s, ~NIL)) || to && !strOnly(this.av(to)) || back && !(to && empty(this.av(to)) && empty(by))) return;
+    if (!strOnly(by) && (by.f || by.o.length !== 1 || this.em.regexps.groups(regexOf(by.o[0]).source, regexOf(by.o[0]).flags) > 1)) return;
+    for (const x of made) this.folded.add(x);
+  };
   B.findSums = function () {
     this.extended = new Set();
     this.growing = new Set();
@@ -215,8 +233,8 @@ export default (B, E) => {
       if (base.op !== 'phi' && base.op !== 'getmem' && !isSum(vals, base) && !this.isMaybe(base)) continue;
       const names = [ base ];
       for (let k = 0; k < names.length; k++) for (const u of names[k].uses) if (COPIES.has(u.op) && !names.includes(u)) names.push(u);
-      // what goes into a larger sum is read when that is made
-      const read = u => this.folded.has(u) && u.op === 'bin' ? read(u.uses[0]) : u;
+      // what goes into a larger sum is read when that is made, what is split at the join
+      const read = u => this.folded.has(u) && (u.op === 'bin' || u.op === 'callm') ? read(u.uses[0]) : u;
       const held = this.caught(i), later = x => out[i.b.id].has(x) || held.has(x) || x.uses.some(u => this.used.has(u) && u.b === i.b && read(u) !== i && read(u).id > i.id);
       // parts are read as they are added
       const others = [], parts = x => x.a.forEach((y, n) => { if (this.folded.has(y)) parts(y); else if (x !== l || n) others.push(y); });
