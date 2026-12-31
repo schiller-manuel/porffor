@@ -415,7 +415,6 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
     const { link } = this, sig = link.signatureOf(name), list = [];
     if (!sig) throw new Error('nothing called ' + name);
     if (!self && !target && sig.params.some(x => x[0] === '#this') && /^__(?!Porffor_|ecma262_)/.test(name) && !name.includes('_prototype_')) { const owner = name.slice(2, name.indexOf('_', 2)); if (link.isName(owner)) self = this.named_(owner, ANY); }
-    if (name === 'Number' && !args.length) args = [ this.em.constV(0) ];
     if (name === 'RegExp' && args.length) {
       const [ p, f ] = [ args[0], args[1] ?? this.em.constV('') ].map(x => constOf(x.av));
       if (typeof p?.v === 'string' && f && typeof (f.v ?? '') === 'string') this.matcher(p.v || '(?:)', f.v ?? '');

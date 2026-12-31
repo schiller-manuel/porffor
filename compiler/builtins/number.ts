@@ -1,10 +1,11 @@
 // 21.1.1.1 Number (value)
 // https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-number-constructor-number-value
-export const Number = function (value: any): number | NumberObject {
+export const Number = function (_argc: i32, value: any): number | NumberObject {
   // 1. If value is present, then
-  // 2. Else, let n be +0𝔽: codegen passes 0 for a missing value
+  // 2. Else, let n be +0𝔽.
   // a. Let prim be ? ToNumeric(value).
   let prim: any = value;
+  if (_argc == 0) prim = 0;
   if (Porffor.object.isObject(prim)) prim = __ecma262_ToPrimitive_Number(prim);
 
   // b. If prim is a BigInt, let n be 𝔽(ℝ(prim)).
