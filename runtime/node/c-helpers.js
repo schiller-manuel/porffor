@@ -230,19 +230,26 @@ static char *porf_node_bytes(jsval v, size_t *len) {
   return out;
 }
 
-// js string -> malloc'd bytes, one per code unit (latin1)
-static char *porf_node_latin1(jsval v, size_t *len) {
-  const u32 ptr = porf_jv_ptr(v), n = *(u32*)(MEM + ptr);
-  char *out = malloc(n + 1);
-  if (porf_jv_type(v) == PORF_NODE_BYTESTRING) memcpy(out, MEM + ptr + 4, n);
-    else for (u32 i = 0; i < n; i++) out[i] = ((const u16*)(MEM + ptr + 4))[i];
-  *len = n;
-  return out;
+// the first n code units of a js string as bytes (latin1)
+static void porf_node_latin1_write(jsval v, u8 *out, u32 n) {
+  const u8 *b = (const u8*)(MEM + porf_jv_ptr(v) + 4);
+  if (porf_jv_type(v) == PORF_NODE_BYTESTRING) porf_copy(out, b, n);
+    else for (u32 i = 0; i < n; i++) out[i] = (u8)((const u16*)b)[i];
 }
 
 // typed array data
 static char *porf_node_u8(jsval v) {
   return (char*)(MEM + *(u32*)(MEM + porf_jv_ptr(v) + 4) + 4);
+}
+
+// the value of a digit, 255 for other characters; made of sums and selects so that loops become vectors
+static inline u8 porf_node_hex(u8 c) {
+  const u8 digit = c - '0', letter = (u8)((c | 32) - 'a');
+  return digit < 10 ? digit : letter < 6 ? letter + 10 : 255;
+}
+static inline u8 porf_node_base64(u8 c) {
+  const u8 up = c - 'A', low = c - 'a', digit = c - '0';
+  return (up < 26 ? up : 255) & (low < 26 ? low + 26 : 255) & (digit < 10 ? digit + 52 : 255) & (((c == '+') | (c == '-')) ? 62 : 255) & (((c == '/') | (c == '_')) ? 63 : 255);
 }
 
 // how many bytes a Uint8Array has now, -1 for others, detached ones and those that end outside of their buffer
@@ -254,6 +261,13 @@ static i32 porf_node_size(jsval v) {
   // -1 goes to the end of the buffer, -2 - length can get outside of it
   const i32 rest = all - view[2], size = n == -1 ? rest : -2 - n;
   return size <= rest && rest >= 0 ? size : -1;
+}
+
+// how many of them can be written, -2 where the memory can't change
+static i32 porf_node_room(jsval v) {
+  const i32 n = porf_node_size(v), *view = (const i32*)(MEM + porf_jv_ptr(v));
+  // an immutable buffer has this maximum length, its views a length below 0
+  return n > 0 && view[0] < 0 && *(const i32*)(MEM + (u32)(view[1] - view[2])) == 0x7ffffffe ? -2 : n;
 }
 
 // a view of n bytes, inheriting from what another one without own properties does
