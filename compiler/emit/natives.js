@@ -1,6 +1,6 @@
 import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, BOOL, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, BIGINT, LENGTH, TIME, ELEMENTS, join, constOf, onlyBig, isBot, isTyped, int, withFlags, objOf, bigint, endsOf } from '../analyze/value.js';
 import { hintOf, turns, regexOf, isDate, asked, ASKS } from '../analyze/natives.js';
-import { valueRep, SIZE, CTYPE } from './layout.js';
+import { valueRep, isWord, SIZE, CTYPE } from './layout.js';
 import { hex } from './heap.js';
 import { KIND, ARRAY_B } from './index.js';
 import { textOf } from './regex.js';
@@ -808,7 +808,7 @@ table['JSON.stringify'] = (b, i, t, args, isNew, name) => b.json(i, name, t, arg
 table['Object.prototype.valueOf'] = (b, i, t) => t;
 // maps and sets, see porf_table in render.js
 const boxed = (b, v) => b.temp('u64', b.em.conv(v, 'box'));
-// as it is kept, its hash and what finds it
+// as it is kept, its hash and what finds it. look: what to find it by, as keeping it can need memory
 const keyOf = (b, v) => {
   const { f, o } = v.av, find = 'porf_table_find';
   if (!o.length && !(f & ~(NUM | NZ))) {
@@ -816,6 +816,10 @@ const keyOf = (b, v) => {
     if (x.rep === 'i32') { const k = b.temp('int', x.code); return { key: `porf_key_int(${k})`, hash: b.temp('u32', `porf_hash_word((u32)${k})`), find }; }
     const k = b.temp('double', b.f64(v));
     return { key: `porf_key_num(${k})`, hash: b.temp('u32', `porf_hash_num(${k})`), find };
+  }
+  if (onlyBig(v.av) && (v.rep === 'big' || isWord(v.rep)) && !constOf(v.av)) {
+    const kind = v.rep === 'big' ? 'big_word' : v.rep === 'bi' ? 's64' : 'u64', look = b.temp(CTYPE[v.rep], v.code);
+    return { key: b.em.conv({ ...v, code: look }, 'box'), hash: b.temp('u32', v.rep === 'big' ? `porf_hash_big_word(${look})` : `porf_hash_low((u64)${look})`), find: `porf_table_find_${kind}`, look };
   }
   const key = boxed(b, v);
   if (f === S && !o.length) {
@@ -840,8 +844,8 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
     return f(b, b.temp('u32', `(u32)${b.em.conv(t, 'box')}`), k, v, t, b.spotOf(i));
   }; };
   const found = (b, m, v) => {
-    const { key, hash, find } = keyOf(b, v);
-    return find ? `${find}(${m}, ${key}, ${hash})` : `porf_table_find_any(${m}, ${key})`;
+    const { key, hash, find, look } = keyOf(b, v);
+    return find ? `${find}(${m}, ${look ?? key}, ${hash})` : `porf_table_find_any(${m}, ${key})`;
   };
   // kept for the next call with the same key, see spots.js
   const spotted = (b, m, k, spot) => {
@@ -875,7 +879,7 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
   });
   on(map ? 'set' : 'add', (b, m, k, v, t, spot) => {
     if (spot) spotted(b, m, k, spot);
-    const { key, hash, find } = spot ? {} : keyOf(b, k), x = map ? boxed(b, v) : 'JV_UNDEFINED_BITS';
+    const { key, hash, find, look } = spot ? {} : keyOf(b, k), x = map ? boxed(b, v) : 'JV_UNDEFINED_BITS';
     // entries of 0 are holes
     const value = map && v.av.f & NUM ? `(${x} ? ${x} : JV_ZERO_BITS)` : x;
     if (spot) {
@@ -886,6 +890,11 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
       b.line(`${spot.told ? `${spot.at} = 2 + ` : ''}porf_table_append(${m}, ${key}, ${hash}, ${value});`);
       b.line('}');
     } else if (weak || !find) b.line(`porf_table_set_${weak ? 'weak' : 'any'}(${m}, ${key}, ${value});`);
+      else if (look) {
+        const at = b.temp('i32', `${find}(${m}, ${look}, ${hash})`);
+        b.line(`if (${at} < 0) (void)porf_table_append(${m}, ${key}, ${hash}, ${value});`);
+        if (map) b.line(`else porf_table_put(${m}, (u32)${at}, ${value});`);
+      }
       else b.line(`porf_table_set(${m}, ${find}(${m}, ${key}, ${hash}), ${key}, ${hash}, ${value});`);
     return t;
   });

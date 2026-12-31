@@ -848,7 +848,10 @@ static u64 porf_big_op(i32 op, u64 a, u64 b) {
   porf_big_fail(4);
 }
 
-// eight bytes of what doesn't fit them
+// eight bytes of a value they have room for. below -(2 ** 41) + 2 ** 31 they would look like those of a block
+#define PORF_BIG_IS_SHORT(x) ((u64)(x) + ${hex((1n << 41n) - (1n << 31n))} < ${hex((1n << 42n) - (1n << 31n))})
+#define PORF_BIG_SHORT(x) (${hex(HEAD)} | (u64)(x) << 22 >> 22)
+#define PORF_BIG_BOX(p) (${hex(BLOCK)} | (p))
 static PORF_NOINLINE u32 porf_big_block(u64 w) {
   porf_gc_held = 1;
   const u32 p = (u32)(porf_big_new((u32)(w >> 63), (w >> 63 ? 0 - w : w) >> 1) >> 32);
@@ -857,12 +860,11 @@ static PORF_NOINLINE u32 porf_big_block(u64 w) {
 }
 static PORF_RARE jsbits porf_pack_bigint(f64 v) {
   const u64 w = porf_f64_to_bits(v);
-  // what is below -(2 ** 41) + 2 ** 31 would look like a block
-  if (w + ${hex((1n << 42n) - (1n << 32n))} < ${hex((1n << 43n) - (1n << 32n))} && !(w & 1)) return ${hex(HEAD)} | (w >> 1 & ${hex((1n << 42n) - 1n)});
-  return ${hex(BLOCK)} | (w & 1 ? w >> 32 : porf_big_block(w));
+  if (!(w & 1) && PORF_BIG_IS_SHORT((i64)w >> 1)) return PORF_BIG_SHORT((i64)w >> 1);
+  return PORF_BIG_BOX(w & 1 ? w >> 32 : porf_big_block(w));
 }
 static inline jsbits porf_big_pack(u64 w) {
-  return w + ${hex((1n << 42n) - (1n << 32n))} < ${hex((1n << 43n) - (1n << 32n))} && !(w & 1) ? ${hex(HEAD)} | w << 21 >> 22 : porf_pack_bigint(porf_bits_to_f64(w));
+  return !(w & 1) && PORF_BIG_IS_SHORT((i64)w >> 1) ? PORF_BIG_SHORT((i64)w >> 1) : porf_pack_bigint(porf_bits_to_f64(w));
 }
 static PORF_NOINLINE u64 porf_big_load_block(u32 p) {
   const porf_bigint* const b = (porf_bigint*)(MEM + p);
