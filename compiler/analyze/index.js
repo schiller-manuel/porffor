@@ -230,6 +230,8 @@ const isFrom = i => i.op === 'callm' && i.x.key === 'from' && i.a.length === 2;
 export const known = x => !x.leaked && !x.realm && (x.kind === 'object' || x.kind === 'array' || x.kind === 'func' || x.kind === 'regexp' || x.kind === 'error');
 // the one function that is made like an object
 export const callsNothing = x => x.native === 'Function.prototype';
+// what tells one from the others at runtime
+const groupOf = x => isTyped(x) ? 'typed' : x.kind === 'array' ? 'array' : x.kind === 'func' || x.kind === 'native' && !callsNothing(x) ? 'function' : 'object';
 const general = o => (o.f & O) !== 0 || o.o.some(x => !isTyped(x) && !x.realm);
 const receiver = x => x instanceof AV ? x : objOf(x, x.single);
 // one of the language's own objects nothing was added to
@@ -2404,7 +2406,7 @@ export class Analysis {
         return l.of ? this.callMany(c, i, f, thisv, l) : this.invoke(c, i, f, thisv, l.args, l.lits);
       }
       case 'callm': {
-        const o = this.recv(val(0), i);
+        let o = this.recv(val(0), i);
         if (isBot(o)) return BOT;
         const args = i.a.slice(1).map(x => c.vals[x.id]);
         if (args.some(isBot)) return BOT;
@@ -2428,6 +2430,7 @@ export class Analysis {
           return objOf(cls);
         }
         if (this.given.has(i.x.key) && general(o)) this.giveOut(i.x.key, null, this.realm.global);
+        o = this.callees(o, i.x.key).av;
         let known = o;
         if (o.f & O) {
           const text = this.onText(c, i, o, args);
@@ -3293,6 +3296,19 @@ export class Analysis {
     return out;
   }
 
+  // those a method can be called on: what has nothing callable of that name only throws. when the others can be told by their kind
+  callees(o, key) {
+    if (o.f & (O | ARGS) || o.o.every(isTyped)) return { av: o, is: null };
+    const kinds = new Map(), add = (kind, can) => kinds.set(kind, kinds.get(kind) || can);
+    const calls = f => (f.f & O) !== 0 || f.o.some(x => !/^(object|array|regexp|error)$/.test(x.kind));
+    for (const [ f, name ] of [ [ S, 'String' ], [ NUM, 'Number' ], [ BOOL, 'Boolean' ], [ BIG, 'BigInt' ], [ SYM, 'Symbol' ] ]) if (o.f & f) add(name, calls(this.lookup(this.clsOf(this.realm[name + 'Prototype']), key)));
+    for (const x of o.o) add(groupOf(x), x.gives || this.gotten(x, key) || calls(this.heldBy(x, o.inst, key) ?? this.lookup(x, key)));
+    const is = [ ...kinds ].filter(([ , can ]) => can).map(([ kind ]) => kind);
+    if (!is.length || is.length === kinds.size) return { av: o, is: null };
+    this.throws('TypeError');
+    const f = [ [ S, 'String' ], [ NUM | NZ, 'Number' ], [ BOOL, 'Boolean' ], [ BIG, 'BigInt' ], [ SYM, 'Symbol' ] ].reduce((r, [ f, name ]) => is.includes(name) ? r | f : r, NIL);
+    return { av: V.withFlags(o, f, o.o.filter(x => is.includes(groupOf(x)))), is, not: [ ...kinds.keys() ].filter(x => !is.includes(x)) };
+  }
   // whether the version this is the fast one of leaves a method of these to general code
   leaves(c, i, o) { return !!c.general && (c.general.nodes[i.id]?.outside || (c.general.vals[i.a[0].id].f & O) !== 0 && !o.o.every(isTyped)); }
   // more than one function for a kind of value is left to general code, and what a getter gives

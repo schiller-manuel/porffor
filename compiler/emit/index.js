@@ -2383,11 +2383,20 @@ export class Body {
     }
     const { key } = i.x;
     if (key === 'join' && this.folded.has(i.a[0])) return done(rejoin(this, i));
-    const o = this.receiver(i), args = this.args(i, 1);
+    const o = this.callable(this.receiver(i), key), args = this.args(i, 1);
     if (isBot(o.av) || this.readBefore(i) && isBot(this.av(i.x.first))) return;
     const bytes = i.op === 'callm' && this.bytesOf(i);
     if (bytes) return this.bytesCall(i, o, bytes);
     this.split(o, o => this.callMethod(i, o, key, args, done), o => this.callRest(i, o, key, args, done));
+  }
+  // the others throw
+  callable(o, key) {
+    const { av, is, not } = this.a.callees(o.av, key);
+    if (!is) return o;
+    const b = this.temp('u64', this.em.conv(o, 'box')), test = kind => ({ String: `ISSTR(${b})`, Number: `ISNUM(${b})`, Boolean: `ISBOOL(${b})`, BigInt: `(${b} >> 43) == (${hex(boxBits(TYPES.bigint))} >> 43)`,
+      Symbol: `(${b} >> 43) == (${hex(boxBits(TYPES.symbol))} >> 43)`, typed: `ISTYPED(${b})`, array: `(${b} >> 43) == (${ARRAY_B} >> 43)`, function: `(${b} >> 43) == (${FUNC_B} >> 43)` })[kind];
+    this.line(`if (UNLIKELY(${is.includes('object') ? not.map(test).join(' || ') : `!(${is.map(test).join(' || ')})`})) ${this.throwText('TypeError', `${key} is not a function`)}`);
+    return { ...o, av, rep: 'box', code: b };
   }
   callRest(i, o, key, args, done) {
     const over = (this.c.general ?? this.c).nodes[i.id]?.over;
