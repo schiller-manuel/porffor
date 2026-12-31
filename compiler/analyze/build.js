@@ -308,6 +308,13 @@ export default (fn, body, rootScope) => {
     if (hint === 'number' && y !== r && !/^[<>]=?$/.test(operator)) x.numeric = true;
     return [ x, y ];
   };
+  const calculate = (node, op, l, r) => {
+    const [ x, y ] = operands(node, l, r, op === '+' ? 'default' : 'number');
+    if (op !== '**' || y.op !== 'const' || y.x !== 2) return emit('bin', [ x, y ], op);
+    // the same as x * x once x is a number, x - 0 fails for the same values
+    const n = emit('bin', [ x, constant(0) ], '-');
+    return emit('bin', [ n, n ], '*');
+  };
 
   const accessorName = (kind, name) => kind === 'get' || kind === 'set' ? `${kind} ${nameOf(name)}` : nameOf(name);
   const func = (node, name) => {
@@ -835,8 +842,7 @@ export default (fn, body, rootScope) => {
         if (op === 'instanceof' || op === 'in') return comes(emit(op, [ l, r ]), node, l, r);
         if (op === '===' || op === '!==' || op === '==' || op === '!=') return comes(emit('bin', [ l, r ], op), node, l, r);
         if (lib && loose(op, l, r)) return emit('bin', [ l, r ], op);
-        const hint = op === '+' ? 'default' : 'number';
-        return emit('bin', operands(node, l, r, hint), op);
+        return calculate(node, op, l, r);
       }
       case 'UpdateExpression': {
         const { get, set } = target(node.argument, true);
@@ -882,14 +888,13 @@ export default (fn, body, rootScope) => {
           seal(end); start(end);
           return read(t);
         }
-        const hint = op === '+' ? 'default' : 'number';
         if (lib) {
+          const hint = op === '+' ? 'default' : 'number';
           const l = get(), r = expr(node.right), v = emit('bin', loose(op, l, r) ? [ l, r ] : [ emit('toprim', [ l ], hint), toPrim(node.right, r, hint) ], op);
           set(v);
           return v;
         }
-        const l = get(), r = expr(node.right);
-        const v = emit('bin', operands(node, l, r, hint), op);
+        const l = get(), v = calculate(node, op, l, expr(node.right));
         set(v);
         return v;
       }

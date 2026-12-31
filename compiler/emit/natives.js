@@ -369,11 +369,7 @@ const table = {
     const x = b.num(arg(b, args, 0));
     return x.rep === 'f64' ? dbl(`fabs(${x.code})`) : { av: NUMBER, rep: 'i64', code: `llabs((i64)${x.code})` };
   },
-  'Math.pow': (b, i, t, args) => {
-    const y = constOf(arg(b, args, 1).av);
-    if (y?.v === 0.5) { const x = b.temp('double', b.f64(args[0])); return dbl(`(${x} == -INFINITY ? INFINITY : js_sqrt(${x} + 0.0))`); }
-    return dbl(`js_pow(${b.f64(arg(b, args, 0))}, ${b.f64(arg(b, args, 1))})`);
-  },
+  'Math.pow': (b, i, t, args) => dbl(b.power(arg(b, args, 0), arg(b, args, 1))),
   'Math.atan2': (b, i, t, args) => dbl(`atan2(${b.f64(arg(b, args, 0))}, ${b.f64(arg(b, args, 1))})`),
   'Math.clz32': (b, i, t, args) => { const x = b.temp('u32', `(u32)${b.int32(arg(b, args, 0))}`); return i32(`(${x} ? __builtin_clz(${x}) : 32)`, int(0, 32)); },
   'Math.fround': (b, i, t, args) => dbl(`(double)(float)${b.f64(arg(b, args, 0))}`),

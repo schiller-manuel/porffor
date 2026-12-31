@@ -1563,12 +1563,18 @@ export class Body {
       const n = this.temp('i64', x.code), d = this.temp('i64', y.code), r = `(double)(${n} % ${d})`;
       return this.within(i, av, `(LIKELY(${d}) ? ${x.av.lo < 0 ? `copysign(${r}, (double)${n})` : r} : NAN)`);
     }
+    if (op === '**') return { av, rep: 'f64', code: this.power(a, b) };
     const p = this.f64(a), q = this.f64(b);
     const by = op === '%' && constOf(b.av)?.v;
     if (Number.isInteger(by) && by >= 1 && by <= 2 ** 31) return this.within(i, av, Number.isInteger(Math.log2(by)) ? `porf_mod_two(${p}, ${by}.0, ${1 / by})` : `porf_mod_by(${p}, ${by}.0, ${below(below(1 / by))})`);
     if (op === '%') return this.within(i, av, `js_mod(${p}, ${q})`);
-    if (op === '**') return { av, rep: 'f64', code: `js_pow(${p}, ${q})` };
     return this.within(i, av, `(${p} ${op} ${q})`);
+  }
+  power(a, b) {
+    const by = constOf(b.av)?.v;
+    if (by !== 2 && by !== 0.5) return `js_pow(${this.f64(a)}, ${this.f64(b)})`;
+    const x = this.temp('double', this.f64(a));
+    return by === 2 ? `(${x} * ${x})` : `(${x} == -INFINITY ? INFINITY : js_sqrt(${x} + 0.0))`;
   }
 
   // too large for an integer is past the end of everything
