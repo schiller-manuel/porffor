@@ -81,7 +81,7 @@ export default (B, E) => {
       const { instrs } = this.c.ssa;
       this.words = new Set();
       // what uses a value comes after it
-      for (let n = instrs.length; n--;) if (this.used.has(instrs[n]) && even(this, instrs[n], null) && this.fullRep(instrs[n]) === 'big' && !this.isConst(instrs[n]) && this.isCut(instrs[n])) this.words.add(instrs[n]);
+      for (let n = instrs.length; n--;) if (this.used.has(instrs[n]) && (even(this, instrs[n], null) || /^get(elem|prop|var)$/.test(instrs[n].op)) && this.fullRep(instrs[n]) === 'big' && !this.isConst(instrs[n]) && this.isCut(instrs[n])) this.words.add(instrs[n]);
     }
     return this.words.has(i);
   };
