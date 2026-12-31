@@ -2,7 +2,7 @@
 import { SHARED } from '../syntax/scope.js';
 import { ERRORS } from '../library/names.js';
 import { canMatch, hasNames } from '../emit/regex.js';
-import { known } from './index.js';
+import { known, LOOKS } from './index.js';
 import { canBeArray } from './tests.js';
 import * as V from './value.js';
 import { effects, iterator, pairs, converts, arr, CUSTOM, refuses } from './effects.js';
@@ -457,7 +457,10 @@ export const generalCall = (a, c, i, name, thisv, args, isNew) => {
   const known = !isNew && name === 'Function.prototype.apply' ? a.applyBack(c, i, thisv, args[0] ?? UNDEF, args[1] ?? UNDEF) : !isNew && name === 'Reflect.apply' && args.length > 2 ? a.applyBack(c, i, ...args) :
     !isNew || name === 'RegExp' || name === 'Array' || name === 'Object' || name === 'Promise' || name in V.ELEMENTS || ERRORS.includes(name) ? (isNew ? null : holding(a, c, i, name, thisv, args)) ?? effects(a, c, i, name, thisv, args, isNew) : null;
   if (known) return known;
-  a.callUnknown(STATIC.test(name) ? args : [ thisv, ...args ]);
+  const given = STATIC.test(name) ? args : [ thisv, ...args ];
+  // the first argument of setPrototypeOf isn't only looked at
+  const sets = /^(Object|Reflect)\.setPrototypeOf$/.test(name);
+  a.callUnknown(!isNew && (sets || LOOKS.test(name)) ? given.map((v, k) => sets && !k ? v : a.lend(v, sets || name === 'Object.create')) : given);
   if (/^Proxy(\.revocable)?$/.test(name)) a.answersAll();
   if (/^(Object\.(defineProperty|fromEntries)|Reflect\.(defineProperty|set)|Proxy)$/.test(name)) a.renamed(args.length > 1 && name !== 'Proxy' ? args[1] : STRING, args[2] ?? ANY);
   if (name === 'Reflect.deleteProperty' && args.length > 1) { const k = args[1].sym ? V.symbolName(args[1].sym) : constOf(args[1])?.v; for (const x of args[0].o) a.removes(x, k == null ? null : String(k)); }
@@ -508,12 +511,13 @@ export const above = (a, v) => {
   let r = BOT;
   if (v.f & (U | N)) a.throws('TypeError');
   for (const p of a.primitiveProto(v.f)) r = join(r, objOf(p, p.single));
-  if (v.f & O) { a.unknown(); r = join(r, V.withFlags(ANY, O | N, [])); }
+  const other = () => join(V.withFlags(ANY, O | N, []), a.read(a.parents));
+  if (v.f & O) { a.unknown(); r = join(r, other()); }
   for (const x of v.o) {
     a.asking(x);
     // iterators don't say what they inherit from
     const l = !x.proto && x.kind !== 'object' || x.fn?.async || x.fn?.generator || x.single?.under || a.mayMove(x) || a.mayStray(x) ? null : a.protosOf(x);
-    if (!l) { if (V.isTyped(x)) a.expose(x); r = join(r, V.withFlags(ANY, O | N, [])); continue; }
+    if (!l) { if (V.isTyped(x)) a.expose(x); r = join(r, other()); continue; }
     for (const p of l) r = join(r, objOf(p, p.single));
     if (x.protoSlot ? a.read(x.protoSlot).f & N : !l.length) r = join(r, NULL);
   }

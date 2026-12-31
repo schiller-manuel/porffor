@@ -1716,7 +1716,7 @@ export class Body {
     if (!f) {
       let p = cls;
       while (p && !p.realm) p = p.proto;
-      if (!p?.single?.unknown?.has(key) && !p?.anyName && !p?.moved && !p?.proto?.anyName) return this.constSource(UNDEF);
+      if (!p?.single?.unknown?.has(key) && !p?.anyName && !(p && a.adrift(p)) && !p?.proto?.anyName) return this.constSource(UNDEF);
       this.link.demand(key);
       return { text: `up${p.id} ${cls.id}`, v: { av: ANY, rep: 'jv', code: this.link.call('__Porffor_object_getWithReceiver', [ this.gen(em.realmNode(p.single)), em.constV(key), { av: objOf(cls), rep: 'ref', code: obj } ].map(x => this.arg(x))).text, effect: true } };
     }

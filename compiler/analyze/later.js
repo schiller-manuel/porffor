@@ -53,6 +53,7 @@ export class Later {
     this.writesAny = false;
     this.writesOther = false; // names only known at runtime on what isn't of a class of the runtime
     this.wide = new Set(); // objects given names only known at runtime
+    this.strays = false; // what is only known at runtime gets another prototype
     this.adds = new Map(); // names given to known objects, which can be new ones
     this.added = new Set(); // and to any others
     this.deleted = new Set(); // names taken away, which can come back as the last
@@ -146,6 +147,7 @@ export class Later {
     if (reflect && /^(get|set|has)/.test(name)) this.readsAny |= this.by;
     if (reflect && name === 'ownKeys') this.listsAny |= this.by;
     if (/^(getPrototypeOf|__proto__)$/.test(name) && !this.ours) this.changes.add(undefined);
+    if (/^(setPrototypeOf|__proto__)$/.test(name) && !this.ours) this.strays = true;
     if (name === 'concat') this.reads.add(this.it.known('isConcatSpreadable'));
     if (name === 'hasInstance') this.reads.add('prototype');
     if (MATCHES.has(name)) {
@@ -200,7 +202,7 @@ export class Later {
     let base = node.object;
     const o = this.own(base, env) ?? this.cell(base, env)?.value, global = o === this.it.realm.global;
     if (base.type === 'MemberExpression' && !base.computed && base.property.name === 'prototype') base = base.object;
-    const key = !node.computed ? node.property.name : node.property.type === 'Literal' ? String(node.property.value) : '*';
+    const name = !node.computed ? node.property.name : node.property.type === 'Literal' ? String(node.property.value) : '*', key = name === '__proto__' ? '*' : name;
     if (global) this.globals.add(key);
       else if (o instanceof HObj && o.id < this.it.language || base.type === 'Identifier' && !base._b) this.give(o, key);
       else if (base.type === 'MemberExpression' && base.property.name === 'constructor') this.give(null, key);
@@ -268,7 +270,7 @@ export class Later {
     const o = this.settled(node, env, () => this.anyName(node, env, parent));
     if (o instanceof HObj) this.wide.add(o);
       else if (this.ours && !parent && isHeld(node)) this.writesOther = true;
-      else this.writesAny = true;
+      else { this.writesAny = true; if (parent && !this.ours) this.strays = true; }
   }
   // the runtime gives names like that to objects of its classes and to their prototypes only through this and what it is given
   classy(o) {
@@ -450,7 +452,7 @@ export class Later {
     if (this.moves(o, key)) return true;
     // a name only known at runtime replaces nothing of the language
     if (o === this.it.realm.global) return this.globals.has(String(key)) || this.writes.has(String(key)) || this.globals.has('*') && !this.it.realm.globals.has(key);
-    if (o.id < this.it.language) return this.gives(o, key) || this.changes.has(o) && this.writes.has(key);
+    if (o.id < this.it.language) return this.gives(o, key) || this.changes.has(o) && (this.writes.has(key) || this.strays && !o.props.has(key) && o !== this.it.realm.ObjectPrototype);
     if (this.exact.get(o)?.has(key)) return true;
     return this.widely(o) || this.objects.has(o) && this.writes.has(isIndex(key) ? ELEMENT : key);
   }

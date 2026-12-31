@@ -112,7 +112,7 @@ export class Cls {
     this.protoSlot = null; // for prototypes only known at runtime
     this.owner = null; // the class or version it is only there for
     // all are set here so objects have one shape
-    this.linked = this.symbols = this.listed = this.named = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.strayed = this.going = this.calling = this.nameRead = this.rewrites = false;
+    this.linked = this.symbols = this.listed = this.named = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.strayed = this.going = this.calling = this.nameRead = this.rewrites = this.unleashed = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = this.marks = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = this.some = this.wraps = undefined;
     this.how = this.callers = this.callable = this.bound = this.heir = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = this.turned = undefined;
@@ -137,7 +137,7 @@ const KINDS = { __proto__: null, array: 'Array', func: 'Function', native: 'Func
 const ABOVE = new Set([ '__proto__', 'constructor', 'Iterator' ]), GET_PROTOTYPE = /^(Object|Reflect)\.getPrototypeOf$/;
 // what can give objects other prototypes, also by giving the setter of __proto__
 const MOVES = /^((Object|Reflect)\.(setPrototypeOf|set|getOwnPropertyDescriptors?)|Object\.prototype\.__lookupSetter__)$/;
-const LOOKS = /^(Object|Reflect)\.(create|getPrototypeOf|hasOwn|has|getOwnProperty\w*|ownKeys|keys|is\w*)$|^Object\.prototype\.[a-z]\w*$/;
+export const LOOKS = /^(Object|Reflect)\.(create|getPrototypeOf|hasOwn|has|getOwnProperty\w*|ownKeys|keys|is\w*)$|^Object\.prototype\.[a-z]\w*$/;
 export const COPIES = new Set([ 'refine', 'toprim', 'tdz' ]);
 const numeric = x => x.op === 'const' ? typeof x.x === 'number' : x.op === 'bin' && /^([-*/%&|^]|\*\*|<<|>>>?)$/.test(x.x);
 export const addsTo = i => {
@@ -448,6 +448,7 @@ export class Analysis {
     this.adorned = new Set(); // functions of the language the program gave something
     this.overNatives = new Set(); // instructions that count on these
     this.strays = new Slot('strays'); // whether unknown objects get other prototypes
+    this.parents = new Slot('parents'); // objects of the language unknown ones were made to inherit from
     this.strayKeys = new Slot('stray keys'); // whether some are set by names that can be __proto__
     this.strayed = it.strayed; // whether something else than an ordinary object got one, or was made with it
     this.strewn = new Slot('?[?]'); // given to unknown objects under names only known at runtime
@@ -457,7 +458,8 @@ export class Analysis {
     this.built = new Set(); // known texts that are on the heap
     this.cloned = 0; // instructions in all clones
     this.perFn = new Map();
-    V.hooks.lost = list => { if (!this.frozen) for (const c of list) this.loosen(c); };
+    V.hooks.lost = list => { if (!this.frozen) for (const c of list) { if (c.realm && c.kind !== 'native') this.show(c); this.loosen(c); } };
+    V.hooks.blurred = list => { if (!this.frozen) for (const c of list) if (c.kind === 'native') this.unleash(c); };
     V.hooks.room = (list, most) => this.room(list, most);
     this.nextId = 1;
     this.classes = [];
@@ -784,9 +786,7 @@ export class Analysis {
     c.loose = true;
     this.loosenings++;
     if (!c.realm) c.leaked = true;
-      else if (MOVES.test(c.native)) this.write(this.strays, ANY);
-      else if (c.native === 'Reflect.construct') this.strayed = true;
-      else if (/^Proxy/.test(c.native)) this.answersAll();
+      else this.unleash(c);
     if (c.realm && this.secrets !== null) this.secrets.met(this.realm.paths.get(c.single) ?? c.native ?? 'other');
     this.retire(c);
     c.why = this.loosening ? this.root_ : this.root_ = this.now;
@@ -819,6 +819,14 @@ export class Analysis {
       if (c.kind === 'func') this.enterGeneric(c);
     }
     this.loosening = false;
+  }
+  // what unknown code can do with one of the language's functions
+  unleash(c) {
+    if (c.unleashed) return;
+    c.unleashed = !this.inRuntime(); // that knows what it does with proxies
+    if (MOVES.test(c.native)) this.write(this.strays, ANY);
+      else if (c.native === 'Reflect.construct') this.strayed = true;
+      else if (/^Proxy/.test(c.native)) this.answersAll();
   }
   crowded() {
     if (!this.now) return false;
@@ -912,16 +920,27 @@ export class Analysis {
   escape(av) {
     if (av.sym && this.secrets !== null) this.secrets.reveal(av.sym);
     for (const o of av.o) {
-      if (o.realm && o.single && this.given?.size) this.giveOut(null, o.single);
-      if (o.realm && !o.leaked && !this.frozen) {
-        o.leaked = true;
-        this.loosenings++;
-        if (o === this.global) for (const f of o.fields.values()) if (f.runtime) this.escape(f.av);
-        if (o.askers) for (const n of o.askers) this.push(n);
-        this.seeWild();
-      }
+      if (o.realm) this.show(o);
       this.loosen(o);
     }
+  }
+  // one of the language's objects to unknown code
+  show(o) {
+    if (o.single && this.given?.size) this.giveOut(null, o.single);
+    if (o.leaked || this.frozen) return;
+    o.leaked = true;
+    this.loosenings++;
+    if (o === this.global) for (const f of o.fields.values()) if (f.runtime) this.escape(f.av);
+    if (o.askers) for (const n of o.askers) this.push(n);
+    this.seeWild();
+  }
+  // for what only asks: the language's own objects don't get to others that way. heir: it makes one that inherits from them
+  lend(v, heir) {
+    const own = v.o.filter(x => x.realm && x.kind !== 'native' && x !== this.global && !x.leaked);
+    if (!own.length) return v;
+    for (const x of own) { if (x.single && this.given?.size) this.giveOut(null, x.single); this.loosen(x); }
+    if (heir) this.write(this.parents, V.withFlags(v, 0, own));
+    return V.withFlags(v, -1, v.o.filter(x => !own.includes(x)));
   }
   // null when unknown
   holders(v) {
@@ -947,7 +966,7 @@ export class Analysis {
     for (const n of x.askers ?? []) this.push(n);
   }
   // whether something can have given it another prototype
-  mayMove(o) { return o.moved || (o.realm || o.leaked) && !isBot(this.read(this.strays)); }
+  mayMove(o) { return o.moved || (o.realm || o.leaked) && o.single !== this.realm.ObjectPrototype && !isBot(this.read(this.strays)); }
   // names only known when it runs can be __proto__. methods are looked up as if they never were, but who asks for the prototype gets what is there
   stray(x, k) {
     if (x.strayed || x.realm || !(k.f & (S | O)) && !k.o.length || !V.canBe(V.keyFacts(k), '__proto__')) return;
@@ -986,6 +1005,8 @@ export class Analysis {
     }
     return false;
   }
+  // unknown code is taken to do that to no constructors of the language
+  adrift(o) { return o.moved || o.realm && o.leaked && (o.kind !== 'native' || o.single === this.realm.FunctionPrototype) && this.mayMove(o); }
   // one class can be many objects, so it can't inherit from itself
   loops(x, list, seen = new Set()) {
     for (const y of list) {
@@ -1410,7 +1431,8 @@ export class Analysis {
   }
   // null when that can be anything
   protosOf(c) {
-    if (c.moved) return null;
+    if (c.realm) this.asking(c);
+    if (this.adrift(c)) return null;
     if (!c.protoSlot) return c.proto ? [ c.proto ] : EMPTY;
     const v = this.read(c.protoSlot);
     return v.f & O ? null : v.o;
@@ -2433,6 +2455,7 @@ export class Analysis {
         o = this.callees(o, i.x.key).av;
         let known = o;
         if (o.f & O) {
+          this.findsMover(i.x.key);
           const text = this.onText(c, i, o, args);
           if (text?.only) r = text.r; else {
             const own = methodOfAny(this, c, i, i.x.key, args);
@@ -2978,6 +3001,8 @@ export class Analysis {
     this.read(f);
     return f.written || f.absent || f.accessor ? null : this.avOf(p.v);
   }
+  // an unknown object can be the one of the language that has this
+  findsMover(key) { if (key === 'setPrototypeOf') this.write(this.strays, ANY); }
   // a getter of what it inherits from gets it as this
   fromAnything(recv) {
     this.escape(receiver(recv));
@@ -3045,7 +3070,7 @@ export class Analysis {
     }
     if (this.given.has(key) && general(o)) this.giveOut(key, null, this.realm.global);
     let r = BOT;
-    if (o.f & O) { this.unknown(); r = this.anything(key); }
+    if (o.f & O) { this.unknown(); this.findsMover(key); r = this.anything(key); }
     if (o.f & ARGS) r = join(r, c.argcs ? LENGTH : constAV(c.list.length));
     if (o.f & S && key === 'length') {
       if (o.s) for (const s of o.s) r = join(r, constAV(s.length));
@@ -3463,7 +3488,7 @@ export class Analysis {
       if (list === null) r = this.fromAnything(x); else for (const q of list) { if (q.loose && !q.realm && isTyped(x)) this.expose(x); visit(q); }
     };
     visit(x);
-    if (r === ANY) this.unknown();
+    if (r.f === ANY.f) this.unknown();
     return r;
   }
   // numbered properties a key can be, null for other keys
@@ -3936,7 +3961,7 @@ export class Analysis {
       }
       case 'setproto':
         if (this.reparent(v[0], v[1], true)) return;
-        this.escape(v[0]); this.escape(v[1]); this.unknown(); return;
+        this.escape(v[0]); this.escape(this.lend(v[1], true)); this.unknown(); return;
       case 'objrest': {
         const n = this.node(c, i), but = v.slice(1).map(k => k.sym ? null : constOf(k)), sure = but.every(k => k !== null);
         const from = n.general || v[0].f & ~NIL || !sure ? null : this.copied(v[0]);

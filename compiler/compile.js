@@ -65,7 +65,7 @@ export default program => {
   link.finish(em);
   const typed = em.header(link.own);
   // the analysis is far larger than all that is left
-  hooks.lost = hooks.room = hooks.mixed = null;
+  hooks.lost = hooks.blurred = hooks.room = hooks.mixed = null;
   release();
   forget();
   em.a.release();

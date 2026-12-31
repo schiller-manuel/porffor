@@ -8,8 +8,9 @@ const NO_OBJS = [];
 // larger sets are just some object
 const MAX_CLASSES = 100;
 export const MAX_TEXTS = 32;
-// bigints: whether the program has the C for them, proxies: whether it makes some, mixed: told of a known symbol that is no longer told from others
-export const hooks = { lost: null, room: null, mixed: null, bigints: false, proxies: false };
+// blurred: told of what is only something unknown from there on, mixed: of a known symbol that is no longer told from others.
+// bigints: whether the program has the C for them, proxies: whether it makes some
+export const hooks = { lost: null, blurred: null, room: null, mixed: null, bigints: false, proxies: false };
 
 export class AV {
   constructor(f, lo = 0, hi = 0, s = null, o = NO_OBJS, inst = null, text = 0) {
@@ -170,8 +171,8 @@ export const isTyped = c => !c.loose && !c.realm && c.kind !== 'native' && c.kin
 export const hasPrototype = x => x.kind === 'func' && !!(x.fn?.prototyped || x.fn?.generator);
 // general objects of none of the language's own kinds, nearly always plain ones
 export const isPlain = av => !av.f && av.o.length > 0 && av.o.every(x => x.kind === 'object' && !isTyped(x));
-const unseen = c => !c.leaked && !c.realm;
-const apart = o => o.every(unseen) ? o : o.filter(unseen);
+const unseen = c => !c.leaked && (!c.realm || c.kind !== 'native');
+const apart = o => o.every(unseen) ? o : (hooks.blurred?.(o), o.filter(unseen));
 
 const joinObjs = (a, b) => {
   if (a === b || b.length === 0) return a;
@@ -478,7 +479,7 @@ const mayBe = (x, v) => x.kind === 'native' && v.o.some(y => y.kind === 'native'
 // the objects that can be in a and in b. An unknown one can only be one that others know as well
 const common = (a, b) => {
   if (b.f & O) return a.o;
-  if (a.f & O) return b.o.filter(x => !unseen(x) || a.o.includes(x));
+  if (a.f & O) return b.o.filter(x => x.realm || x.leaked || a.o.includes(x));
   const some = v => v.o.some(x => x.some), r = a.o.filter(x => b.o.includes(x) || x.kind === 'native' && some(b));
   return joinObjs(r.length === a.o.length ? a.o : r, some(a) ? b.o.filter(x => x.kind === 'native' && !x.some) : NO_OBJS);
 };
