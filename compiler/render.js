@@ -4054,8 +4054,9 @@ static void porf_gc_cycle(i64 allocated) {
   }
   // large heaps have fewer but slower minor gcs
   const int often = ms < 50 || (porf_gc_share > 50 && porf_gc_last_live_bytes > 67108864ull);
-  if (often && porf_gc_nursery_bytes * 2u <= cap) porf_gc_nursery_bytes <<= 1;
-    else if ((ms > 1000 || porf_gc_nursery_bytes > cap) && porf_gc_nursery_bytes > 1048576u) porf_gc_nursery_bytes >>= 1;
+  if (ms > 1000) {
+    if (porf_gc_nursery_bytes > 1048576u) porf_gc_nursery_bytes >>= 1;
+  } else if (often || porf_gc_nursery_bytes > cap) porf_gc_nursery_bytes = porf_gc_nursery_bytes * 2u <= cap ? porf_gc_nursery_bytes * 2u : cap;
   // only full gcs while most allocations survive
   int full = porf_gc_survival > 50;
   // small heaps promote nothing in minor ones, what is in flight dies soon and would leave holes
