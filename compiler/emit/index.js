@@ -2321,6 +2321,25 @@ export class Body {
     this.line('}');
   }
   callOthers(i, o, key, args, done) {
+    const text = o.av.f & O && (this.c.general ?? this.c).nodes[i.id]?.text;
+    if (!text) return this.callUntyped(i, o, key, args, done);
+    const jv = this.em.conv(o, 'jv'), v = /^\w+$/.test(jv) ? { av: o.av, rep: 'jv', code: jv } : { ...o, rep: 'box', code: this.temp('u64', this.em.conv(o, 'box')) };
+    const is = `${v.rep === 'jv' ? 'J' : ''}ISSTR(${v.code})`, typed = code => this.callTarget(i, text.f.o[0], this.em.constV(undefined), { av: STRING, rep: 'box', code }, args, done);
+    const given = this.em.conv({ ...v, av: STRING }, 'box');
+    if (!text.only) {
+      this.line(`if (${is}) {`);
+      typed(given);
+      this.line('} else {');
+      this.callUntyped(i, v, key, args, done);
+      return this.line('}');
+    }
+    const s = this.temp('u64', given);
+    this.line(`if (UNLIKELY(!${is})) {`);
+    this.line(`${s} = ${this.textFor(key, { ...v, av: ANY })};`);
+    this.line('}');
+    typed(s);
+  }
+  callUntyped(i, o, key, args, done) {
     const general = () => this.genericMethod(i, o, key, args, done);
     if ((this.c.general ?? this.c).nodes[i.id]?.outside || this.a.leaves(this.v, i, o.av)) return general();
     if (o.av.f & O || this.a.now?.general) {

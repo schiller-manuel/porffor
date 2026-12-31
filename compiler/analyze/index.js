@@ -306,6 +306,8 @@ export const isOwnList = i => {
   return i.op === 'arguments';
 };
 const SLICE = 'Array.prototype.slice';
+// methods of texts that are there for texts among other values, see onText
+const ON_TEXT = /^(at|char(At|CodeAt)|codePointAt|slice|substr(ing)?|trim(Start|End)?|to(Lower|Upper)Case|pad(Start|End)|repeat|(starts|ends)With|includes|(lastI|i)ndexOf|localeCompare|search|split|match|replace(All)?)$/, MAKES_LISTS = /^(split|match)$/;
 // whether a call of the builtin copies the arguments of the function it's in, and from which on
 export const slicesArgs = (name, thisv, args) => name === SLICE && thisv.f === ARGS ? args.length ? constOf(args[0]).v : 0 : null;
 // the parameters a function calls, or a function in it can
@@ -2347,9 +2349,13 @@ export class Analysis {
         if (this.given.has(i.x.key) && general(o)) this.giveOut(i.x.key, null, this.realm.global);
         let known = o;
         if (o.f & O) {
-          const own = methodOfAny(this, c, i, i.x.key, args);
-          if (!this.frozen) this.node(c, i).byName = own !== null;
-          r = own ?? this.callUnknown(args);
+          const text = this.onText(c, i, o, args);
+          if (text?.only) r = text.r; else {
+            const own = methodOfAny(this, c, i, i.x.key, args);
+            if (!this.frozen) this.node(c, i).byName = own !== null;
+            r = own ?? this.callUnknown(args);
+            if (text) r = join(r, text.r);
+          }
           this.throws('TypeError');
           for (const x of o.o) if (!isTyped(x)) r = join(r, this.methodOf(c, i, this.lookup(x, i.x.key, c, i), objOf(x, x.single), args, i.x.key));
           known = V.withFlags(o, 0, o.o.filter(isTyped));
@@ -4469,6 +4475,21 @@ export class Analysis {
     const r = this.invoke(c, i, objOf(n.over.f), n.over.on, args);
     for (const x of r.o) this.expose(x);
     return V.withFlags(r, -1, r.o.filter(x => !x.leaked));
+  }
+  // what a method of texts gives for those among values little is known about, null when left to the runtime.
+  // only: nothing else has one of that name
+  onText(c, i, o, args) {
+    const { key } = i.x, n = this.node(c.general ?? c, i), name = 'String.prototype.' + key;
+    if (!(o.f & S) || args.some(x => x.f & ARGS)) return null;
+    if (!this.frozen && n.text !== null) {
+      const f = ON_TEXT.test(key) && !n.general ? this.lookup(this.clsOf(this.realm.StringPrototype), key) : UNDEF;
+      const only = this.onlyLanguage(key, /^String\.prototype\./) && o.o.every(isTyped);
+      n.text = f.f || f.o.length !== 1 || f.o[0].native !== name || !only && (MAKES_LISTS.test(key) || args.some(x => x.o.length)) ? null : { f, only };
+    }
+    if (!n.text) return null;
+    const { general } = n, r = this.invoke(c, i, n.text.f, STRING, args, i.a.slice(1).map(litOf));
+    if (!this.frozen && n.general && !general) { n.general = false; n.text = null; return null; }
+    return { r, only: n.text.only };
   }
   // the function that makes the bound ones of one place, null when left to the runtime
   binderFor(c, i, f, args) {
