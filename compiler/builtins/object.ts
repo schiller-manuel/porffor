@@ -1108,14 +1108,63 @@ export const __Porffor_object_hasInheritedEnumerable = (obj: any): i32 => {
   return 0;
 };
 
+// whether an object is a proxy or inherits from one
+export const __Porffor_object_proxied = (obj: any): i32 => {
+  let o: any = obj;
+  while (o != null) {
+    if (Porffor.type(o) == Porffor.TYPES.proxy) return 1;
+    o = Porffor.object.getPrototypeWithHidden(o, Porffor.type(o));
+  }
+  return 0;
+};
+
+// whether for-in visits a key when it is its turn: proxies are only then asked for it
+export const __Porffor_object_visits = (obj: any, key: any): i32 => {
+  if (__Porffor_object_proxied(obj) == 0) {
+    if (key in obj) return 1;
+    return 0;
+  }
+  let o: any = obj;
+  while (o != null) {
+    if (Porffor.type(o) == Porffor.TYPES.proxy) {
+      const flags: i32 = __Porffor_proxy_ownFlags(o, key);
+      if (flags != -1) return flags & 0b0100;
+    } else if (__Porffor_object_ownFlags(o, key, __Porffor_object_hash(key)) != -1) return 1;
+    o = Porffor.object.getPrototypeWithHidden(o, Porffor.type(o));
+  }
+  return 0;
+};
+
 // 14.7.5.9 EnumerateObjectProperties (O)
 export const __Porffor_object_forInKeys = (obj: any): any[] => {
   if (obj == null) return Porffor.array.new(0);
-  if (Porffor.comptime.flag`hasFunc.Proxy`) obj = __Porffor_proxy_lister(obj);
-  let none: boolean = __Porffor_object_hasInheritedEnumerable(obj) == 0;
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
-    if (Porffor.type(obj) == Porffor.TYPES.proxy) none = false;
+    obj = __Porffor_proxy_lister(obj);
+    if (__Porffor_object_proxied(obj) != 0) {
+      const all: any[] = [];
+      const met: object = {};
+      let o: any = obj;
+      while (o != null) {
+        const keys: any[] = __Object_getOwnPropertyNames(o);
+        let enumerable: any[] = keys;
+        if (Porffor.type(o) != Porffor.TYPES.proxy) enumerable = __Object_keys(o);
+        let next: i32 = 0;
+        for (let i: i32 = 0; i < keys.length; i++) {
+          const key: any = keys[i];
+          const visit: boolean = next < enumerable.length && enumerable[next] === key;
+          if (visit) next++;
+          const hash: i32 = __Porffor_object_hash(key);
+          if (__Porffor_object_find(met, key, hash) != 0) continue;
+          __Porffor_object_add(met, key, hash, 0b1110);
+          if (visit) Porffor.array.fastPush(all, key);
+        }
+        o = Porffor.object.getPrototypeWithHidden(o, Porffor.type(o));
+      }
+      return all;
+    }
   }
+
+  const none: boolean = __Porffor_object_hasInheritedEnumerable(obj) == 0;
   if (none) {
     const list: any = __Porffor_object_list(obj, 0);
     if (list !== undefined) return list;

@@ -697,15 +697,18 @@ export default (Body, Emitter) => {
     const v = this.val(i.a[0]), k = this.val(i.a[1]), t = 'x' + this.temps++;
     this.line(`int ${t} = 1;`);
     const arrays = this.arrays(v.av);
-    // proxies were asked when the keys were listed
+    const proxies = this.link.proxies();
     this.split(v, o => {
       if (arrays.length) this.dispatch(o.av.o, o.code, c => ({ text: c.kind, v: c.kind === 'array' }), array => { if (array) this.hasIndex({ ...o, av: { ...o.av, o: arrays } }, this.val(i.a[2]), r => this.line(`${t} = ${r.code};`)); });
     }, v => {
       if (!(v.av.f & O) && !v.av.o.length) return;
       const b = this.em.conv(v, 'box'), shape = `fs${i.list.id}`, plain = this.moreVars?.has(shape);
-      this.line(`if (${plain ? `!((${b} >> 43) == (NULL_B >> 43) && ${shape} && (*(u16*)(MEM + (u32)${b} + 6) == (u16)${shape} || ${shape} == ${DICTIONARY}u && ${this.loopAt(i.list, b, k)})) && ` : ''}ISOBJECT(${b}) && (${b} >> 43) != (PROXY_B >> 43)) {`);
-      const r = this.gen({ type: 'BinaryExpression', operator: 'in', left: this.operand(k), right: this.operand({ ...v, av: withFlags(v.av, O) }) }, BOOLEAN);
-      this.line(`${t} = ${this.em.conv(r, 'b')};`);
+      this.line(`if (${plain ? `!((${b} >> 43) == (NULL_B >> 43) && ${shape} && (*(u16*)(MEM + (u32)${b} + 6) == (u16)${shape} || ${shape} == ${DICTIONARY}u && ${this.loopAt(i.list, b, k)})) && ` : ''}ISOBJECT(${b})${proxies ? '' : ` && (${b} >> 43) != (PROXY_B >> 43)`}) {`);
+      if (proxies) this.line(`${t} = ${this.link.call('__Porffor_object_visits', [ v, k ].map(x => this.arg(x))).text};`);
+      else {
+        const r = this.gen({ type: 'BinaryExpression', operator: 'in', left: this.operand(k), right: this.operand({ ...v, av: withFlags(v.av, O) }) }, BOOLEAN);
+        this.line(`${t} = ${this.em.conv(r, 'b')};`);
+      }
       this.line('}');
     });
     return { av: BOOLEAN, rep: 'b', code: t };
