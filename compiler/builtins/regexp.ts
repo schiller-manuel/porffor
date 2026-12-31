@@ -4384,7 +4384,7 @@ export const __Porffor_regex_result = (regexp: RegExp, input: any, end: i32): an
   parts[0] = str_sub(s, (u32)${__Porffor_regex_mStart}, (u32)${end});
   for (u32 k = 1; k < n; k++) parts[k] = (caps[k * 2 - 2] | caps[k * 2 - 1]) < 0 ? JV_UNDEFINED_BITS : str_sub(s, (u32)caps[k * 2 - 2], (u32)caps[k * 2 - 1]);
 
-  const u32 more = porf_alloc(56, ${objectType});
+  const u32 more = porf_alloc(24 + ((u32)${__Porffor_regex_resultHead} >> 16) * 8, ${objectType});
   u32* const o = (u32*)(MEM + more);
   o[0] = (u32)${__Porffor_regex_resultHead}; o[1] = (u32)${__Porffor_regex_resultShape}; o[2] = (u32)${__Porffor_regex_resultProto}; o[3] = more + 16;
   o[4] = (u32)${numberType} * 257u | (u32)${input}.type << 16 | (u32)${groups}.type << 24; o[5] = 0;
@@ -4423,8 +4423,8 @@ export const __Porffor_regex_resultNew = (regexp: RegExp, input: any, matchEnd: 
   __Porffor_object_fastAdd(resProps, 'index', matchStart, 0b1110);
   __Porffor_object_fastAdd(resProps, 'input', input, 0b1110);
   __Porffor_object_fastAdd(resProps, 'groups', groups, 0b1110);
-  if (Porffor.fastAnd(Porffor.IR.loadU16(resProps, 6) != 0, Porffor.IR.loadI32(resProps, 0) == 0x40004, Porffor.IR.loadI32(resProps, 12) == Porffor.IR.ptr(resProps) + 16)) {
-    __Porffor_regex_resultHead = 0x40004; // as many as fit
+  if (Porffor.fastAnd(Porffor.IR.loadU16(resProps, 6) != 0, Porffor.IR.loadU16(resProps, 0) == 4, Porffor.IR.loadI32(resProps, 12) == Porffor.IR.ptr(resProps) + 16)) {
+    __Porffor_regex_resultHead = Porffor.IR.loadI32(resProps, 0);
     __Porffor_regex_resultShape = Porffor.IR.loadI32(resProps, 4);
     __Porffor_regex_resultProto = Porffor.IR.loadI32(resProps, 8);
   }
