@@ -90,11 +90,27 @@ export const __Porffor_consoleColors = (): boolean => {
   return consoleColors == 1;
 };
 
-export const __Porffor_functionName = (f: any): any => {
-  if (Porffor.comptime.flag`hasFunc.__Function_prototype_bind`) {
-    if (__Porffor_function_targetOf(f) !== undefined) return ecma262.ToString(f.name);
+export const __Porffor_functionName = (fn: any): any => {
+  const name: any = fn.name;
+  return (Porffor.type(name) | 0b10000000) == Porffor.TYPES.bytestring ? name : __Porffor_funcLut_name(fn);
+};
+
+// [class B extends A], [AsyncFunction: f], [Function (anonymous)]
+export const __Porffor_functionText = (fn: any): any => {
+  const name: any = __Porffor_functionName(fn);
+  if ((__Porffor_funcLut_flags(fn) & 0b10000) != 0) {
+    let text: any = '[class ' + (name == '' ? '(anonymous)' : name);
+    const parent: any = __Porffor_object_getPrototype(fn);
+    if (Porffor.type(parent) == Porffor.TYPES.function) {
+      const from: any = __Porffor_functionName(parent);
+      if (from != '') text += ' extends ' + from;
+    }
+    return text + ']';
   }
-  return __Porffor_funcLut_name(f);
+
+  const kind: i32 = __Porffor_funcLut_coroKind(fn);
+  const start: any = kind == 0 ? '[Function' : kind == 1 ? '[AsyncFunction' : kind == 2 ? '[GeneratorFunction' : '[AsyncGeneratorFunction';
+  return start + (name == '' ? ' (anonymous)' : ': ' + name) + ']';
 };
 
 // what made an object, undefined for null prototypes
@@ -321,14 +337,7 @@ export const __Porffor_print = (arg: any, colors: boolean = __Porffor_consoleCol
       const fnKeys: any[] = __Porffor_object_ownKeys(arg, 0b111);
       if (fnKeys.length != 0) if (!__Porffor_printEnter(arg)) return;
 
-      const fnName: any = __Porffor_functionName(arg);
-      if (fnName == '') Porffor.printStatic('[Function (anonymous)]');
-        else {
-          Porffor.printStatic('[Function: ');
-          __Porffor_printString(fnName);
-          Porffor.printStatic(']');
-        }
-
+      __Porffor_printString(__Porffor_functionText(arg));
       if (fnKeys.length != 0) {
         Porffor.printStatic(' ');
         __Porffor_printProperties(arg, fnKeys, colors, depth);
@@ -733,7 +742,7 @@ export const __Porffor_tableCell = (value: any, nested: boolean): any => {
   if (Porffor.fastOr(Porffor.type(value) == Porffor.TYPES.bytestring, Porffor.type(value) == Porffor.TYPES.string)) return "'" + value + "'";
   if (Porffor.type(value) == Porffor.TYPES.bigint) return __Porffor_bigint_toString(value, 10) + 'n';
   if (Porffor.type(value) == Porffor.TYPES.symbol) return Porffor.callThis(__Symbol_prototype_toString, value);
-  if (Porffor.type(value) == Porffor.TYPES.function) return '[Function: ' + (__Porffor_functionName(value) || '(anonymous)') + ']';
+  if (Porffor.type(value) == Porffor.TYPES.function) return __Porffor_functionText(value);
   if (Porffor.type(value) == Porffor.TYPES.number) if (Object.is(value, -0)) return '-0';
 
   if (Porffor.type(value) == Porffor.TYPES.array) {

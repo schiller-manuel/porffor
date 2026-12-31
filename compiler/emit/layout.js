@@ -364,7 +364,8 @@ export class Layout {
         f.absent = c.late;
         f.av = c.late ? join(objOf(c.proto), UNDEF) : objOf(c.proto);
         f.def = UNDEF;
-        if (up) this.union(up, f); else this.group(up = f).rep = 'ref';
+        if (!isTyped(c.proto)) this.group(f);
+        else if (up) this.union(up, f); else this.group(up = f).rep = 'ref';
       }
       if (!c.extra || isBot(c.extra.av)) continue;
       const f = c.more = new Field('#more', c);

@@ -156,7 +156,7 @@ export class Linker {
   newFunc({ name, params, retType, program, ...rest }) {
     // one shape
     const f = {
-      jsName: undefined, strict: undefined, async: undefined, generator: undefined, arrow: undefined, constr: undefined, onlyConstr: undefined, method: undefined, unit: undefined, part: undefined, keepsThis: undefined,
+      jsName: undefined, strict: undefined, async: undefined, generator: undefined, arrow: undefined, constr: undefined, onlyConstr: undefined, standsFor: undefined, method: undefined, unit: undefined, part: undefined, keepsThis: undefined,
       indirect: undefined, loops: undefined, once: undefined, cold: undefined, huge: undefined, hasAwait: undefined, coroFrame: undefined, coroInit: undefined, guard: undefined, tried: undefined, tries: undefined, handled: undefined, calm: undefined,
       ...rest, name: program ? this.entryName : name, topLevel: !!program || !!rest.part, index: this.funcs.length, params, retType, internal: !!rest.internal, body: [],
       jsLength: rest.jsLength ?? 0, returnType: program ? TYPES.undefined : undefined

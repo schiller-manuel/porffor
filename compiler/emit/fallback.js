@@ -991,7 +991,7 @@ export default (Body, Emitter) => {
   E.stand = function (fn) {
     let f = (this.stands ??= new Map()).get(fn);
     if (f) return f;
-    this.stands.set(fn, f = this.link.newFunc({ name: `${fn.name || 'anonymous'}_stand`, jsName: fn.jsName, jsLength: 0, params: [ { name: '#newtarget', type: C.jsval }, { name: '#this', type: C.jsval } ], retType: C.jsval, constr: true, strict: true, onlyConstr: !!fn.cls }));
+    this.stands.set(fn, f = this.link.newFunc({ name: `${fn.name || 'anonymous'}_stand`, jsName: fn.jsName, jsLength: 0, params: [ { name: '#newtarget', type: C.jsval }, { name: '#this', type: C.jsval } ], retType: C.jsval, constr: true, strict: true, onlyConstr: !!fn.cls, standsFor: fn }));
     this.link.useFunction(f);
     const b = this.scratch(f);
     b.line('return JV_UNDEFINED;');
@@ -1012,15 +1012,35 @@ export default (Body, Emitter) => {
       const r = { av: OBJECT, rep: 'box', code: 'r' };
       for (const c of layout.types) if (c.printed) {
         b.line(`case ${c.cid}: {`);
-        if (c.kind === 'func') { b.line(`return ${FUNC_B} | \x01R${this.stand(c.fn).index}\x01; }`); continue; }
-        const made = b.gen(c.kind === 'array' ? { type: 'ArrayExpression', elements: [] } : c.kind === 'regexp' ? { type: 'NewExpression', callee: ident('RegExp'), arguments: [ literal(c.source), literal(c.flags) ] } : { type: 'ObjectExpression', properties: [] });
+        const shown = f => f.exists && f.e && f.stored && !isPrivate(f.name), stand = c.kind === 'func' && this.stand(c.fn);
+        // the one that stands for all made by the same code has neither properties nor a parent
+        const name = stand && c.fields.get('name'), parent = stand && c.fn.cls && (c.protoSlot || c.proto && !c.proto.realm);
+        if (stand && !parent && !name?.exists && ![ ...c.fields.values() ].some(shown)) { b.line(`return ${FUNC_B} | \x01R${stand.index}\x01; }`); continue; }
+        const made = stand ? { code: `${FUNC_B} | porf_fn_new(\x01I${stand.index}\x01, 0)` } : b.gen(c.kind === 'array' ? { type: 'ArrayExpression', elements: [] } : c.kind === 'regexp' ? { type: 'NewExpression', callee: ident('RegExp'), arguments: [ literal(c.source), literal(c.flags) ] } : { type: 'ObjectExpression', properties: [] });
         if (c.kind === 'regexp') { b.line(`return ${made.code}; }`); continue; }
         b.line(`r = copy_to[copy_depth++] = ${made.code};`);
+        if (name?.exists && !shown(name)) b.builtinVoid('__Porffor_object_define', [ r, this.constV('name'), b.source(c, 'name', 'o').v, this.constV(0b0010) ]);
+        if (parent) {
+          const up = b.parent(c, 'o').v;
+          b.line(`{ u64 up = ${this.conv(up, 'box')};`);
+          for (const p of up.av.o) if (isTyped(p)) b.line(`if (ISTYPED(up) && CID((u32)up) == ${p.cid}) up = ${FUNC_B} | \x01R${this.stand(p.fn).index}\x01;`);
+          b.builtinVoid('__Porffor_object_setPrototype', [ r, { av: ANY, rep: 'box', code: 'up' } ]);
+          b.line('}');
+        }
         let maker = c.kind === 'object' && c.ctor ? c.proto?.fields.get('constructor')?.av.o[0] : null;
         if (c.heir) for (let p = c.proto; p && !maker; p = p.proto) maker = p.fields.get('constructor')?.av.o.find(x => x.fields.get('prototype')?.av.o.includes(p));
-        if (maker?.fn?.name) {
-          const f = { av: ANY, rep: 'box', code: `(${FUNC_B} | \x01R${this.stand(maker.fn).index}\x01)` };
+        const from = !stand && (c.ctor || c.heir) && c.proto && !c.proto.realm && !c.late && (c.up || c.proto.single) ? b.parent(c, 'o').v : null;
+        const renamed = from && c.ctor && isTyped(c.proto) && maker?.fn && isTyped(maker) && maker.fields.get('name')?.exists;
+        if (from && !isTyped(c.proto)) b.builtinVoid('__Porffor_object_setPrototype', [ r, from ]);
+        else if (maker?.fn?.name || renamed) {
+          const { index } = this.stand(maker.fn), f = { av: ANY, rep: 'box', code: `(${FUNC_B} | \x01R${index}\x01)` };
+          if (renamed) {
+            b.line(`{ const u64 f = ${FUNC_B} | porf_fn_new(\x01I${index}\x01, 0);`);
+            f.code = 'f';
+            b.builtinVoid('__Porffor_object_define', [ f, this.constV('name'), b.source(maker, 'name', this.conv(b.source(c.proto, 'constructor', this.conv(from, 'ref')).v, 'ref')).v, this.constV(0b0010) ]);
+          }
           b.builtinVoid('__Porffor_object_setPrototype', [ r, b.gen(member(b.operand(f), 'prototype')) ]);
+          if (renamed) b.line('}');
         }
         if (c.kind === 'array') {
           const g = layout.group(c.elem), rep = layout.repOf(g);
@@ -1030,12 +1050,14 @@ export default (Body, Emitter) => {
           b.line('}');
           if (c.match) for (const [ key, v ] of [ [ 'index', b.source(c, 'index', 'o').v ], [ 'input', b.source(c, 'input', 'o').v ], [ 'groups', this.constV(undefined) ] ])
             b.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(b.operand(r), key), right: b.operand(v) });
-        } else for (const f of c.ranked ? c.fields.values() : new Set([ ...[ ...c.insts ].sort((x, y) => y.props.size - x.props.size).flatMap(x => [ ...x.props.keys() ].map(k => c.fields.get(k)).filter(Boolean)), ...c.fields.values() ])) if (f.exists && f.e && f.stored && !isPrivate(f.name)) {
+        } else for (const f of c.ranked ? c.fields.values() : new Set([ ...[ ...c.insts ].sort((x, y) => y.props.size - x.props.size).flatMap(x => [ ...x.props.keys() ].map(k => c.fields.get(k)).filter(Boolean)), ...c.fields.values() ])) if (shown(f)) {
           b.line('{');
           b.line(`u64 x = ${this.conv(b.source(c, f.name, 'o').v, 'box')};`);
           if (f.absent) b.line('if (x != JV_UNDEFINED_BITS) {'); // may never have been set
           b.line(`x = ${self}(x);`);
-          b.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(b.operand(r), f.name), right: b.operand({ av: ANY, rep: 'box', code: 'x' }) });
+          const v = { av: ANY, rep: 'box', code: 'x' };
+          if (stand) b.builtinVoid('__Porffor_object_define', [ r, this.constV(f.name), v, this.constV(0b1110) ]);
+            else b.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(b.operand(r), f.name), right: b.operand(v) });
           b.line(f.absent ? '} }' : '}');
         }
         b.line('copy_depth--; return r; }');

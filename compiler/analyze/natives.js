@@ -651,7 +651,11 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
         if (y.match) { y.asked = y.input = true; if (a.now) (y.unnamed ??= new Set()).add(a.now); }
         if (y.accessors) { a.loosen(y); continue; }
         if (a.now && !a.frozen) (y.enumerated ??= new Set()).add(a.now);
-        if (y.ctor || y.heir) for (let p = y.proto; p && !p.realm; p = y.heir && p.proto) a.field(p, 'constructor'); // its name is printed
+        if (y.ctor || y.heir) for (let p = y.proto; p && !p.realm; p = y.heir && p.proto) {
+          // its name is printed
+          const { o } = a.read(a.field(p, 'constructor'));
+          if (y.ctor && o.some(x => x.fn && !V.isBot(a.read(a.field(x, 'name'))))) a.link(y, p);
+        }
         a.ownFields(y);
         for (const f of y.fields.values()) look(a.read(f));
         for (const s of [ y.elem, y.extra ]) if (s) look(a.read(s));
