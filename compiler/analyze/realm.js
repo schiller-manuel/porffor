@@ -115,6 +115,8 @@ natives['isNaN'] = (it, _, a) => isNaN(it.toNum(a[0]));
 natives['isFinite'] = (it, _, a) => isFinite(it.toNum(a[0]));
 for (const x of [ 'isInteger', 'isNaN', 'isFinite', 'isSafeInteger' ]) natives['Number.' + x] = (it, _, a) => Number[x](a[0]);
 
+// a set holds 0 where -0 was added, as the keys of maps are
+const unsigned = x => x === 0 ? 0 : x;
 const collection = type => (it, _, a, nt) => {
   if (!nt) it.throwError('TypeError', `Constructor ${type} requires 'new'`);
   if (it.get(it.realm[type + 'Prototype'], type.endsWith('Map') ? 'set' : 'add')?.native !== `${type}.prototype.${type.endsWith('Map') ? 'set' : 'add'}`) throw new Stop('another way to add');
@@ -126,7 +128,7 @@ const collection = type => (it, _, a, nt) => {
     if (map && !(x instanceof HObj)) it.throwError('TypeError', `Iterator value ${typeof x === 'symbol' ? 'Symbol()' : x} is not an entry object`);
     const k = map ? it.get(x, 0) : x;
     keep(it, type, k);
-    o.data.set(k, map ? it.get(x, 1) : x);
+    o.data.set(k, map ? it.get(x, 1) : unsigned(k));
   }
   return o;
 };
@@ -142,7 +144,7 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
   if (type.endsWith('Map')) {
     natives[type + '.prototype.get'] = (it, t, a) => held(it, t, type).get(a[0]);
     natives[type + '.prototype.set'] = (it, t, a) => { const list = held(it, t, type, true); keep(it, type, a[0]); list.set(a[0], a[1]); return t; };
-  } else natives[type + '.prototype.add'] = (it, t, a) => { if (!held(it, t, type).has(a[0])) { keep(it, type, a[0]); held(it, t, type, true).set(a[0], a[0]); } return t; };
+  } else natives[type + '.prototype.add'] = (it, t, a) => { if (!held(it, t, type).has(a[0])) { keep(it, type, a[0]); held(it, t, type, true).set(a[0], unsigned(a[0])); } return t; };
   if (type.startsWith('Weak')) continue;
   natives[type + '.prototype.forEach'] = (it, t, a) => {
     const list = held(it, t, type), going = t.changes;
