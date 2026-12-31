@@ -357,6 +357,8 @@ const PLAIN = { __proto__: null, host: /^length$/, array: /^(length|index|input|
 const WRAPPERS = { __proto__: null, String: STRING, Number: V.NUMBER, Boolean: BOOLEAN };
 // what is own and enumerable of these is known
 const LISTED = new Set([ 'object', 'func', 'array' ]);
+// bound functions can be given what has no meaning for functions
+const adorns = (x, key) => !!x.bound && !x.leaked && !isSymbolName(key) && !/^(\d.*|name|length|prototype|caller|arguments|__proto__)$/.test(key);
 // objects of the runtime have nothing of their own to list, given something they leak
 const nothingOwn = x => !!(x.held || x.gives || x.value || x.bound) && !x.insts.some(o => o.props.size);
 // whether listed says all it has
@@ -913,7 +915,7 @@ export class Analysis {
     if (y.realm) return this.listedNative(y, give);
     this.expose(y);
     this.asking(y);
-    if (y.kind === 'host') return;
+    if (y.kind === 'host' && !y.bound) return;
     if (this.now) (y.enumerated ??= new Set()).add(this.now);
     this.ownFields(y);
     for (const f of [ ...y.fields.values() ]) if (f.exists && f.listed && !isPrivate(f.name)) give(f.name, f.accessor ? this.gives(f, y) : this.read(f));
@@ -2869,7 +2871,7 @@ export class Analysis {
     if (o.f & NIL) this.throws('TypeError');
     if (o.f & O) { this.escape(v); this.writeName(key, v); this.unknown(); if (key === 'length') this.long(v); if (key === '__proto__') this.write(this.strays, ANY); }
     if (o.f & (S | NUM | BOOL | BIG | SYM)) this.throws('TypeError');
-    for (const x of o.o) if (x.kind === 'host' && !x.realm) this.loosen(x);
+    for (const x of o.o) if (x.kind === 'host' && !x.realm && !adorns(x, key)) this.loosen(x);
     for (const x of o.o) {
       if (x.kind === 'array' && key === 'length' && (v.f & ~(NUM | NZ) || v.o.length)) this.loosen(x);
       if (x.kind === 'array' && key === 'length') {
@@ -3956,24 +3958,26 @@ export class Analysis {
     if (t.sloppy && v.f & NIL) v = join(V.without(v, NIL), this.avOf(this.realm.global));
     return t.wraps && v.f & WRAPPED ? join(V.without(v, WRAPPED), OBJECT) : v;
   }
-  callBack(f, thisv, args) {
+  // e: what any number of further arguments can be
+  callBack(f, thisv, args, e = BOT) {
     if (this.quiet) return ANY;
-    if (f.f & O || f.o.some(x => x.kind !== 'func' && x.kind !== 'native' && !(x.bound && !x.leaked))) { this.escape(f); return this.callUnknown([ thisv, ...args ]); }
+    const many = !isBot(e);
+    if (f.f & O || f.o.some(x => x.kind !== 'func' && !(x.kind === 'native' && !(many && !SPREADS.has(x.native))) && !(x.bound && !x.leaked))) { this.escape(f); return this.callUnknown([ thisv, ...args, e ]); }
     const own = f.o.filter(x => x.kind === 'func'), at = this.now;
     for (const x of own) this.expose(x);
     return f.o.reduce((r, x) => {
-      if (x.kind === 'native') return join(r, at ? generalCall(this, at.c, asCall(at.i), x.native, thisv, taken(x.native, args), false) : ANY);
-      return x.bound ? join(r, this.callBound(x, args)) : r;
-    }, this.callKnown(own, thisv, args));
+      if (x.kind === 'native') return (many ? [ args, [ ...args, e, e ] ] : [ args ]).reduce((r, l) => join(r, at ? generalCall(this, at.c, asCall(at.i), x.native, thisv, taken(x.native, l), false) : ANY), r);
+      return x.bound ? join(r, this.callBound(x, args, e)) : r;
+    }, many ? own.reduce((r, x) => join(r, this.callKnown([ x ], thisv, this.manyArgs(x.fn, args, e))), BOT) : this.callKnown(own, thisv, args));
   }
-  callBound(x, args) {
+  callBound(x, args, e = BOT) {
     this.asking(x);
-    if (x.bound.takes) { this.write(x.bound.takes, args[0] ?? UNDEF); if (x.bound.settles) this.settle(args[0] ?? UNDEF); return UNDEF; }
+    if (x.bound.takes) { const v = args[0] ?? join(e, UNDEF); this.write(x.bound.takes, v); if (x.bound.settles) this.settle(v); return UNDEF; }
     // when it can be bound to itself, there is no telling how many arguments that adds
     if (x.calling) this.loosen(x);
-    if (x.leaked) return this.callUnknown(args);
+    if (x.leaked) return this.callUnknown([ ...args, e ]);
     x.calling = true;
-    try { return this.callBack(this.read(x.bound.f), this.read(x.bound.self), [ ...x.bound.args.map(s => this.read(s)), ...args ]); } finally { x.calling = false; }
+    try { return this.callBack(this.read(x.bound.f), this.read(x.bound.self), [ ...x.bound.args.map(s => this.read(s)), ...args ], e); } finally { x.calling = false; }
   }
   methodOf(c, i, f, recv, args, key) {
     if (f.f & O) return this.callUnknown([ recv, f, ...args ]);
@@ -4388,7 +4392,7 @@ export class Analysis {
     for (const x of [ ...f.o, ...list.o ]) if (known(x)) this.expose(x);
     return this.callMany(c, i, f, thisv, this.many(this.elementsOf(c, list)), true);
   }
-  callMany(c, i, f, thisv, { args, lead, of }, any = this.callsAny(f)) {
+  callMany(c, i, f, thisv, { e, args, lead, of }, any = this.callsAny(f)) {
     let r = BOT;
     const n = this.node(c.general ?? c, i), tells = v => { for (const x of v.o) this.asking(x); return v.o.some(isTyped) || !(v.f & O) && (v.f & ~NIL) !== 0; };
     // a version of its own would know no more than the general one
@@ -4402,7 +4406,8 @@ export class Analysis {
         r = join(r, (any || n.blind) && !isTyped(x) ? this.callKnown([ x ], thisv, own.args) : this.invoke(c, i, one, thisv, own.args, own.lits, UNDEF, null));
       } else if (x.some && x.native !== '*') r = join(r, generalCall(this, c, i, x.native, thisv, [ 0, 1, 2, 3 ].map(k => join(args[k] ?? UNDEF, UNDEF)), false));
         else if (SPREADS.has(x.native) || !any && !f.f && f.o.length === 1 && PRINTS.test(x.native)) for (const l of [ lead, args ]) r = join(r, (any ? generalCall : nativeCall)(this, c, i, x.native, thisv, l, false));
-        else if (known(x) && !x.bound) this.throws('TypeError');
+        else if (x.bound && !x.leaked) r = join(r, this.callBound(x, lead, e));
+        else if (known(x)) this.throws('TypeError');
         else r = join(r, this.callUnknown([ thisv, ...args, one ]));
     }
     return r;
