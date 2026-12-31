@@ -3800,11 +3800,15 @@ export class Analysis {
       if (o.kind === 'array' && this.goneOver(o)) { this.loosen(o); this.unknown(); r = join(r, ANY); }
         else if (V.isWalked(o)) r = join(r, this.stepped(o));
         else if (o.gives && !o.leaked && this.plainIterators()) { this.resumes(o); r = join(r, this.read(o.gives)); }
-        else if ((known(o) || isKnownPromise(o)) && this.contains(o, this.ITERATOR) === false) { this.expose(o); this.throws('TypeError'); }
-        else if (o.kind === 'native' && !this.field(o, this.ITERATOR).exists && isBot(this.wildAt(this.ITERATOR)) && V.constOf(this.lookup(this.clsOf(this.realm.FunctionPrototype), this.ITERATOR))) this.throws('TypeError');
+        else if (!this.iterates(o)) { if (o.kind !== 'native') this.expose(o); this.throws('TypeError'); }
         else { this.loosen(o); this.unknown(); r = join(r, ANY); }
     }
     return r;
+  }
+  // whether there can be something to go over it with
+  iterates(o) {
+    if (o.kind === 'native') return this.field(o, this.ITERATOR).exists || !isBot(this.wildAt(this.ITERATOR)) || !V.constOf(this.lookup(this.clsOf(this.realm.FunctionPrototype), this.ITERATOR));
+    return !known(o) && !isKnownPromise(o) || this.contains(o, this.ITERATOR) !== false;
   }
   // what comes from going over it, how: as keys(), values() or entries() do
   stepped(o, how = o.type === 'Map' ? 'entries' : 'values', node = null) {

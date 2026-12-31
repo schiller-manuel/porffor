@@ -105,20 +105,20 @@ export default B => {
     });
   };
 
-  const NONE = { typed: false, array: false, str: false, other: false, own: [], record: false, bad: 0 };
+  const NONE = { typed: false, array: false, str: false, other: false, own: [], record: false, bad: false };
   // kinds: 0 typed array, 1 array, 2 string, 3 anything else through its iterator, from 4 on those of own
-  const kinds = (av, how) => {
+  B.kindsOf = function (av, how) {
     const typed = av.o.some(isTyped), all = (av.f & O) !== 0, rest = av.o.filter(x => !isTyped(x)), array = all || rest.some(x => x.kind === 'array');
     const own = all ? [] : [ ...new Set(rest.filter(x => x.kind === 'host' && isWalked(x)).map(x => x.type)) ];
-    const other = all || rest.some(x => x.kind !== 'array' && !own.includes(x.type));
-    return { typed, array, str: (av.f & (S | O)) !== 0, other, own, bad: av.f & ~(S | O), record: other || array && how === null };
+    const others = rest.filter(x => x.kind !== 'array' && !own.includes(x.type)), other = all || others.some(x => this.a.iterates(x));
+    return { typed, array, str: (av.f & (S | O)) !== 0, other, own, bad: (av.f & ~(S | O)) !== 0 || others.length > 0, record: other || array && how === null && this.link.ownArrayIterator() };
   };
   const onlyText = ({ typed, array, str, own, record }) => str && !typed && !array && !own.length && !record;
   const tagged = (b, type) => `ISTAG(${b}, ${type})`;
   const sole = ({ typed, array, str, own, bad, record }) => !record && !bad && typed + array + str + own.length === 1;
   const tests = (em, b, { typed, array, str, own }) => [ typed && [ `ISTYPED(${b})`, 0 ], array && [ tagged(b, TYPES.array), 1 ], str && [ `ISSTR(${b})`, 2 ], ...own.map((x, n) => [ tagged(b, em.hostType(x)), 4 + n ]) ].filter(Boolean);
   // how: as keys(), values() or entries() of it do
-  B.iterOn = (id, av, how) => { const k = kinds(av, how); return { k, kind: `ik${id}`, of: `io${id}`, at: `ii${id}`, val: `iv${id}`, char: onlyText(k) && `ic${id}`, list: `iq${id}`, half: `iw${id}`, elem: `ie${id}`, how, av }; };
+  B.iterOn = function (id, av, how) { const k = this.kindsOf(av, how); return { k, kind: `ik${id}`, of: `io${id}`, at: `ii${id}`, val: `iv${id}`, char: onlyText(k) && `ic${id}`, list: `iq${id}`, half: `iw${id}`, elem: `ie${id}`, how, av }; };
   // what i iterates: the value, or what its own iterator makes
   B.over = function (i, v) { const to = this.a.opens(this.v, i, v.av); return to ? { av: to.av, rep: isBot(to.av) ? 'x' : 'box', code: `io${i.id}`, i } : v; };
   B.open = function (i, v) {
@@ -267,7 +267,7 @@ export default B => {
     let x = this.walked.get(g);
     if (!x) {
       const [ from ] = g.a, walks = this.walks(from), base = walks ? from.a[0] : from, how = walks ? from.x.key : null, av = walks ? withFlags(this.av(base), 0) : this.over(g, { av: this.av(base) }).av;
-      this.walked.set(g, x = { base, how, args: av.f === ARGS, ...kinds(av, how) });
+      this.walked.set(g, x = { base, how, args: av.f === ARGS, ...this.kindsOf(av, how) });
     }
     return x;
   };
@@ -376,7 +376,7 @@ export default B => {
   B.countOf = function (v, how) {
     if (v.av.f === ARGS) return this.c.argcs ? 'targc' : String(this.c.list.length);
     if (v.i && this.placed(v.i) || v.av.o.some(x => isTyped(x) && x.kind !== 'array')) return '0';
-    const k = kinds(v.av, how), only = sole(k), b = only ? this.em.conv(v, 'box') : this.temp('u64', this.em.conv(v, 'box')), list = tests(this.em, b, k).map(([ t, n ]) => [ t, count(b, n, k.own[n - 4]) ]);
+    const k = this.kindsOf(v.av, how), only = sole(k), b = only ? this.em.conv(v, 'box') : this.temp('u64', this.em.conv(v, 'box')), list = tests(this.em, b, k).map(([ t, n ]) => [ t, count(b, n, k.own[n - 4]) ]);
     return only ? list[0][1] : `(${list.map(([ t, n ]) => `${t} ? ${n} : `).join('')}0)`;
   };
   // how much an array literal gets after its own elements, and after those of u, as far as that can be told by now
