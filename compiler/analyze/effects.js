@@ -602,7 +602,18 @@ export const OTHERS = {
     for (const x of names) { a.open(x); if (x.elem && a.read(x.elem).o.length) return null; }
     try { return written(a, c, i, v, withFlags(by, 0, f)); } catch (e) { if (e !== GENERAL) throw e; return null; }
   },
-  'JSON.parse': (a, c, i, t, args) => { if (args.length > 1) return null; plain(a, args); a.unknown(); return ANY; }
+  'JSON.parse': (a, c, i, t, args) => {
+    if (args.length > 1) return null;
+    plain(a, args);
+    a.unknown();
+    const list = a.arrayAt(i.x.node, 'json'), record = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'json');
+    const v = [ NULL, BOOLEAN, NUMBER, STRING, objOf(list), objOf(record) ].reduce(join);
+    a.expose(list);
+    a.expose(record);
+    a.write(list.elem, v);
+    a.setAny(record, v, STRING);
+    return v;
+  }
 };
 // the ones of Reflect tell whether it worked, and take nothing but objects
 for (const [ x, gives ] of [ [ 'getOwnPropertyDescriptor' ], [ 'getPrototypeOf' ], [ 'defineProperty', BOOLEAN ], [ 'setPrototypeOf', BOOLEAN ] ]) OTHERS['Reflect.' + x] = (a, c, i, t, args) => {
