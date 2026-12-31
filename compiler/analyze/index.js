@@ -2841,6 +2841,12 @@ export class Analysis {
           }
       }
     } else r = p.realm && (p.loose || p.anyName) ? r : this.wild(p, key) ? this.read(p.extra) : BOT;
+    // what it has besides its fields
+    if (p !== o && !p.realm && (p.kind === 'array' ? /^(0|[1-9]\d*)$/.test(key) : p.kind === 'func' && (key === 'name' || key === 'length'))) {
+      this.expose(o);
+      this.expose(p);
+      r = join(r, p.kind === 'array' ? this.read(p.elem) : this.lookup(p, key, c, i, recv));
+    }
     if (p.anyAccess && this.wild(p, key)) { const g = this.read(p.anyAccess.getter); if (!isBot(g)) r = join(r, this.callBack(g, receiver(recv), [])); }
     if (f.exists && !f.absent) return r;
     const list = this.protosOf(p);
