@@ -520,7 +520,7 @@ const table = {
     b.line(`if (${k}) ${s} = str_append(${s}, ${sep});`);
     if (codes) b.line(`if (${k} >= LEN(${a.code})) continue;`);
     const x = b.temp('u64', b.em.conv({ av: a.elem, rep: a.rep, code: `M(${b.em.struct(a.slot)}, ELS(${a.code}), 8 + ${k} * ${SIZE[a.rep]})` }, 'box'));
-    b.line(`if (!ISNIL(${x})) ${s} = str_append(${s}, ${a.elem.o.length || a.elem.f & (O | SYM) ? `${b.em.typedStr()}(${x})` : `box_str(${x})`});`);
+    b.line(`if (!ISNIL(${x})) ${s} = str_append(${s}, ${a.elem.o.length || a.elem.f & O ? `${b.em.typedStr()}(${x})` : `box_str(${x})`});`);
     b.line('}');
     if (nested) b.line('porf_join_leave(); }');
     if (a.rep === 'box') b.line(`${s} = str_seal(${s}); }`);

@@ -884,7 +884,7 @@ export default (Body, Emitter) => {
     return this.helper('#typed_str', [ { name: '#o', type: C.u64 } ], C.u64, b => {
       const { layout } = this;
       b.line('if (!ISTYPED(to)) {');
-      b.line('if (!ISOBJECT(to)) return box_str(to);');
+      b.line(`if (!ISOBJECT(to)) return ${this.anyStr()}(to);`);
       b.line(`return ${this.conv(b.builtin('__ecma262_ToString', [ { av: OBJECT, rep: 'box', code: 'to' } ], STRING), 'box')};`);
       b.line('}');
       b.line('const u32 o = (u32)to; u64 r = EMPTY_B;');
