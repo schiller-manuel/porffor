@@ -2468,12 +2468,9 @@ export class Body {
       this.line(`if (UNLIKELY(${v.rep === 'ref' ? `${v.code} > 1` : `${v.av.f & NUM && /^\w+$/.test(v.code) ? `!ISNUM(${v.code}) && ` : ''}ISOBJECT(${v.code})`})) ${this.exit(i)}`);
       return this.assign(i, { ...v, av: withFlags(v.av, -1, []) });
     }
-    const done = v => this.assign(i, v);
-    this.toPrimitive(i, v, i.x, !i.numeric ? done : v => {
-      if (v.av.f & SYM) this.line(`if (UNLIKELY(${this.hasType(v, 'symbol')})) ${this.throwText('TypeError', 'Cannot convert a Symbol value to a number')}`);
-      done(v);
-    });
+    this.toPrimitive(i, v, i.x, v => { if (i.numeric) this.refuseSymbol(v); this.assign(i, v); });
   }
+  refuseSymbol(v) { if (v.av.f & SYM) this.line(`if (UNLIKELY(${this.hasType(v, 'symbol')})) ${this.throwText('TypeError', 'Cannot convert a Symbol value to a number')}`); }
   primitive(i, v, hint) {
     if (!v.av.o.length && !(v.av.f & O)) return v;
     let av = withFlags(v.av, ~O, []);
@@ -3232,6 +3229,8 @@ const tidy = s => s.replace(/\b(?:porf_unpack|up_obj|up_num)\((?:porf_pack|pk_ob
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) JV_UNDEFINED_BITS\b/g, `$1.type $2 ${TYPES.undefined}`)
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) NULL_B\b/g, (_, x, op) => `${op === '==' ? '' : '!'}JISNULL(${x})`)
   .replace(/\((?:porf_pack|pk_obj|pk_num)\((\w+)\) >> 43\) == \(PROXY_B >> 43\)/g, `$1.type == ${TYPES.proxy}`)
+  // the other way around clang warns about the parentheses around it
+  .replace(/\((?:porf_pack|pk_obj|pk_num)\((\w+)\) >> 43\) == \((0x[0-9a-f]+)ull >> 43\)/g, (_, x, bits) => `${Number(BigInt(bits) >> 43n & 0xFFn)} == ${x}.type`)
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) TDZ_B\b/g, `$1.type $2 ${TYPES.__porffor_closureenv}`)
   .replace(/\(u32\)(?:porf_pack|pk_obj|pk_num)\((\w+)\)/g, '(u32)$1.val');
 // of C's types

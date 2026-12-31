@@ -430,12 +430,19 @@ export default (Body, Emitter) => {
     return o.code;
   };
   B.genericPrimitive = function (i, v, hint, done) {
-    const t = this.temp('jsval', unpacked(this.em.conv(v, 'box'))), x = `porf_pack(${t})`;
+    const t = this.temp('jsval', unpacked(this.em.conv(v, 'box'))), x = `porf_pack(${t})`, number = hint !== 'string' && (v.av.f & (NUM | O)) !== 0;
+    // most often it is one, and arithmetic asks for that anyway
+    if (number) this.line(`if (${i.numeric ? `UNLIKELY(!JISNUM(${t}))` : `!JISNUM(${t})`}) {`);
     this.line(`if (JMAYOBJECT(${t})) {`);
     this.line(`${t} = porf_unpack(${this.builtin(`__ecma262_ToPrimitive${hint === 'string' ? '_String' : hint === 'number' ? '_Number' : ''}`, hint === 'string' || hint === 'number' ? [ { ...v, rep: 'box', code: x } ] : [ { ...v, rep: 'box', code: x }, this.em.constV(undefined) ], PRIMITIVE).code});`);
     this.refresh(i);
     this.line('}');
-    done({ av: PRIMITIVE, rep: 'box', code: x, done: true });
+    const r = { av: PRIMITIVE, rep: 'box', code: x, done: true };
+    if (number) {
+      if (i.numeric) this.refuseSymbol(r);
+      this.line('}');
+    }
+    done(number && i.numeric ? { ...r, av: withFlags(PRIMITIVE, ~SYM, []) } : r);
   };
   E.callable = function () {
     return this.helper('#callable', [ { name: '#v', type: C.u64 } ], C.i32, b => {
