@@ -370,6 +370,13 @@ const table = {
     return x.rep === 'f64' ? dbl(`fabs(${x.code})`) : { av: NUMBER, rep: 'i64', code: `llabs((i64)${x.code})` };
   },
   'Math.pow': (b, i, t, args) => dbl(b.power(arg(b, args, 0), arg(b, args, 1))),
+  'Math.hypot': (b, i, t, args) => {
+    if (!args.length) return b.em.constV(0);
+    const l = args.map(x => b.f64(x));
+    if (l.length === 1) return dbl(`fabs(${l[0]})`);
+    extra(b, HYPOT);
+    return dbl(l.length === 2 ? `js_hypot(${l.join(', ')})` : `js_hypot_of((double[]){ ${l.join(', ')} }, ${l.length})`);
+  },
   'Math.atan2': (b, i, t, args) => dbl(`atan2(${b.f64(arg(b, args, 0))}, ${b.f64(arg(b, args, 1))})`),
   'Math.clz32': (b, i, t, args) => { const x = b.temp('u32', `(u32)${b.int32(arg(b, args, 0))}`); return i32(`(${x} ? __builtin_clz(${x}) : 32)`, int(0, 32)); },
   'Math.fround': (b, i, t, args) => dbl(`(double)(float)${b.f64(arg(b, args, 0))}`),
@@ -911,6 +918,33 @@ for (const x in ELEMENTS) table[x] = (b, i, t, [ list ]) => {
   return r;
 };
 
+// see __Math_hypot
+const HYPOT = `
+static NOINLINE double js_hypot_of(const double* l, int n) {
+  double most = 0, sum = 0, rest = 0;
+  int nan = 0;
+  for (int i = 0; i < n; i++) {
+    const double x = fabs(l[i]);
+    if (x > most) most = x;
+    nan |= x != x;
+  }
+  if (most == INFINITY) return INFINITY;
+  if (nan) return NAN;
+  if (most == 0) return 0;
+  for (int i = 0; i < n; i++) {
+    const double part = fabs(l[i]) / most, more = part * part - rest, next = sum + more;
+    rest = next - sum - more;
+    sum = next;
+  }
+  return sqrt(sum) * most;
+}
+static inline double js_hypot(double x, double y) {
+  x = fabs(x); y = fabs(y);
+  const double all = x + y, most = x > y ? x : y;
+  if (UNLIKELY(!(all > 0 && all < INFINITY))) return js_hypot_of((double[]){ x, y }, 2);
+  x /= most; y /= most;
+  return sqrt(x * x + y * y) * most;
+}`;
 const REJOIN = `
 // the parts between one text with another one between them
 static NOINLINE u64 str_rejoin(u64 s, u64 from, u64 to) {
