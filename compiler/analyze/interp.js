@@ -237,7 +237,7 @@ export class Interp {
       if (typeof o === 'string') {
         if (key === 'length') return o.length;
         const i = typeof key === 'number' ? key : /^(0|[1-9]\d*)$/.test(key) ? +key : -1;
-        if (i >= 0 && Number.isInteger(i)) return i < o.length ? o[i] : undefined;
+        if (i >= 0 && i < o.length && Number.isInteger(i)) return o[i];
       }
       holder = this.protoOfPrimitive(o);
     } else if (o.kind === 'array') {

@@ -1984,8 +1984,9 @@ export class Body {
       this.line('}');
     }, o => {
       const text = (o, k) => this.assign(i, { av: join(STRING, UNDEF), rep: 'box', code: this.char(i) || o.slice ? this.charAt(o, this.index(k), -1) : `str_at(${o.code}, ${this.index(k)})` });
-      if (o.av.f === S && !o.av.o.length && !(k.av.f & ~(NUM | NZ)) && !k.av.o.length) return skip ? undefined : text(o, k);
-      if (o.av.f & S && k.av.f & NUM && !skip) {
+      const inherits = this.a.inheritNumbers();
+      if (!inherits && o.av.f === S && !o.av.o.length && !(k.av.f & ~(NUM | NZ)) && !k.av.o.length) return skip ? undefined : text(o, k);
+      if (!inherits && o.av.f & S && k.av.f & NUM && !skip) {
         const kn = k.rep === 'box' ? `ISNUM(${k.code})` : k.av.f & U ? `${k.rep === 'ti' ? k.code : `BD(${k.code})`} != UNDEF_N` : '1';
         this.line(`if (${o.av.f === S && !o.av.o.length ? kn : `ISSTR(${this.em.conv(o, 'box')}) && ${kn}`}) {`);
         text(o, { ...k, av: withFlags(k.av, NUM | NZ, []) });

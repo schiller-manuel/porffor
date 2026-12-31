@@ -429,10 +429,10 @@ export const generalCall = (a, c, i, name, thisv, args, isNew) => {
     const unknown = to.f & O || to.o.some(x => x.kind !== 'object' && !x.realm);
     if (at.sym) a.defines(V.symbolName(at.sym));
     if (unknown) if (typeof k?.v === 'string') a.writeName(k.v, V.ANY); else a.strew(k ? at : V.ANY, V.ANY);
-    if (typeof k?.v === 'string') {
+    if (typeof k?.v === 'string' || typeof k?.v === 'number') {
       const d = args[2], live = half || d && (d.f & O || d.o.some(c => c.fields.has('get') || c.fields.has('set')));
       for (const x of own) {
-        const f = a.field(x, k.v);
+        const f = a.field(x, String(k.v));
         if (live) { a.accessor(f); a.write(f.getter, V.ANY); a.write(f.setter, V.ANY); }
         a.writeField(f, V.ANY);
       }

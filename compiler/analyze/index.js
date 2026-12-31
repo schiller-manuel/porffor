@@ -467,6 +467,7 @@ export class Analysis {
     this.mergeAt = 0;
     this.empties = new Set(); // calls that give a new object without fields
     this.above = []; // indexes in what arrays inherit from
+    this.beneath = []; // names of numbers in what primitives inherit from
     this.exposing = false;
 
     // names of properties unknown code can see, and the calls of unknown methods by name
@@ -668,6 +669,13 @@ export class Analysis {
     for (const f of this.above) { const v = this.read(f); r = join(r, f.accessor ? ANY : v); }
     return r;
   }
+  // what primitives give for numbers that aren't theirs
+  besides() {
+    for (const f of this.beneath) this.escape(this.read(f));
+    this.asking(this.clsOf(this.realm.ObjectPrototype));
+    return this.inheritNumbers() ? ANY : UNDEF;
+  }
+  inheritNumbers() { return this.beneath.length > 0 || !!this.clsOf(this.realm.ObjectPrototype).anyName; }
   nth(x, k) {
     const n = constOf(k)?.v;
     if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) return null;
@@ -1096,8 +1104,12 @@ export class Analysis {
     c.fieldsOf = c.insts.length;
     for (const o of c.insts) for (const k of o.props.keys()) this.field(c, k);
   }
-  // what is not in an array is looked for in these
+  // what is not in an array or a primitive is looked for in these
   indexed(f) {
+    if (f.cls.realm && isNumber(f.name) && !this.beneath.includes(f) && (f.cls.single === this.realm.ObjectPrototype || this.primitiveProto(-1).includes(f.cls))) {
+      this.beneath.push(f);
+      for (const x of new Set(this.clones.values())) for (const i of x.ssa.instrs) if (i.op === 'getelem') this.push(this.node(x, i));
+    }
     if (!f.cls.realm || !isNumber(f.name) || f.cls.single !== this.realm.ArrayPrototype && f.cls.single !== this.realm.ObjectPrototype || this.above.includes(f)) return;
     this.above.push(f);
     for (const x of new Set(this.clones.values())) for (const i of x.ssa.instrs) if (i.op === 'getelem' || i.op === 'callm' || i.op === 'call') this.push(this.node(x, i));
@@ -3220,10 +3232,10 @@ export class Analysis {
     }
     if (o.f & S) {
       r = join(r, numeric || k.f & S || other ? V.CHARACTER : BOT);
-      if (!(o.s && !(k.f & ~(I | NZ)) && !k.o.length && k.lo >= 0 && o.s.every(s => k.hi < s.length))) r = join(r, UNDEF);
+      if (!(o.s && !(k.f & ~(I | NZ)) && !k.o.length && k.lo >= 0 && o.s.every(s => k.hi < s.length))) r = join(r, this.besides());
       if (named & ~U) r = join(r, LENGTH);
     }
-    if (o.f & (NUM | BOOL | BIG | SYM)) r = join(r, UNDEF);
+    if (o.f & (NUM | BOOL | BIG | SYM)) r = join(r, this.besides());
     if (named & ~U) for (const p of this.primitiveProto(o.f)) r = join(r, this.anyProp(p, k));
     for (const x of o.o) {
       if (x.kind === 'array') {
