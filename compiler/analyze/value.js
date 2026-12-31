@@ -422,6 +422,7 @@ export const compare = (op, a, b) => {
   return r === true && (x.f | y.f) & NAN ? null : r;
 };
 const equal = (loose, a, b) => {
+  if (a.sym && b.sym) return a.sym === b.sym;
   const f = a.f | b.f;
   if (f & (O | BIG | SYM)) {
     if (loose) return null;
@@ -476,7 +477,9 @@ export const refine = (how, a, b) => {
     case '===': case '==': {
       const loose = how === '==';
       if ((b.f & ~NIL) === 0 && !b.o.length) return withFlags(a, loose ? NIL : b.f, NO_OBJS);
+      if (a.sym && b.sym) return a.sym === b.sym ? a : BOT;
       if (loose) return a;
+      if (b.sym) return a.f & SYM ? b : BOT;
       let r = withFlags(a, (b.f & NUM ? b.f | NUM | NZ : b.f) & ~NAN, common(a, b));
       if (r.f & (I | D) && !(b.f & (I | D))) r = without(r, I | D | NZ);
       if (r.f & (I | D)) {
@@ -497,6 +500,7 @@ export const refine = (how, a, b) => {
     case '!==': case '!=': {
       if ((b.f & ~NIL) === 0 && !b.o.length) return without(a, how === '!=' ? NIL : b.f === U || b.f === N ? b.f : 0);
       if (how === '!==' && !b.o.length && (b.f === T || b.f === F)) return without(a, b.f);
+      if (a.sym && a.sym === b.sym) return BOT;
       const c = constOf(b);
       if (c && typeof c.v === 'number' && a.f & I && !(a.f & D) && a.lo < a.hi) {
         if (a.lo === c.v) return new AV(a.f, a.lo + 1, a.hi, a.s, a.o, a.inst);
