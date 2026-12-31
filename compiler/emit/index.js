@@ -663,7 +663,7 @@ export class Body {
     this.temps = 0;
     this.fast = slow !== null;
     // all are set here so objects have one shape
-    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.catches = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
+    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.catches = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.heldIn = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
     this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.spots = this.unsure = this.small = this.tests = this.places = this.laters = this.part = this.handlers = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
@@ -685,7 +685,7 @@ export class Body {
     b.reps = this.reps; b.lows = this.lows; b.wides = this.wides; b.chars = this.chars; b.slices = this.slices; b.hits = this.hits; b.made = this.made; b.exits = this.exits; b.temps = this.temps; b.fast = this.fast;
     b.f = this.f; b.first = this.first; b.used = this.used; b.at = this.at; b.out = this.out; b.liveIn = this.liveIn; b.catches = this.catches;
     b.tracked = this.tracked; b.folded = this.folded; b.loops = this.loops; b.depths = this.depths; b.views = this.views; b.extended = this.extended;
-    b.growing = this.growing; b.spares = this.spares; b.tried = this.tried; b.tabled = this.tabled; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
+    b.growing = this.growing; b.heldIn = this.heldIn; b.spares = this.spares; b.tried = this.tried; b.tabled = this.tabled; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
     b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
     b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on; b.handed = this.handed; b.starts = this.starts;
     b.safe = this.safe; b.small = this.small; b.tests = this.tests; b.keeps = this.keeps; b.places = this.places;
@@ -2548,13 +2548,15 @@ export class Body {
         const d = this.a.rootEnv(this.av(i));
         if (!this.layout.dynamic(d)) return;
         this.line(`v${i.id} = ALLOC(${d.size}); memcpy(P(v${i.id}, 0), P(v${i.a[0].id}, 0), ${d.size});`);
+        // a text can't grow in both
+        for (const s of d.slots) { const g = this.layout.group(s); if (g.grows) this.line(`${this.layout.repOf(g) === 'jv' ? 'porf_' : ''}str_seal(M(G${g.id}, v${i.id}, ${s.off}));`); }
         return;
       }
       case 'getvar': {
         const { obj, slot } = this.variable(i.a[0], i.x);
         if (slot.off === undefined) return isBot(slot.av) ? undefined : this.assign(i, this.constSource(slot.av).v);
         const code = `M(${em.struct(slot)}, ${obj}, ${slot.off})`, grows = this.layout.group(slot).grows;
-        this.assign(i, { av: slot.av, rep: em.rep(slot), code: grows && !this.appendOf(i) && !this.glanced(i) ? `str_seal(${code})` : code });
+        this.assign(i, { av: slot.av, rep: em.rep(slot), code: grows && !this.appendOf(i) && !this.glanced(i) ? `${em.rep(slot) === 'jv' ? 'porf_' : ''}str_seal(${code})` : code });
         this.lengthOf(i);
         return;
       }
@@ -2753,8 +2755,8 @@ export class Body {
       let code = this.as(src, this.rep(p), this.av(p));
       if (this.char(p)) code = this.charIn(src, code);
       if (this.sliced(p)) code = this.sliced(src) ? 'v' + src.id : this.sliceOf(code);
-      const same = x => this.ropeOf(x) === this.ropeOf(src), spare = this.spareOf(src);
-      if ((spare || this.inTable(src)) && ([ ...this.liveIn[to.id] ].some(same) || to.phis.some(x => x !== p && this.used.has(x) && same(x.a[k])))) if (spare) first += `${spare} = 0; `; else code = this.seal(code);
+      const same = x => this.ropeOf(x) === this.ropeOf(src), spare = this.spareOf(src), holder = this.heldIn.get(this.ropeOf(src));
+      if ((spare || this.inTable(src)) && (holder && holder !== this.heldIn.get(p) || [ ...this.liveIn[to.id] ].some(same) || to.phis.some(x => x !== p && this.used.has(x) && same(x.a[k])))) if (spare) first += `${spare} = 0; `; else code = this.seal(code);
       if (this.spares.has(p) && spare !== 'spare' + p.id) moves.push([ 'u64', 'spare' + p.id, spare ?? '0' ]);
       if (this.wide(p)) code = unpacked(code, this.av(p));
       if (code !== 'v' + p.id) moves.push([ this.ctype(p), 'v' + p.id, code ]);
@@ -3010,6 +3012,7 @@ export class Body {
     this.body();
     // c compilers take minutes for a wrapped library's thousands of variables
     if (this.c.ssa.instrs.length - (this.range?.[0] ?? 0) > 4000 && !this.depths.some(x => x)) this.f.huge = true;
+    this.at = null;
     this.exits.forEach((e, n) => {
       const slots = this.c.sig.params.map(p => p.jsval ? `porf_pack(${p.code})` : bits({ rep: p.rep, code: p.code }));
       if (e.after) slots.push(bits({ rep: this.slow.rep(e.i), code: this.slow.rep(e.i) === 'x' ? '0' : this.em.conv(e.raw, this.slow.rep(e.i), this.slow.av(e.i)) }));
@@ -3020,7 +3023,7 @@ export class Body {
         if (hit) { slots.push(`(u64)(uintptr_t)(const ${hit.type}[1]){ ${this.hitOf(x, hit.type)} }`); continue; }
         const r = this.ropeOf(x), info = this.appendOf(r);
         if (info?.general && (x === r ? info.get === r : this.ropeCopy(x))) slots.push((x === r ? this.slow.appendOf(r)?.general : this.slow.ropeCopy(x)) ? `v${r.id}` : this.em.conv(this.builtin('__Porffor_rope_flat', [ { av: this.av(x), rep: 'box', code: `v${r.id}` } ], this.av(x)), 'box'));
-          else slots.push(this.rep(x) === 'env' ? `(u64)${this.envCode(x)}` : bits({ rep: this.slow.rep(x), code: this.em.conv(this.val(x), this.slow.rep(x), this.slow.av(x)) }));
+          else slots.push(this.rep(x) === 'env' ? `(u64)${this.envCode(x)}` : bits({ rep: this.slow.rep(x), code: this.em.conv(this.closed(x), this.slow.rep(x), this.slow.av(x)) }));
       }
       for (const x of this.grownOf(e.live)) {
         const s = this.em.conv(this.val(x), 'box');

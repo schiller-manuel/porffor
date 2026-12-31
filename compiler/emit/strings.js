@@ -3,7 +3,7 @@
 import { ARRAY_B } from './index.js';
 import { AV, STRING, S, I, O, BIG, SYM, NUM, NZ, NIL, ARGS, constOf, isTyped, withFlags } from '../analyze/value.js';
 import { addsTo, COPIES } from '../analyze/index.js';
-import { tries } from '../analyze/build.js';
+import { tries, isSteady } from '../analyze/build.js';
 import { regexOf } from '../analyze/natives.js';
 import { C, num32, piece } from './c.js';
 import { hashOf } from './general.js';
@@ -141,12 +141,32 @@ const storedTo = (sum, v) => {
 const storedNext = (sum, set) => set.b === sum.b && sum.b.ins.slice(sum.b.ins.indexOf(sum) + 1, sum.b.ins.indexOf(set))
   .every(x => x.op === 'tdz' || /^get(var|mem)$/.test(x.op) && x.uses.every(u => u.op === 'tdz' && !u.uses.length));
 
+// the variable a sum goes to at once, which only this function changes and knows as well: others read it
+const keptIn = (c, sum) => {
+  const to = sum.b.ins.slice(sum.b.ins.indexOf(sum) + 1).find(x => !COPIES.has(x.op));
+  return to?.op === 'setvar' && uncopied(to.a[1], true) === sum && isSteady(to.x, c.fn) ? to : null;
+};
+// more is added to what it gives
+const comesBack = sum => {
+  const all = new Set([ sum.a[0] ]);
+  for (const x of all) {
+    if (x === sum) return true;
+    if (x.op === 'phi') x.a.forEach(y => all.add(y)); else if (COPIES.has(x.op) || x.op === 'bin' && x.x === '+') all.add(x.a[0]);
+  }
+  return false;
+};
+
 // s += x, found for the whole program first as every other read has to know
 export const findAppends = em => {
   const { a, layout } = em;
   for (const c of new Set(a.clones.values())) {
     if (c.ssa.ops.has('bin')) for (const i of c.ssa.instrs) {
       if (!c.reach[i.b.id] || i.op !== 'bin' || i.x !== '+') continue;
+      const kept = c.vals[i.id].f & S ? keptIn(c, i) : null;
+      if (kept) {
+        const slot = a.varSlot(c.vals[kept.a[0].id], kept.x);
+        if (!layout.isConst(slot.av) && slot.off !== undefined && /^(box|jv)$/.test(layout.repOf(layout.group(slot))) && comesBack(i)) layout.group(slot).grows = true;
+      }
       const uses = usesOf(i), to = uses[0];
       if (uses.length !== 1) continue;
       if (!/^set(var|prop|elem)$/.test(to.op) || to.a.at(-1) !== i || !storedNext(i, to)) continue;
@@ -228,6 +248,7 @@ export default (B, E) => {
     this.extended = new Set();
     this.growing = new Set();
     this.spares = new Set();
+    this.heldIn = new Map(); // see holder
     this.tried = { rooms: new Set(), same: new Map(), shared: new Set() }; // see findTried
     this.tabled = new Set();
     if (!this.c.ssa.ops.has('bin') || this.c.fn.program && this.c.ssa.instrs.length > 4000) return;
@@ -256,6 +277,14 @@ export default (B, E) => {
       this.extended.add(i);
       chain.set(i, base);
     }
+    // a variable only this function changes has what grows as it is, others seal what they read: up to where it gets elsewhere
+    const { instrs, ops } = this.c.ssa, copied = new Set(instrs.filter(i => i.op === 'copyenv').map(i => i.x)), holders = new Set();
+    if (ops.has('setvar')) for (const { op, x, a, b } of instrs) if (op === 'setvar' && this.v.reach[b.id] && isSteady(x, this.c.fn) && !copied.has(x.scope)) {
+      const slot = this.a.varSlot(this.av(a[0]), x);
+      if (slot.off !== undefined && this.em.layout.group(slot).grows) holders.add(x);
+    }
+    const holder = x => { const v = x.op === 'phi' ? x.x : chain.has(x) && keptIn(this.c, x)?.x; return holders.has(v) ? v : null; };
+    if (holders.size) for (const [ i, base ] of chain) if (holder(base) && holder(base) !== holder(i) && !comesBack(i)) { this.extended.delete(i); chain.delete(i); }
     const reads = new Map(); // which reads see what is stored
     for (const [ g, l ] of this.c.ssa.sees ?? []) if (this.used.has(g)) for (const s of l) { if (reads.has(s)) reads.get(s).push(g); else reads.set(s, [ g ]); }
     // what can be the same string as x, `on` tells whether it still is after something was added
@@ -296,6 +325,7 @@ export default (B, E) => {
       this.growing.add(x);
       for (const u of x.uses) if (u.op === 'phi' || COPIES.has(u.op)) work.push(u); else if (u.op === 'setmem') work.push(...reads.get(u) ?? []);
     }
+    if (holders.size) for (const x of this.growing) if (holder(x)) { this.heldIn.set(x, holder(x)); this.tabled.add(x); }
     // one that is a value and its type is found by the table, and so is all it comes from and gets to
     const from = x => x.op === 'phi' ? x.a.map(this.ropeOf) : x.op === 'getmem' ? this.c.ssa.sees.get(x).map(s => this.ropeOf(s.a[0])) : chain.has(x) && this.extended.has(x) ? [ this.ropeOf(chain.get(x)) ] : [];
     for (const x of this.growing) if (this.wide(x)) this.tabled.add(this.ropeOf(x));
@@ -351,6 +381,7 @@ export default (B, E) => {
       case 'getprop': return i.x === 'length';
       case 'rt': return i.x.name === 'coercible';
       case 'setmem': return true; // see findSums
+      case 'setvar': return this.heldIn.get(this.ropeOf(i.a[1])) === i.x;
       case 'callm': return METHODS.has(i.x.key) && this.ofText(i, this.av(i.a[0]));
       case 'getelem': return !(this.av(i.a[1]).f & ~(NUM | NZ)) && !this.av(i.a[1]).o.length;
     }
@@ -371,9 +402,10 @@ export default (B, E) => {
     return !f.f && f.o.length === 1 && /^(Number|String|parseInt|parseFloat)$/.test(f.o[0].native);
   };
   B.sealed = function (x, code) {
-    if (!this.at || this.looks(this.at)) return code;
+    if (!this.at || this.looks(this.at) && (this.at.op !== 'setmem' || !this.heldIn.has(this.ropeOf(x)))) return code;
     return this.inTable(x) ? this.seal(code) : this.roomsOf(x).reduce((code, room) => `str_shared(${code}, &${room})`, code);
   };
+  B.closed = function (x) { const v = this.val(x); return this.inTable(x) ? { ...v, code: this.seal(v.code) } : v; };
   B.seal = function (code) { const v = this.wideCode(code); return v ? `porf_pack(porf_str_seal(${v}))` : `str_seal(${code})`; };
   B.startsAsText = function (i) { return startsAsText(this.v.vals, i); };
   // what is added to when it turns out to be a string, and otherwise
@@ -472,13 +504,16 @@ export default (B, E) => {
       this.line(chars.length ? `} else ${t} = str_join(${parts.length}, ${this.boxesOf(parts)});` : '}');
       return { av: this.av(i), rep: 'box', code: t };
     }
-    const s = this.temp('u64', added ? this.str(list[0]) : this.em.str(''));
+    const first = added && this.str(list[0]), holder = this.heldIn.get(this.ropeOf(from[0]));
+    const s = this.temp('u64', !added ? this.em.str('') : holder && holder !== this.heldIn.get(i) ? this.seal(first) : first);
     if (added && (info || this.tabled.has(i))) {
       const g = info && `g${info.get.id}`;
       // it can have grown since it was read
       if (g) this.line(`if (${g} >> 32) porf_str_unpin(up_obj(${s}), (i32)(${g} >> 32));`);
       if (g) this.line(`if (UNLIKELY(SLEN(${s}) != (u32)${g} && (u32)${g} != 0xffffffffu)) ${s} = str_sub(${s}, 0, (u32)${g});`);
-      for (const p of some) this.line(`${s} = str_append(${s}, ${this.str(p)});`);
+      // nothing is added when one of them can't be a text
+      const texts = some.map(p => some.length > 1 && (p.av.f & (SYM | O) || p.av.o.length) ? this.temp('const u64', this.str(p)) : p);
+      for (const p of texts) this.line(`${s} = str_append(${s}, ${typeof p === 'string' ? p : this.str(p)});`);
       return { av: this.av(i), rep: 'box', code: s };
     }
     extra(PARTS);
