@@ -325,7 +325,7 @@ ${cases.map(([ types, f ]) => `    ${types.map(x => `case ${T(x)}:`).join(' ')} 
   // null when nothing in the language has one like that
   B.caller = function (k, count) {
     const { link } = this, all = link.prototypeFunctions(k).filter(x => !this.replaced(x)), hides = link.definesKey(k), args = Array.from({ length: count }, (_, i) => 'a' + i), taken = new Set();
-    let cases = '';
+    let cases = '', direct = '';
     for (const x of all) {
       const owner = ownerOf(x), types = [ ...typesOf(owner) ];
       if (!types.length) continue;
@@ -337,6 +337,8 @@ ${cases.map(([ types, f ]) => `    ${types.map(x => `case ${T(x)}:`).join(' ')} 
       if (!fresh.length) continue;
       const call = x === '__Function_prototype_call' ? `Porffor.invoke(r${args.map(a => ', ' + a).join('') || ', undefined'})` : `Porffor.callThis(${[ x, 'r', ...args ].join(', ')})`;
       const own = !hides ? '' : owner === 'Array' ? 'Porffor.IR.loadI32(r, 12) == 0' : !PRIMITIVES.has(owner) || other ? '__Porffor_object_hasUnderlying(r) == 0' : '';
+      // functions with properties find it by name
+      if (own && x === '__Function_prototype_call') direct = `  if (f === ${x}) return ${call};\n`;
       const plain = fresh.filter(t => t !== other), boxed = hides ? fresh.filter(t => t === other) : [];
       if (!hides) plain.push(...fresh.filter(t => t === other));
       if (plain.length) cases += `    ${plain.map(t => `case ${T(t)}:`).join(' ')} ${own && !PRIMITIVES.has(owner) ? `if (${own}) return ${call}; break;` : `return ${call};`}\n`;
@@ -351,7 +353,7 @@ ${cases.map(([ types, f ]) => `    ${types.map(x => `case ${T(x)}:`).join(' ')} 
   switch (Porffor.type(r)) {
 ${cases}  }
   const f: any = Porffor.get(r, '${k}');
-  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
+${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
 }`);
   };
 
