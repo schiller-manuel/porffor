@@ -3,6 +3,7 @@ import parse from './parser/index.js';
 import lowerTs from './syntax/typescript.js';
 import { ident, literal, call } from './syntax/walk.js';
 import Requires, { apiOf, askedTexts } from './requires.js';
+import namesOfGlobal from './syntax/globals.js';
 
 const fs = (typeof process?.version !== 'undefined' ? (await import('node:fs')) : undefined);
 
@@ -31,21 +32,6 @@ export const hashId = str => {
 
 export const buildDirOf = entry => `${process.env.HOME}/.cache/porffor/build/${hashId(entry)}`;
 
-// const g = typeof globalThis !== 'undefined' ? globalThis : self
-const globalish = x => x?.type === 'Identifier' ? /^(globalThis|global|self|window)$/.test(x.name) : x?.type === 'ConditionalExpression' ? globalish(x.consequent) || globalish(x.alternate) : x?.type === 'LogicalExpression' && (globalish(x.left) || globalish(x.right));
-const globalAliases = (node, out = new Set()) => {
-  if (node == null || typeof node !== 'object') return out;
-  if (Array.isArray(node)) { for (const x of node) globalAliases(x, out); return out; }
-  if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && globalish(node.init)) out.add(node.id.name);
-  if (node.type === 'AssignmentExpression' && node.left.type === 'Identifier' && globalish(node.right)) out.add(node.left.name);
-  if (node.type === 'CallExpression') {
-    const fn = node.callee.type === 'MemberExpression' && node.callee.property.name === 'call' ? node.callee.object : node.callee, skip = fn === node.callee ? 0 : 1;
-    if (fn.params) fn.params.forEach((p, i) => { if (p.type === 'Identifier' && globalish(node.arguments[i + skip])) out.add(p.name); });
-  }
-  for (const key in node) if (key[0] !== '_' && key !== 'start' && key !== 'end') { const x = node[key]; if (typeof x === 'object') globalAliases(x, out); }
-  return out;
-};
-let aliases = new Set();
 // names (or dotted Object.member reads) from `names` referenced in an ast, ignoring keys and member properties
 export const usedNames = (node, names, out = new Set()) => {
   if (node == null || typeof node !== 'object') return out;
@@ -65,7 +51,7 @@ export const usedNames = (node, names, out = new Set()) => {
       const dotted = node.object.name + '.' + node.property.name;
       if (names.has(dotted)) out.add(dotted);
       // globalThis.crypto is the crypto global
-      if ((node.object.name === 'globalThis' || aliases.has(node.object.name)) && names.has(node.property.name)) out.add(node.property.name);
+      if (node.object.name === 'globalThis' && names.has(node.property.name)) out.add(node.property.name);
     }
     return usedNames(node.computed ? [ node.object, node.property ] : node.object, names, out);
   }
@@ -84,7 +70,7 @@ export const usedNames = (node, names, out = new Set()) => {
     // const { crypto } = globalThis, and '.x' in const { x } = y
     if (node.id.type === 'ObjectPattern') for (const p of node.id.properties) {
       if (p.key?.type !== 'Identifier' || p.computed) continue;
-      if (node.init?.type === 'Identifier' && (node.init.name === 'globalThis' || aliases.has(node.init.name)) && names.has(p.key.name)) out.add(p.key.name);
+      if (node.init?.name === 'globalThis' && names.has(p.key.name)) out.add(p.key.name);
       if (names.has('.' + p.key.name)) out.add('.' + p.key.name);
     }
     return usedNames(node.init, names, out);
@@ -1027,6 +1013,7 @@ export default (entrySource, entryFile, opts = {}) => {
   const modules = new Map(), ids = new Set();
   packages = new Map();
   const vmSources = new Map();
+  const readFromGlobal = new Set();
   const requireSites = [];
   const runtimeImportSites = [];
   const runtime = opts.runtimeImports ?? null;
@@ -1949,13 +1936,13 @@ export default (entrySource, entryFile, opts = {}) => {
   // free node globals (process, Buffer, ...) in user code get a prelude installing them first
   const globals = Prefs.exposeGc ? { ...opts.runtimeGlobals, gc: [ 'internal/host', 'gc' ] } : opts.runtimeGlobals;
   if (runtime && globals) {
-    const names = new Set(Object.keys(globals)), used = new Set();
-    for (const mod of modules.values()) if (!mod.file.startsWith(RUNTIME_ROOT)) {
-      aliases = globalAliases(mod.body);
-      usedNames(mod.body, names, used);
-    }
-    aliases = new Set();
+    const names = new Set(Object.keys(globals)), used = new Set(), own = [ ...modules.values() ].filter(mod => !mod.file.startsWith(RUNTIME_ROOT));
+    for (const mod of own) usedNames(mod.body, names, used);
     usedNames([ ...vmSources.values() ], names, used);
+    if (own.some(mod => /\bglobal(?:This)?\b|\breturn this\b|\beval\b/.test(mod.src))) for (const x of namesOfGlobal(own.map(mod => mod.body), names)) {
+      used.add(x);
+      readFromGlobal.add(x);
+    }
     if (used.size > 0) {
       let src = '';
       // dotted names (process.send) assign into globals, which are defined first
@@ -2419,7 +2406,6 @@ export default (entrySource, entryFile, opts = {}) => {
   };
 
   const runtimeUnits = new Set(order.filter(mod => mod.file.startsWith(RUNTIME_ROOT)).map(mod => mod.id));
-  const GLOBAL_OBJECTS = globalAliases(body.filter(x => !runtimeUnits.has(x._unit)), new Set([ 'globalThis', 'self', 'global', 'window' ]));
   const cryptoMod = modules.get(RUNTIME_ROOT + '/node/crypto.js');
   const randomBytes = cryptoMod && globalName(cryptoMod, 'randomBytes');
   const globalsUnit = order.find(mod => mod.file === RUNTIME_ROOT + '/node/internal/globals.js')?.id;
@@ -2563,7 +2549,8 @@ export default (entrySource, entryFile, opts = {}) => {
             livePrefix(node.property);
             scan(node.property, unit);
           }
-        if (!node.computed && GLOBAL_OBJECTS.has(node.object.name)) liveGlobal(node.property.name);
+        const name = node.computed ? node.property.value : node.property.name;
+        if (node.object.name === 'globalThis' || readFromGlobal.has(name)) liveGlobal(name);
         if (!node.computed && node.object.type === 'Identifier') {
           classUse(node.object, unit);
           if (node.property.name === 'prototype') liveInst(node.object.name);
