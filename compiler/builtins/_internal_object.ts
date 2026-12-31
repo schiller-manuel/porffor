@@ -940,6 +940,14 @@ export const __Porffor_object_icFlagProto = (obj: any): void => {
   }
 };
 
+// slot of a method that only a write can change without moving the epoch, 0 for none
+export const __Porffor_object_methodSlot = (own: any, key: any): i32 => {
+  __Porffor_object_icFlagProto(own);
+  const slot: i32 = __Porffor_object_find(own, key, __Porffor_object_hash(key));
+  if (Porffor.fastOr(slot == 0, Porffor.IR.loadU16(own, 6) == 0)) return 0;
+  return (__Porffor_object_slotFlags(own, slot - 1) & 0b0001) != 0 ? 0 : slot;
+};
+
 // flags every prototype of a plain object, false if the chain has anything but objects
 export const __Porffor_object_icFlagChain = (obj: any): boolean => {
   const protoType: i32 = Porffor.IR.loadU8(obj, 5);

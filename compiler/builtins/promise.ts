@@ -60,21 +60,13 @@ export const __Porffor_promise_microtask = (callback: any, onError: any): void =
   Porffor.c`porf_promise_microtask(${callback}, ${onError});`;
 };
 
-// slot of a method that only a write can change without moving the ic epoch, 0 for none
-export const __Porffor_promise_methodSlot = (own: any, key: any): i32 => {
-  __Porffor_object_icFlagProto(own);
-  const slot: i32 = __Porffor_object_find(own, key, __Porffor_object_hash(key));
-  if (Porffor.fastOr(slot == 0, Porffor.IR.loadU16(own, 6) == 0)) return 0;
-  return (__Porffor_object_slotFlags(own, slot - 1) & 0b0001) != 0 ? 0 : slot;
-};
-
 // ic epoch at which Promise.prototype was last searched for then, and where that keeps it
 let thenEpoch: i32 = -1;
 let thenAt: i32 = 0;
 
 export const __Porffor_promise_findThen = (): void => {
   const proto: any = __Porffor_object_underlying(__Porffor_object_getHiddenPrototype(Porffor.TYPES.promise));
-  const slot: i32 = __Porffor_promise_methodSlot(proto, 'then');
+  const slot: i32 = __Porffor_object_methodSlot(proto, 'then');
   thenEpoch = __Porffor_object_icEpoch();
   thenAt = 0;
   if (slot == 0) return;
@@ -500,7 +492,7 @@ export const __Porffor_promise_isKept = (): i32 => {
 
   if (resolveEpoch != __Porffor_object_icEpoch()) {
     const own: any = __Porffor_object_underlying(Promise);
-    const slot: i32 = __Porffor_promise_methodSlot(own, 'resolve');
+    const slot: i32 = __Porffor_object_methodSlot(own, 'resolve');
     resolveEpoch = __Porffor_object_icEpoch();
     resolveAt = 0;
     if (slot != 0) {
