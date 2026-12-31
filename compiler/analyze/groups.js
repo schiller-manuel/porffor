@@ -158,7 +158,7 @@ for (const k of ERRORS) OTHERS[k + '.prototype.*'] = (a, c, i, t, args) => {
   return text && join(made, text);
 };
 
-OTHERS['Array.of'] ??= (a, c, i, t, args) => list(a, i, joined(...args));
+OTHERS['Array.of'] ??= (a, c, i, t, args) => t.f & O || t.o.some(x => x !== a.clsOf(a.realm.globals.get('Array'))) ? null : list(a, i, joined(...args));
 for (const k of [ 'String.fromCharCode', 'String.fromCodePoint', 'Number.parseInt', 'Number.parseFloat' ]) OTHERS[k] ??= (a, c, i, t, args) => { a.throws('TypeError'); a.throws('RangeError'); plain(a, args); return k[0] === 'S' ? STRING : NUMBER; };
 // what the constructors have themselves: all of those that are there
 for (const k in MEMBERS) if (/^[A-Z]/.test(k) && !k.includes('.') && !OTHERS[k + '.*']) OTHERS[k + '.*'] = (a, c, i, t, args) => {
