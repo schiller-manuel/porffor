@@ -5,7 +5,7 @@ import { known } from './index.js';
 import { children } from '../syntax/walk.js';
 import { ANOTHER, CALLING } from '../library/names.js';
 import { canMatch } from '../emit/regex.js';
-import { O, NUM, NZ, NIL, U, S, SYM, isBot, isTyped, withFlags } from './value.js';
+import { O, NUM, NZ, NIL, U, S, SYM, ELEMENTS, isBot, isTyped, withFlags } from './value.js';
 import { CUSTOM } from './effects.js';
 import { regexOf, searches } from './natives.js';
 
@@ -108,8 +108,9 @@ const CONTEXT = { run: argc => argc < 2 ? null : within(argc - 2, 's, '), exit: 
 const IN_CONTEXT = '__Porffor_AsyncLocalStorage.prototype.';
 export const COLLECTIONS = new Set(Object.keys(NEW));
 
-// without the program seeing it
-const goneOver = v => !v.f && v.o.length > 0 && v.o.every(x => x.kind === 'array' ? known(x) : x.kind === 'host' && !x.leaked && (x.gives || (x.type === 'Set' || x.type === 'Map') && !x.loose));
+// without the program seeing it, or by a method of its own
+const goneOver = (a, v) => !(v.f & ~S) && (v.f | v.o.length) > 0 && v.o.every(x => x.kind === 'array' ? known(x) : x.kind === 'host' ? x.type in ELEMENTS || !x.leaked && (x.gives || (x.type === 'Set' || x.type === 'Map') && !x.loose) :
+  isTyped(x) && !a.gotten(x, a.ITERATOR) && (f => !f.f && f.o.length > 0 && f.o.every(y => y.kind === 'func'))(a.lookup(x, a.ITERATOR)));
 const builtin = (a, type, key) => { const p = a.clsOf(a.realm[type + 'Prototype']); return a.lookup(p, key).o[0]?.native !== undefined && !a.gotten(p, key); };
 const justLength = (a, x) => isTyped(x) && x.kind === 'object' && a.listing(x) && !x.extra && !x.accessors && !x.insts.some(o => o.props.size > 1) && [ ...x.fields.values() ].every(f => !f.exists || f.name === 'length') && !a.has(x, a.ITERATOR) && !a.finds(x, a.ITERATOR) &&
   (l => (l.f & NUM) !== 0 && !(l.f & ~(NUM | NZ)) && !l.o.length)(a.lookup(x, 'length'));
@@ -147,11 +148,11 @@ export const covers = (a, name, thisv, args) => {
     }
     return true;
   }
-  if (COLLECTIONS.has(name)) return args.length === 1 && builtin(a, name, name.endsWith('Map') ? 'set' : 'add') && !(args[0].f & ~NIL) && goneOver(withFlags(args[0], 0));
-  if (/^(Object|Map)\.groupBy$/.test(name)) return args.length > 1 && goneOver(args[0]) && callable(a, args[1]) && (name[0] === 'O' || [ 'get', 'set' ].every(k => builtin(a, 'Map', k)));
+  if (COLLECTIONS.has(name)) return args.length === 1 && builtin(a, name, name.endsWith('Map') ? 'set' : 'add') && goneOver(a, withFlags(args[0], ~NIL));
+  if (/^(Object|Map)\.groupBy$/.test(name)) return args.length > 1 && goneOver(a, args[0]) && callable(a, args[1]) && (name[0] === 'O' || [ 'get', 'set' ].every(k => builtin(a, 'Map', k)));
   if (name === 'Array.from') {
     if (thisv.f || !thisv.o.length || !args.length || thisv.o.some(x => x !== a.clsOf(a.realm.globals.get('Array'))) || args.length > 1 && !callable(a, args[1])) return false;
-    return goneOver(args[0]) ? 'Array.from over' : !args[0].f && args[0].o.length > 0 && args[0].o.every(x => justLength(a, x)) && 'Array.from length';
+    return goneOver(a, args[0]) ? 'Array.from over' : !args[0].f && args[0].o.length > 0 && args[0].o.every(x => justLength(a, x)) && 'Array.from length';
   }
   if (name.startsWith(IN_CONTEXT)) return Object.hasOwn(CONTEXT, name.slice(IN_CONTEXT.length)) && !thisv.f && thisv.o.length > 0 && thisv.o.every(x => x.type === '__Porffor_AsyncLocalStorage' && !x.loose) && callable(a, args[name.endsWith('run') ? 1 : 0]);
   return false;
