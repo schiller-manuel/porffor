@@ -27,6 +27,7 @@ export default B => {
     this.safe = new Set(); // their checks are left out in the clean copy
     this.small = new Set(); // and in all
     this.tests = new Map(); // loop header to what has to hold there
+    this.tested = new Map(); // and to the values in it
     this.keeps = []; // which need to be known later
     const { loops, views } = this, { edges, reach } = this.v, { blocks } = this.c.ssa;
     // calls that may change lengths
@@ -61,6 +62,7 @@ export default B => {
     // not only for no rounds at all
     const likely = s => [ ...s ].some(([ k, c ]) => k && c > 0) || [ ...s.values() ].reduce((r, c) => r + c, 0) >= 0;
     const every = (s, f) => [ ...s.keys() ].every(k => split(k).every(id => f(names.get(id))));
+    const values = s => [ ...s.keys() ].flatMap(split).flatMap(id => { const x = names.get(id); return x.i ? [ x.i ] : (x.of ?? []).flatMap(values); });
     // whether it's made in loop h. Lengths are there before
     const inside = (x, h) => loops.get(h).has(x.b) && (x.i !== null || x.b !== h);
     const ready = (x, h) => x.start ? x.b === h : !inside(x, h);
@@ -273,7 +275,7 @@ export default B => {
       const size = up ? by : plus([], by, -1), hi = range(size)[1], end = plus(f, [ [ x.id, f.get(x.id) ] ], -1), way = up ? plus(end, first, -1) : plus(first, end);
       if (hi < 2 || ![ way, size ].every(s => every(s, x => ready(x, h)) && small(s))) return null;
       const id = `r${x.id}_${h.id}_${[ ...way ].join('_').replace(/[^\w]/g, '_')}`, code = this.sumCode(size, names);
-      return plus(f, name(id, { b: h, start: true, code: `((${this.sumCode(way, names)}) % (${code} > 0 ? ${code} : 1))`, lo: 0, hi: hi - 1 }), -1);
+      return plus(f, name(id, { b: h, start: true, code: `((${this.sumCode(way, names)}) % (${code} > 0 ? ${code} : 1))`, lo: 0, hi: hi - 1, of: [ way, size ] }), -1);
     };
 
     // whether every round gets there
@@ -331,6 +333,7 @@ export default B => {
       const all = [ ...list.values() ];
       for (const s of list.values()) if (all.some(x => x !== s && range(plus(s, x, -1))[0] >= 0)) all.splice(all.indexOf(s), 1);
       this.tests.set(h, all.map(s => `${this.sumCode(s, names)} >= 0`));
+      this.tested.set(h, all.flatMap(values));
     }
     for (const r of regions) {
       const list = [ ...r.own.values() ].flatMap(x => [ ...x.m ? [ `${x.m} == ${x.n}` ] : [], ...x.some ? [ `${x.n} > 0` ] : [] ]);

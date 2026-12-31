@@ -693,7 +693,7 @@ export class Body {
     this.fast = slow !== null;
     // all are set here so objects have one shape
     this.f = this.first = this.used = this.at = this.out = this.liveIn = this.catches = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.heldIn = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
-    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.spots = this.unsure = this.passed = this.small = this.tests = this.places = this.laters = this.part = this.handlers = undefined;
+    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.spots = this.unsure = this.passed = this.small = this.tests = this.places = this.laters = this.part = this.handlers = this.tested = this.entering = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
     this.carries = new Map(); // see carry.js
@@ -723,7 +723,7 @@ export class Body {
     b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
     b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on; b.handed = this.handed; b.starts = this.starts;
     b.safe = this.safe; b.small = this.small; b.tests = this.tests; b.keeps = this.keeps; b.places = this.places; b.early = this.early;
-    b.callees = this.callees; b.changes = this.changes; b.shown = null;
+    b.callees = this.callees; b.changes = this.changes; b.entering = this.entering; b.shown = null;
     return b;
   }
 
@@ -949,11 +949,19 @@ export class Body {
         this.caught(b.last(), live);
         const set = new Set(live);
         for (let k = b.ins.length - 1; k >= 0; k--) this.step(b.ins[k], set);
+        for (const x of this.entering?.get(b) ?? []) if (tracked(x)) set.add(x);
         for (const p of b.phis) set.delete(p);
         if (set.size !== ins[n].size) { ins[n] = set; changed = true; }
       }
     }
     return this.out;
+  }
+  // what views and tests before loops are made of has to be there too when a loop is entered after a wait, or in the next piece
+  findEntering() {
+    if (!this.c.fn.generator && !this.c.fn.async && !this.inPieces()) return;
+    const all = this.entering = new Map(this.tested);
+    for (const { header, own } of new Set(this.views.values())) all.set(header, [ ...all.get(header) ?? [], ...[ ...own.keys() ].flatMap(x => x.variable ? x.a : [ x ]) ]);
+    this.out = null;
   }
   // in a try block, what its handler uses
   caught(i, set = new Set()) {
@@ -3117,6 +3125,7 @@ export class Body {
     this.findCarried();
     this.findCallees();
     this.findBounds();
+    this.findEntering();
     if (this.c.fn.program || isWrapper(this.c)) { this.range = [ 0, Infinity ]; this.findCuts(); }
     this.findSpots();
     if (this.tries && !this.c.fn.generator && !this.c.fn.async && !this.cuts?.size) { this.part = { within: undefined, behind: undefined }; this.handlers = this.handling(); }
