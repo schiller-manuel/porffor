@@ -1295,6 +1295,7 @@ export default (Body, Emitter) => {
           b.builtinVoid('__Porffor_object_setPrototype', [ r, { av: ANY, rep: 'box', code: 'up' } ]);
           b.line('}');
         }
+        if (c.kind === 'object' && !c.proto && !c.protoSlot) b.builtinVoid('__Porffor_object_setPrototype', [ r, this.constV(null) ]);
         let maker = c.kind === 'object' && c.ctor ? c.proto?.fields.get('constructor')?.av.o[0] : null;
         if (c.heir) for (let p = c.proto; p && !maker; p = p.proto) maker = p.fields.get('constructor')?.av.o.find(x => x.fields.get('prototype')?.av.o.includes(p));
         const from = !stand && (c.ctor || c.heir) && c.proto && !c.proto.realm && !c.late && (c.up || c.proto.single) ? b.parent(c, 'o').v : null;
