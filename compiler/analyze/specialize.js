@@ -106,7 +106,7 @@ export default (a, c) => {
     if (!(e instanceof NoClone)) throw e;
     return null;
   } finally {
-    a.assume = a.only = null;
+    a.assume = a.only = a.now = null;
   }
 };
 const LARGE = 100;
@@ -167,6 +167,8 @@ const specialize = (a, c) => {
   f.checks = new Set();
   for (const i of c.ssa.instrs) {
     if (!f.reach[i.b.id]) continue;
+    // calls left to the runtime are marked in it
+    a.now = f.nodes[i.id];
     if (loads(i) || i.op === 'bin' || i.op === 'refine' || i.op === 'tdz') {
       const raw = a.eval(f, i);
       if (raw instanceof AV && join(f.vals[i.id], raw) !== f.vals[i.id]) f.checks.add(i);
