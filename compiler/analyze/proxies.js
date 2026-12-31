@@ -13,9 +13,13 @@ const TRAPS = {
 // without one of these the target is still only asked by its traps
 const SPARE = new Set([ 'isExtensible', 'preventExtensions', 'apply', 'construct' ]);
 
+// names an object only gets later
+export const later = x => x.kind === 'object' ? [ ...x.fields.values() ].filter(f => f.exists && f.absent && !V.isPrivate(f.name)) : [];
+const ADDS = new Set([ 'object', 'setprop', 'defprop' ]);
 // Without a trap Object.freeze reaches the target, then what it has limits what traps can say. Something else has its names in this case
-// (E.typedKeys), as long as they stay the same
-export const settled = (a, x) => (x.kind === 'array' ? !x.grows && !x.resized : x.kind === 'object' && (!x.extra || V.isBot(x.extra.av)) && ![ ...x.fields.values() ].some(f => f.exists && f.absent)) &&
+// (E.typedKeys). Which of the later ones are there it has to keep itself, nothing adds one afterwards (Layout.marks)
+export const settled = (a, x) => (x.kind === 'array' ? !x.grows && !x.resized : x.kind === 'object' && (!x.extra || V.isBot(x.extra.av)) &&
+  (l => !l.length || l.length < 32 && !x.deleted && l.every(f => !f.accessor && [ ...f.writers ?? [] ].every(n => ADDS.has(n.i.op))))(later(x))) &&
   !x.closed && ![ ...x.fields.values() ].some(f => f.fixed) && !x.protoSlot && !x.moved && x.proto?.single === a.realm[x.kind === 'array' ? 'ArrayPrototype' : 'ObjectPrototype'];
 
 // whether it is known what a handler has

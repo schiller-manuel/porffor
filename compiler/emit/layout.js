@@ -1,8 +1,9 @@
 // how values are kept in C variables and in memory
 import { Field, goesOver } from '../analyze/index.js';
+import { later } from '../analyze/proxies.js';
 import { tellUndefined } from './told.js';
 import { findGiven } from './parts.js';
-import { AV, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, BOT, UNDEF, OBJECT, MAX_INT, join, objOf, isStatic, isTyped, isBot, isPrivate, isSymbolName, symbolName, constAV, constOf, onlyBig, unsigned } from '../analyze/value.js';
+import { AV, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, BOT, UNDEF, OBJECT, MAX_INT, join, objOf, isStatic, isTyped, isBot, isPrivate, isSymbolName, symbolName, constAV, constOf, onlyBig, unsigned, LENGTH } from '../analyze/value.js';
 
 const OTHER = U | N | T | F | S | ARGS | O | BIG | SYM | TDZ;
 // b: 0 or 1. ref: null 0, undefined 1 or the address of a typed object. box: any value, NaN-boxed
@@ -372,6 +373,16 @@ export class Layout {
         if (!isTyped(c.proto)) this.group(f);
         else if (up) this.union(up, f); else this.group(up = f).rep = 'ref';
       }
+      // which of the names added later it has, a bit for each
+      const names = a.targets.has(c) ? later(c) : [];
+      if (names.length) {
+        const f = c.marks = new Field('#names', c);
+        f.exists = f.stored = f.absent = true;
+        f.names = names;
+        f.av = LENGTH;
+        f.def = constAV(0);
+        this.group(f);
+      }
       if (!c.extra || isBot(c.extra.av)) continue;
       const f = c.more = new Field('#more', c);
       f.exists = f.stored = f.absent = true;
@@ -448,6 +459,7 @@ export class Layout {
     if (c.kind !== 'array') for (const f of c.fields.values()) if (f.exists && f.stored) out.push(f);
     if (c.live) out.push(...c.live);
     if (c.more) out.push(c.more);
+    if (c.marks) out.push(c.marks);
     if (c.up) out.push(c.up);
     return out;
   }

@@ -143,7 +143,7 @@ class Image {
       this.set(p, c.kind === 'array' ? c.cid | OLD : c.cid);
       if (c.kind === 'func' && c.env && layout.dynamic(c.env)) this.env(c.env, p + 4);
       for (const f of layout.fieldsOf(c)) {
-        const g = layout.group(f), [ kind, name ] = c.live?.includes(f) ? f.name.split(/ (.*)/s) : [], prop = f === c.more ? null : f === c.up && c.linked ? { v: o.proto } : o.props.get(name ?? f.name), q = kind ? prop && { v: prop[kind] ?? undefined } : prop;
+        const g = layout.group(f), [ kind, name ] = c.live?.includes(f) ? f.name.split(/ (.*)/s) : [], prop = f === c.more ? null : f === c.marks ? { v: this.em.marksOf(c, k => o.props.has(k)) } : f === c.up && c.linked ? { v: o.proto } : o.props.get(name ?? f.name), q = kind ? prop && { v: prop[kind] ?? undefined } : prop;
         this.put(p + g.off, q ? q.v : f.absent ? this.valueOf(f.def) : undefined, layout.repOf(g));
       }
       if (c.kind === 'array') {
@@ -419,6 +419,8 @@ export class Emitter {
     }
     return s;
   }
+
+  marksOf(c, has) { return c.marks ? c.marks.names.reduce((s, f, n) => has(f.name) ? s | 1 << n : s, 0) : 0; }
 
   // for parameters
   looked(c, n) { return c.often && paramsOf(c, n).every(i => i.uses.every(u => !c.reach[u.b.id] || looksInto(c, u, i))); }
@@ -1868,16 +1870,28 @@ export class Body {
       if (f.ro && c.realm) return { text: `ro ${c.id}`, v: { ro: c } };
       const set = f.accessor ? f : !f.exists || f.absent ? this.accessor(c, key) : null;
       if (set) return { text: `set${set.id} ${c.id}`, v: { sets: this.live(c, set.setter, o.code), of: set.cls } };
-      if (!f.stored || this.layout.isConst(this.a.lookup(c, key))) return { text: '', v: null };
+      const kept = f.stored && !this.layout.isConst(this.a.lookup(c, key)), mark = c.marks?.names.indexOf(f) ?? -1;
+      if (mark >= 0) return { text: `m${mark} ${this.layout.group(c.marks).id} ${kept && this.layout.group(f).id}`, v: { marks: c.marks, mark, f: kept ? f : null } };
+      if (!kept) return { text: '', v: null };
       return { text: 'g' + this.layout.group(f).id, v: f };
     }, (f, classes) => {
       if (!f) return;
+      if (f.marks) return this.adds(f, o.code, key, v, this.f.strict);
       if (f.ro && !f.cls) { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot assign to read only property '${keyText(key)}' of ${f.ro.kind === 'func' ? 'function' : 'object'} '${this.inWords(f.ro)}'`)); return; }
       if (f.sets) return this.callSetter(i, key, f.sets, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, v, f.of);
       if (f === 'more') return this.line(`${this.em.typedSet(this.f.strict)}(TYPED_B | ${o.code}, ${this.em.str(key)}, ${this.em.conv(v, 'box')});`);
       if (f.kind === 'array') { this.line(`arr_setlen(${o.code}, ${KIND[this.em.rep(f.elem)]}, ${this.f64(v)});`); return; }
       this.store(f, o.code, this.layout.group(f).off, v);
     }); }, o => rope ? this.ropeSet(i, o, grows) : this.genericSet(i, o, key, v));
+  }
+
+  // a proxy stands for it (see Layout.marks), then it can have been told to take no more names
+  adds({ marks, mark, f }, obj, key, v, strict) {
+    const g = this.layout.group(marks), has = `M(G${g.id}, ${obj}, ${g.off})`, bit = 1 << mark;
+    this.line(`if (LIKELY((${has} & ${bit}) || !(M(Hdr, ${obj}, 0) & PORF_SHUT))) {`);
+    this.line(`${has} |= ${bit};`);
+    if (f) this.store(f, obj, this.layout.group(f).off, v);
+    this.line(strict ? `} else ${this.throwText('TypeError', `Cannot add property ${keyText(key)}, object is not extensible`)}` : '}');
   }
 
   arrays(av) { return av.o.filter(x => x.kind === 'array' && isTyped(x)); }
@@ -2771,6 +2785,8 @@ export class Body {
         if (!isTyped(c)) return this.genericObject(i);
         const home = this.homes?.get(i), obj = home ? this.makeLocal(home, c).code : 'v' + i.id;
         if (!home) this.line(`${obj} = ${em.allocator(c)}();`);
+        const marks = em.marksOf(c, k => i.x.keys.includes(k));
+        if (marks) this.store(c.marks, obj, this.layout.group(c.marks).off, em.constV(marks));
         let n = 0;
         for (const k of i.x.keys) {
           const f = this.a.field(c, k), v = i.a[n++];

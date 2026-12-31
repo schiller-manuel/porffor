@@ -21,7 +21,9 @@ export default B => {
     const element = i => number(i.a[1]) && typed(i.a[0], 'array'), field = i => typeof i.x === 'string' && i.x !== '__proto__' && typed(i.a[0], 'object') && !this.accessible(av(i.a[0]), i.x);
     const quiet = i => i.op === 'getelem' && bytes(i.a[0]) && number(i.a[1]) || !this.acts(i, true);
     const reads = i => (i.op === 'getelem' ? element(i) || bytes(i.a[0]) && number(i.a[1]) : i.op === 'getprop' ? field(i) : i.op === 'getvar') && quiet(i);
-    const writes = i => i.op === 'setelem' ? element(i) : i.op === 'setprop' ? field(i) : i.op === 'setvar';
+    // not where it can be refused (see adds)
+    const refused = i => av(i.a[0]).o.some(o => o.marks?.names.some(f => f.name === i.x));
+    const writes = i => i.op === 'setelem' ? element(i) : i.op === 'setprop' ? field(i) && !refused(i) : i.op === 'setvar';
     const ways = b => b.preds.map((_, n) => n).filter(n => v.edges[b.first + n]);
     const places = new Map(), at = i => { if (!places.has(i)) i.b.ins.forEach((x, n) => places.set(x, n)); return places.get(i); };
     let left = ALL;
