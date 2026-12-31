@@ -394,6 +394,8 @@ export const listable = x => known(x) ? LISTED.has(x.kind) : x.kind === 'native'
 export const WRAPPED = S | NUM | NZ | BOOL | BIG | SYM;
 // what an expression of inline C gives, text after the variable
 const IN_C = [ [ /^porf_(node_(str|cstr|utf16le)|bstr_of|num_to_(str|radix|fixed|exponential|precision))\(/, STRING ], [ /^porf_ada_take\(/, join(STRING, UNDEF) ], [ /^JV_UNDEFINED$/, UNDEF ] ];
+// what these have besides fields is only known of themselves, not where they are a prototype
+const elemented = (x, key) => !x.realm && (x.kind === 'array' || x.type in V.ELEMENTS || x.kind === 'func' && (key === 'name' || key === 'length'));
 const madeInC = text => {
   const parts = [ '' ];
   let depth = 0;
@@ -2797,6 +2799,7 @@ export class Analysis {
       if (STATICS.has(key) && !this.isMethod(o)) { this.unknown(); return ANY; }
     }
     if (key === 'size' && p === o && !p.moved && p.kind === 'host' && (p.type === 'Map' || p.type === 'Set')) return LENGTH;
+    if (p !== o && elemented(p, key)) this.loosen(p);
     const f = this.field(p, key);
     let r = this.read(f);
     if (p === o && this.inExtra(p, key)) {
@@ -3336,6 +3339,7 @@ export class Analysis {
     if (!(k.f & NUM) || constOf(V.withFlags(k, NUM | NZ, [])) || x.protoSlot) return null;
     const out = new Set();
     for (const p of this.chain(x)) {
+      if (p !== x && elemented(p)) { this.loosen(p); this.expose(x); return null; }
       if (p.instsSeen !== p.insts.length) {
         p.instsSeen = p.insts.length;
         p.instNames = [];
