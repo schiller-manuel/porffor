@@ -25,6 +25,7 @@ import strings, { findAppends } from './strings.js';
 import chars from './chars.js';
 import slices from './slices.js';
 import parts, { decideGiven } from './parts.js';
+import eaten from './eaten.js';
 import matches from './matches.js';
 import bounds from './bounds.js';
 import spots from './spots.js';
@@ -89,6 +90,7 @@ class Image {
       case 'ti': this.set8(at, v === undefined ? UNDEF_NUM : isInt32(v) ? TI | BigInt(v >>> 0) : numBits(v)); return;
       case 'ref': this.ref(at, v); this.roots.push(at); return;
       case 'box': this.box(at, v); this.roots.push(at + 1); return;
+      case 'slice': this.box(at, v ?? ''); this.roots.push(at + 1); this.set(at + 12, v?.length ?? 0); return;
       case 'jv': this.box(at, v); this.roots.push(at + 2); return;
     }
     throw new Error('put ' + rep);
@@ -407,7 +409,7 @@ export class Emitter {
       if (done.has(g)) continue;
       done.add(g);
       if (x.absent && !x.def.o.some(o => o.realm)) { const r = valueRep(x.def); s += ` M(G${g.id}, ${obj}, ${g.off}) = ${this.conv({ av: x.def, rep: r, code: this.literal(x.def, r) }, rep, g.av)};`; }
-        else if (rep === 'ref' || rep === 'box') s += ` M(G${g.id}, ${obj}, ${g.off}) = 0;`;
+        else if (rep === 'ref' || rep === 'box' || rep === 'slice') s += ` M(G${g.id}, ${obj}, ${g.off}) = ${rep === 'slice' ? '(slice){ 0 }' : '0'};`;
     }
     return s;
   }
@@ -528,6 +530,7 @@ export class Emitter {
     const { a } = this;
     if (a.ownIterators) this.link.patchArrayIterator();
     this.link.astray = a.astray();
+    if (this.layout.eaten) this.withParts();
     findAppends(this);
     decideGiven(this, c => { const b = new Body(this, c, c, null); b.prepare(); return b; });
     // a method can be on several types, added when nothing new can be
@@ -601,7 +604,7 @@ export class Emitter {
     const types = [], slots = [];
     const mask = list => {
       let refs = 0n, boxes = 0n;
-      list = list.filter(x => x[1] === 'ref' || x[1] === 'box' || x[1] === 'jv');
+      list = list.map(([ off, rep ]) => [ off, rep === 'slice' ? 'box' : rep ]).filter(x => x[1] === 'ref' || x[1] === 'box' || x[1] === 'jv');
       if (list.some(x => x[0] >= 256 || x[1] === 'jv')) {
         slots.push(...list.map(([ off, rep ]) => off / 4 | (rep === 'box' ? 0x8000 : rep === 'jv' ? 0x4000 : 0)));
         return `{1,0,${slots.length - list.length},${list.length}}`;
@@ -1814,9 +1817,9 @@ export class Body {
       return { text: `up${p.id} ${cls.id}`, v: { av: ANY, rep: 'jv', code: this.link.call('__Porffor_object_getWithReceiver', [ this.gen(em.realmNode(p.single)), em.constV(key), { av: objOf(cls), rep: 'ref', code: obj } ].map(x => this.arg(x))).text, effect: true } };
     }
     // a text that grows further up isn't this object's to add to
-    const load = (g, code) => g.grows && !(raw === 'own' ? f.cls === cls : raw) ? `str_seal(${code})` : code;
+    const load = (g, code) => g.rep === 'slice' ? em.partText(code) : g.grows && !(raw === 'own' ? f.cls === cls : raw) ? `str_seal(${code})` : code;
     if (!isTyped(f.cls)) return { text: 'r' + f.id, v: { av, rep: 'box', code: `\x01Q${em.realmRef(f.cls.single, key)}\x01` } };
-    const g = layout.group(f), rep = layout.repOf(g);
+    const g = layout.group(f), kept = layout.repOf(g), rep = kept === 'slice' ? 'box' : kept;
     if (f.cls === cls && !cls.single) return { text: 'g' + g.id, v: { av: f.absent ? join(f.av, f.def) : f.av, rep, code: load(g, `M(G${g.id}, ${obj}, ${g.off})`) } };
     const code = load(g, `M(G${g.id}, ${this.above(cls, f.cls, obj)}, ${g.off})`);
     return { text: code, v: { av: f.absent ? join(f.av, f.def) : f.av, rep, code } };
@@ -1945,10 +1948,10 @@ export class Body {
   // made: into something just made, so no barrier is needed. 'only' when nothing at all came between
   // array: whose elements obj are
   store(slot, obj, off, v, made = false, array = null) {
-    const g = this.layout.group(slot), rep = this.layout.repOf(g);
-    const code = this.em.conv(v, rep, told(g));
+    const g = this.layout.group(slot), rep = this.layout.repOf(g), part = rep === 'slice' && !!v.slice && !v.kept;
+    const code = part ? `part_kept(${v.slice})` : this.em.conv(v, rep, told(g));
     this.line(`M(G${g.id}, ${obj}, ${off}) = ${code};`);
-    if ((rep === 'ref' || rep === 'box' || rep === 'jv') && this.heapValue(v) && !/^(\(IMG \+ |LOCAL\()/.test(obj) && !(made && !(v.av.f & BIG) && (made === 'only' || /^(\w+\()?v\d+\)?$/.test(v.code)))) this.line(array ? `WBA(${array}, ${obj}, ${off});` : `WB(${obj}, ${off});`);
+    if ((rep === 'ref' || rep === 'box' || rep === 'jv' || rep === 'slice') && this.heapValue(v) && !/^(\(IMG \+ |LOCAL\()/.test(obj) && !(made && !part && !(v.av.f & BIG) && (made === 'only' || /^(\w+\()?v\d+\)?$/.test(v.code)))) this.line(array ? `WBA(${array}, ${obj}, ${off});` : `WB(${obj}, ${off});`);
   }
   unlessNumber(v, rep, code) { return rep === 'box' && v.av.f & NUM ? `if (!ISNUM(${code})) ` : ''; }
   heapValue(v) { return v.av.o.some(x => x.alloc || x.ctor || !x.insts.length) || (v.av.f & S && (!v.av.s || v.av.s.some(x => this.a.built.has(x)))) || (v.av.f & (O | BIG | SYM)) !== 0; }
@@ -2815,7 +2818,7 @@ export class Body {
     for (const s of d.slots) {
       const g = this.layout.group(s), rep = this.layout.repOf(g);
       if (s.binding.early) this.line(`M(G${g.id}, v${i.id}, ${s.off}) = ${rep === 'box' ? 'TDZ_B' : rep === 'jv' ? `porf_box(0, ${TYPES.__porffor_closureenv})` : '0'};`);
-        else if (!/^(b|i32|i64|bi|bu)$/.test(rep)) this.line(`M(G${g.id}, v${i.id}, ${s.off}) = ${this.em.literal(UNDEF, rep)};`);
+        else if (!/^(b|i32|i64|bi|bu)$/.test(rep)) this.line(`M(G${g.id}, v${i.id}, ${s.off}) = ${rep === 'slice' ? '(slice){ 0 }' : this.em.literal(UNDEF, rep)};`);
     }
   }
   // what can add to a text, or move it, from a read of it until the sum made with that. null when that is further away
@@ -2906,8 +2909,9 @@ export class Body {
       case 'getvar': {
         const { obj, slot } = this.variable(i.a[0], i.x);
         if (slot.off === undefined) return isBot(slot.av) ? undefined : this.assign(i, this.constSource(slot.av).v);
-        const code = `M(${em.struct(slot)}, ${obj}, ${slot.off})`, grows = this.layout.group(slot).grows;
-        this.assign(i, { av: slot.av, rep: em.rep(slot), code: grows && !this.appendOf(i) && !this.glanced(i) ? `${em.rep(slot) === 'jv' ? 'porf_' : ''}str_seal(${code})` : code });
+        const code = `M(${em.struct(slot)}, ${obj}, ${slot.off})`, rep = em.rep(slot), grows = this.layout.group(slot).grows;
+        if (rep === 'slice') this.assign(i, { av: slot.av, rep: 'box', code: em.partText(code) });
+          else this.assign(i, { av: slot.av, rep, code: grows && !this.appendOf(i) && !this.glanced(i) ? `${rep === 'jv' ? 'porf_' : ''}str_seal(${code})` : code });
         this.lengthOf(i);
         return;
       }
@@ -2982,6 +2986,7 @@ export class Body {
       case 'object': {
         const c = this.av(i).o[0];
         if (!isTyped(c)) return this.genericObject(i);
+        const parts = this.makesTexts(this.av(i)) ? i.x.keys.map((k, n) => this.kept(this.a.field(c, k), this.val(i.a[n]))) : null;
         const home = this.homes?.get(i), obj = home ? this.makeLocal(home, c).code : 'v' + i.id;
         if (!home) this.newOne(c, obj);
         const marks = em.marksOf(c, k => i.x.keys.includes(k));
@@ -2989,7 +2994,7 @@ export class Body {
         let n = 0;
         for (const k of i.x.keys) {
           const f = this.a.field(c, k), v = i.a[n++];
-          if (f.stored && !this.layout.isConst(this.a.lookup(c, k))) this.store(f, obj, this.layout.group(f).off, this.val(v), true);
+          if (f.stored && !this.layout.isConst(this.a.lookup(c, k))) this.store(f, obj, this.layout.group(f).off, parts ? parts[n - 1] : this.val(v), true);
         }
         return;
       }
@@ -3525,6 +3530,7 @@ strings(Body.prototype, Emitter.prototype);
 chars(Body.prototype);
 slices(Body.prototype, Emitter.prototype);
 parts(Body.prototype);
+eaten(Body.prototype, Emitter.prototype);
 matches(Body.prototype);
 bounds(Body.prototype);
 spots(Body.prototype);

@@ -120,10 +120,11 @@ export default (B, E) => {
     if (!this.cutsLater(i) || i.t || !this.used.has(i) || this.isConst(i) || !only(this.av(i), S)) return false;
     // a group of a match, see matches.js
     if (i.op === 'getelem') return !this.checked(i) && !this.isConst(i.a[0]) && !!this.hit(i.a[0]);
+    if (i.op === 'getvar' || i.op === 'getprop') return !this.checked(i);
     return passes(i) || i.op === 'param' ? !this.char(i) && !this.spares.has(i) && !this.tabled.has(i) && !this.c.appends?.has(i) : this.cutsText(i);
   };
   // before mayBeSlice can tell
-  B.cutsLater = function (i) { return GIVES.has(i.op) || i.op === 'param' && !!this.em.cuts?.has(this.c.args[i.x]); };
+  B.cutsLater = function (i) { return GIVES.has(i.op) || i.op === 'param' && !!this.em.cuts?.has(this.c.args[i.x]) || this.holdsPart(i); };
   // those that get to each other are all slices or none is. made: something may need them as texts
   B.sliced = function (i) {
     if (!this.cutsLater(i) || !this.spares) return null;
@@ -177,6 +178,7 @@ export default (B, E) => {
         return i.a.indexOf(x) === 2 && !f.f && f.o.length === 1 && /^(Number|parseInt|parseFloat)$/.test(f.o[0].native) || this.givesPart(i, x);
       }
       case 'new': return this.givesPart(i, x);
+      case 'setvar': case 'setprop': case 'object': return this.keepsPart(i, x);
       case 'bin': {
         const y = this.av(i.a[i.a[0] === x ? 1 : 0]);
         if (i.x === '+') return only(y, ~(O | ARGS)) && !(i.a[0] === x && (this.extended.has(i) || this.tabled.has(i) || this.c.appends?.has(i))) && !this.c.appends?.get(i)?.general;
@@ -197,14 +199,17 @@ export default (B, E) => {
     return c === null ? `slice_index(${v}, ${text}, ${from})` : `slice_index_unit(${v}, ${c}, ${from})`;
   };
   B.ownText = function (x) {
-    const v = 'v' + x.id;
+    const v = 'v' + x.id, place = this.placeOf(x);
     // what changes after a setjmp isn't sure to be seen behind the longjmp
-    if (this.c.ssa.ops.has('trypush')) return this.temp('const u64', `slice_text(${v})`);
-    this.line(`if (${v}.n != SLEN(${v}.s)) ${v} = (slice){ slice_new(${v}), 0, ${v}.n };`);
+    if (this.c.ssa.ops.has('trypush')) return this.temp('const u64', place ? `part_of(${v}, ${place})` : `slice_text(${v})`);
+    this.line(`if (${v}.n != SLEN(${v}.s)) ${v} = (slice){ ${place ? `part_own(${v}, ${place})` : `slice_new(${v})`}, 0, ${v}.n };`);
     return v + '.s';
   };
   // the part there is C for
-  E.sliceOf = function (code) { return /^slice_text\(/.test(code) && whole(code.slice(10)) ? code.slice(11, -1) : this.withSlices(`slice_of(${code})`); };
+  E.sliceOf = function (code) {
+    if (/^slice_text\(/.test(code) && whole(code.slice(10))) return code.slice(11, -1);
+    return /^part_text\(/.test(code) && whole(code.slice(9)) ? 'M' + code.slice(9) : this.withSlices(`slice_of(${code})`);
+  };
   B.sliceOf = function (code) { return this.em.sliceOf(code); };
   B.compareSlices = function (op, a, b) {
     if (op[0] !== '=' && op[0] !== '!') return null;

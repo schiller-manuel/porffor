@@ -509,7 +509,7 @@ export default B => {
   };
   // whether nothing happened since the object it copies into was made
   B.untouched = function (i) {
-    const [ o ] = i.a, { ins } = i.b, quiet = x => /^(const|param|getvar|refine)$/.test(x.op) || x.op === 'rt' && x.x.name === 'objspread' && !this.isGeneral(x) && !this.av(x.a[1]).o.some(c => c.accessors);
+    const [ o ] = i.a, { ins } = i.b, quiet = x => /^(const|param|getvar|refine)$/.test(x.op) && !this.holdsPart(x) || x.op === 'rt' && x.x.name === 'objspread' && !this.isGeneral(x) && !this.av(x.a[1]).o.some(c => c.accessors) && !this.makesTexts(this.av(x.a[1]));
     return o.op === 'object' && o.b === i.b && ins.slice(ins.indexOf(o) + 1, ins.indexOf(i) + 1).every(quiet) && 'only';
   };
   B.helperOp = function (i, name) {
@@ -618,7 +618,7 @@ export default B => {
           const calls = list.some(([ , x ]) => x.getter), av = objOf(cls);
           if (skip && !calls) return;
           const to = isTyped(cls) ? { av, rep: 'ref', code: this.temp('u32', `${em.allocator(cls)}()`) } : any(this.temp('u64', em.conv(this.gen({ type: 'ObjectExpression', properties: [] }), 'box')), av);
-          this.fetch(i, list, classes, o, (k, x) => this.define1(to, k, x, !calls && 'only'));
+          this.fetch(i, list, classes, o, (k, x) => this.define1(to, k, x, !calls && !this.makesTexts(o.av) && 'only'));
           if (!skip) done(to);
         }), () => {});
       }

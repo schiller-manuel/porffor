@@ -3,6 +3,7 @@ import { Field, goesOver } from '../analyze/index.js';
 import { later } from '../analyze/proxies.js';
 import { tellUndefined } from './told.js';
 import { findGiven } from './parts.js';
+import { findEaten } from './eaten.js';
 import { AV, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, BOT, UNDEF, OBJECT, MAX_INT, join, objOf, isStatic, isTyped, isBot, isPrivate, isSymbolName, symbolName, constAV, constOf, onlyBig, unsigned, LENGTH, endsOf } from '../analyze/value.js';
 
 const OTHER = U | N | T | F | S | ARGS | O | BIG | SYM | TDZ;
@@ -38,7 +39,7 @@ export const slotRep = (av, nz = true) => {
   const r = argRep(av, nz);
   return r === 'big' ? 'box' : r;
 };
-export const SIZE = { __proto__: null, b: 4, ref: 4, i32: 4, i64: 8, f64: 8, ti: 8, big: 8, bi: 8, bu: 8, box: 8, jv: 8 };
+export const SIZE = { __proto__: null, b: 4, ref: 4, i32: 4, i64: 8, f64: 8, ti: 8, big: 8, bi: 8, bu: 8, box: 8, jv: 8, slice: 16 };
 export const CTYPE = { __proto__: null, b: 'int', ref: 'u32', i32: 'int', i64: 'i64', f64: 'double', ti: 'u64', big: 'u64', bi: 'i64', bu: 'u64', box: 'u64', jv: 'jsval', slice: 'slice' };
 
 // a proxy can be in what is printed, then its target is too
@@ -196,6 +197,7 @@ export class Layout {
     if (!base) { signedZeros(a); tellUndefined(a); }
     this.collect();
     if (!base) asDoubles(a, this);
+    this.eaten = base ? null : findEaten(a, this);
     this.given = base ? null : findGiven(a, this);
     a.forgetFlow();
     this.place();
@@ -421,8 +423,8 @@ export class Layout {
     for (const { g, classes } of order) {
       const n = SIZE[this.repOf(g)] / 4;
       let at = 1;
-      find: for (;; at += n) {
-        if (n === 2 && at & 1) at++;
+      find: for (;; at += n > 1 ? 2 : 1) {
+        if (n > 1 && at & 1) at++;
         for (const c of classes) for (let k = 0; k < n; k++) if (at + k < c.header / 4 || c.taken[at + k]) continue find;
         break;
       }
