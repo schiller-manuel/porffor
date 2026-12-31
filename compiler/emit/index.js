@@ -18,7 +18,7 @@ import library, { takes } from '../library/index.js';
 import { kindOf } from '../library/names.js';
 import { outcomes, watched } from '../analyze/tests.js';
 import { RegexCompiler, REGEX } from './regex.js';
-import fallback, { typeOfAV } from './fallback.js';
+import fallback, { origin, typeOfAV } from './fallback.js';
 import json from './json.js';
 import local, { localOf } from './local.js';
 import strings, { findAppends } from './strings.js';
@@ -1233,6 +1233,11 @@ export class Body {
   // what v is when i uses it: a variable that still holds what was read, or the value itself
   viewBase(v, i) {
     v = sourceOf(v);
+    // the same in each round, only looked at on the way
+    if (v.op === 'phi') {
+      const x = origin(v), from = this.av(x), av = this.av(v);
+      if (x !== v && from instanceof AV && !(from.f & ~(av.f | NIL)) && from.o.length === av.o.length) v = x;
+    }
     const known = this.isConst(v), one = known && (this.av(v).inst ?? this.av(v).o[0]?.single);
     if (!one && (known || v.op !== 'getvar' || !this.stillHolds(v, i))) return v;
     const key = one || `${v.x.id} ${v.a[0].id}`, x = (this.reads ??= new Map()).get(key) ?? (one ? v : { ...v, variable: true });

@@ -138,6 +138,18 @@ check('other kinds of lists', [ every(bytes(3)), every([ 5, 6 ]), every('789'), 
 const name = f => { try { return f(); } catch (e) { return e.name; } };
 const count = k => { const list = k > 1 ? bytes(k) : k ? undefined : new Uint8Array(new ArrayBuffer(3, { maxByteLength: 9 })).fill(5); let s = 0; for (let i = 0; i < list.length; i++) s += list[i]; return s; };
 check('one that can grow, or nothing', [ name(() => count(3 + o)), name(() => count(o)), name(() => count(1 + o)) ], "24,15,'TypeError'");
+// lists that can be missing: loops learn that they're there, it's the same list all the time or another one
+const some = n => { const a = []; for (let i = 0; i < n; i++) a.push(i * 3 + 1); return a; };
+const gone = k => k === 2 + o ? undefined : k === 4 + o ? null : some(k);
+const missing = n => { let s = 1; for (let k = 0; k < n; k++) { const a = gone(k); if (a) for (let i = 0; i < a.length; i++) s = s * 3 + a[i] | 0; } return s; };
+const maybe = k => { const a = gone(k); let s = 1; for (let i = 0; i < a.length; i++) s = s * 3 + a[i] | 0; return s; };
+check('missing lists', [ missing(2 + o), missing(4 + o), missing(7 + o), maybe(3 + o), name(() => maybe(2 + o)), name(() => maybe(4 + o)) ], "4,136,24307948,55,'TypeError','TypeError'");
+const replaced = (n, m) => { let a = gone(n), s = 1; const b = gone(m); for (let i = 0; i < a.length; i++) { s = s * 3 + a[i] | 0; if (i === 1) a = b; } return s; };
+check('another list on the way', [ replaced(3 + o, 5 + o), replaced(5 + o, 3 + o), name(() => replaced(5 + o, 2 + o)), name(() => replaced(4 + o, 5 + o)) ], "538,55,'TypeError','TypeError'");
+const swapped = (n, m) => { let a = gone(n), b = gone(m), s = 1; for (let k = 0; k < 3; k++) { for (let i = 0; i < a.length; i++) { s = s * 3 + a[i] | 0; a[i] += k; } const c = a; a = b; b = c; } return s; };
+check('lists that take turns', [ swapped(3 + o, 5 + o), swapped(5 + o, 3 + o), name(() => swapped(3 + o, 2 + o)) ], "368848,3536917,'TypeError'");
+const filled = (n, m) => { let a = gone(n), s = 1; for (let k = 0; k < 3; k++) { a ??= some(m); for (let i = 0; i < a.length; i++) { s = s * 3 + a[i] | 0; a[i] += k; } if (k === 1) a = undefined; } return s; };
+check('made when missing', [ filled(3 + o, 5 + o), filled(2 + o, 3 + o), filled(4 + o, 1 + o) ], '367954,40879,40');
 const words = (n, k) => { const v = new DataView(new ArrayBuffer(n)); let s = 0; for (let i = 0; i < k; i += 4) { v.setUint32(i, i + 1); s = s * 2 + v.getUint32(i); } return s; };
 check('four bytes', [ name(() => words(12 + o, 12 + o)), name(() => words(11 + o, 11 + o)), name(() => words(9 + o, 9 + o)), name(() => words(11 + o, 8 + o)) ], "23,'RangeError','RangeError',7");
 // sums and products that get large
