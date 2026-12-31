@@ -15,7 +15,7 @@ import { SHARED, strings } from '../syntax/scope.js';
 import { MEMBERS } from '../library/names.js';
 import './groups.js';
 import { known as knownAs, found } from '../emit/intrinsics.js';
-import { answers, told } from './tests.js';
+import { answers, passing, told } from './tests.js';
 
 let nextSlot = 0, nextSite = 0;
 const EMPTY = [];
@@ -196,10 +196,12 @@ export class Clone {
     this.mem = new Map(); // binding -> slot, for variables kept in memory
     // all are set here so objects have one shape
     this.sees = null; // see signedZeros
-    this.nz = this.fast = this.sig = this.custom = this.generic = this.slowFunc = this.sums = this.restCls = this.appends = this.wraps = this.general = this.checks = this.given = this.adds = undefined;
+    this.nz = this.fast = this.sig = this.custom = this.generic = this.slowFunc = this.sums = this.restCls = this.appends = this.general = this.checks = this.given = this.adds = undefined;
     this.locals = this.lents = this.lent = this.filled = this.whole = undefined; // see emit/local.js
     this.narrowed = this.kinds = this.suffix = undefined; // see emit/narrow.js
-    this.open = this.awake = this.all = this.sloppy = this.argcs = this.large = this.often = this.adopts = false;
+    this.open = this.awake = this.all = this.argcs = this.large = this.often = this.adopts = false;
+    this.sloppy = !fn.strict && fn.usesThis && !fn.arrow; // see givenThis
+    this.wraps = this.sloppy && fn.wholeThis;
   }
   // what the arguments object or the rest array has, when it isn't made
   get list() { return this.args.slice(+(this.fn.rest ?? 0), this.argc); }
@@ -373,7 +375,7 @@ const CHECKED = new Set([ 'delete', 'in', 'bin', 'getprop', 'callm', 'getelem', 
 export class Analysis {
   constructor(it, root, rest, split) {
     // all are set here so objects have one shape
-    this.standIns = this.now = this.root_ = this.natives = this.joining = this.settling = this.uncaught = this.steps = this.frozen = this.only = this.assume = this.hidden = this.at = this.crowd = undefined;
+    this.standIns = this.now = this.root_ = this.natives = this.joining = this.settling = this.uncaught = this.steps = this.frozen = this.quiet = this.only = this.assume = this.hidden = this.at = this.crowd = undefined;
     slots = [];
     this.split = split; // constructors whose objects are told apart by where they are made
     this.contexts = new Map(); // how many places each has
@@ -408,6 +410,7 @@ export class Analysis {
     this.envs = new Map();
     this.newEnvs = []; // without a layout yet
     this.clones = new Map();
+    this.trials = new Map(); // see tests.js
     this.nextClone = 0;
     this.ssas = new Map();
     this.thrown = new Slot('thrown'); // by the runtime
@@ -1447,7 +1450,6 @@ export class Analysis {
       c.all = true;
       for (const s of c.args) this.looseSlot(s, true);
     }
-    if (!fn.strict && fn.usesThis && !fn.arrow) { c.sloppy = true; c.wraps = fn.wholeThis; }
     if (fn.generator && fn.async) { this.looseSlot(c.ret, true); this.looseSlot(c.thrown, true); }
     if (!generic || fn.generator || fn.async) this.awake(c);
     return c;
@@ -1534,7 +1536,7 @@ export class Analysis {
 
   read(slot) {
     const { now } = this;
-    if (now && now.last !== slot && !this.frozen) {
+    if (now && now.last !== slot && (!this.frozen || this.quiet === 1)) {
       addReader(slot, now);
       now.last = slot;
     }
@@ -1940,6 +1942,7 @@ export class Analysis {
         }
         return t && no ? BOOLEAN : t ? V.TRUE : V.FALSE;
       }
+      case 'answer': i.x(); return null;
       case 'refine': {
         const v = val(0);
         if (i.x === 'index') return V.int(0, Math.min(this.read(this.lengths).hi, 2 ** 31 - 1) - 1);
@@ -1955,7 +1958,7 @@ export class Analysis {
         if (i.x.yes !== undefined) {
           let by = val(1);
           if (i.x.key !== null) by = by.f & ~NIL ? ANY : by.o.reduce((r, o) => join(r, this.lookup(o, i.x.key)), BOT);
-          r = by.f & O || !by.o.length ? v : by.o.reduce((r, o) => join(r, told(o, i.x, v)), BOT);
+          r = by.f & O || !by.o.length ? v : by.o.reduce((r, o) => join(r, passing(this, o, i.x, told(o, i.x, v))), BOT);
         } else r = V.refine(i.x, v, i.a.length > 1 ? val(1) : null);
         if (r.s?.length > 1 && !v.s) for (const x of r.s) this.built.add(x);
         return r;
@@ -2687,7 +2690,7 @@ export class Analysis {
         const g = this.read(f.getter);
         const all = recv.loose && known(recv);
         if (!c && !all) r = ANY;
-          else r = join(r, isBot(g) ? UNDEF : all ? this.callBack(g, receiver(recv), []) : this.invoke(c, i, g, receiver(recv), []));
+          else r = join(r, isBot(g) ? UNDEF : all ? this.callBack(g, receiver(recv), []) : this.quiet ? ANY : this.invoke(c, i, g, receiver(recv), []));
       }
     } else r = p.realm && (p.loose || p.anyName) ? r : this.wild(p, key) ? this.read(p.extra) : BOT;
     if (p.anyAccess && this.wild(p, key)) { const g = this.read(p.anyAccess.getter); if (!isBot(g)) r = join(r, this.callBack(g, receiver(recv), [])); }
@@ -3530,7 +3533,7 @@ export class Analysis {
     this.escape(all.av);
     return true;
   }
-  asking(o) { if (this.now && !this.frozen) (o.askers ??= new Set()).add(this.now); }
+  asking(o) { if (this.now && (!this.frozen || this.quiet === 1)) (o.askers ??= new Set()).add(this.now); }
   helper(c, i, v) {
     const { name } = i.x;
     if (v.some(x => x instanceof AV && isBot(x))) return BOT;
@@ -3883,6 +3886,7 @@ export class Analysis {
     return t.wraps && v.f & WRAPPED ? join(V.without(v, WRAPPED), OBJECT) : v;
   }
   callBack(f, thisv, args) {
+    if (this.quiet) return ANY;
     if (f.f & O || f.o.some(x => x.kind !== 'func' && x.kind !== 'native' && !(x.bound && !x.leaked))) { this.escape(f); return this.callUnknown([ thisv, ...args ]); }
     const own = f.o.filter(x => x.kind === 'func'), at = this.now;
     for (const x of own) this.expose(x);
@@ -4087,6 +4091,7 @@ export class Analysis {
     for (const c of this.classes) c.fields.clear();
     this.clones.clear();
     this.perFn.clear();
+    this.trials.clear();
     this.byKey.clear();
     this.classes = [];
   }
