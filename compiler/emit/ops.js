@@ -719,7 +719,7 @@ export default B => {
       }
       case 'ctorret': {
         const r = v(0), self = v(1);
-        const missing = `Must call super constructor before accessing 'this' or returning from derived constructor`;
+        const missing = `Must call super constructor in derived class before accessing 'this' or returning from derived constructor`;
         const own = () => {
           if (self.av.f & TDZ) this.line(`if (UNLIKELY(${em.conv(self, 'box')} == TDZ_B)) ${this.throwText('ReferenceError', missing)}`);
           if (!skip && !(self.av.f === TDZ && !self.av.o.length)) done({ ...self, av: withFlags(self.av, ~TDZ) });

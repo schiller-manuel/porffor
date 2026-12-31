@@ -2573,8 +2573,10 @@ export class Body {
       case 'arguments': if (this.c.all) this.assign(i, this.listGiven('all', this.av(i))); return;
       case 'tdz': {
         const v = this.val(i.a[0]);
-        if (v.av.f & TDZ && i.x !== null) this.line(v.av.f === TDZ && !v.av.o.length ? this.throwText('ReferenceError', `Cannot access '${i.x}' before initialization`) :
-          `if (UNLIKELY(${v.code} == TDZ_B)) ${this.throwText('ReferenceError', `Cannot access '${i.x}' before initialization`)}`);
+        if (v.av.f & TDZ && i.x !== null) {
+          const text = i.x === 'this' ? "Must call super constructor in derived class before accessing 'this' or returning from derived constructor" : `Cannot access '${i.x}' before initialization`;
+          this.line(`${v.av.f === TDZ && !v.av.o.length ? '' : `if (UNLIKELY(${v.code} == TDZ_B)) `}${this.throwText('ReferenceError', text)}`);
+        }
         if (this.used.has(i) && !isBot(this.av(i))) this.assign(i, { ...v, av: withFlags(v.av, ~TDZ) });
         return;
       }

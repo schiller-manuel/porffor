@@ -566,14 +566,20 @@ export default (fn, body, rootScope) => {
     return [ expr(c), undef() ];
   };
 
+  // the first super() that runs fills the object made for this call, all others make their own
+  const filled = {};
+  let supers = false, tried = false;
   const superCall = node => {
     const { _cls: cls, _class, _this, _b: nt } = node.callee;
     const parent = rt('protoget', [ readBinding(_class) ]);
+    const makes = nt || tried || (supers || targets.some(t => t.kind === 'loop')) && read(filled).op !== 'const';
     const target = nt ? readBinding(nt) : emit('newtarget');
-    // super() in an arrow function has no object yet
-    const list = !nt && spreads(node.arguments) ? spreadOf(node.arguments, node, node._whole) : null;
-    const self = nt ? emit('callm', [ emit('global', [], 'Reflect'), parent, arrayOf(node.arguments, node), target ], { key: 'construct', node }) :
+    const list = !makes && spreads(node.arguments) ? spreadOf(node.arguments, node, node._whole) : null;
+    const self = makes ? emit('callm', [ emit('global', [], 'Reflect'), parent, arrayOf(node.arguments, node), target ], { key: 'construct', node }) :
       list ? emit('superspread', [ parent, target, ...list.args ], { node, over: list.over }) : emit('super', [ parent, target, ...exprs(node.arguments) ], node);
+    write(filled, self);
+    supers = true;
+    tried ||= targets.some(t => t.kind === 'try');
     rt('thisonce', [ readBinding(_this) ]);
     writeBinding(_this, self);
     if (cls._fieldsBinding) emit('call', [ readBinding(cls._fieldsBinding), self ], { node: cls._fields });
