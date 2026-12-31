@@ -2182,7 +2182,7 @@ export class Analysis {
         const args = i.a.slice(1).map(x => c.vals[x.id]);
         if (args.some(isBot)) return BOT;
         let r = BOT;
-        if (i.x.key === 'next' && args.length < 2 && !(o.f & ~NIL) && o.o.length && o.o.every(x => x.gives && !x.leaked && (x.sent || !args.length))) {
+        if (i.x.key === 'next' && args.length < 2 && !(o.f & ~NIL) && o.o.length && o.o.every(x => x.gives && !x.leaked && (x.sent || !args.length)) && this.plainIterators()) {
           this.node(c, i).outside = true;
           const x = this.siteCls('object', i.x.node, this.realm.ObjectPrototype, 'step');
           this.expose(x);
@@ -3460,7 +3460,7 @@ export class Analysis {
     for (const o of v.o) {
       if (o.kind === 'array' && this.goneOver(o)) { this.loosen(o); this.unknown(); r = join(r, ANY); }
         else if (V.isWalked(o)) r = join(r, this.stepped(o));
-        else if (o.gives && !o.leaked) { this.resumes(o); if (!this.plainIterators()) { this.unknown(); if (o.sent) { this.loosen(o); r = ANY; } } r = join(r, this.read(o.gives)); }
+        else if (o.gives && !o.leaked && this.plainIterators()) { this.resumes(o); r = join(r, this.read(o.gives)); }
         else if (known(o) && this.contains(o, this.ITERATOR) === false) { this.expose(o); this.throws('TypeError'); }
         else if (o.kind === 'native' && !this.field(o, this.ITERATOR).exists && isBot(this.wildAt(this.ITERATOR)) && V.constOf(this.lookup(this.clsOf(this.realm.FunctionPrototype), this.ITERATOR))) this.throws('TypeError');
         else { this.loosen(o); this.unknown(); r = join(r, ANY); }
