@@ -408,6 +408,18 @@ export const __Porffor_proxy_ownKeys = (proxy: any): any[] => {
   return keys;
 };
 
+// what a proxy stands for while its handler has no say in which properties that has, else the proxy
+export const __Porffor_proxy_lister = (obj: any): any => {
+  while (Porffor.type(obj) == Porffor.TYPES.proxy) {
+    const handler: any = __Porffor_proxy_handler(obj);
+    // looking for the traps can run something when it inherits from more than Object.prototype
+    if (Porffor.type(handler) != Porffor.TYPES.object || Porffor.IR.loadI32(handler, 8) != 0) break;
+    if ('ownKeys' in handler || 'getOwnPropertyDescriptor' in handler || 'getPrototypeOf' in handler) break;
+    obj = __Porffor_proxy_target(obj);
+  }
+  return obj;
+};
+
 // seen: a set of the keys when there are more than a few
 export const __Porffor_proxy_listed = (keys: any[], seen: any, key: any): boolean => {
   if (seen !== undefined) return seen.has(key);

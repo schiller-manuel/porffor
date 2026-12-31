@@ -157,7 +157,11 @@ export const __Object_keys = (obj: any): (string | bytestring)[] => {
   if (list !== undefined) return list;
   if (obj == null) throw new TypeError('Argument is nullish, expected object');
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
-    if (Porffor.type(obj) == Porffor.TYPES.proxy) return __Porffor_proxy_keys(obj, 0);
+    if (Porffor.type(obj) == Porffor.TYPES.proxy) {
+      const lister: any = __Porffor_proxy_lister(obj);
+      if (Porffor.type(lister) == Porffor.TYPES.proxy) return __Porffor_proxy_keys(lister, 0);
+      return __Object_keys(lister);
+    }
   }
 
   return __Porffor_object_ownKeys(obj, 0b101);
@@ -997,6 +1001,7 @@ export const __Porffor_object_hasInheritedEnumerable = (obj: any): i32 => {
 // 14.7.5.9 EnumerateObjectProperties (O)
 export const __Porffor_object_forInKeys = (obj: any): any[] => {
   if (obj == null) return Porffor.array.new(0);
+  if (Porffor.comptime.flag`hasFunc.Proxy`) obj = __Porffor_proxy_lister(obj);
   let none: boolean = __Porffor_object_hasInheritedEnumerable(obj) == 0;
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(obj) == Porffor.TYPES.proxy) none = false;
