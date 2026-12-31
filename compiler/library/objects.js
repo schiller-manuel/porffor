@@ -1,6 +1,7 @@
 // the objects of the language: their properties and constants
 // a property: { key, symbol, flags, function | object | value | wellKnown | made, get, set }
 import { ERROR_NAMES } from '../types.js';
+import { WAITING } from './names.js';
 import '../prefs.js';
 
 const CONFIGURABLE = 2, ENUMERABLE = 4, WRITABLE = 8;
@@ -22,10 +23,11 @@ const ITERATORS = {
   __Porffor_StringIterator_prototype: [ '__Iterator_prototype', 'String Iterator' ],
   __Porffor_RegExpStringIterator_prototype: [ '__Iterator_prototype', 'RegExp String Iterator' ]
 };
-const GENERATOR_FUNCTIONS = {
+// what these functions give inherits from
+const GIVEN = {
   __proto__: null,
-  __Porffor_GeneratorFunction_prototype: [ '__Porffor_Generator_prototype', 'GeneratorFunction' ],
-  __Porffor_AsyncGeneratorFunction_prototype: [ '__Porffor_AsyncGenerator_prototype', 'AsyncGeneratorFunction' ]
+  GeneratorFunction: '__Porffor_Generator_prototype',
+  AsyncGeneratorFunction: '__Porffor_AsyncGenerator_prototype'
 };
 // methods that are one function under several names
 const SAME = {
@@ -34,7 +36,8 @@ const SAME = {
   __Map_prototype: { Symbol_iterator: 'entries' }, __Set_prototype: { Symbol_iterator: 'values', keys: 'values' }
 };
 const CONSTRUCTORS = [ 'Array', 'ArrayBuffer', 'Atomics', 'Date', 'Error', 'JSON', 'Object', 'Promise', 'Reflect', 'String', 'Symbol', 'TypedArray', ...TYPED_ARRAY_NAMES, 'SharedArrayBuffer', 'BigInt', 'Boolean', 'DataView', ...ERROR_NAMES.filter(x => x !== 'Error'),
-  'DisposableStack', 'AsyncDisposableStack', 'FinalizationRegistry', 'Proxy', 'Function', 'Iterator', 'Map', 'RegExp', 'Set', 'WeakMap', 'WeakRef', 'WeakSet', '__Porffor_AsyncLocalStorage' ];
+  'DisposableStack', 'AsyncDisposableStack', 'FinalizationRegistry', 'Proxy', 'Function', 'Iterator', 'Map', 'RegExp', 'Set', 'WeakMap', 'WeakRef', 'WeakSet', '__Porffor_AsyncLocalStorage',
+  ...WAITING.map(x => '__Porffor_' + x) ];
 
 export default functions => {
   const all = new Set(functions), objects = new Map(), constants = new Map();
@@ -110,17 +113,18 @@ export default functions => {
     }
     if (x === '__String_prototype') props.length = { value: 0, flags: 0 };
     if (x in ITERATORS) {
-      const [ parent, tag ] = ITERATORS[x], of = Object.keys(GENERATOR_FUNCTIONS).find(y => GENERATOR_FUNCTIONS[y][0] === x);
+      const [ parent, tag ] = ITERATORS[x], of = WAITING.find(y => GIVEN[y] === x);
       proto = parent;
       if (tag) props.Symbol_toStringTag = { value: tag, flags: CONFIGURABLE };
-      if (of) props.constructor = { object: of, flags: CONFIGURABLE };
+      if (of) props.constructor = { object: `__Porffor_${of}_prototype`, flags: CONFIGURABLE };
     }
     if (all.has(owner) && !all.has(`${x}_constructor$set`)) props.constructor = { object: owner, flags: METHOD };
     object(x, props, proto);
   }
-  for (const x in GENERATOR_FUNCTIONS) {
-    const [ of, tag ] = GENERATOR_FUNCTIONS[x];
-    object(x, { prototype: { object: of, flags: CONFIGURABLE }, Symbol_toStringTag: { value: tag, flags: CONFIGURABLE } }, '__Function_prototype');
+  for (const x of WAITING) {
+    const props = { constructor: { object: '__Porffor_' + x, flags: CONFIGURABLE } };
+    if (x in GIVEN) props.prototype = { object: GIVEN[x], flags: CONFIGURABLE };
+    object(`__Porffor_${x}_prototype`, { ...props, Symbol_toStringTag: { value: x, flags: CONFIGURABLE } }, '__Function_prototype');
   }
 
   object('Number', { ...valuesOf({ NaN, POSITIVE_INFINITY: Infinity, NEGATIVE_INFINITY: -Infinity, MAX_VALUE: Number.MAX_VALUE, MIN_VALUE: Number.MIN_VALUE, MAX_SAFE_INTEGER: Number.MAX_SAFE_INTEGER, MIN_SAFE_INTEGER: Number.MIN_SAFE_INTEGER, EPSILON: Number.EPSILON }), ...staticsOf('Number') });
@@ -129,7 +133,7 @@ export default functions => {
   for (const x of CONSTRUCTORS) {
     const props = { ...(x in BYTES ? valuesOf({ BYTES_PER_ELEMENT: BYTES[x] }) : {}), ...(x === 'Symbol' ? Object.fromEntries(SYMBOLS.map(s => [ s, { wellKnown: s, flags: 0 } ])) : {}), ...staticsOf(x) };
     if (x === 'RegExp') for (const [ short, long ] of [ [ '$&', 'lastMatch' ], [ '$+', 'lastParen' ], [ '$`', 'leftContext' ], [ "$'", 'rightContext' ] ]) if (props[long + '$get']) props[short + '$get'] = { ...props[long + '$get'], func: long + '$get' };
-    object(x, props, x in BYTES ? 'TypedArray' : ERROR_NAMES.includes(x) && x !== 'Error' ? 'Error' : undefined);
+    object(x, props, x in BYTES ? 'TypedArray' : ERROR_NAMES.includes(x) && x !== 'Error' ? 'Error' : WAITING.includes(x.slice(10)) ? 'Function' : undefined);
   }
 
   const shown = [ 'atob', 'btoa', 'performance', 'navigator' ], globals = { globalThis: { flags: METHOD } };

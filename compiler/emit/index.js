@@ -15,6 +15,7 @@ import { emitNative, finding, rejoin } from './natives.js';
 import { told } from './told.js';
 import intrinsics, { repOf } from './intrinsics.js';
 import library, { takes } from '../library/index.js';
+import { kindOf } from '../library/names.js';
 import { outcomes, watched } from '../analyze/tests.js';
 import { RegexCompiler, REGEX } from './regex.js';
 import fallback from './fallback.js';
@@ -273,7 +274,7 @@ export class Emitter {
       if (c.kind === 'func') {
         const f = this.genericOf(c);
         const p = o.props.get('prototype')?.v, own = k => k !== 'prototype';
-        if (o.closed || o.proto !== this.a.realm.FunctionPrototype || [ ...o.props.keys() ].some(own) || o.props.has('prototype') && !(p instanceof HObj) || p instanceof HObj && (p.protoOf !== o || p.props.size > 1 || p.proto !== this.a.realm.ObjectPrototype) || c.env && this.layout.dynamic(c.env)) this.static(o);
+        if (o.closed || o.proto !== this.a.realm[kindOf(o.fn) + 'Prototype'] || [ ...o.props.keys() ].some(own) || o.props.has('prototype') && !(p instanceof HObj) || p instanceof HObj && (p.protoOf !== o || p.props.size > 1 || p.proto !== this.a.realm.ObjectPrototype) || c.env && this.layout.dynamic(c.env)) this.static(o);
         // the first closure uses the record its code comes with
         return this.recorded(f, o) ? `(${FUNC_B} | \x01R${f.index}\x01)` : this.static(o);
       }

@@ -1208,7 +1208,7 @@ export const __Object_prototype_toString = function (this: any): string | bytest
   const t: i32 = Porffor.type(this);
   let builtinTag: any = 'Object';
   if (__Array_isArray(this)) builtinTag = 'Array';
-    else if (t == Porffor.TYPES.function) builtinTag = __Porffor_funcLut_coroKind(this) == 1 ? 'AsyncFunction' : 'Function';
+    else if (t == Porffor.TYPES.function) builtinTag = 'Function';
     else if (Porffor.fastAnd(t >= Porffor.TYPES.error, t <= Porffor.TYPES.suppressederror)) builtinTag = 'Error';
     else if (Porffor.fastOr(t == Porffor.TYPES.boolean, t == Porffor.TYPES.booleanobject)) builtinTag = 'Boolean';
     else if (Porffor.fastOr(t == Porffor.TYPES.number, t == Porffor.TYPES.numberobject)) builtinTag = 'Number';
@@ -1227,11 +1227,13 @@ export const __Object_prototype_toString = function (this: any): string | bytest
     if (t == Porffor.TYPES.proxy) {
       let target: any = this;
       while (Porffor.type(target) == Porffor.TYPES.proxy) target = __Porffor_proxy_target(target);
-      if (Porffor.type(target) == Porffor.TYPES.function) builtinTag = __Porffor_funcLut_coroKind(target) == 1 ? 'AsyncFunction' : 'Function';
+      if (Porffor.type(target) == Porffor.TYPES.function) builtinTag = 'Function';
     }
   }
 
   const tag: any = this[Symbol.toStringTag];
+  // what these inherit from is only there when the program could look at it
+  if (!Porffor.comptime.flag`hasObject.__Porffor_AsyncFunction_prototype`) if (Porffor.fastAnd(tag === undefined, t == Porffor.TYPES.function)) if (__Porffor_funcLut_coroKind(this) == 1) builtinTag = 'AsyncFunction';
   if (Porffor.type(tag) == Porffor.TYPES.bytestring) builtinTag = tag;
     else if (Porffor.type(tag) == Porffor.TYPES.string) builtinTag = tag;
     else if (Porffor.fastAnd(tag === undefined, __Porffor_object_getPrototypeWithHidden(this, t) === __Porffor_object_getHiddenPrototype(Porffor.TYPES.object))) {

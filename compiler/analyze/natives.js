@@ -77,8 +77,12 @@ const pure = {
   'Array.prototype.indexOf': () => int(-1, 2 ** 30),
   'Object.prototype.valueOf': (a, c, i, t) => t.f ? bail() : t,
   'Function.prototype.toString': (a, c, i, t) => t.f || t.o.some(x => x.kind !== 'func') ? bail() : STRING,
+  // what has a tag, as functions that wait do, says it at run time
   'Object.prototype.toString': (a, c, i, t) => {
-    for (const x of t.o) if (V.isTyped(x) && a.has(x, a.TAG)) bail();
+    for (const x of t.o) if (V.isTyped(x)) {
+      const tag = a.gotten(x, a.TAG) ? ANY : a.lookup(x, a.TAG);
+      if (tag.f & ~U || tag.o.length) bail();
+    }
     return STRING;
   }
 };

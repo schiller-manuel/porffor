@@ -10,6 +10,20 @@ export const Function = function (_argc: i32): Function {
   throw new SyntaxError('Dynamic code evaluation is not supported');
 };
 
+// the constructors of functions that wait
+export const __Porffor_AsyncFunction = function (_argc: i32): Function {
+  if (_argc == 0) return async function anonymous() {};
+  throw new SyntaxError('Dynamic code evaluation is not supported');
+};
+export const __Porffor_GeneratorFunction = function (_argc: i32): Function {
+  if (_argc == 0) return function* anonymous() {};
+  throw new SyntaxError('Dynamic code evaluation is not supported');
+};
+export const __Porffor_AsyncGeneratorFunction = function (_argc: i32): Function {
+  if (_argc == 0) return async function* anonymous() {};
+  throw new SyntaxError('Dynamic code evaluation is not supported');
+};
+
 export const __Porffor_function_setName = (fn: any, key: any, prefix: any): void => {
   let name: any = key;
   if (Porffor.type(key) == Porffor.TYPES.symbol) {

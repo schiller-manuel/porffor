@@ -1122,6 +1122,9 @@ export const __Porffor_object_underlyingOfFunction = (func: any, underlying: any
     __Porffor_object_fastAdd(underlying, 'prototype', proto, (__Porffor_funcLut_flags(func) & 0b10000) != 0 ? 0 : 0b1000);
     __Porffor_object_fastAdd(proto, 'constructor', func, 0b1010);
   } else {
+    if (Porffor.comptime.flag`hasObject.__Porffor_AsyncFunction_prototype`) {
+      if (__Porffor_funcLut_coroKind(func) == 1) Porffor.object.setPrototype(underlying, __Porffor_AsyncFunction_prototype);
+    }
     if (Porffor.comptime.flag`hasType.__porffor_generator`) {
       if (__Porffor_funcLut_coroKind(func) == 2) {
         Porffor.object.setPrototype(underlying, __Porffor_GeneratorFunction_prototype);
@@ -2150,9 +2153,10 @@ export const __Porffor_object_icKey = (key: i32): any => {
   return Porffor.as(key, Porffor.TYPES.bytestring);
 };
 
-// a function without an object only has a length, a name and maybe a prototype. generators inherit from something else
+// a function without an object only has a length, a name and maybe a prototype. async ones and generators inherit from something else
 export const __Porffor_object_icBareFunction = (f: any): boolean => {
   if (Porffor.IR.loadI32(f, 8) != 0) return false;
+  if (Porffor.comptime.flag`hasObject.__Porffor_AsyncFunction_prototype`) if (__Porffor_funcLut_coroKind(f) == 1) return false;
   if (Porffor.comptime.flag`hasType.__porffor_generator`) if (__Porffor_funcLut_coroKind(f) == 2) return false;
   if (Porffor.comptime.flag`hasType.__porffor_asyncgenerator`) if (__Porffor_funcLut_coroKind(f) == 4) return false;
   return true;

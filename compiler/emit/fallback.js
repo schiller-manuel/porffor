@@ -6,7 +6,7 @@ import { TYPES } from '../types.js';
 import { C, piece, num32 } from './c.js';
 import { single } from '../library/annotations.js';
 import { cnum, KIND, FUNC_B, ARRAY_B, unpacked, packer } from './index.js';
-import { libraryName } from '../library/names.js';
+import { libraryName, WAITING, kindOf } from '../library/names.js';
 import { PRINTS } from '../analyze/natives.js';
 import ops, { ident, literal, memberAt } from './ops.js';
 import general from './general.js';
@@ -120,6 +120,7 @@ export default (Body, Emitter) => {
       };
       for (const [ name, v ] of this.a.realm.globals) visit(v, ident(name), 0);
       visit(this.a.realm.FunctionPrototype, member(ident('Function'), 'prototype'), 1);
+      for (const x of WAITING) paths.set(this.a.realm[x + 'Prototype'], ident(`__Porffor_${x}_prototype`));
     }
     const own = o.native && this.ownName(o.native);
     if (own && (!this.realmPaths.has(o) || this.link.replaced(own))) return ident(own);
@@ -1233,7 +1234,7 @@ export default (Body, Emitter) => {
       }
       default: make.line(`${at} = ${make.gen({ type: 'NewExpression', callee: ident(o.errorName ?? 'Error'), arguments: [] }).code};`);
     }
-    const proto = o.proto, usual = this.a.realm[{ function: 'Function', array: 'Array', regexp: 'RegExp' }[o.kind] ? { function: 'FunctionPrototype', array: 'ArrayPrototype', regexp: 'RegExpPrototype' }[o.kind] : 'ObjectPrototype'];
+    const proto = o.proto, usual = this.a.realm[{ function: 'Function', array: 'Array', regexp: 'RegExp' }[o.kind] ? { function: kindOf(o.fn ?? o) + 'Prototype', array: 'ArrayPrototype', regexp: 'RegExpPrototype' }[o.kind] : 'ObjectPrototype'];
     if (proto !== (o.kind === 'host' ? this.a.realm[o.type + 'Prototype'] : usual)) fill.builtinVoid('__Porffor_object_setPrototype', [ self, proto ? fill.staticV(proto) : this.constV(null) ]);
     if (o.kind === 'host' && o.data.size) {
       const n = o.data.size, e = this.image.alloc(n * 16), map = o.type.endsWith('Map');

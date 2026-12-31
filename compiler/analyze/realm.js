@@ -1,5 +1,5 @@
 // builtins at compile time, ones without an implementation here only run at runtime
-import { MEMBERS, LENGTHS, GLOBALS, ERRORS, libraryName } from '../library/names.js';
+import { MEMBERS, LENGTHS, GLOBALS, ERRORS, WAITING, libraryName } from '../library/names.js';
 import { HObj, HOLE, prop, ofBytes, Stop } from './interp.js';
 import { symbolName, symbolOf, isSymbolName, isPrivate, ELEMENTS } from './value.js';
 import { binder, caller } from './inline.js';
@@ -297,7 +297,7 @@ natives['Reflect.ownKeys'] = (it, _, a) => {
 };
 natives['Object.hasOwn'] = (it, _, a) => natives['Object.prototype.hasOwnProperty'](it, a[0], a.slice(1));
 natives['Object.getPrototypeOf'] = (it, _, a) => {
-  if (!(a[0] instanceof HObj) || a[0].fn?.generator || a[0].fn?.async || a[0].under) throw new Stop('Object.getPrototypeOf');
+  if (!(a[0] instanceof HObj) || a[0].under) throw new Stop('Object.getPrototypeOf');
   return it.protoOf(a[0]);
 };
 natives['Object.defineProperty'] = (it, _, [ o, key, d ]) => {
@@ -365,12 +365,12 @@ const SHOWN = { __proto__: null, error: 'Error', regexp: 'RegExp', string: 'Stri
 natives['Object.prototype.toString'] = (it, t) => {
   if (t === undefined || t === null) return t === null ? '[object Null]' : '[object Undefined]';
   if (t === it.realm.global || t === it.realm.globals.get('console') || t === it.realm.globals.get('performance') || t === it.realm.globals.get('navigator')) throw new Stop('Object.prototype.toString');
-  if (t instanceof HObj && t.fn && (t.fn.async || t.fn.generator)) throw new Stop('Object.prototype.toString');
   const own = [ 'Array', 'String', 'Number', 'Boolean' ].find(x => t === it.realm[x + 'Prototype']), tag = it.get(t, it.known('toStringTag'));
   return `[object ${typeof tag === 'string' ? tag : own ?? (t.kind === 'array' ? t.isArguments ? 'Arguments' : 'Array' : t.kind === 'function' ? 'Function' : SHOWN[t.kind ?? typeof t] ?? 'Object')}]`;
 };
 natives['Date.now'] = it => it.moment(1, 0); // all of it happens at once
 natives['Function'] = (it, _, a) => { if (!a.length) throw new Stop('Function'); it.throwError('SyntaxError', 'Dynamic code evaluation is not supported'); };
+for (const x of WAITING) natives['__Porffor_' + x] = natives['Function'];
 natives['Function.prototype.toString'] = (it, t) => {
   if (t instanceof HObj && t.kind === 'function') return `function ${t.bound || t.under ? '' : it.get(t, 'name')}() { [native code] }`;
   throw new Stop('Function.prototype.toString');
@@ -683,6 +683,16 @@ export const createRealm = (knows = null, builtins = []) => {
   const tag = symbolName(owners.Symbol.props.get('toStringTag').v);
   r.symbols = new Map(); // values of those
   for (const path in NAMED) if (NAMED[path].includes('toStringTag')) { const x = path.replace('.prototype', ''); r.symbols.set(x === path ? owners[x] : r[x + 'Prototype'], new Map([ [ tag, { ...prop(x, false), ro: true } ] ])); }
+  // what functions that wait inherit from
+  for (const x of WAITING) {
+    const f = fn('__Porffor_' + x, 1), proto = r[x + 'Prototype'] = obj(r.FunctionPrototype);
+    f.proto = owners.Function;
+    f.props.set('prototype', fixed(proto));
+    proto.props.set('constructor', { ...prop(f, false), ro: true });
+    if (x !== 'AsyncFunction') proto.unknown = new Set([ 'prototype' ]);
+    proto.ownSymbols = new Set([ tag ]);
+    r.symbols.set(proto, new Map([ [ tag, { ...prop(x, false), ro: true } ] ]));
+  }
   r.holds = name => globals.has(name) || !!knows?.(name);
   r.lacks = name => (HOST.has(name) || !!knows?.(name)) && !globals.has(name);
   r.later = name => !!knows?.(name) && !globals.has(name); // there, but not known here
