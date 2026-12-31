@@ -114,11 +114,12 @@ export const __Proxy_revocable = (target: any, handler: any): object => {
   return {
     proxy,
     // without a name
-    revoke: (0, (): void => {
-      const record: any[] = Porffor.as(proxy, Porffor.TYPES.array);
-      record[1] = null;
-    })
+    revoke: (0, (): void => { __Porffor_proxy_revoke(proxy); })
   };
+};
+export const __Porffor_proxy_revoke = (proxy: any): void => {
+  const record: any[] = Porffor.as(proxy, Porffor.TYPES.array);
+  record[1] = null;
 };
 
 export const __Porffor_proxy_sameValue = (a: any, b: any): boolean => __Object_is(a, b);

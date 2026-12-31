@@ -3877,6 +3877,7 @@ export class Analysis {
       case 'setname': this.titles(v[0], v[1], i.x.prefix); return v[0];
       case 'room': { const cls = this.arrayAt(i.x.node); cls.elem.of = cls; this.mix(cls); return objOf(cls); }
       case 'push': for (const x of v[0].o) this.write(x.elem, v[1]); return;
+      case 'revoke': return;
       case 'gap': if (v[1].o.some(x => x.holed)) for (const x of v[0].o) { x.holed = true; this.expose(x); } return;
       case 'pushhole': for (const x of v[0].o) this.loosen(x); return; // elements written as missing stay missing
       case 'pushall': { const e = this.iterated(this.opens(c, i, v[1])?.av ?? v[1], undefined, c); for (const x of v[0].o) this.write(x.elem, e); return; }
@@ -4458,7 +4459,8 @@ export class Analysis {
     }
     (f.callers ??= new Set()).add(n);
     f.retired = false;
-    for (const x of [ thisv, ...args ]) for (const o of x.o) if (!o.realm) { (o.askers ??= new Set()).add(n); (o.lent ??= new Map()).set(n, f); }
+    // a proxy can be made for any target
+    for (const x of name === 'Proxy.revocable' ? args.slice(1) : [ thisv, ...args ]) for (const o of x.o) if (!o.realm) { (o.askers ??= new Set()).add(n); (o.lent ??= new Map()).set(n, f); }
     return f;
   }
   // a copy for the arrays among values little is known about, the runtime does the others
