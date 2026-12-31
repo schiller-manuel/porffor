@@ -114,8 +114,8 @@ export const converts = (a, v, seen = new Set(), good = new Set()) => {
   for (const y of v.o) if (!y.realm && !seen.has(y)) {
     seen.add(y);
     const all = new Set();
-    if (!quiet(a, y, all, good)) { if (!runs(a, y, seen, good)) { a.loosen(y); continue; } }
-    for (const x of all) good.add(x);
+    if (quiet(a, y, all, good)) for (const x of all) good.add(x);
+    else if (!runs(a, y, seen, good)) { a.loosen(y); continue; }
     a.expose(y);
     if (y.kind === 'array' && known(y)) converts(a, a.read(y.elem), seen, good);
   }
