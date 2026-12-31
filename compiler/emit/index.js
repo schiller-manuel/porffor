@@ -2393,7 +2393,18 @@ export class Body {
     const cids = others.filter(isTyped).map(x => `CID((u32)${f.code}) == ${x.cid}`).join(' || ');
     if (cids) this.line(`if (UNLIKELY(${f.rep === 'box' ? `ISTYPED(${f.code}) && (${cids})` : f.av.f ? `${f.code} > 1 && (${cids})` : cids})) ${this.throwText('TypeError', 'value is not a function')}`);
     this.split({ ...f, av: withFlags(f.av, 0, known) }, f => this.dispatch(f.av.o, f.code, c => ({ text: String(c.id), v: c }), c => this.callTarget(i, c, { ...f, av: objOf(c, c.single) }, thisv, args, done, opts)),
-      f => this.callTarget(i, f.av.o[0], f, thisv, args, done, opts));
+      f => {
+        const by = new Map();
+        for (const x of f.av.o) if (x.kind === 'func' && f.av.o.length > 1) by.set(this.em.genericOf(x).index, [ ...by.get(this.em.genericOf(x).index) ?? [], x ]);
+        if (by.size < 2) return this.callTarget(i, f.av.o[0], f, thisv, args, done, opts);
+        const n = this.temp('u32', `*(u32*)(MEM + (u32)${f.code})`);
+        let k = 0;
+        for (const [ index, [ x ] ] of by) {
+          this.line(`${k ? '} else ' : ''}${++k < by.size ? `if (${n} == \x01I${index}\x01) ` : ''}{`);
+          this.callTarget(i, x, { ...f, av: objOf(x, x.single) }, thisv, args, done, opts);
+        }
+        this.line('}');
+      });
   }
   // what a function gets of a list with any length, those without a name only have their type
   spread(list, fn) {

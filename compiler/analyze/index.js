@@ -378,7 +378,7 @@ const unsets = (ssa, fn) => {
 const SMALL_CALLER = 150, CALLBACKS = 60;
 // functions with a rest parameter up to COUNTED instructions get a version for each of COUNTS numbers of arguments
 const COUNTED = 200, COUNTS = 4;
-const MAX_VERSIONS = 64, MOST = 20000, CONTEXTS = 32, MANY = 24, URGENT = 34;
+const MAX_VERSIONS = 64, MOST = 20000, CONTEXTS = 32, MANY = 24, URGENT = 34, MAX_TOLD = 8;
 const superArgs = (c, i) => ({ args: i.a.slice(2).map(x => c.vals[x.id]), lits: i.a.slice(2).map(litOf) });
 export class NoClone extends Error {}
 // what numbers and strings ending in one can name
@@ -2516,7 +2516,7 @@ export class Analysis {
         if (isBot(parent) || !l || l.args.some(isBot)) return BOT;
         const { args } = l, made = V.withFlags(this.read(c.thisv), O), leak = () => { for (const x of made.o) this.loosen(x); };
         let r = BOT;
-        if (this.callsAny(parent)) { this.escape(parent); this.callUnknown(args); leak(); r = made; }
+        if (this.callsAny(parent, 1)) { this.escape(parent); this.callUnknown(args); leak(); r = made; }
         if (parent.f & ~O) this.throws('TypeError');
         for (const x of parent.o) {
           if (ERRORS.includes(x.native) && made.o.length && !(made.f & O) && made.o.every(known)) {
@@ -4256,12 +4256,13 @@ export class Analysis {
   }
 
   // calls
-  callsAny(f) {
+  // functions without a layout are told apart by their code, up to this many
+  callsAny(f, most = MAX_TOLD) {
     if (f.f & O) return true;
     for (const x of f.o) this.asking(x);
     // objects that are no functions are only refused
     const rest = f.o.filter(x => !isTyped(x) && !(known(x) && x.kind !== 'func'));
-    return rest.length > 1 || rest.some(x => x.kind !== 'func' && x.kind !== 'native' || x.some);
+    return rest.length > (rest.every(x => x.kind === 'func') ? most : 1) || rest.some(x => x.kind !== 'func' && x.kind !== 'native' || x.some);
   }
   // argc: null when nobody knows how many there are
   invoke(c, i, f, thisv, args, lits, newt = UNDEF, argc = args.length) {

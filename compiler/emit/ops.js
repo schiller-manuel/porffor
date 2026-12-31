@@ -70,7 +70,7 @@ export default B => {
         this.callTarget(i, x, f, self, args, r => this.constructed(r, self, done), { isSuper: true, newt: target, list });
       };
       this.split(parent, f => this.dispatch(f.av.o, f.code, c => ({ text: String(c.id), v: c }), c => known(c, { ...f, av: objOf(c, c.single) })), f => {
-        const own = f.av.o.filter(x => x.kind === 'func'), sure = own.length === 1 && !this.a.callsAny(f.av);
+        const own = f.av.o.filter(x => x.kind === 'func'), sure = own.length === 1 && !this.a.callsAny(f.av, 1);
         if (sure && !f.av.f && f.av.o.length === 1) return known(own[0], f);
         const b = any(this.temp('u64', this.em.conv(f, 'box')), f.av);
         // as in callValue
