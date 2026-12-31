@@ -408,6 +408,7 @@ export class RegexCompiler {
     this.sets = new Map();
     this.ranges = new Map();
     this.done = new Map();
+    this.parts = new Set();
     this.text = [];
     this.listed = new Map();
   }
@@ -462,7 +463,7 @@ static NOINLINE i32 rx_find(u64 text, u32 flags) {
 `;
   }
 
-  // int name(u32 str, u32 from), leaves captures in rx_cap
+  // int name(u64 text, u32 from), leaves captures in rx_cap
   compile(source, flags, caps) {
     const key = `${flags.replace(/[gy]/g, '')}${flags.includes('y') ? 'y' : ''}/${caps ? 1 : 0}/${source}`;
     let name = this.done.get(key);
@@ -473,6 +474,15 @@ static NOINLINE i32 rx_find(u64 text, u32 flags) {
     const body = wide => new Matcher(this, re, wide, caps, flags.includes('y')).write(`${name}_${wide ? 2 : 1}`);
     this.text.push(body(false), body(true), `static NOINLINE int ${name}(u64 s, u32 from) { const u32 n = SLEN(s); return !SWIDE(s) ? ${name}_1(SCHARS(s), n, from) : ${name}_2((const u16*)SCHARS(s), n, from); }`);
     return name;
+  }
+  // int name(u64 text, u32 at, u32 n, u32 from) sees nothing but the n units from at. from and captures count from there
+  compilePart(source, flags, caps) {
+    const name = this.compile(source, flags, caps), part = name + '_at';
+    if (!this.parts.has(part)) {
+      this.parts.add(part);
+      this.text.push(`static NOINLINE int ${part}(u64 s, u32 at, u32 n, u32 from) { return !SWIDE(s) ? ${name}_1(SCHARS(s) + at, n, from) : ${name}_2((const u16*)SCHARS(s) + at, n, from); }`);
+    }
+    return part;
   }
 }
 

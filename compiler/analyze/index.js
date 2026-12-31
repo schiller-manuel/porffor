@@ -109,7 +109,7 @@ export class Cls {
     this.protoSlot = null; // for prototypes only known at runtime
     this.owner = null; // the class or version it is only there for
     // all are set here so objects have one shape
-    this.linked = this.symbols = this.listed = this.named = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.going = this.calling = this.nameRead = this.rewrites = false;
+    this.linked = this.symbols = this.listed = this.named = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.going = this.calling = this.nameRead = this.rewrites = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = this.some = this.wraps = undefined;
     this.how = this.callers = this.callable = this.bound = this.heir = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = undefined;
@@ -2788,7 +2788,7 @@ export class Analysis {
       if (f.late || f.absent) return join(own, this.find(o, o, key, c, i, recv));
     }
     if (key === '__proto__') { this.loosen(o); return ANY; }
-    if (o.match && !o.leaked && (key === 'index' || key === 'input')) { o.asked = true; return key === 'index' ? LENGTH : STRING; }
+    if (o.match && !o.leaked && (key === 'index' || key === 'input')) { o.asked = true; if (key === 'input') o.input = true; return key === 'index' ? LENGTH : STRING; }
     if (o.match && isTyped(o)) {
       if (key === 'groups' && !o.named && this.now) (o.unnamed ??= new Set()).add(this.now);
       if (key === 'indices' || key === 'groups' && !o.named) return UNDEF;

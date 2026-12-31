@@ -92,6 +92,7 @@ static inline __attribute__((always_inline)) u8 *slice_put(u8 *o, slice v) {
 }`;
 
 const CUTS = /^(slice|substring|substr|trim|trimStart|trimEnd)$/;
+const LOOKS_FOR = /^(exec|test|match|search)$/;
 const passes = i => i.op === 'phi' || i.op === 'refine' || i.op === 'toprim';
 const GIVES = new Set([ 'callm', 'getelem', 'phi', 'refine', 'toprim' ]);
 const reads = (i, x) => i.op !== 'refine' || i.a[0] === x;
@@ -109,6 +110,8 @@ export default B => {
     if (i.op === 'getelem') return !this.checked(i) && !this.isConst(i.a[0]) && !!this.hit(i.a[0]);
     return passes(i) ? !this.char(i) && !this.spares.has(i) && !this.tabled.has(i) && !this.c.appends?.has(i) : this.cutsText(i);
   };
+  // before mayBeSlice can tell
+  B.cutsLater = i => GIVES.has(i.op);
   // those that get to each other are all slices or none is
   B.sliced = function (i) {
     if (!GIVES.has(i.op) || !this.spares) return false;
@@ -141,6 +144,7 @@ export default B => {
       case 'getprop': return i.x === 'length';
       case 'getelem': return i.a[0] === x && i.a[1] !== x && only(this.av(i.a[1]), NUM | NZ) && !this.isGeneral(i);
       case 'callm': {
+        if (LOOKS_FOR.test(i.x.key)) return this.findsIn(i, x);
         if (i.a[0] !== x || i.a.includes(x, 1) || this.isGeneral(i)) return false;
         const text = /^(starts|ends)With$/.test(i.x.key);
         return this.cutsText(i) || (text || /^(char(Code)?At|codePointAt|at)$/.test(i.x.key)) && this.ofText(i, this.av(x)) && i.a.every((y, n) => !n || only(this.av(y), text && n === 1 ? S : NUM | NZ | U));

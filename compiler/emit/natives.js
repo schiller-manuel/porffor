@@ -591,22 +591,25 @@ const table = {
     return string(a.rep === 'box' ? s : `str_seal(${s})`);
   },
   'RegExp.prototype.exec': (b, i, t, args) => {
-    const s = b.temp('u64', b.str(arg(b, args, 0)));
-    return matchResult(b, i, regex(b, t, groupsAsked(b, i)), s);
+    const on = arg(b, args, 0);
+    return matchResult(b, i, regex(b, t, groupsAsked(b, i)), on);
   },
   'RegExp.prototype.test': (b, i, t, args) => {
-    const s = b.temp('u64', b.str(arg(b, args, 0)));
-    return bool(match(b, regex(b, t, false), s));
+    const on = arg(b, args, 0), re = regex(b, t, false);
+    return bool(match(b, re, lookedAt(b, on, re)));
   },
   'String.prototype.match': (b, i, t, args) => {
-    const s = b.temp('u64', b.str(t)), re = regex(b, args[0], groupsAsked(b, i), '(?:)');
-    if (!re.state) return matchResult(b, i, re, s);
+    const re = regex(b, args[0], groupsAsked(b, i), '(?:)');
+    if (!re.state) return matchResult(b, i, re, t);
     if (re.global !== '1') none();
-    const c = madeAt(b, i, 'matches');
+    const c = madeAt(b, i, 'matches'), s = b.temp('u64', b.str(t));
     re.last('0');
     return ref(b.av(i), `rx_all(${re.fn}, ${s}, ${c.cid}, ${c.size}, ${KIND[b.em.rep(c.elem)]})`);
   },
-  'String.prototype.search': (b, i, t, args) => i32(`(${regex(b, args[0], false, '(?:)').fn}(${b.str(t)}, 0) ? rx_cap[0] : -1)`, int(-1, 2 ** 30)),
+  'String.prototype.search': (b, i, t, args) => {
+    const re = regex(b, args[0], false, '(?:)');
+    return i32(`(${ran(re, lookedAt(b, t, re), 0)} ? rx_cap[0] : -1)`, int(-1, 2 ** 30));
+  },
   'String.prototype.replace': replaced,
   'String.prototype.replaceAll': replaced,
   'String.prototype.split': (b, i, t, args) => {
@@ -653,9 +656,11 @@ const regex = (b, v, caps, none_ = null, split = false) => {
     return nil && none_ ? `(UNLIKELY(${code} < 8) ? ${empty} : ${r})` : r;
   };
   const { regexps } = b.em, of = list.map(regexOf).map(({ source, flags }) => ({ source, flags: split ? flags.replace('y', '') : flags }));
+  const all = compiled => sel((o, k) => compiled(of[k].source, of[k].flags), nil && none_ && `(${code} == 1 ? ${compiled(none_, '')} : ${compiled('null', '')})`);
   const re = {
     code, list,
-    get fn() { return sel((o, k) => regexps.compile(of[k].source, of[k].flags, caps), nil && none_ && `(${code} == 1 ? ${regexps.compile(none_, '', caps)} : ${regexps.compile('null', '', caps)})`); },
+    get fn() { return all((source, flags) => regexps.compile(source, flags, caps)); },
+    get part() { return all((source, flags) => regexps.compilePart(source, flags, caps)); },
     global: sel(o => regexOf(o).flags.includes('g') ? 1 : 0, 0),
     groups: sel(o => regexps.groups(regexOf(o).source, regexOf(o).flags), nil && none_ && regexps.groups(none_, '')),
     get counts() { return [ ...of.map(r => regexps.groups(r.source, r.flags)), ...nil && none_ ? [ regexps.groups(none_, '') ] : [] ]; },
@@ -728,19 +733,36 @@ export const finding = {
   'text.add': (b, [ o, s, t, from, to ]) => { text(b); return { rep: 'box', code: `tx_add(${b.str(o)}, ${b.str(s)}, ${b.str(t)}, ${b.index(from)}, ${b.index(to)})`, effect: true }; },
   'text.put': (b, [ s, from, to, v ]) => { text(b); return { rep: 'box', code: `tx_swap(${b.str(s)}, ${b.index(from)}, ${b.index(to)}, ${b.str(v)})`, effect: true }; }
 };
-const match = (b, re, s) => {
-  if (!re.state) return b.temp('int', `${re.fn}(${s}, 0)`);
-  const last = re.last(), from = b.temp('u32', re.list.some(o => regexOf(o).flags.includes('u')) ? `rx_whole(${s}, ${last})` : last), ok = b.temp('int', `${from} <= SLEN(${s}) && ${re.fn}(${s}, ${from})`);
+// where it looks: a text or a part of one
+const byPoint = re => re.state && re.list.some(o => regexOf(o).flags.includes('u'));
+const lookedAt = (b, v, re, whole) => {
+  if (v.slice && !whole && !byPoint(re)) return { slice: v.slice, n: v.slice + '.n' };
+  const s = b.temp('u64', b.str(v));
+  return { s, n: `SLEN(${s})` };
+};
+const ran = (re, { slice, s }, from) => slice ? `${re.part}(${slice}.s, ${slice}.at, ${slice}.n, ${from})` : `${re.fn}(${s}, ${from})`;
+const match = (b, re, on) => {
+  if (!re.state) return b.temp('int', ran(re, on, 0));
+  const last = re.last(), from = b.temp('u32', byPoint(re) ? `rx_whole(${on.s}, ${last})` : last), ok = b.temp('int', `${from} <= ${on.n} && ${ran(re, on, from)}`);
   re.last(`(${ok} ? rx_cap[1] : 0)`);
   return ok;
 };
 const groupsAsked = (b, i) => b.used.has(i) && (!b.hit(i) || b.hit(i).groups.some(k => k));
-const matchResult = (b, i, re, s) => {
-  const ok = match(b, re, s);
+const PART = `
+static NOINLINE u32 rx_array_at(slice v, u32 cid, u32 size, u32 kind, u32 n) {
+  const int first = rx_cap[0];
+  for (u32 k = 0; k < n * 2; k++) if (rx_cap[k] >= 0) rx_cap[k] += v.at;
+  const u32 a = rx_array(v.s, cid, size, kind, n);
+  if (size > 24) M(Any_int, a, 16) = first;
+  return a;
+}`;
+const matchResult = (b, i, re, v) => {
+  const on = lookedAt(b, v, re, b.used.has(i) && b.keepsInput(i)), ok = match(b, re, on);
   if (!b.used.has(i)) return b.em.constV(null);
-  if (b.hit(i)) return b.madeHit(i, ok, s, re);
-  const c = madeAt(b, i, 'match');
-  return ref(b.av(i), `(${ok} ? rx_array(${s}, ${c.cid}, ${c.size}, ${KIND[b.em.rep(c.elem)]}, ${re.groups}) : 0u)`);
+  if (b.hit(i)) return b.madeHit(i, ok, on, re);
+  const c = madeAt(b, i, 'match'), rest = `${c.cid}, ${c.size}, ${KIND[b.em.rep(c.elem)]}, ${re.groups}`;
+  if (on.slice) extra(b, PART);
+  return ref(b.av(i), `(${ok} ? ${on.slice ? `rx_array_at(${on.slice}, ${rest})` : `rx_array(${on.s}, ${rest})`} : 0u)`);
 };
 for (const x in math1) table[x] = (b, i, t, args) => dbl(`${math1[x]}(${b.f64(arg(b, args, 0))})`);
 for (const [ name, op ] of [ [ 'Math.max', '>' ], [ 'Math.min', '<' ] ]) table[name] = (b, i, t, args) => {
