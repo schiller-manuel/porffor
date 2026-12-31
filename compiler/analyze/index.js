@@ -2714,6 +2714,15 @@ export class Analysis {
   }
   // one of the language's objects that has nothing but what these have. f: what is asked for
   plainHost(o, f) { return o.kind === 'host' && o.proto?.realm && !o.protoSlot && !o.moved && !f.exists && !this.givenTo(f.name); }
+  // whether a map or set can have another size than the number of its entries
+  ownSize(o) {
+    this.asking(o);
+    return this.chain(o).some(p => {
+      const f = this.field(p, 'size');
+      this.read(f);
+      return f.exists || p.anything || this.wild(p, 'size') || this.protosOf(p) === null;
+    }) || o.leaked && this.givenTo('size');
+  }
   // null when it depends
   contains(o, key) {
     const f = this.field(o, key);
@@ -2951,7 +2960,7 @@ export class Analysis {
       if (o.maker) return join(this.find(o, o.proto, key, c, i, recv), this.lookup(this.clsOf(o.maker), key, c, i));
       if (STATICS.has(key) && !this.isMethod(o)) { this.unknown(); return ANY; }
     }
-    if (key === 'size' && p === o && !p.moved && p.kind === 'host' && (p.type === 'Map' || p.type === 'Set')) return LENGTH;
+    if (key === 'size' && p === o && p.kind === 'host' && (p.type === 'Map' || p.type === 'Set') && !this.ownSize(p)) return LENGTH;
     if (p !== o && elemented(p, key)) this.loosen(p);
     const f = this.field(p, key);
     let r = this.read(f);

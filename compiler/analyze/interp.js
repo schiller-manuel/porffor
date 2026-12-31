@@ -262,7 +262,7 @@ export class Interp {
       if (key === 'source' || key === 'flags') return o[key];
       if (FLAGS[key]) return o.flags.includes(FLAGS[key]);
     }
-    if (o.kind === 'host' && key === 'size' && (o.type === 'Map' || o.type === 'Set')) return this.data(o).size;
+    if (o.kind === 'host' && key === 'size' && (o.type === 'Map' || o.type === 'Set') && this.countsEntries(o)) return this.data(o).size;
     if (o.list) {
       if (typeof key === 'number' && ArrayBuffer.isView(o.list)) return this.bytes(o)[key];
       if ((key === 'length' || key === 'byteLength') && o.list[key] !== undefined) return o.list[key];
@@ -272,6 +272,15 @@ export class Interp {
     if (!p) return undefined;
     if (p.get || p.set) return p.get ? this.call(p.get, o, []) : undefined;
     return p.v;
+  }
+  // whether the size of a map or set is that of the language
+  countsEntries(o) {
+    for (let p = o; p; p = p.proto) {
+      if (this.later?.readsProp(p, 'size')) stop('changed later: size');
+      if (p.props.has('size')) return false;
+      if (p === this.realm[o.type + 'Prototype']) return true;
+    }
+    return false;
   }
   // how V8 shows it in the texts of errors, null when that takes more than this
   shown(o) {

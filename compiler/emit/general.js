@@ -179,7 +179,7 @@ export default (Body, Emitter, typeOfAV) => {
       return this.result(piece(C.jsval, `porf_${kind}_get${kind === 'key' ? this.paired('get') : ''}(${from}, ${key})`), av);
     }
     if (k === 'length') return this.lengthAny(o, t, av);
-    if (k === 'size' && (t === TYPES.map || t === TYPES.set)) {
+    if (k === 'size' && (t === TYPES.map || t === TYPES.set) && this.countsEntries(o, t)) {
       const p = this.temp('u32', `(u32)${this.em.conv(o, 'box')}`);
       return { av: LENGTH, rep: 'i32', code: `(*(i32*)(MEM + *(u32*)(MEM + ${p})) - *(i32*)(MEM + ${p} + 16))` };
     }
@@ -196,7 +196,7 @@ export default (Body, Emitter, typeOfAV) => {
     if (GOTTEN.has(k)) {
       const gets = this.link.prototypeGetters(k);
       const own = t == null ? null : gets.find(x => typesOf(ownerOf(x)).some(y => TYPES[y] === t));
-      if (own) { this.unsee(); return this.callBuiltin(own, o, [], av); }
+      if (own) { this.unsee(); return k === 'size' ? this.lib(this.getter(k, gets), [ o ], av) : this.callBuiltin(own, o, [], av); }
       if (t == null && gets.length) {
         const r = this.hold(o), out = this.temp('jsval', 'JV_UNDEFINED');
         this.line(`if (porf_jv_type(${r.code}) == ${TYPES.object}) {`);
@@ -351,11 +351,17 @@ export default (Body, Emitter, typeOfAV) => {
   };
   E.written = function (name, source) { this.link.write(name, source); return name; };
   const T = x => `Porffor.TYPES.${x}`;
+  // whether the size of a map or set is that of the language
+  B.countsEntries = function (o, t) {
+    if (this.em.main) return true;
+    return !this.link.replaced(`__${t === TYPES.map ? 'Map' : 'Set'}_prototype_size`) && !o.av.o.some(x => this.a.ownSize(x)) && !(o.av.f & O && this.a.givenTo('size'));
+  };
   B.getter = function (k, gets) {
-    const cases = gets.map(x => [ typesOf(ownerOf(x)), x ]).filter(x => x[0].length);
+    const own = k === 'size' ? 'if (__Porffor_object_hasUnderlying(o) == 0) ' : '';
+    const cases = gets.map(x => [ typesOf(ownerOf(x)), x ]).filter(x => x[0].length && !(own && this.link.replaced(x[1].slice(0, -4))));
     return this.em.written(`__Porffor_get_${k}`, `(o: any): any => {
   switch (Porffor.type(o)) {
-${cases.map(([ types, f ]) => `    ${types.map(x => `case ${T(x)}:`).join(' ')} return Porffor.callThis(${f}, o);`).join('\n')}
+${cases.map(([ types, f ]) => `    ${types.map(x => `case ${T(x)}:`).join(' ')} ${own}return Porffor.callThis(${f}, o);${own && ' break;'}`).join('\n')}
   }
   return Porffor.get(o, '${k}');
 }`);
