@@ -614,7 +614,6 @@ export default (fn, body, rootScope) => {
     switch (node.type) {
       case 'Literal':
         if (node.regex) return emit('regexp', [], node);
-        if (node.bigint != null) return constant(BigInt(node.bigint));
         return constant(node.value);
       case 'Identifier': return readIdent(node);
       case 'ThisExpression': return readThis(node);

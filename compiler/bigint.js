@@ -5,13 +5,18 @@ import { TYPES } from './types.js';
 export const BIGINT_ERROR = '__Porffor_bigint_error';
 
 const HEAD = 0xFFF8000000000000n | BigInt(TYPES.bigint) << 43n | 1n << 42n, hex = x => `0x${x.toString(16)}ull`;
+// what eight bytes have with the address of a block
+export const BLOCK = HEAD | 1n << 41n;
+// eight bytes and the word of a value, null when it needs a block
+export const boxOf = v => v >= 2n ** 31n - 2n ** 41n && v < 2n ** 41n ? HEAD | BigInt.asUintN(42, v) : null;
+export const wordOf = v => BigInt.asIntN(63, v) === v ? BigInt.asUintN(64, v << 1n) : null;
 export const BIGINT_WORDS = `
 // the lowest digit first, the highest is never 0
 typedef struct porf_bigint { u32 neg, len; u64 d[]; } porf_bigint;
 #define PORF_BIG(w) ((porf_bigint*)(MEM + (u32)((w) >> 32)))
 #define PORF_BIG_AT(p) ((u64)(p) << 32 | 1)
 // eight bytes that have a block
-#define PORF_BIG_BOXED(b) ((b) >> 31 == ${hex((HEAD | 1n << 41n) >> 31n)})
+#define PORF_BIG_BOXED(b) ((b) >> 31 == ${hex(BLOCK >> 31n)})
 static inline u64 porf_big_of(jsval v) { return porf_f64_to_bits(v.val); }
 static inline jsval porf_big_box(u64 w) { return (jsval){ porf_bits_to_f64(w), ${TYPES.bigint} }; }
 `;
@@ -809,7 +814,7 @@ static PORF_RARE jsbits porf_pack_bigint(f64 v) {
   const u64 w = porf_f64_to_bits(v);
   // what is below -(2 ** 41) + 2 ** 31 would look like a block
   if (w + ${hex((1n << 42n) - (1n << 32n))} < ${hex((1n << 43n) - (1n << 32n))} && !(w & 1)) return ${hex(HEAD)} | (w >> 1 & ${hex((1n << 42n) - 1n)});
-  return ${hex(HEAD | 1n << 41n)} | (w & 1 ? w >> 32 : porf_big_block(w));
+  return ${hex(BLOCK)} | (w & 1 ? w >> 32 : porf_big_block(w));
 }
 // @file
 `;

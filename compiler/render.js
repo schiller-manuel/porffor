@@ -4,7 +4,7 @@ import { C, REGISTERS, written } from './emit/c.js';
 import JSON_RUNTIME, { JSON_CALLS } from './json.js';
 import JSON_PARSE_RUNTIME, { JSON_PARSE_CALLS, JSON_REVIVE_CALLS } from './json-parse.js';
 import { numbersOf } from './numbers.js';
-import BIGINT_RUNTIME, { BIGINT_WORDS, BIGINT_ERROR } from './bigint.js';
+import BIGINT_RUNTIME, { BIGINT_WORDS, BIGINT_ERROR, BLOCK } from './bigint.js';
 
 // ieee 754 binary64
 const ieee754Buffer = new Float64Array(1);
@@ -1123,7 +1123,7 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
       for (const [ at, type, to, rec, plus = 0 ] of seg.relocs ?? []) {
         const p = (rec ? fnrecOff[linkIdx[to]] : dataOffsets[to]) + plus;
         if (type === 0) writeU32(off + at, p);
-          else writeU64(off + at, jvConstBits(type, p));
+          else writeU64(off + at, type === TYPES.bigint ? BLOCK | BigInt(p >>> 0) : jvConstBits(type, p));
       }
     }
     data.length = 0;

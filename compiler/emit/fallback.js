@@ -1,6 +1,6 @@
 // operations the analysis knows too little about, as syntax over values that exist
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
-import { LENGTH, AV, ARGS, U, S, I, NZ, O, BIG, SYM, BOOL, NUM, NIL, ANY, OBJECT, STRING, NUMBER, BOOLEAN, PRIMITIVE, BIGINT, join, constAV, constOf, isBot, isTyped, isPlain, isPrivate, isSymbolName, symbolOf, symbolName, withFlags, objOf, isStatic, buffers, TDZ, canBe } from '../analyze/value.js';
+import { LENGTH, AV, ARGS, U, S, I, NZ, O, BIG, SYM, BOOL, NUM, NIL, ANY, OBJECT, STRING, NUMBER, BOOLEAN, PRIMITIVE, join, constAV, constOf, isBot, isTyped, isPlain, isPrivate, isSymbolName, symbolOf, symbolName, withFlags, objOf, isStatic, buffers, TDZ, canBe } from '../analyze/value.js';
 import { valueRep, SIZE, CTYPE } from './layout.js';
 import { TYPES } from '../types.js';
 import { C, piece, num32 } from './c.js';
@@ -144,7 +144,7 @@ export default (Body, Emitter) => {
   };
   B.genericBinary = function (i, a, b) { this.genericBinaryOp(i, i.x, a, b); return null; };
   B.genericStep = function (i, a, b) {
-    const step = () => this.give(i, { type: 'BinaryExpression', operator: constOf(b.av).v > 0 ? '+' : '-', left: this.operand(a), right: { type: 'Literal', bigint: '1' } });
+    const step = () => this.give(i, { type: 'BinaryExpression', operator: constOf(b.av).v > 0 ? '+' : '-', left: this.operand(a), right: literal(1n) });
     if (!(a.av.f & BIG)) return this.genericBinary(i, a, b);
     if (!(a.av.f & ~BIG) && !a.av.o.length) return step(), null;
     this.line(`if (${this.hasType(a, 'bigint')}) {`);
@@ -1074,7 +1074,7 @@ export default (Body, Emitter) => {
       const first = slots[0];
       if (!(o instanceof HObj)) {
         const { realm } = this.a, own = realm.globals.get('Symbol').props, name = [ ...own.keys() ].find(k => own.get(k).v === o), shared = [ ...this.a.it.symbols ].find(x => x[1] === o);
-        if (n === 0) st.make.line(`${first} = ${st.make.gen(typeof o === 'bigint' ? { type: 'Literal', value: o, bigint: String(o), raw: `${o}n` } : name ? member(ident('Symbol'), name) : shared ? callOf(member(ident('Symbol'), 'for'), [ literal(shared[0]) ]) : callOf(ident('Symbol'), o.description === undefined ? [] : [ literal(o.description) ])).code};`);
+        if (n === 0) st.make.line(`${first} = ${st.make.gen(name ? member(ident('Symbol'), name) : shared ? callOf(member(ident('Symbol'), 'for'), [ literal(shared[0]) ]) : callOf(ident('Symbol'), o.description === undefined ? [] : [ literal(o.description) ])).code};`);
         for (const s of slots.slice(Math.max(n, 1))) st.link.line(`${s} = ${first};`);
         st.done.set(o, slots.length);
         continue;
@@ -1136,7 +1136,6 @@ export default (Body, Emitter) => {
   B.staticV = function (v) {
     if (v instanceof Moment) return { av: this.a.avOf(v), rep: 'f64', code: this.em.moment(v) };
     if (Object.is(v, -0) || typeof v === 'number' && !Number.isFinite(v)) return { av: constAV(v), rep: 'f64', code: cnum(v) };
-    if (typeof v === 'bigint') return { av: BIGINT, rep: 'box', code: this.em.static(v) };
     const av = this.a.avOf(v === HOLE ? undefined : v), rep = valueRep(av);
     return { av, rep, code: this.em.literal(av, rep) };
   };

@@ -76,7 +76,8 @@ natives['String'] = (it, _, a, nt) => {
 };
 natives['Number'] = (it, _, a, nt) => {
   if (nt) throw new Stop('new Number');
-  return !a.length ? 0 : it.toNum(a[0]);
+  const v = a.length ? it.toPrim(a[0], 'number') : 0;
+  return typeof v === 'bigint' ? Number(v) : it.toNum(v);
 };
 natives['BigInt'] = (it, _, a, nt) => {
   const v = nt ? undefined : it.toPrim(a[0], 'number'), type = typeof v;

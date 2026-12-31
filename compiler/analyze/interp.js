@@ -3,7 +3,7 @@
 import { SHARED, makesFunctions, isFunc, isClass, isRaw } from '../syntax/scope.js';
 import { children } from '../syntax/walk.js';
 import { Later } from './later.js';
-import { symbolName, isSymbolName, isPrivate, nameOf, fold } from './value.js';
+import { symbolName, isSymbolName, isPrivate, nameOf, fold, foldBig } from './value.js';
 
 const NO_CONSTRUCTOR = /\.prototype\b|^(Math|JSON|Reflect|Object|Array|Number|String|Symbol|Date|Promise)\.|^(Symbol|BigInt|parseInt|parseFloat|isNaN|isFinite)$/;
 export const HOLE = Symbol('hole');
@@ -962,7 +962,7 @@ export class Interp {
       case 'Literal':
         if (node.regex && this.root.matches) stop('last match');
         if (node.regex) return this.realm.regexp(this, node.regex.pattern, node.regex.flags, node);
-        return node.bigint != null ? BigInt(node.bigint) : node.value;
+        return node.value;
       case 'TemplateLiteral': {
         let s = node.quasis[0].value.cooked;
         for (let i = 0; i < node.expressions.length; i++) s += this.toStr(this.expr(node.expressions[i], env, frame)) + node.quasis[i + 1].value.cooked;
@@ -1068,7 +1068,7 @@ export class Interp {
           case '!': return !this.truthy(v);
           case '-': return typeof v === 'bigint' ? -v : v instanceof Moment ? this.moment(-v.k, -v.c) : -this.toNum(v);
           case '+': return v instanceof Moment ? v : this.toNum(v);
-          case '~': return ~this.toNum(v);
+          case '~': return typeof v === 'bigint' ? ~v : ~this.toNum(v);
           case 'void': return undefined;
         }
         stop(op);
@@ -1081,9 +1081,10 @@ export class Interp {
       case 'UpdateExpression': {
         const d = node.operator === '++' ? 1 : -1;
         const ref = this.ref(node.argument, env, frame);
-        const old = this.toNum(ref.get());
-        ref.set(old + d);
-        return node.prefix ? old + d : old;
+        let old = this.toPrim(ref.get(), 'number');
+        const now = typeof old === 'bigint' ? this.binary('+', old, BigInt(d)) : (old = this.toNum(old)) + d;
+        ref.set(now);
+        return node.prefix ? now : old;
       }
       case 'AssignmentExpression': {
         const ref = node.left.type === 'ArrayPattern' || node.left.type === 'ObjectPattern' ? null : this.ref(node.left, env, frame);
@@ -1249,10 +1250,8 @@ export class Interp {
     r = this.toPrim(r, 'default');
     if (typeof l === 'symbol' || typeof r === 'symbol') stop('symbol ' + op);
     if (op === '+' && (typeof l === 'string' && l.length > 1e6 || typeof r === 'string' && r.length > 1e6)) stop('long text');
-    if (typeof l === 'bigint' || typeof r === 'bigint') {
-      const small = v => typeof v === 'bigint' && v < 1n << 1000n && v > -(1n << 1000n);
-      if (!/^[<>]=?$/.test(op) && !(op === '+' && (typeof l === 'string' || typeof r === 'string')) && !(/^[-+*&|^]$/.test(op) && small(l) && small(r))) stop('bigint ' + op);
-    }
+    if ((typeof l === 'bigint' || typeof r === 'bigint') && !/^[<>]=?$/.test(op) && !(op === '+' && (typeof l === 'string' || typeof r === 'string')))
+      return (typeof l === typeof r ? foldBig(op, l, r) : null) ?? stop('bigint ' + op);
     return fold(op, l, r);
   }
 

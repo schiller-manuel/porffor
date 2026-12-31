@@ -9,6 +9,7 @@ import specialize, { intish } from '../analyze/specialize.js';
 import { TYPES } from '../types.js';
 import { C } from './c.js';
 import { single } from '../library/annotations.js';
+import { BLOCK, boxOf, wordOf } from '../bigint.js';
 import typedHeap, { boxBits, hex, UNDEF_NUM, EL, ELS_TAG, INTS, GAPS, OLD } from './heap.js';
 import { emitNative, finding, rejoin } from './natives.js';
 import intrinsics, { repOf } from './intrinsics.js';
@@ -51,6 +52,7 @@ class Image {
     this.relocs = of ? of.relocs : [];
     this.objs = new Map();
     this.envs = new Map();
+    this.bigs = of ? of.bigs : new Map();
     this.roots = of ? of.roots : [];
     this.queue = of ? of.queue : [];
     this.seg = of ? of.seg : em.link.segment();
@@ -81,6 +83,13 @@ class Image {
       case 'box': this.box(at, v); this.roots.push(at + 1); return;
       case 'jv': {
         this.roots.push(at + 2);
+        if (typeof v === 'bigint') {
+          const w = wordOf(v);
+          this.set8(at, w ?? 1n);
+          this.set8(at + 8, BigInt(TYPES.bigint));
+          if (w === null) this.relocs.push([ at + 4, 0, this.seg, false, this.big(v) ]);
+          return;
+        }
         const type = v === undefined ? TYPES.undefined : v === null ? TYPES.object : typeof v === 'number' ? TYPES.number : typeof v === 'boolean' ? TYPES.boolean : -1;
         this.set8(at, type < 0 ? 0n : numBits(Number(v ?? 0)));
         this.set8(at + 8, BigInt(type < 0 ? TYPES.undefined : type));
@@ -98,12 +107,25 @@ class Image {
       if (seg === null) this.set8(at, boxBits(type)); else this.relocs.push([ at, type, seg ]);
       return;
     }
-    if (typeof v === 'symbol' || typeof v === 'bigint') { this.em.later(v, `M(Raw8, IMG + ${at}, 0)`); this.set8(at, boxBits(TYPES.undefined)); return; }
+    if (typeof v === 'bigint') { const b = boxOf(v); if (b === null) this.relocs.push([ at, TYPES.bigint, this.seg, false, this.big(v) ]); else this.set8(at, b); return; }
+    if (typeof v === 'symbol') { this.em.later(v, `M(Raw8, IMG + ${at}, 0)`); this.set8(at, boxBits(TYPES.undefined)); return; }
     if (!(v instanceof HObj)) return this.set8(at, v === undefined ? boxBits(TYPES.undefined) : v === null ? boxBits(TYPES.object) : boxBits(TYPES.boolean, v ? 1 : 0));
     const c = this.em.a.clsOf(v);
     if (isTyped(c)) return this.relocs.push([ at, TYPES.__porffor_typed, this.seg, false, this.obj(v) ]);
     this.em.later(v, `M(Raw8, IMG + ${at}, 0)`);
     this.set8(at, boxBits(TYPES.undefined));
+  }
+  // the block of a big integer
+  big(v) {
+    let p = this.bigs.get(v);
+    if (p !== undefined) return p;
+    const digits = [];
+    for (let m = v < 0n ? -v : v; m; m >>= 64n) digits.push(BigInt.asUintN(64, m));
+    this.bigs.set(v, p = this.alloc(8 + digits.length * 8));
+    this.set(p, v < 0n ? 1 : 0);
+    this.set(p + 4, digits.length);
+    digits.forEach((d, i) => this.set8(p + 8 + i * 8, d));
+    return p;
   }
   obj(o) {
     let p = this.objs.get(o);
@@ -257,7 +279,11 @@ export class Emitter {
     switch (rep) {
       case 'b': return v ? '1' : '0';
       case 'ref': return v === null ? '0u' : '1u';
-      case 'jv': return v === undefined ? 'JV_UNDEFINED' : unpacked(this.literal(av, 'box'), av);
+      case 'jv': {
+        if (typeof v !== 'bigint') return v === undefined ? 'JV_UNDEFINED' : unpacked(this.literal(av, 'box'), av);
+        const w = wordOf(v);
+        return `porf_big_box(${w === null ? `PORF_BIG_AT(IMG + ${this.image.big(v)})` : hex(w)})`;
+      }
       case 'i32': return v === -(2 ** 31) ? '(-2147483647-1)' : `${v}`;
       case 'i64': return `${v}ll`;
       case 'f64': return v === undefined ? 'UNDEF_D' : cnum(v);
@@ -268,6 +294,7 @@ export class Emitter {
         if (typeof v === 'boolean') return v ? '(BOOL_B | 1)' : 'BOOL_B';
         if (Object.is(v, 0)) return 'JV_ZERO_BITS';
         if (typeof v === 'number') return hex(numBits(v));
+        if (typeof v === 'bigint') return boxOf(v) === null ? `(${hex(BLOCK)} | (IMG + ${this.image.big(v)}))` : hex(boxOf(v));
         return this.str(v);
     }
     throw new Error('literal ' + rep);
@@ -288,7 +315,9 @@ export class Emitter {
     if (v.rep === 'jv' && to === 'jv') return v.code;
     if (v.rep === 'jv') v = { ...v, rep: 'box', code: `${packer(v.av)}(${v.code})` };
     if (to === 'jv') {
-      if (this.layout.isConst(v.av) && typeof constOf(v.av)?.v === 'number') return `porf_box_num(${this.literal(v.av, 'f64')})`;
+      const k = this.layout.isConst(v.av) ? constOf(v.av)?.v : null;
+      if (typeof k === 'number') return `porf_box_num(${this.literal(v.av, 'f64')})`;
+      if (typeof k === 'bigint') return this.literal(v.av, 'jv');
       if (v.rep === 'i32' || v.rep === 'i64' || v.rep === 'f64' && !(v.av.f & U)) return `porf_box_num(${v.rep === 'f64' ? v.code : `(f64)(${v.code})`})`;
       const type = v.rep === 'box' && !/^(?:porf_pack|pk_obj|pk_num)\(\w+\)$/.test(v.code) ? single(v.t) : v.rep === 'b' && !this.layout.isConst(v.av) ? TYPES.boolean : null;
       return type === null ? unpacked(this.conv(v, 'box', toAv), v.av) : `porf_box((f64)(u32)(${v.code}), ${type})`;
@@ -2459,7 +2488,6 @@ export class Body {
       case 'flag': return; // its branch asks
       case 'libget': case 'libset': case 'libcall': return this.libraryOp(i);
       case 'const':
-        if (typeof i.x === 'bigint') return this.assign(i, this.gen({ type: 'Literal', value: i.x, bigint: String(i.x), raw: `${i.x}n` }, this.av(i)));
         if (this.av(i).f === TDZ) this.assign(i, { av: this.av(i), rep: 'box', code: 'TDZ_B' });
         return;
       case 'param': return this.assign(i, i.x < this.c.args.length ? this.param('arg', this.c.args[+i.x], +i.x) : em.constV(undefined));

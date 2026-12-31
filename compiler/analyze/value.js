@@ -108,11 +108,10 @@ export const constAV = v => {
   if (v === null) return NULL;
   if (v === true) return TRUE;
   if (v === false) return FALSE;
-  if (typeof v === 'bigint') return BIGINT;
   if (typeof v === 'number' && Object.is(v, -0)) return num(v);
   let a = constCache.get(v);
   if (!a) {
-    constCache.set(v, a = typeof v === 'string' ? strings([ v ]) : typeof v === 'symbol' ? new AV(SYM) : num(v));
+    constCache.set(v, a = typeof v === 'string' ? strings([ v ]) : typeof v === 'symbol' ? new AV(SYM) : typeof v === 'bigint' ? new AV(BIG, v, v) : num(v));
     if (typeof v === 'symbol') a.sym = v;
   }
   return a;
@@ -130,6 +129,7 @@ export const constOf = a => {
     case S: return a.s?.length === 1 ? { v: a.s[0] } : null;
     case I: case D: return a.lo === a.hi ? { v: a.lo } : null;
     case NAN: return { v: NaN };
+    case BIG: return typeof a.lo === 'bigint' && a.lo === a.hi ? { v: a.lo } : null;
   }
   return null;
 };
@@ -181,6 +181,10 @@ export const join = (a, b) => {
   if (an && bn) { lo = Math.min(a.lo, b.lo); hi = Math.max(a.hi, b.hi); }
     else if (an) { lo = a.lo; hi = a.hi; }
     else if (bn) { lo = b.lo; hi = b.hi; }
+    else if (f & BIG) {
+      const x = a.f & BIG ? a : b, y = b.f & BIG ? b : a;
+      if (x.lo === y.lo && x.hi === y.hi) { lo = x.lo; hi = x.hi; }
+    }
   let s = null;
   if (a.f & S && b.f & S) {
     if (a.s && b.s) {
@@ -227,7 +231,7 @@ export const withFlags = (a, keep, objs = a.o) => {
   const f = a.f & keep;
   if (f === a.f && objs === a.o) return a;
   if (f === 0 && objs.length === 0) return BOT;
-  const n = f & (I | D);
+  const n = f & (a.f & (I | D) || BIG);
   return atLeast(new AV(f, n ? a.lo : 0, n ? a.hi : 0, f & S ? a.s : null, objs, objs.length === 1 ? a.inst : null, f & S ? a.text : 0), objs.length ? a.least : 0);
 };
 const ALL = -1;
@@ -239,9 +243,10 @@ export const covers = (a, b) => {
   return join(a, b) === a;
 };
 
-export const mayTrue = a => a.o.length > 0 || (a.f & (T | ARGS | O | BIG | SYM)) !== 0 ||
+const notZero = a => typeof a.lo === 'bigint' && a.lo > 0n || typeof a.hi === 'bigint' && a.hi < 0n;
+export const mayTrue = a => a.o.length > 0 || (a.f & (T | ARGS | O | SYM)) !== 0 || (a.f & BIG) !== 0 && !(a.lo === 0n && a.hi === 0n) ||
   ((a.f & (I | D)) !== 0 && (a.lo !== 0 || a.hi !== 0)) || ((a.f & S) !== 0 && (!a.s || a.s.some(x => x !== '')));
-export const mayFalse = a => (a.f & (NIL | F | NAN | BIG)) !== 0 || ((a.f & (I | D)) !== 0 && a.lo <= 0 && a.hi >= 0) || ((a.f & S) !== 0 && (!a.s || a.s.includes('')));
+export const mayFalse = a => (a.f & (NIL | F | NAN)) !== 0 || (a.f & BIG) !== 0 && !notZero(a) || ((a.f & (I | D)) !== 0 && a.lo <= 0 && a.hi >= 0) || ((a.f & S) !== 0 && (!a.s || a.s.includes('')));
 
 export const toNumber = a => {
   let out = withFlags(a, NUM | NZ, NO_OBJS);
@@ -371,6 +376,20 @@ export const fold = (op, a, b) => {
   throw new Error(op);
 };
 
+const bits = x => x.toString(16).length * 4;
+const LARGEST = 4096;
+// null for what throws or takes long
+export const foldBig = (op, a, b) => {
+  if (op === '>>>' || (op === '/' || op === '%') && b === 0n) return null;
+  if (op === '**' ? b < 0n || b > LARGEST || bits(a) * Number(b) > 2 * LARGEST : (op === '<<' || op === '>>') && (b > LARGEST || b < -LARGEST)) return null;
+  const r = fold(op, a, b);
+  return bits(r) > LARGEST ? null : r;
+};
+export const bigArith = (op, a, b) => {
+  const x = constOf(withFlags(a, BIG, NO_OBJS)), y = constOf(withFlags(b, BIG, NO_OBJS)), r = x && y ? foldBig(op, x.v, y.v) : null;
+  return r === null ? BIGINT : constAV(r);
+};
+
 // null for either
 // functions of the language that were found under a name only known at runtime
 const mayBe = (x, v) => x.kind === 'native' && v.o.some(y => y.kind === 'native' && (x.some || y.some));
@@ -436,12 +455,13 @@ export const refine = (how, a, b) => {
         if (r.lo === 0) r = new AV(r.f, 1, r.hi, r.s, r.o, r.inst);
           else if (r.hi === 0) r = new AV(r.f, r.lo, -1, r.s, r.o, r.inst);
       }
-      return r;
+      return r.f & BIG && r.lo === 0n && r.hi === 0n ? without(r, BIG) : r;
     }
     case 'falsy': {
       let r = withFlags(a, ~(T | O | SYM | ARGS), NO_OBJS);
       if (r.f & S) r = r.s && !r.s.includes('') ? without(r, S) : new AV(r.f, r.lo, r.hi, [ '' ], NO_OBJS);
       if (r.f & (I | D)) r = r.lo > 0 || r.hi < 0 ? without(r, I | D) : new AV(r.f & ~D | I, 0, 0, r.s, NO_OBJS);
+        else if (r.f & BIG) r = notZero(r) ? without(r, BIG) : new AV(r.f, 0n, 0n, r.s, NO_OBJS);
       return r;
     }
     case '===': case '==': {
@@ -453,10 +473,12 @@ export const refine = (how, a, b) => {
       if (b.o.length) keep |= O;
       if (!(b.f & NAN)) keep &= ~NAN;
       let r = withFlags(a, keep & ~NAN, objs.length === a.o.length ? a.o : objs);
+      if (r.f & (I | D) && !(b.f & (I | D))) r = without(r, I | D | NZ);
       if (r.f & (I | D)) {
         const lo = Math.max(r.lo, b.lo), hi = Math.min(r.hi, b.hi);
         r = lo > hi ? without(r, I | D | NZ) : new AV(r.f, lo, hi, r.s, r.o, r.inst);
       }
+      if (r.f & BIG && !((r.f | b.f) & (I | D)) && typeof b.lo === 'bigint') r = constOf(withFlags(r, BIG, NO_OBJS)) && r.lo !== b.lo ? without(r, BIG) : new AV(r.f, b.lo, b.hi, r.s, r.o, r.inst);
       if (r.f & S && b.s) r = new AV(r.f, r.lo, r.hi, r.s ? r.s.filter(x => b.s.includes(x)) : b.s, r.o, r.inst);
       if (r.o.length === 1 && b.inst) r = new AV(r.f, r.lo, r.hi, r.s, r.o, b.inst);
       return r;
@@ -469,6 +491,7 @@ export const refine = (how, a, b) => {
         if (a.lo === c.v) return new AV(a.f, a.lo + 1, a.hi, a.s, a.o, a.inst);
         if (a.hi === c.v) return new AV(a.f, a.lo, a.hi - 1, a.s, a.o, a.inst);
       }
+      if (c && typeof c.v === 'bigint' && a.lo === c.v && a.hi === c.v) return without(a, BIG);
       if (c && typeof c.v === 'string' && a.f & S && a.s?.includes(c.v)) return a.s.length === 1 ? without(a, S) : new AV(a.f, a.lo, a.hi, a.s.filter(x => x !== c.v), a.o, a.inst);
       return a;
     }
