@@ -474,7 +474,7 @@ export const refine = (how, a, b) => {
     }
     case '<': case '<=': case '>': case '>=': case '!<': case '!<=': case '!>': case '!>=': {
       const other = toNumber(b);
-      if (b.f & S || b.o.length || !(other.f & (I | D))) return a;
+      if (b.f & (S | BIG) || b.o.length || !(other.f & (I | D))) return a;
       const neg = how[0] === '!';
       let r = a;
       if (!neg) {
