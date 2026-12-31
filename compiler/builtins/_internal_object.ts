@@ -189,8 +189,8 @@ export const __Porffor_object_shapeHashSlot = (shape: i32, hash: i32, flags: i32
 
 // at: a site's cache, the last prototype and its root shape
 export const __Porffor_object_newFrom = (proto: any, capacity: i32, at: i32): object => {
-  if (Porffor.type(proto) == Porffor.TYPES.object) if (Porffor.fastAnd(Porffor.IR.ptr(proto) != 0, Porffor.IR.loadI32(at, 0) == Porffor.IR.ptr(proto))) {
-    const shape: i32 = Porffor.IR.loadI32(at, 4);
+  const shape: i32 = Porffor.IR.loadI32(at, 4);
+  if (Porffor.type(proto) == Porffor.TYPES.object) if (Porffor.fastAnd(shape != 0, Porffor.IR.loadI32(at, 0) == Porffor.IR.ptr(proto))) {
     const room: i32 = Porffor.IR.loadU8(shapeTable + shape * 24, 23);
     const obj: object = __Porffor_object_new(room > capacity ? room : capacity);
     Porffor.IR.storeU16(obj, 6, shape);

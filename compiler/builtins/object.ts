@@ -918,12 +918,19 @@ export const __Object_defineProperties = <T>(target: T, props: any): T => {
   return target;
 };
 
+// prototypes it was called with and their root shapes, by address
+let createdFrom: i32 = 0;
+
 export const __Object_create = (proto: any, props: any): object => {
   if (!Porffor.object.isObjectOrNull(proto)) throw new TypeError('Prototype should be an object or null');
 
-  const out: object = {};
-  // the default otherwise, with the shapes of literals
-  if (proto !== __Object_prototype) Porffor.object.setPrototype(out, proto);
+  let out: object;
+  // the shapes of literals
+  if (proto === __Object_prototype) out = {};
+  else {
+    if (createdFrom == 0) createdFrom = Porffor.malloc(64);
+    out = __Porffor_object_newFrom(proto, 4, createdFrom + ((Porffor.IR.ptr(proto) >> 4) & 7) * 8);
+  }
 
   if (props !== undefined) __Object_defineProperties(out, props);
 
