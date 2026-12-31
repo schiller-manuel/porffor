@@ -16,7 +16,7 @@ import { told } from './told.js';
 import intrinsics, { repOf } from './intrinsics.js';
 import library from '../library/index.js';
 import { takes } from '../analyze/effects.js';
-import { outcomes } from '../analyze/tests.js';
+import { outcomes, watched } from '../analyze/tests.js';
 import { RegexCompiler, REGEX } from './regex.js';
 import fallback from './fallback.js';
 import json from './json.js';
@@ -672,6 +672,7 @@ export class Body {
     this.partials = new Map(); // see strings.js
     this.carries = new Map(); // see carry.js
     this.callees = new Map(); // see callees.js
+    this.idles = new Map();
     this.carried = new Map();
     this.walked = new Map(); // see ops.js
     this.near = false; // reads check the shape in place
@@ -813,7 +814,7 @@ export class Body {
     if (i.op === 'rt' && i.x.name === 'coercible') return !passed && (this.av(i.a[0]).f & NIL) !== 0;
     if (i.op === 'rt' && i.x.name === 'ctorret') return (this.av(i.a[1]).f & TDZ) !== 0 || (this.av(i.a[0]).f & ~(U | O)) !== 0;
     if (i.op === 'intrinsic') return !/^(IR\.(load|ptr|f32|bits)|argc$|type$|fast|as$|array\.has$|regex\.[cg]|text\.(index|sub)$)/.test(i.x.path);
-    if (this.onlyGives(i)) return false;
+    if (this.onlyGives(i) || i.op === 'call' && this.idle(i)) return false;
     if (EFFECTS.has(i.op) || i.op === 'rt' && !QUIET.has(i.x.name)) return true;
     const loose = x => { const v = this.av(x); return !(v instanceof AV) || (v.f & (O | BIG | SYM)) !== 0 || v.o.some(o => !isTyped(o)); };
     if (i.op === 'getprop' && this.accessible(this.av(i.a[0]), i.x)) return true;
@@ -831,6 +832,18 @@ export class Body {
     if (i.op === 'global') return !i.x.typeof && !this.a.realm.globals.has(i.x.name ?? i.x) && !this.a.lasting(i.x.name ?? i.x);
     if (i.op === 'br') return !this.isConst(i.a[0]) && !isBot(this.av(i.a[0]));
     return false;
+  }
+  // a call that only looks at what it is given, to tell something that is known or that nothing asks for
+  idle(i) {
+    if (i.uses.length && !this.isConst(i)) return false;
+    const { idles } = this;
+    if (!idles.has(i)) {
+      let idle = true;
+      const [ f, self, ...args ] = i.a.map(x => this.av(x)), at = c => Object.create(this, { c: { value: c }, v: { value: c }, fast: { value: false } });
+      watched(this.a, f, self, args, (c, i) => { idle &&= !!c && !(i.op === 'callm' ? (c.vals[i.a[0].id].f & NIL) !== 0 || at(c).accessible(c.vals[i.a[0].id], i.x.key) : i.op !== 'call' && at(c).acts(i)); });
+      idles.set(i, idle);
+    }
+    return idles.get(i);
   }
   // other code relies on the check even when the value is unused
   checked(i) { return this.fast && this.v.checks.has(i) && i.uses.length > 0; }
