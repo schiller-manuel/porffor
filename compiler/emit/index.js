@@ -2822,7 +2822,14 @@ export class Body {
         const v = this.val(i.a[0]), av = this.av(i);
         if (i.x === '!') return this.assign(i, { av, rep: 'b', code: `!${this.truth(v)}` });
         if (onlyBig(v.av) && (i.steps || i.x !== '+')) return this.assign(i, this.bigUnary(i, v));
-        if (this.odd(v)) return i.steps && av.f & BIG ? this.assign(i, this.builtin('__ecma262_ToNumeric', [ v ], av)) : this.genericUnary(i, v);
+        if (this.odd(v)) {
+          if (!i.steps || !(av.f & BIG)) return this.genericUnary(i, v);
+          const t = this.temp('jsval', em.conv(v, 'jv'));
+          this.line(`if (UNLIKELY(!JISNUM(${t}))) {`);
+          this.line(`${t} = ${em.conv(this.builtin('__ecma262_ToNumeric', [ { ...v, rep: 'jv', code: t } ], av), 'jv')};`);
+          this.line('}');
+          return this.assign(i, { av, rep: 'jv', code: t });
+        }
         if (i.x === '+') return this.assign(i, this.num(v));
         if (i.x === '~') return this.assign(i, { av, rep: 'i32', code: `~${this.int32(v)}` });
         const n = this.num(v), rep = this.rep(i);
