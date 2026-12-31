@@ -248,9 +248,117 @@ static inline u8 porf_node_hex(u8 c) {
   const u8 digit = c - '0', letter = (u8)((c | 32) - 'a');
   return digit < 10 ? digit : letter < 6 ? letter + 10 : 255;
 }
-static inline u8 porf_node_base64(u8 c) {
+static inline u8 porf_node_base64(u8 c, u8 minus, u8 line) {
   const u8 up = c - 'A', low = c - 'a', digit = c - '0';
-  return (up < 26 ? up : 255) & (low < 26 ? low + 26 : 255) & (digit < 10 ? digit + 52 : 255) & (((c == '+') | (c == '-')) ? 62 : 255) & (((c == '/') | (c == '_')) ? 63 : 255);
+  return (up < 26 ? up : 255) & (low < 26 ? low + 26 : 255) & (digit < 10 ? digit + 52 : 255) & (((c == '+') | (c == minus)) ? 62 : 255) & (((c == '/') | (c == line)) ? 63 : 255);
+}
+// tab, line feed, form feed, carriage return, space
+static inline int porf_node_space(u32 c) {
+  return c == 32 || (c >= 9 && c <= 13 && c != 11);
+}
+
+// the first len characters of a text in base64 -> bytes, as many as fit; gives how many that were
+// either alphabet, others are skipped, stops at =; strict: only the usual one and white space, -1 for others, -2 if a single digit is left
+static i64 porf_node_from_base64(jsval s, u32 len, u8 *start, const u8 *end, const int strict) {
+  // each character's value + 1
+  static const u8 values[256] = {
+    ['+'] = 63, ['-'] = 63, ['/'] = 64, ['_'] = 64,
+    ['0'] = 53, 54, 55, 56, 57, 58, 59, 60, 61, 62,
+    ['A'] = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+    ['a'] = 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52
+  };
+  const u8 *b = (const u8*)(MEM + porf_jv_ptr(s) + 4);
+  const u16 *w = porf_jv_type(s) == PORF_NODE_BYTESTRING ? NULL : (const u16*)b;
+  const u8 minus = strict ? '+' : '-', line = strict ? '/' : '_';
+  u8 *p = start, digits[260];
+  u32 have = 0;
+  for (u32 i = 0; i < len && have < 4 && (strict || p < end);) {
+    // up to 256 characters at a time, 255 for those that are skipped
+    u8 *const to = digits + have, bad = 0;
+    const u32 m = len - i < 256 ? len - i : 256, wide = w ? 0 : m & ~15u;
+    for (u32 k = 0; k < wide; k++) bad |= to[k] = porf_node_base64(b[i + k], minus, line);
+    for (u32 k = wide; k < m; k++) {
+      const u32 c = w ? w[i + k] : b[i + k];
+      bad |= to[k] = c < 256 && !(strict && (c == '-' || c == '_')) ? (u8)(values[c] - 1) : 255;
+    }
+    u32 kept = m;
+    if (bad & 128) {
+      kept = 0;
+      for (u32 k = 0; k < m;) {
+        u64 eight = ~0ull;
+        if (m - k >= 8) memcpy(&eight, to + k, 8);
+        if (!(eight & 0x8080808080808080ull)) {
+          memcpy(to + kept, &eight, 8);
+          kept += 8;
+          k += 8;
+          continue;
+        }
+        for (const u32 stop = m - k < 8 ? m : k + 8; k < stop; k++) {
+          const u32 c = w ? w[i + k] : b[i + k];
+          if (strict && to[k] > 127 && !porf_node_space(c)) return -1;
+          if (c == '=') {
+            len = 0;
+            k = m;
+            break;
+          }
+          to[kept] = to[k];
+          kept += to[k] < 128;
+        }
+      }
+    }
+    i += m;
+    have += kept;
+    const u32 room = (u32)((end - p) / 3), groups = have / 4 < room ? have / 4 : room;
+    u8 *restrict out = p;
+    for (u32 k = 0; k < groups; k++) {
+      const u8 one = digits[k * 4], two = digits[k * 4 + 1], three = digits[k * 4 + 2], four = digits[k * 4 + 3];
+      out[k * 3] = (u8)(one << 2 | two >> 4);
+      out[k * 3 + 1] = (u8)(two << 4 | three >> 2);
+      out[k * 3 + 2] = (u8)(three << 6 | four);
+    }
+    p += groups * 3;
+    have -= groups * 4;
+    memmove(digits, digits + groups * 4, 4);
+  }
+  if (strict && have == 1) return -2;
+  if (have > 1 && p < end) *p++ = (u8)(digits[0] << 2 | digits[1] >> 4);
+  if (have > 2 && p < end) *p++ = (u8)(digits[1] << 4 | digits[2] >> 2);
+  return p - start;
+}
+
+// bytes in base64, url: with its alphabet and without = at the end
+static inline u8 porf_node_letter(u8 v, u8 last, u8 lastBut) {
+  return (u8)(v + 65 + (v > 25 ? 6 : 0) - (v > 51 ? 75 : 0) - (v > 61 ? lastBut : 0) + (v > 62 ? last : 0));
+}
+static jsval porf_node_to_base64(const u8 *in, u32 n, int url) {
+  static const char both[2][65] = { "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" };
+  const char *const letters = both[url];
+  const u32 left = n % 3, wide = n / 3 & ~15u, s = porf_bstr_new(n / 3 * 4 + (left == 0 ? 0 : url ? left + 1 : 4));
+  const u8 last = url ? 49 : 3, lastBut = url ? 13 : 15;
+  u8 *restrict to = MEM + s + 4;
+  for (u32 i = 0; i < wide; i++) {
+    const u8 a = in[i * 3], b = in[i * 3 + 1], c = in[i * 3 + 2];
+    to[i * 4] = porf_node_letter(a >> 2, last, lastBut);
+    to[i * 4 + 1] = porf_node_letter((u8)((a & 3) << 4 | b >> 4), last, lastBut);
+    to[i * 4 + 2] = porf_node_letter((u8)((b & 15) << 2 | c >> 6), last, lastBut);
+    to[i * 4 + 3] = porf_node_letter(c & 63, last, lastBut);
+  }
+  for (u32 i = wide; i < n / 3; i++) {
+    const u32 bits = (u32)in[i * 3] << 16 | (u32)in[i * 3 + 1] << 8 | in[i * 3 + 2];
+    to[i * 4] = letters[bits >> 18];
+    to[i * 4 + 1] = letters[bits >> 12 & 63];
+    to[i * 4 + 2] = letters[bits >> 6 & 63];
+    to[i * 4 + 3] = letters[bits & 63];
+  }
+  if (left) {
+    const u32 bits = (u32)in[n - left] << 16 | (left > 1 ? (u32)in[n - 1] << 8 : 0);
+    to += n / 3 * 4;
+    to[0] = letters[bits >> 18];
+    to[1] = letters[bits >> 12 & 63];
+    if (left > 1) to[2] = letters[bits >> 6 & 63];
+    for (u32 k = left + 1; k < 4 && !url; k++) to[k] = '=';
+  }
+  return porf_box((f64)s, PORF_NODE_BYTESTRING);
 }
 
 // how many bytes a Uint8Array has now, -1 for others, detached ones and those that end outside of their buffer

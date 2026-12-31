@@ -183,69 +183,8 @@ export const base64ByteLength = s => {
 export const writeBase64 = (view, s, at, length) => {
   let n = 0;
   Porffor.c`{
-  // each character's value + 1
-  static const u8 values[256] = {
-    ['+'] = 63, ['-'] = 63, ['/'] = 64, ['_'] = 64,
-    ['0'] = 53, 54, 55, 56, 57, 58, 59, 60, 61, 62,
-    ['A'] = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
-    ['a'] = 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52
-  };
-  const u32 ptr = porf_jv_ptr(${s});
-  u32 len = *(u32*)(MEM + ptr);
-  const u8 *b = (const u8*)(MEM + ptr + 4);
-  const u16 *w = porf_jv_type(${s}) == PORF_NODE_BYTESTRING ? NULL : (const u16*)b;
-  u8 *start = (u8*)porf_node_u8(${view}) + (size_t)porf_jv_val(${at}), *p = start, *end = start + (size_t)porf_jv_val(${length});
-  u8 digits[260];
-  u32 have = 0;
-  for (u32 i = 0; i < len && have < 4 && p < end;) {
-    // up to 256 characters at a time, 255 for those that are skipped
-    u8 *const to = digits + have, bad = 0;
-    const u32 m = len - i < 256 ? len - i : 256, wide = w ? 0 : m & ~15u;
-    for (u32 k = 0; k < wide; k++) bad |= to[k] = porf_node_base64(b[i + k]);
-    for (u32 k = wide; k < m; k++) {
-      const u32 c = w ? w[i + k] : b[i + k];
-      bad |= to[k] = c < 256 ? (u8)(values[c] - 1) : 255;
-    }
-    u32 kept = m;
-    if (bad & 128) {
-      kept = 0;
-      for (u32 k = 0; k < m;) {
-        u64 eight = ~0ull;
-        if (m - k >= 8) memcpy(&eight, to + k, 8);
-        if (!(eight & 0x8080808080808080ull)) {
-          memcpy(to + kept, &eight, 8);
-          kept += 8;
-          k += 8;
-          continue;
-        }
-        for (const u32 stop = m - k < 8 ? m : k + 8; k < stop; k++) {
-          if ((w ? w[i + k] : b[i + k]) == '=') {
-            len = 0;
-            k = m;
-            break;
-          }
-          to[kept] = to[k];
-          kept += to[k] < 128;
-        }
-      }
-    }
-    i += m;
-    have += kept;
-    const u32 room = (u32)((end - p) / 3), groups = have / 4 < room ? have / 4 : room;
-    u8 *restrict out = p;
-    for (u32 k = 0; k < groups; k++) {
-      const u8 one = digits[k * 4], two = digits[k * 4 + 1], three = digits[k * 4 + 2], four = digits[k * 4 + 3];
-      out[k * 3] = (u8)(one << 2 | two >> 4);
-      out[k * 3 + 1] = (u8)(two << 4 | three >> 2);
-      out[k * 3 + 2] = (u8)(three << 6 | four);
-    }
-    p += groups * 3;
-    have -= groups * 4;
-    memmove(digits, digits + groups * 4, 4);
-  }
-  if (have > 1 && p < end) *p++ = (u8)(digits[0] << 2 | digits[1] >> 4);
-  if (have > 2 && p < end) *p++ = (u8)(digits[1] << 4 | digits[2] >> 2);
-  ${n} = p - start;
+  u8 *start = (u8*)porf_node_u8(${view}) + (size_t)porf_jv_val(${at});
+  ${n} = porf_node_from_base64(${s}, *(u32*)(MEM + porf_jv_ptr(${s})), start, start + (size_t)porf_jv_val(${length}), 0);
 }`;
   return n;
 };
@@ -288,6 +227,71 @@ export const decodeAscii = (view, start, end) => {
 export const decodeUtf16le = (view, start, end) => {
   let out;
   Porffor.c`${out} = porf_node_utf16le(porf_node_u8(${view}) + (size_t)porf_jv_val(${start}), (size_t)(porf_jv_val(${end}) - porf_jv_val(${start})));`;
+  return out;
+};
+
+export const decodeHex = (view, start, end) => {
+  let out;
+  Porffor.c`{
+  const u8 *in = (const u8*)porf_node_u8(${view}) + (size_t)porf_jv_val(${start});
+  const u32 n = (u32)(porf_jv_val(${end}) - porf_jv_val(${start})), s = porf_bstr_new(n * 2);
+  u8 *restrict to = MEM + s + 4;
+  for (u32 i = 0; i < n; i++) {
+    const u8 high = in[i] >> 4, low = in[i] & 15;
+    to[i * 2] = (u8)(high + (high > 9 ? 87 : 48));
+    to[i * 2 + 1] = (u8)(low + (low > 9 ? 87 : 48));
+  }
+  ${out} = porf_box((f64)s, PORF_NODE_BYTESTRING);
+}`;
+  return out;
+};
+
+export const decodeBase64 = (view, start, end, url) => {
+  let out;
+  Porffor.c`${out} = porf_node_to_base64((const u8*)porf_node_u8(${view}) + (size_t)porf_jv_val(${start}), (u32)(porf_jv_val(${end}) - porf_jv_val(${start})), porf_jv_val(${url}) != 0);`;
+  return out;
+};
+
+// btoa, undefined for characters above 0xff
+export const latin1ToBase64 = s => {
+  let out;
+  Porffor.c`{
+  const u32 ptr = porf_jv_ptr(${s}), n = *(u32*)(MEM + ptr);
+  const u16 *w = (const u16*)(MEM + ptr + 4);
+  if (porf_jv_type(${s}) == PORF_NODE_BYTESTRING) ${out} = porf_node_to_base64((const u8*)w, n, 0);
+  else {
+    u16 all = 0;
+    for (u32 i = 0; i < n; i++) all |= w[i];
+    if (all < 256) {
+      u8 *bytes = malloc((size_t)n + 1);
+      porf_node_latin1_write(${s}, bytes, n);
+      ${out} = porf_node_to_base64(bytes, n, 0);
+      free(bytes);
+    }
+  }
+}`;
+  return out;
+};
+
+// atob, instead of a text 1 for wrong characters and 2 for a wrong length
+export const base64ToLatin1 = s => {
+  let out;
+  Porffor.c`{
+  const u8 *b = (const u8*)(MEM + porf_jv_ptr(${s}) + 4);
+  const u16 *w = porf_jv_type(${s}) == PORF_NODE_BYTESTRING ? NULL : (const u16*)b;
+  u32 n = *(u32*)(b - 4), equals = 0;
+  for (u32 c; n && ((c = w ? w[n - 1] : b[n - 1]) == '=' || porf_node_space(c)); n--) {
+    if (c == '=' && ++equals > 2) break;
+  }
+  const u32 room = n / 4 * 3 + n % 4, text = porf_bstr_new(room);
+  const i64 written = equals > 2 ? -1 : porf_node_from_base64(${s}, n, MEM + text + 4, MEM + text + 4 + room, 1);
+  // with = the last group has to be whole
+  if (written < 0 || (equals && written % 3 + equals != 3)) ${out} = porf_box(written == -2 ? 2.0 : 1.0, PORF_NODE_NUMBER);
+  else {
+    *(u32*)(MEM + text) = (u32)written;
+    ${out} = porf_box((f64)text, PORF_NODE_BYTESTRING);
+  }
+}`;
   return out;
 };
 

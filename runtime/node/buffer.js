@@ -1,12 +1,11 @@
-import { sizeOf, roomOf, base64ByteLength, writeBase64, writeUtf8, encodeLatin1, writeLatin1, writeUtf16le, writeHex, utf8Length, utf8DecodedLength, decodeUtf8, decodeLatin1, decodeAscii, decodeUtf16le, normalizeEncoding, isUtf8Bytes, findBytes, findByte, fillBytes, repeatBytes, swapBytes, compareAt, moveBytes, readIntAt, writeIntAt, readFloatAt, writeFloatAt } from './internal/bytes.js';
+import { sizeOf, roomOf, base64ByteLength, writeBase64, writeUtf8, writeLatin1, writeUtf16le, writeHex, utf8Length, utf8DecodedLength, decodeUtf8, decodeLatin1, decodeAscii, decodeUtf16le, decodeHex, decodeBase64, latin1ToBase64, base64ToLatin1, normalizeEncoding, isUtf8Bytes, findBytes, findByte, fillBytes, repeatBytes, swapBytes, compareAt, moveBytes, readIntAt, writeIntAt, readFloatAt, writeFloatAt } from './internal/bytes.js';
 import { codedError, errBufferOutOfBounds, errInvalidArgType, errInvalidBufferSize, errInvalidArgValue, errMissingArgs, errOutOfRange, errStringTooLong, errUnknownEncoding } from './internal/errors.js';
 import { validateInteger, validateNumber, validateString } from './internal/validators.js';
 import { Blob, File } from './internal/blob.js';
 import { DOMException } from './internal/domexception.js';
 
-// programs can replace or remove these
-const toBase64 = Uint8Array.prototype.toBase64, toHex = Uint8Array.prototype.toHex, fill = Uint8Array.prototype.fill;
-const fromBase64 = Uint8Array.fromBase64;
+// programs can replace or remove it
+const fill = Uint8Array.prototype.fill;
 
 export const kMaxLength = 2 ** 53 - 1;
 export const kStringMaxLength = 2 ** 29 - 24;
@@ -100,10 +99,9 @@ const slice = (buf, encoding, start, end) => {
     case 'latin1': return decodeLatin1(buf, start, end);
     case 'ascii': return decodeAscii(buf, start, end);
     case 'utf16le': return decodeUtf16le(buf, start, end - (end - start) % 2);
+    case 'hex': return decodeHex(buf, start, end);
   }
-  const bytes = part(buf, start, end - start) ?? new Uint8Array(buf.buffer, buf.byteOffset + start, end - start);
-  if (encoding === 'hex') return toHex.call(bytes);
-  return encoding === 'base64' ? toBase64.call(bytes) : toBase64.call(bytes, { alphabet: 'base64url', omitPadding: true });
+  return decodeBase64(buf, start, end, encoding === 'base64url');
 };
 
 // writes whole characters only, returning the bytes written
@@ -734,21 +732,16 @@ for (const name of Object.getOwnPropertyNames(proto)) {
 
 export function btoa(input) {
   if (arguments.length === 0) throw errMissingArgs('input');
-  input = `${input}`;
-  if (/[^\x00-\xff]/.test(input)) throw new DOMException('Invalid character', 'InvalidCharacterError');
-  return toBase64.call(encodeLatin1(input));
+  const out = latin1ToBase64(`${input}`);
+  if (out === undefined) throw new DOMException('Invalid character', 'InvalidCharacterError');
+  return out;
 }
 
-// forgiving-base64 decode
 export function atob(input) {
   if (arguments.length === 0) throw errMissingArgs('input');
-  let s = `${input}`.replace(/[\t\n\f\r ]/g, '');
-  if (s.length % 4 === 0) s = s.replace(/={1,2}$/, '');
-  if (s.length % 4 === 1 || /[^A-Za-z0-9+/]/.test(s)) {
-    throw new DOMException(/[^A-Za-z0-9+/=]/.test(s) ? 'Invalid character' : 'The string to be decoded is not correctly encoded.', 'InvalidCharacterError');
-  }
-  const bytes = fromBase64.call(Uint8Array, s, { lastChunkHandling: 'loose' });
-  return decodeLatin1(bytes, 0, bytes.length);
+  const out = base64ToLatin1(`${input}`);
+  if (typeof out === 'number') throw new DOMException(out === 1 ? 'Invalid character' : 'The string to be decoded is not correctly encoded.', 'InvalidCharacterError');
+  return out;
 }
 
 export const isUtf8 = input => {
