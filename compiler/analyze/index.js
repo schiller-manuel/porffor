@@ -232,7 +232,7 @@ export const known = x => !x.leaked && !x.realm && (x.kind === 'object' || x.kin
 export const callsNothing = x => x.native === 'Function.prototype';
 // what tells one from the others at runtime
 const groupOf = x => isTyped(x) ? 'typed' : x.kind === 'array' ? 'array' : x.kind === 'func' || x.kind === 'native' && !callsNothing(x) ? 'function' : 'object';
-const general = o => (o.f & O) !== 0 || o.o.some(x => !isTyped(x) && !x.realm);
+export const general = o => (o.f & O) !== 0 || o.o.some(x => !isTyped(x) && !x.realm);
 const receiver = x => x instanceof AV ? x : objOf(x, x.single);
 // one of the language's own objects nothing was added to
 const ordinary = (realm, o) => !o.props.size && o.proto === realm[o.type + 'Prototype'];

@@ -1818,7 +1818,7 @@ export class Body {
     const skip = !this.used.has(i) || this.known(i);
     if (plain && skip) return;
     // the fast version takes nothing but whole numbers, and gets them from lists of anything without a double
-    if (key === 'length' && !skip && !o.unlisted && o.av.f & O && this.fast && this.v.checks.has(i) && intish(this.av(i))) {
+    if (key === 'length' && !skip && !o.unlisted && (o.av.f & O || o.av.o.some(x => x.kind === 'array')) && this.fast && this.v.checks.has(i) && intish(this.av(i))) {
       const x = this.em.conv(o, 'box'), b = PACKED.test(x) && !bare(x) ? this.temp('u64', x) : x;
       this.line(`if (LIKELY((${b} >> 43) == (${hex(boxBits(TYPES.array))} >> 43))) {`);
       this.assign(i, { av: UINT32, rep: 'i64', code: `(i64)*(u32*)(MEM + (u32)${b})` });

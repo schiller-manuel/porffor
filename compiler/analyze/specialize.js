@@ -1,6 +1,6 @@
 // a second version of a function that assumes the likely: integers stay integers, indexes are in bounds
 // where that fails it carries on in the general version
-import { Clone, NoClone, added, tested, isTyped } from './index.js';
+import { Clone, NoClone, added, tested, isTyped, general } from './index.js';
 import { buffers, ELEMENTS, AV, U, S, O, T, F, I, D, NAN, NZ, NUM, BIG, NUMBER, STRING, TIME, UNDEF, MAX_INT, constOf, join, unsigned, without } from './value.js';
 
 const LOADS = new Set([ 'getprop', 'getelem', 'getvar', 'param', 'call', 'callm' ]), loads = i => LOADS.has(i.op) || i.op === 'rt' && (i.x.name === 'itervalue' || i.x.name === 'iternext');
@@ -34,12 +34,23 @@ const optional = i => i.uses.every(u => (u.op === 'refine' || u.op === 'bin' && 
 const TEXT = new Set([ 'charCodeAt', 'codePointAt', 'charAt', 'substring', 'substr', 'startsWith', 'endsWith', 'toLowerCase', 'toUpperCase', 'trim', 'trimStart', 'trimEnd', 'padStart', 'padEnd', 'split', 'replace', 'replaceAll', 'localeCompare', 'repeat' ]);
 // in a loop, there it's what the last round had
 const asText = (c, i, seen = new Set()) => seen.size < 20 && !seen.has(i) && !!seen.add(i) && i.uses.some(u => u.op === 'callm' ? u.a[0] === i && TEXT.has(u.x.key) && inLoop(c.ssa).has(u.b) : (u.op === 'phi' || u.op === 'refine') && asText(c, u, seen));
-const wantsString = (c, i, av) => (av.f & (S | O)) === (S | O) && asText(c, i);
+const wantsString = (c, i, av) => (av.f & S) !== 0 && general(av) && asText(c, i);
 
 const MATH = new Set([ '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '>>>' ]);
+// a sum as long as only numbers were added, seen has the additions this is asked for
+const sums = (c, i, seen) => {
+  const v = c.vals[i.id];
+  if (seen.has(i)) return true;
+  if (seen.size > 20 || !(v instanceof AV) || !(v.f & NUM)) return false;
+  if (!(v.f & ~(NUM | NZ)) && !v.o.length) return true;
+  seen.add(i);
+  if (i.op === 'toprim' || i.op === 'refine') return sums(c, i.a[0], seen);
+  return i.op === 'phi' ? i.a.every(x => sums(c, x, seen)) : i.op === 'bin' && (MATH.has(i.x) || i.x === '+' && i.a.every(x => sums(c, x, seen)));
+};
 const computed = (c, i, depth = 0) => depth < 5 && i.uses.some(u => {
   if (!c.vals[u.id]) return false;
   if (u.op === 'toprim' || u.op === 'refine') return computed(c, u, depth + 1);
+  if (u.op === 'bin' && u.x === '+') return sums(c, u.a[u.a[0] === i ? 1 : 0], new Set([ i, u ]));
   return u.op === 'un' ? u.x !== '!' && !u.steps : u.op === 'bin' && MATH.has(u.x) && c.vals[u.a[u.a[0] === i ? 1 : 0].id].f !== BIG;
 });
 // what is put in order is numbers more often than texts, and those are only sent on
@@ -48,7 +59,7 @@ const ordered = (c, i, depth = 0) => depth < 5 && i.uses.some(u => {
   if (u.op === 'toprim' || u.op === 'refine' || u.op === 'phi') return ordered(c, u, depth + 1);
   return u.op === 'bin' && COMPARE.has(u.x) && (c.vals[u.a[u.a[0] === i ? 1 : 0].id].f & NUM) !== 0;
 });
-const wantsNumber = (c, i, av) => (av.f & O) !== 0 && (av.f & NUM) !== 0 && (inLoop(c.ssa).has(i.b) && computed(c, i) || i.op === 'param' && ordered(c, i));
+const wantsNumber = (c, i, av) => general(av) && (av.f & NUM) !== 0 && (inLoop(c.ssa).has(i.b) && computed(c, i) || i.op === 'param' && ordered(c, i));
 
 const nearLoop = (ssa, i, seen = new Set()) => {
   const loops = inLoop(ssa);
@@ -66,7 +77,7 @@ const rounds = (a, c, i) => {
 
 // how long something unknown is
 const COUNT = new AV(I, 0, MAX32);
-const counts = (c, i, av) => i.op === 'getprop' && i.x === 'length' && (av.f & O) !== 0 && nearLoop(c.ssa, i) && (computed(c, i) || ordered(c, i));
+const counts = (c, i, av) => i.op === 'getprop' && i.x === 'length' && general(av) && nearLoop(c.ssa, i) && (computed(c, i) || ordered(c, i));
 
 const assume = a => (c, i, av) => {
   // each assumption is a way out that keeps values alive
