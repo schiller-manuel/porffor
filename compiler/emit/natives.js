@@ -2,7 +2,7 @@ import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, BOOL, ARGS, O, SYM, BIG, NIL, UN
 import { hintOf, turns, regexOf, isDate, asked, ASKS } from '../analyze/natives.js';
 import { valueRep, SIZE, CTYPE } from './layout.js';
 import { hex } from './heap.js';
-import { KIND } from './index.js';
+import { KIND, ARRAY_B } from './index.js';
 import { textOf } from './regex.js';
 import { TYPES } from '../types.js';
 
@@ -110,6 +110,20 @@ const owns = (b, o, k) => {
   return bool(out);
 };
 const extra = (b, text) => { if (!b.em.extra.some(x => x.text === text)) b.em.extra.push({ text }); };
+// Array(…) for a list without a layout, as the library makes it
+const anyArray = (b, args) => {
+  const [ n ] = args;
+  if (args.length !== 1 || !(n.av.f & NUM)) return general(b, args);
+  extra(b, `
+static NOINLINE u32 any_array(jsval n) {
+  if (n.type != ${TYPES.number}) return porf_arr_of(1, &n);
+  if (UNLIKELY(!(n.val >= 0 && n.val <= 4294967295.0 && trunc_f64(n.val) == n.val))) ${b.throwText('RangeError', 'Invalid array length')}
+  const u32 a = porf_arr_new(0, n.val <= (PORF_HEAP_LIMIT >> 3) ? (i32)n.val : 4);
+  porf_arr_set_len(a, (u32)n.val);
+  return a;
+}`);
+  return `(${ARRAY_B} | (u64)${b.temp('u32', `any_array(${b.em.conv(n, 'jv')})`)})`;
+};
 // 1 for the start, 2 for the end
 const TRIM = `
 static u64 str_trim(u64 s, int ends) {
@@ -952,6 +966,7 @@ export const emitNative = (b, i, name, thisv, args, isNew) => {
   if (f && how.apart && name in ASKS && !isNew) return apart(b, i, name, f, thisv, args);
   const mapped = f ? forTyped(b, i, name, args) : args;
   if (mapped.some(x => isBot(x.av))) { b.line('__builtin_unreachable();'); return b.em.constV(undefined); }
+  if (name === 'Array' && how.general) return box(b.full(i), anyArray(b, args));
   if (f) {
     try { return f(b, i, thisv, mapped, isNew, name); } catch (e) { if (e !== NONE) throw e; }
     args = mapped;
