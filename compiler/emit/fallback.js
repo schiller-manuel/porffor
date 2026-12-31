@@ -9,7 +9,7 @@ import { cnum, KIND, FUNC_B, ARRAY_B, unpacked, packer } from './index.js';
 import { libraryName, WAITING, kindOf } from '../library/names.js';
 import { PRINTS } from '../analyze/natives.js';
 import ops, { ident, literal, memberAt } from './ops.js';
-import general from './general.js';
+import general, { hashOf } from './general.js';
 
 const IDENT = /^[A-Za-z_$][\w$]*$/;
 // a function of the constructor owner does the same on v as on its owner, some make what they are called on
@@ -263,6 +263,55 @@ export default (Body, Emitter) => {
     this.near = this.often(i);
     this.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(base, key), right: this.operand(v) });
     this.near = false;
+  };
+  // writes that give a new object properties, one after the other, are one
+  const isNew = (c, x) => /^(object|super|superspread)$/.test(x.op) || x.op === 'this' && (c.fn.kind === 'constructor' || c.newt.av.o.length > 0 && !(c.newt.av.f & U));
+  const hasSetter = (o, key) => { for (let p = o.proto; p; p = p.proto) if (p.fields?.has(key)) return !!p.fields.get(key).accessor; return false; };
+  B.joins = function (i) {
+    if (i.op !== 'setprop' || /^(\0|\d|length$|lastIndex$)/.test(i.x) || hashOf(i.x) === null || this.appendOf(i) || this.folded.has(i.a[1]) || this.fast && this.leaves(i)) return false;
+    const x = origin(i.a[0]), o = this.av(i.a[0]);
+    return isNew(this.c, x) && !(x.op === 'object' && x.x.keys.includes(i.x)) && !isBot(this.av(i.a[1])) && ((o.f & O) !== 0 || o.f === 0 && o.o.length > 0) &&
+      o.o.every(x => x.kind === 'object' && !isTyped(x) && !hasSetter(x, i.x)) && (!this.fast || this.a.likely(o, i, undefined) === o);
+  };
+  // whether a setter can't tell if it comes before or after this
+  B.passive = function (i) {
+    return !this.used.has(i) || !this.effect(i) && !(this.fast && this.leaves(i)) && (this.isConst(i) || /^(const|param|this|self|env|refine|tdz|un|toprim|object|array|func|typeof)$/.test(i.op) || i.op === 'bin' && !(this.av(i).f & S));
+  };
+  B.findRows = function (ins) {
+    if (!Prefs.ic || this.em.main || this.c.fn.program || this.c.steps || !this.c.ssa.ops.has('setprop')) return null;
+    const rows = new Map();
+    let row = [];
+    const end = () => { if (row.length > 1) for (const i of row) rows.set(i, row); row = []; };
+    for (const i of ins) {
+      if (this.cuts?.has(i) || this.unsure?.has(i) || this.carried.has(i) || this.falls.has(i) || this.entries?.some(e => e.i === i)) { end(); continue; }
+      if (this.joins(i)) {
+        const x = origin(i.a[0]), y = row.length ? origin(row[0].a[0]) : null;
+        if (y && x !== y && !(x.op === 'this' && y.op === 'this') || row.some(m => m.x === i.x)) end();
+        row.push(i);
+      } else if (!this.passive(i)) end();
+    }
+    end();
+    return rows.size ? rows : null;
+  };
+  B.setRow = function (row) {
+    const { em, link } = this;
+    const values = row.map(i => {
+      this.at = i;
+      this.makeTexts(i);
+      const v = this.val(i.a[1]), code = v.rep === 'x' ? 'JV_UNDEFINED_BITS' : `porf_pack(${em.conv(v, 'jv')})`;
+      this.made.clear();
+      return { code: this.isConst(i.a[1]) ? code : this.temp('u64', code), heap: this.heapValue(v) };
+    });
+    link.include('__Porffor_object_set_ic');
+    const o = this.hold(this.val(row.at(-1).a[0])).code, site = link.site(this.f).text, to = this.temp('u32', `porf_ic_extend(${o}, ${site}, ${row.length})`);
+    this.line(`if (LIKELY(${to} != 0)) {`);
+    values.forEach((v, n) => this.line(`((jsbits*)(MEM + ${to}))[${n}] = ${v.code};`));
+    if (values.some(v => v.heap)) this.line(`porf_gc_card_inline(porf_jv_ptr(${o}));`);
+    this.line('} else {');
+    const at = row.map(i => { link.demand(i.x); return `(u32)${this.siteKey(em.constV(i.x))}, ${link.site(this.f).text}`; });
+    this.line(`static const u32 at[] = { ${at.join(', ')} };`);
+    this.line(`porf_ic_run(${o}, ${site}, ${row.length}, ${+!!this.f.strict}, at, (const jsbits[]){ ${values.map(v => v.code).join(', ')} });`);
+    this.line('}');
   };
   B.genericSetElem = function (i, o, k, v) {
     const name = nameOf(k);

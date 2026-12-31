@@ -665,7 +665,7 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
       const out = [];
       for (const { text } of f.body) {
         // a read can call a getter, a write a setter
-        if (/porf_call|porf_ic_(get|miss\w*|write_far)\(|porf_(key|num|int)_([gs]et|in\b)/.test(text)) calling.add(f.index);
+        if (/porf_call|porf_ic_(get|run|miss\w*|write_far)\(|porf_(key|num|int)_([gs]et|in\b)/.test(text)) calling.add(f.index);
         if (text.includes('\x01F') || text.includes('\x01T')) for (const [ , n ] of text.matchAll(/\x01[FT](\d+)\x01/g)) out.push(+n);
       }
       if (out.length) calling.add(f.index);
@@ -7126,6 +7126,41 @@ ${sti}void porf_ic_put(u32 slot, u32 shape, u32 word) {
   if (old != 0 && *second == 0) *second = (was ^ 65535u) << 16u | ((old >> 18u ^ shape >> 2u ^ 3u) & 3u) << 14u | (porf_ic_index(old) & 0x3fffu);
   s[shape & 15u] = word;
 }
+` : ''}${setIc ? `PORF_CC jsval ${setIc}(jsval, i32, jsval, i32, i32);
+// writes own data the site knows. may: whether v can refer to something
+${sti}void porf_ic_write(u32 o, u32 at, jsval v, i32 may) {
+  ((jsbits*)(MEM + *(const u32*)(MEM + o + 12u)))[at & 0x3ffffu] = porf_pack(v);
+  if (may && porf_jv_refers(v)) porf_gc_card_inline(o);
+}
+${sti}void porf_ic_write_far(jsval o, i32 key, jsval v, i32 slot, i32 strict) { (void)${setIc}(o, key, v, slot, strict); }
+// the same for who keeps its registers, see rare.js
+${st}PORF_RARE void rare_porf_ic_write_far(jsval o, i32 key, jsval v, i32 slot, i32 strict) { porf_ic_write_far(o, key, v, slot, strict); }
+// n new properties at once: where the values go, 0 when the site doesn't know what the object becomes with them
+${sti}u32 porf_ic_extend(jsval o, u32 slot, u32 n) {
+  if (!porf_jv_is(o, ${TYPES.object})) return 0;
+  u8* const m = MEM + porf_jv_ptr(o);
+  const u32 count = *(const u16*)m;
+  u32 at;
+  const u32 known = porf_ic_ask(porf_jv_ptr(o), slot, &at);
+  if (known >= PORF_IC_OWN || known < PORF_IC_ABSENT || m[4] != 0 || count + n > *(const u16*)(m + 2)) return 0;
+  *(u16*)m = (u16)(count + n);
+  *(u16*)(m + 6) = (u16)at;
+  return *(const u32*)(m + 12) + count * 8u;
+}
+// one by one, and when each was new the site knows it from now on. at: their keys and sites
+${st}PORF_SELDOM void porf_ic_run(jsval o, u32 slot, u32 n, i32 strict, const u32* at, const jsbits* v) {
+  const u8* const m = MEM + porf_jv_ptr(o);
+  const u32 before = porf_jv_is(o, ${TYPES.object}) ? *(const u16*)(m + 6) : 0, proto = before != 0 ? *(const u32*)(m + 8) : 0;
+  for (u32 i = 0; i < n; i++) ${setIc}(o, (i32)at[i * 2u], (jsval){ v[i] }, (i32)at[i * 2u + 1u], strict);
+  u32 shape = before;
+  for (u32 i = 0; i < n && shape != 0; i++) {
+    const u32 word = ((const u32*)(MEM + at[i * 2u + 1u]))[shape & 15u];
+    shape = (word ^ shape << 16u) >> 18u == PORF_IC_ABSENT >> 18u ? word & 0xffffu : 0;
+  }
+  if (shape == 0) return;
+  ((u32*)(MEM + slot))[before & 15u] = (PORF_IC_ABSENT | shape) ^ (before >> 2u) << 18u;
+  porf_ic_link(slot, proto);
+}
 ` : ''}${getIc ? `PORF_CC jsval ${getIc}(jsval, i32, i32);
 PORF_CC jsval ${getIcOther}(jsval, i32, i32);
 ${proxyGet ? `PORF_CC jsval ${proxyGet}(jsval, jsval, jsval);
@@ -7195,15 +7230,6 @@ ${st}PORF_LEAF jsval rare_porf_ic_get(jsval o, i32 key, i32 slot) {
   }
   return porf_ic_rest(o, key, slot);
 }
-` : ''}${setIc ? `PORF_CC jsval ${setIc}(jsval, i32, jsval, i32, i32);
-// writes own data the site knows. may: whether v can refer to something
-${sti}void porf_ic_write(u32 o, u32 at, jsval v, i32 may) {
-  ((jsbits*)(MEM + *(const u32*)(MEM + o + 12u)))[at & 0x3ffffu] = porf_pack(v);
-  if (may && porf_jv_refers(v)) porf_gc_card_inline(o);
-}
-${sti}void porf_ic_write_far(jsval o, i32 key, jsval v, i32 slot, i32 strict) { (void)${setIc}(o, key, v, slot, strict); }
-// the same for who keeps its registers, see rare.js
-${st}PORF_RARE void rare_porf_ic_write_far(jsval o, i32 key, jsval v, i32 slot, i32 strict) { porf_ic_write_far(o, key, v, slot, strict); }
 ` : ''}
 // o[k] by the key's address. null has shape 0 and no entries
 #define PORF_IS_OBJECT(b) ((b) >> 43 == (JV_PATTERN >> 43 | ${TYPES.object}u))
