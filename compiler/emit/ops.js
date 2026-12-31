@@ -18,6 +18,7 @@ const callOf = (callee, args) => ({ type: 'CallExpression', callee, arguments: a
 const any = (code, av = ANY) => ({ av, rep: 'box', code });
 const strict = new AV(S | SYM);
 
+export const isIter = i => i.op === 'rt' && /^(getiter$|iter)/.test(i.x.name);
 // patterns and defaults can throw before the first next
 export const bindsFirst = fn => fn.generator && fn.node.params.some(p => p.type !== 'Identifier' && !(p.type === 'RestElement' && p.argument.type === 'Identifier'));
 

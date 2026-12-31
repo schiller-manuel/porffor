@@ -1,9 +1,9 @@
 // writes analyzed functions as C, one per version
 import { litOf, NoClone, callsNothing, suspends, WRAPPED, SOME, slicesArgs, isOwnList } from '../analyze/index.js';
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
-import { bindsFirst } from './ops.js';
+import { bindsFirst, isIter } from './ops.js';
 import { tries } from '../analyze/build.js';
-import { ELEMENTS, C_TYPES, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, onlyBig, isBot, isTyped, isPrivate, isSymbolName, symbolName, keyText, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, isStatic, mayTrue, mayFalse, UINT32 } from '../analyze/value.js';
+import { ELEMENTS, C_TYPES, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, onlyBig, isBot, isTyped, isPrivate, isSymbolName, symbolName, keyText, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, mayTrue, mayFalse, UINT32 } from '../analyze/value.js';
 import { valueRep, slotRep, argRep, SIZE, CTYPE, isWord } from './layout.js';
 import specialize, { intish } from '../analyze/specialize.js';
 import { TYPES } from '../types.js';
@@ -29,6 +29,7 @@ import matches from './matches.js';
 import bounds from './bounds.js';
 import spots from './spots.js';
 import callees from './callees.js';
+import changes from './changes.js';
 import carry from './carry.js';
 import early from './early.js';
 import narrow from './narrow.js';
@@ -654,7 +655,8 @@ const looksInto = (v, i, x) => {
   return false;
 };
 const wideArg = (c, n) => !!c.sig && c.sig.params.some(p => p.kind === 'arg' && p.n === n && p.jsval);
-const isIter = i => i.op === 'rt' && /^(getiter$|iter)/.test(i.x.name);
+// without what was looked at on the way
+const sourceOf = v => { while (v.op === 'refine' || v.op === 'tdz') v = v.a[0]; return v; };
 const passes = i => i.op === 'phi' || i.op === 'toprim' || i.op === 'refine';
 const unknown = (v, i) => (v.vals[i.id].f & (O | BIG | SYM)) !== 0 || (i.op === 'toprim' || i.op === 'refine') && unknown(v, i.a[0]);
 // sums with something unknown, others it's known for, and what they get to
@@ -696,6 +698,7 @@ export class Body {
     this.partials = new Map(); // see strings.js
     this.carries = new Map(); // see carry.js
     this.callees = new Map(); // see callees.js
+    this.changes = new Map(); // see changes.js
     this.idles = new Map();
     this.carried = new Map();
     this.walked = new Map(); // see ops.js
@@ -720,7 +723,7 @@ export class Body {
     b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
     b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on; b.handed = this.handed; b.starts = this.starts;
     b.safe = this.safe; b.small = this.small; b.tests = this.tests; b.keeps = this.keeps; b.places = this.places; b.early = this.early;
-    b.callees = this.callees; b.shown = null;
+    b.callees = this.callees; b.changes = this.changes; b.shown = null;
     return b;
   }
 
@@ -1120,58 +1123,20 @@ export class Body {
     const typed = av => !(av.f & (O | BIG | SYM)) && av.o.every(isTyped);
     // unknown values indexed by numbers are often bytes, checked before the loop
     const hopes = (i, set) => {
-      const base = this.viewBase(i.a[0]), av = this.av(base), k = this.av(i.a[1]);
-      return av instanceof AV && !(av.f & ARGS) && ((av.f & O) !== 0 || av.o.some(x => x.kind === 'host' && x.type in ELEMENTS)) && !buffers(av) && this.steady(base, set) && !this.isConst(base) && (base.op === 'getvar' || this.used.has(base)) && !(k.f & ~(NUM | NZ)) && (k.f & NUM) !== 0 && !k.o.length &&
+      const base = this.viewBase(i.a[0], i), av = this.av(base), k = this.av(i.a[1]);
+      return av instanceof AV && !(av.f & ARGS) && ((av.f & O) !== 0 || av.o.some(x => x.kind === 'host' && x.type in ELEMENTS)) && !buffers(av) && this.steady(base, set) && !this.isConst(base) && (base.variable || this.used.has(base)) && !(k.f & ~(NUM | NZ)) && (k.f & NUM) !== 0 && !k.o.length &&
         !this.appendOf(i);
     };
     const primitive = av => !(av.f & (O | ARGS)) && !av.o.length;
-    // functions that only compute from numbers and typed array elements
-    const sums = t => {
-      if (t.sums) return t.sums;
-      t.sums = 'no'; // of itself
-      let r = t.fn.async || t.fn.generator ? 'no' : 'yes';
-      for (const i of t.ssa.instrs) {
-        if (r === 'no') break;
-        if (!t.reach[i.b.id]) continue;
-        const av = n => t.vals[i.a[n].id], number = x => !(x.f & ~(NUM | NZ)) && !x.o.length;
-        if (i.op === 'rt' && i.x.name === 'coercible') continue;
-        switch (i.op) {
-          case 'const': case 'phi': case 'env': case 'param': case 'jmp': case 'br': case 'refine': case 'getmem': case 'setmem': case 'ret': case 'getvar': case 'tdz': case 'typeof': continue;
-          case 'global': if (!isStatic(t.vals[i.id])) r = 'no'; continue;
-          case 'toprim': if (!primitive(av(0))) r = 'maybe'; continue;
-          case 'un': if (i.x !== '!' && !primitive(av(0))) r = 'no'; continue;
-          case 'bin': if (!/^[!=]==$/.test(i.x) && !(primitive(av(0)) && primitive(av(1)))) r = 'no'; continue;
-          case 'getelem': if (!buffers(av(0)) || !number(av(1))) r = 'no'; continue;
-          case 'setelem': if (!buffers(av(0)) || !number(av(1)) || !number(av(2))) r = 'no'; continue;
-          case 'getprop': if (!(/^(byteL|l)ength$|^byteOffset$/.test(i.x) && !(av(0).f & ~NIL) && av(0).o.length && av(0).o.every(x => x.kind === 'host' && (x.type in ELEMENTS || x.type === 'DataView')))) r = 'no'; continue;
-          case 'callm': if (av(0).f & ~NIL || !i.a.every((x, n) => !n || primitive(av(n))) || !av(0).o.every(c => { const f = this.a.lookup(c, i.x.key); return !f.f && f.o.every(x => x.kind === 'native' && (/^Math\./.test(x.native) || c.kind === 'host' && /^DataView\.prototype\.[gs]et/.test(x.native))); })) r = 'no'; continue;
-          case 'call': {
-            const f = av(0), of = f.f || !f.o.length ? [ 'no' ] : f.o.map(x => x.kind === 'func' && !x.fn.cls && !x.loose ? only(x, t, i) : 'no');
-            if (of.includes('no')) r = 'no'; else if (of.includes('maybe')) r = 'maybe';
-            continue;
-          }
-        }
-        r = 'no';
-      }
-      return t.sums = r;
-    };
-    const only = (x, c, i) => {
-      try { return sums(this.a.cloneFor(x, c.vals[i.a[1].id], i.a.length - 2, i.a.slice(2).map(litOf), false, i.a.slice(2).map(y => c.vals[y.id]))); } catch (e) {
-        if (!(e instanceof NoClone)) throw e; // never called that way
-        return 'no';
-      }
-    };
     const quiet = (i, set) => {
       if (i.op === 'rt' && i.x.name === 'coercible') return !this.early.get(i)?.runs;
       if (isIter(i)) return this.iterQuiet(i);
       if (this.c.ssa.none.has(i)) return true;
       switch (i.op) {
         case 'call': {
-          const f = this.av(i.a[0]);
-          if (f.f || !f.o.length) return false;
-          const of = f.o.map(x => x.kind === 'func' && !x.fn.cls && !x.loose ? only(x, this.v, i) : 'no');
-          if (of.includes('maybe')) (this.shaky ??= new Set()).add(i);
-          return !of.includes('no');
+          const of = this.computes(i);
+          if (of === 'maybe') (this.shaky ??= new Set()).add(i);
+          return of !== 'no';
         }
         case 'tdz': case 'const': case 'phi': case 'env': case 'param': case 'this': case 'jmp': case 'br': case 'refine': case 'getvar': case 'setvar': case 'getmem': case 'setmem': case 'ret': case 'throw': return true;
         case 'toprim': return true;
@@ -1181,34 +1146,31 @@ export class Body {
         case 'getprop': if (i.x === 'length' && buffers(this.av(i.a[0]))) return true; return typed(this.av(i.a[0])) && !this.accessible(this.av(i.a[0]), i.x);
         case 'setprop': return typed(this.av(i.a[0])) && !this.accessible(this.av(i.a[0]), i.x) && !this.arrays(this.av(i.a[0])).length;
         case 'getelem': case 'setelem': { if (hopes(i, set)) return true; const v = this.av(i.a[0]); if (buffers(v)) return !((k => k.f & ~(NUM | NZ | U) || k.o.length)(this.av(i.a[1]))) && (i.op === 'getelem' || primitive(this.av(i.a[2]))); return !(v.f & S) && typed(v) && v.o.every(x => x.kind === 'array' && (isBot(x.extra.av) || (k => !(k.f & ~(NUM | NZ)) && !k.o.length)(this.av(i.a[1])))) && simple(this.av(i.a[1])); }
-        case 'callm': {
-          const o = this.av(i.a[0]);
-          if (o.f & ~NIL || i.a.slice(1).some(x => !simple(this.av(x)))) return false;
-          return o.o.every(c => { const f = this.a.lookup(c, i.x.key); return !f.f && f.o.every(x => x.kind === 'native' && (/^Math\./.test(x.native) || c.kind === 'host' && /^DataView\.prototype\.[gs]et/.test(x.native))); });
-        }
+        case 'callm': return this.computes(i) === 'yes';
       }
       return false;
     };
     const calm = [ ...loops ].filter(([ , set ]) => [ ...set ].every(b => b.ins.every(i => !this.v.vals[i.id] || quiet(i, set)))).sort((x, y) => y[1].size - x[1].size);
+    const nameOf = base => base.op !== 'getvar' || base.variable || this.isConst(base) ? base.id : base.id + 'v';
     for (const [ h, set ] of calm) {
       const around = this.views.get(h) ?? null, list = new Map(), had = base => around?.list.has(base);
       for (const b of set) for (const i of b.ins) {
         if (i.op === 'callm' && this.bytesOf(i)) {
-          const base = this.viewBase(i.a[0]);
-          if (had(base) || !this.steady(base, set) || !this.isConst(base) && base.op !== 'getvar' && !this.used.has(base)) continue;
+          const base = this.viewBase(i.a[0], i), name = `${h.id}_${nameOf(base)}`;
+          if (had(base) || !this.steady(base, set) || !this.isConst(base) && !base.variable && !this.used.has(base)) continue;
           let x = list.get(base);
-          if (!x) list.set(base, x = { n: `n${h.id}_${base.id}`, p: `q${h.id}_${base.id}`, m: null, base, kind: 'DataView', bytes: true, w: null });
-          if (i.x.key[0] === 's') x.w = `m${h.id}_${base.id}`;
+          if (!x) list.set(base, x = { n: 'n' + name, p: 'q' + name, m: null, base, kind: 'DataView', bytes: true, w: null });
+          if (i.x.key[0] === 's') x.w = 'm' + name;
           continue;
         }
         const over = this.countedOver(i);
         if (!over && i.op !== 'getelem' && i.op !== 'setelem' || i.op === 'getelem' && !this.used.has(i)) continue;
-        const base = this.viewBase(over ?? i.a[0]), av = this.av(base), k = this.av(i.a[1]), hope = !over && !had(base) && hopes(i, set);
+        const base = this.viewBase(over ?? i.a[0], i), av = this.av(base), k = this.av(i.a[1]), hope = !over && !had(base) && hopes(i, set);
         if (had(base)) continue;
         if (!hope && (!this.steady(base, set) || !(av instanceof AV) || av.f & ~NIL || !av.o.length || k.f & ~(NUM | NZ) || !(k.f & NUM) || k.o.length)) continue;
         const known = hope && av.o.filter(x => x.kind === 'host' && x.type in ELEMENTS), kinds = hope ? [ known.length === 1 ? known[0].type : 'Uint8Array' ] : buffers(av);
-        if (!this.isConst(base) && base.op !== 'getvar' && (!this.used.has(base) || this.hit(base)) || (kinds ? kinds.length > 1 : this.rep(base) !== 'ref')) continue;
-        if (!list.has(base)) list.set(base, { n: `n${h.id}_${base.id}`, p: `q${h.id}_${base.id}`, m: null, base, kind: kinds?.[0] ?? null, hope, code: this.isConst(base) && !kinds ? this.em.literal(av, 'ref') : null });
+        if (!this.isConst(base) && !base.variable && (!this.used.has(base) || this.hit(base)) || (kinds ? kinds.length > 1 : this.rep(base) !== 'ref')) continue;
+        if (!list.has(base)) list.set(base, { n: `n${h.id}_${nameOf(base)}`, p: `q${h.id}_${nameOf(base)}`, m: null, base, kind: kinds?.[0] ?? null, hope, code: this.isConst(base) && !kinds ? this.em.literal(av, 'ref') : null });
       }
       if (!list.size) continue;
       const ints = new Map();
@@ -1222,7 +1184,7 @@ export class Body {
             else if (!ints.has(g)) ints.set(g, true);
         }
       }
-      for (const [ base, x ] of list) if (!x.kind) { const g = this.layout.group(this.arrays(this.av(base))[0].elem); if (ints.get(g)) x.m = `m${h.id}_${base.id}`; }
+      for (const [ base, x ] of list) if (!x.kind) { const g = this.layout.group(this.arrays(this.av(base))[0].elem); if (ints.get(g)) x.m = `m${h.id}_${nameOf(base)}`; }
       // small loops are written twice, the second copy handles out of bounds
       let size = 0;
       for (const b of set) size += b.ins.length;
@@ -1260,25 +1222,26 @@ export class Body {
     return n === x.id;
   }
   whole(av) { return av.f === I && !av.o.length && av.lo >= -(2 ** 31) && av.hi < 2 ** 31; }
-  viewBase(v) {
-    while (v.op === 'refine' || v.op === 'tdz') v = v.a[0];
-    const one = this.isConst(v) && (this.av(v).inst ?? this.av(v).o[0]?.single);
-    if (v.op !== 'getvar' && !one) return v;
-    const key = one || `${v.x.id} ${v.a[0].id}`, x = (this.reads ??= new Map()).get(key);
-    if (!x) this.reads.set(key, v);
-    return x ?? v;
+  // what v is when i uses it: a variable that still holds what was read, or the value itself
+  viewBase(v, i) {
+    v = sourceOf(v);
+    const known = this.isConst(v), one = known && (this.av(v).inst ?? this.av(v).o[0]?.single);
+    if (!one && (known || v.op !== 'getvar' || !this.stillHolds(v, i))) return v;
+    const key = one || `${v.x.id} ${v.a[0].id}`, x = (this.reads ??= new Map()).get(key) ?? (one ? v : { ...v, variable: true });
+    this.reads.set(key, x);
+    return x;
   }
   steady(base, set) {
     if (this.isConst(base)) return true;
-    if (base.op !== 'getvar') return !set.has(base.b);
+    if (!base.variable) return !set.has(base.b);
     return !(set.has(base.a[0].b) && this.layout.dynamic(this.a.rootEnv(this.av(base.a[0])))) && ![ ...set ].some(b => b.ins.some(i => i.op === 'setvar' && i.x === base.x));
   }
   baseVal(base) {
-    if (base.op !== 'getvar' || this.isConst(base)) return this.val(base);
+    if (!base.variable) return this.val(base);
     const { obj, slot } = this.variable(base.a[0], base.x);
     return { av: slot.av, rep: this.em.rep(slot), code: `M(${this.em.struct(slot)}, ${obj}, ${slot.off})` };
   }
-  viewOf(i) { return this.views?.get(i.b)?.list.get(this.viewBase(i.op === 'rt' ? this.goesOver(i.a[0]).base : i.a[0])); }
+  viewOf(i) { return this.views?.get(i.b)?.list.get(this.viewBase(i.op === 'rt' ? this.goesOver(i.a[0]).base : i.a[0], i)); }
   setViews(region, list = region.list) {
     return [ ...list.values() ].map(({ n, p, m, code, base, kind, hope, bytes, w }) => bytes ? this.bytesAt(base, n, p, w) : (code ??= kind ? null : this.baseVal(base).code, kind) ? `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0; if ((b >> 43) == (${hex(boxBits(this.em.hostType(kind)))} >> 43)) { const i32 l = BUFLEN(b); if (l > 0) { ${n} = (u32)l; ${p} = P(BUFELS(b), 0); } } }` : `if (${code} > 1) { ${n} = LEN(${code}); ${p} = P(ELS(${code}), 8);${m ? ` ${m} = arr_ints(ELS(${code}), ${n});` : ''} } else { ${n} = 0; ${p} = 0;${m ? ` ${m} = 0;` : ''} }`).join(' ');
   }
@@ -1620,10 +1583,10 @@ export class Body {
       return { av: likely, rep: 'box', code: v.code };
     }
     if (likely !== v.av && likely.o.every(isTyped)) {
-      const code = this.em.conv({ ...v, av: withFlags(v.av, ~NIL) }, 'ref'), base = this.viewBase(i.a[0]);
+      const code = this.em.conv({ ...v, av: withFlags(v.av, ~NIL) }, 'ref'), from = sourceOf(i.a[0]), base = this.viewBase(from, i), at = base.variable ? this.changeOf(from.x, i) : 0;
       // checked before, where this always comes after
-      if (this.proofs.some(p => p.base === base && this.dominates(p.b, i.b) && p.o.every(x => likely.o.includes(x)))) return { av: likely, rep: 'ref', code };
-      this.proofs.push({ base, b: i.b, o: likely.o });
+      if (this.proofs.some(p => (p.from === from || p.base === base && p.at === at) && this.dominates(p.b, i.b) && p.o.every(x => likely.o.includes(x)))) return { av: likely, rep: 'ref', code };
+      this.proofs.push({ from, base, at, b: i.b, o: likely.o });
       if (v.rep === 'box') this.line(`if (UNLIKELY(!ISTYPED(${v.code}))) ${this.exit(i)}`);
         else if (v.av.f) this.line(`if (UNLIKELY(${code} < 2)) ${this.exit(i)}`);
       if (likely.o.length < v.av.o.length) {
@@ -3394,6 +3357,7 @@ matches(Body.prototype);
 bounds(Body.prototype);
 spots(Body.prototype);
 callees(Body.prototype);
+changes(Body.prototype);
 carry(Body.prototype);
 early(Body.prototype);
 narrow(Emitter);
