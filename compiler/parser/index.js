@@ -1692,7 +1692,7 @@ const parseExprAtom = (refDE, noIn, forNew) => {
     }
 
     case T_BIGINT: {
-      const node = { type: 'Literal', start, end: tokEnd, bigint: tokValue };
+      const node = { type: 'Literal', start, end: tokEnd, value: BigInt(tokValue), bigint: tokValue };
       next();
       return node;
     }
