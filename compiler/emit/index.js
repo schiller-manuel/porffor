@@ -1533,7 +1533,7 @@ export class Body {
     if (onlyBig(a.av) && (i.steps || onlyBig(b.av))) {
       const x = this.em.conv(a, 'big');
       if (i.steps) return { av, rep: 'big', code: `porf_big_${constOf(b.av).v > 0 ? 'add' : 'sub'}(${x}, 2)` };
-      return big ? { av, rep: 'big', code: `porf_big_${big}(${x}, ${this.em.conv(b, 'big')})` } : op === '>>>' ? this.genericBinary(i, a, b) : { av, rep: 'b', code: this.compare(op, a, b) };
+      return big ? { av, rep: 'big', code: `porf_big_${big}(${x}, ${this.em.conv(b, 'big')})`, effect: /[/%]/.test(op) && mayFalse(b.av) } : op === '>>>' ? this.genericBinary(i, a, b) : { av, rep: 'b', code: this.compare(op, a, b) };
     }
     if (/^[<>]=?$/.test(op) && (this.odd(a) || this.odd(b))) return { av, rep: 'b', code: this.genericOrder(op, a, b) };
     if (op !== '===' && op !== '!==' && (this.odd(a) || this.odd(b))) return i.steps ? this.genericStep(i, a, b) : this.genericBinary(i, a, b);

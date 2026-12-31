@@ -57,7 +57,13 @@ const pure = {
   'String.prototype.codePointAt': () => join(UNDEF, int(0, 0x10ffff)),
   'String.prototype.indexOf': () => int(-1, 2 ** 30), 'String.prototype.lastIndexOf': () => int(-1, 2 ** 30),
   'parseInt': () => new AV(I | NAN | NZ, -Infinity, Infinity), 'parseFloat': () => NUMBER,
-  'Number': (a, c, i, t, args) => !args.length ? constAV(0) : args[0].f & (BIG | O) || args[0].o.length ? NUMBER : n(args, 0),
+  'Number': (a, c, i, t, args) => {
+    if (!args.length) return constAV(0);
+    const [ x ] = args;
+    if (!V.onlyBig(x)) return x.f & (BIG | O) || x.o.length ? NUMBER : n(args, 0);
+    const [ from, to ] = V.endsOf(x), lo = from === null ? -Infinity : Number(from), hi = to === null ? Infinity : Number(to);
+    return new AV(lo >= -V.MAX_INT && hi <= V.MAX_INT ? I : I | D, lo, hi);
+  },
   'String': (a, c, i, t, args) => args[0]?.f === S && !args[0].o.length ? args[0] : STRING,
   'Boolean': (a, c, i, t, args) => !args.length || !V.mayTrue(args[0]) ? V.FALSE : V.mayFalse(args[0]) ? BOOLEAN : V.TRUE,
   'console.log': () => UNDEF,
@@ -116,11 +122,26 @@ for (const [ x, f ] of [ [ 'String.prototype.toString', S ], [ 'String.prototype
 // of these nothing else is called
 const bigs = {
   __proto__: null,
-  'BigInt': (t, [ x ]) => x && !(x.f & ~(NUM | NZ | V.BOOL | S | BIG)) && !x.o.length ? BIGINT : null,
+  'BigInt': (t, [ x ]) => {
+    if (!x || x.f & ~(NUM | NZ | V.BOOL | S | BIG) || x.o.length) return null;
+    if (V.onlyBig(x)) return x;
+    if (x.f & (S | BIG)) return BIGINT;
+    const { f, lo, hi } = V.toNumber(x);
+    return f & (I | D) && Math.ceil(lo) <= Math.floor(hi) ? V.bigint(Number.isFinite(lo) ? BigInt(Math.ceil(lo)) : null, Number.isFinite(hi) ? BigInt(Math.floor(hi)) : null) : BIGINT;
+  },
   'BigInt.prototype.toString': (t, [ radix ]) => V.onlyBig(t) && (!radix || !(radix.f & ~(NUM | NZ | U)) && !radix.o.length) ? STRING : null,
   'BigInt.prototype.valueOf': t => V.onlyBig(t) ? t : null
 };
-for (const x of [ 'asIntN', 'asUintN' ]) bigs['BigInt.' + x] = (t, [ bits, x ]) => x && V.onlyBig(x) && !(bits.f & ~(NUM | NZ)) && !bits.o.length ? BIGINT : null;
+// what x is with that many bits, x can be anything
+const wrapped = (signed, bits, x) => {
+  if (bits.f & ~(NUM | NZ) || bits.o.length) return signed ? BIGINT : V.bigint(0n, null);
+  const k = bits.f & (I | D) ? Math.floor(Math.max(bits.hi, 0)) : 0, [ from, to ] = V.onlyBig(x) ? V.endsOf(x) : [ null, null ], up = from !== null && from >= 0n;
+  if (k > 128) return signed ? BIGINT : V.bigint(0n, up ? to : null);
+  const lo = signed && k ? -(2n ** BigInt(k - 1)) : 0n, hi = 2n ** BigInt(signed && k ? k - 1 : k) - 1n;
+  if (constOf(bits) && from !== null && to !== null && from >= lo && to <= hi) return x;
+  return V.bigint(lo, !signed && up && to !== null && to < hi ? to : hi);
+};
+for (const signed of [ true, false ]) bigs[`BigInt.as${signed ? 'Int' : 'Uint'}N`] = (t, [ bits, x ]) => !x || !V.onlyBig(x) || bits.f & ~(NUM | NZ) || bits.o.length ? null : wrapped(signed, bits, x);
 
 const arrays = t => t.f & ~V.NIL || t.o.some(x => x.kind !== 'array') ? bail('array method on something else') : t.o;
 const elems = (a, t) => {
@@ -379,6 +400,7 @@ const RETURNS = [
   [ /^Array\.(of|from)$/, (a, name, thisv) => thisv.f || thisv.o.some(x => x.native !== 'Array') ? ANY : null ],
   [ /^Array\.prototype\./, (a, name, thisv) => ANOTHER.test(name.slice(16)) && !a.makesArrays(thisv) ? OBJECT : null ],
   [ /^\w+Array\.(of|from)$/, (a, name, thisv) => { const x = name.slice(0, name.indexOf('.')); return isHost(x) && !thisv.f && thisv.o.every(o => o.native === x) ? objOf(a.host(x)) : null; } ],
+  [ /^BigInt\.as(Int|Uint)N$/, (a, name, thisv, [ bits = UNDEF, x = UNDEF ]) => wrapped(name === 'BigInt.asIntN', bits, x) ],
   [ /^Promise\.resolve$/, () => OBJECT ], // promises are given back
   [ /^Promise\.prototype\.(then|catch|finally)$/, (a, name, thisv) => a.customizes(thisv, 'species') ? ANY : null ],
   [ /^\w+Array\.prototype\.(subarray|slice|map|filter|with|toReversed|toSorted)$/, (a, name, thisv, args) => {
