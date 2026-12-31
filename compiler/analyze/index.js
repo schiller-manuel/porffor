@@ -177,6 +177,7 @@ export class Clone {
     this.rest = null; // arguments past the parameters
     this.merged = false;
     this.within = null; // see context
+    this.home = null; // see homeOf
     this.thisv = new Slot('this');
     this.thisv.given = true;
     this.args = [];
@@ -1384,8 +1385,8 @@ export class Analysis {
       return this.clones.get(cls.id + 'g');
     }
     if (mode === 'shared') {
-      const per = this.perFn.get(fn);
-      if (per?.shared) return this.frozen ? per.shared : this.join(per.shared, cls, argc);
+      const c = this.sharedOf(cls);
+      if (c) return this.frozen ? c : this.join(c, cls, argc);
     }
     const counted = this.counted(fn, argc, generic);
     let key = String(cls.id), custom = null;
@@ -1402,17 +1403,22 @@ export class Analysis {
     if (this.frozen && !(c && (generic || this.takes(c, thisv, args)))) {
       // a fast version knows more about the values than the analysis did, so the key can be that of a version made for other calls
       const per = this.perFn.get(fn), fits = x => x.cls === cls && !x.generic && (x.argc ?? argc) === argc && (!x.custom || x.custom === custom);
-      c = (generic ? this.clones.get(String(cls.id)) : per && [ ...per.list.filter(fits), per.shared ].find(x => x && this.takes(x, thisv, args))) ?? (this.only ? null : c);
+      c = (generic ? this.clones.get(String(cls.id)) : per && [ ...per.list.filter(fits), this.sharedOf(cls) ].find(x => x && this.takes(x, thisv, args))) ?? (this.only ? null : c);
       if (!c) throw new NoClone('no clone for ' + key);
     }
-    const shared = c || generic ? null : this.perFn.get(fn)?.shared;
+    const shared = c || generic ? null : this.sharedOf(cls);
     if (shared) return this.join(shared, cls, argc);
     if (!c) {
       const ssa = this.ssaOf(fn);
       let per = this.perFn.get(fn);
-      if (!per) this.perFn.set(fn, per = { list: [], shared: null });
+      if (!per) this.perFn.set(fn, per = { list: [], shared: [] });
       // those with a rest parameter share one that gets an array
-      const all = () => this.join(per.shared = this.make(`s${fn.id}`, cls, ssa, null, counted && fn.rest === null ? argc : null, false), cls, argc);
+      const all = () => {
+        const home = this.homeOf(cls), t = this.make(`s${fn.id} ${home?.id}`, cls, ssa, null, counted && fn.rest === null ? argc : null, false);
+        t.home = home;
+        per.shared.push(t);
+        return this.join(t, cls, argc);
+      };
       if (mode === 'shared') return all();
       // past this much code or this many versions, one takes the rest
       if (per.list.length && (per.list.length >= MAX_VERSIONS && per.list.length * ssa.instrs.length > MOST || this.cloned + ssa.instrs.length > this.programSize * 3 + 200000)) {
@@ -1425,6 +1431,20 @@ export class Analysis {
       if (generic) per.generic ??= c;
     }
     return c;
+  }
+  // the environment of the module or other big function a closure is made in
+  homeOf(cls) {
+    let e = cls.env;
+    while (e && !isWide(e.scope.func)) e = e.parent;
+    while (e?.parent?.scope.func === e?.scope.func && e) e = e.parent;
+    return this.rootEnv(e);
+  }
+  // the version that takes all calls. a big function that ran twice has two of each in it
+  sharedOf(cls) {
+    const l = this.perFn.get(cls.fn)?.shared;
+    if (!l?.length) return null;
+    const home = this.homeOf(cls);
+    return l.find(c => this.rootEnv(c.home) === home) ?? null;
   }
   argsObject(fn) {
     fn.argsObject = true;
@@ -3934,7 +3954,7 @@ export class Analysis {
       const per = this.perFn.get(fn);
       for (const c of per.list) if (!c.generic) c.dropped = true;
       // the one past the most versions a function gets
-      if (per.shared && this.modes.get(fn) === 'general') { per.shared.dropped = true; per.shared = null; }
+      if (this.modes.get(fn) === 'general') for (const c of per.shared.splice(0)) c.dropped = true;
       per.list = per.list.filter(c => c.generic);
     }
     const gone = [ ...new Set(this.clones.values()) ].filter(c => c.dropped);
@@ -4116,7 +4136,7 @@ export class Analysis {
     for (const [ k, c ] of this.clones) if (c.dropped) { this.clones.delete(k); this.cloned -= c.ssa.instrs.length; }
     for (const per of this.perFn.values()) {
       per.list = per.list.filter(c => !c.dropped);
-      if (per.shared?.dropped) per.shared = null;
+      per.shared = per.shared.filter(c => !c.dropped);
       if (per.generic?.dropped) per.generic = null;
     }
     if (!dead.size) return;
@@ -4429,7 +4449,7 @@ const checkInit = a => {
     if (fn.bound) return true;
     for (let f = fn.parent; f; f = f.parent) if (!f.arrow && (f.usesThis || f.kind === 'derived')) {
       const per = a.perFn.get(f);
-      if (per && (per.list.some(t => has(t, cls)) || per.shared && has(per.shared, cls))) return true;
+      if (per && (per.list.some(t => has(t, cls)) || per.shared.some(t => has(t, cls)))) return true;
     }
     return false;
   };
@@ -4757,6 +4777,7 @@ const checkVars = (a, found) => {
 
 // versions are for known arguments, larger functions get fewer
 const SMALL = 60, MUCH = 2000, WIDE = 20000;
+const isWide = fn => fn.node.end - fn.node.start > WIDE;
 const oneVersion = (a, modes) => {
   const knows = av => av instanceof AV && av.o.some(x => isTyped(x) || x.kind === 'native' && x.native in V.ELEMENTS), tells = av => av instanceof AV && !(av.f & O) && ((av.f & ~NIL) !== 0 || av.o.length > 0);
   const given = c => c.fn.usesThis && !c.fn.arrow ? [ c.thisv, ...c.args ] : c.args;
@@ -4766,7 +4787,7 @@ const oneVersion = (a, modes) => {
     const own = new Set(per.list.filter(c => !c.generic)), size = per.list[0].ssa.instrs.length;
     const open = per.list.some(c => c.generic && c.cls.leaked);
     // a version of a function is one of everything in it too
-    const wide = open && fn.node.end - fn.node.start > WIDE;
+    const wide = open && isWide(fn);
     if (!wide && (!own.size || size <= SMALL && own.size < 3)) continue;
     let mode;
     if (wide) mode = 'general';
