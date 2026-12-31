@@ -535,6 +535,7 @@ static NOINLINE u64 box_str_slow(u64 x) { return porf_pack(porf_to_str(porf_unpa
 static inline __attribute__((always_inline)) u64 box_str(u64 x) { return LIKELY(ISSTR(x)) ? x : box_str_slow(x); }
 static int is_space(u32 c) { return c < 160 ? c == 32 || c - 9 < 5 : c == 160 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff; }
 static double str_num(u64 s) {
+  if (PORF_NUM_TEXT(s)) return (double)PORF_NUM_OF_TEXT(s);
   u32 a = 0, b = SLEN(s);
   while (a < b && is_space(str_unit(s, a))) a++;
   while (b > a && is_space(str_unit(s, b - 1))) b--;

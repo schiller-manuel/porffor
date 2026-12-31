@@ -4511,8 +4511,12 @@ static u8 porf_keys_none;
 static u32 porf_key_entries[32768];
 // of a text or a symbol
 static inline jsbits porf_key_bits(jsval k) { return JV_PATTERN | (u64)(k.type & 0xFF) << 43 | (u32)k.val; }
+// small numbers always have the same texts, so an address there tells the number. see porf_num_to_str
+#define PORF_NUM_TEXT(p) ((u32)(p) - porf_num_strs < 8192u)
+#define PORF_NUM_OF_TEXT(p) (((u32)(p) - porf_num_strs) >> 3)
 // the index a text is, else -1. wide: 2 bytes a char
 static inline i32 porf_text_index(u32 p, i32 wide) {
+  if (PORF_NUM_TEXT(p)) return (i32)PORF_NUM_OF_TEXT(p);
   const u8* const s = MEM + p + 4u;
   const u32 n = *(const u32*)(MEM + p);
   if (n - 1u > 9u) return -1;
@@ -5967,6 +5971,13 @@ ${st}int porf_dec(const u8* p, const u8* end, int whole, f64* out) {
   return 1;
 }
 
+// a text that is a decimal number and nothing else, as most are that become numbers
+${st}int porf_text_num(jsval s, f64* out) {
+  const u8* const p = (const u8*)MEM + (u32)s.val + 4;
+  if (PORF_NUM_TEXT(s.val)) *out = (f64)PORF_NUM_OF_TEXT(s.val);
+    else return s.type == ${TYPES.bytestring} && porf_dec(p, p + *(u32*)(p - 4), 1, out);
+  return 1;
+}
 ${st}f64 porf_str_to_num(jsval s, i32 strict) {
   if (s.type == ${TYPES.bytestring}) {
     const u8* p = (const u8*)MEM + (u32)s.val + 4;
@@ -6005,6 +6016,7 @@ static int porf_is_space(u32 c) {
   return (c >= 9 && c <= 13) || c == 32 || c == 0xa0 || (c >= 0x1680 && (c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff));
 }
 ${st}f64 porf_parse_int(jsval s, i32 radix) {
+  if (PORF_NUM_TEXT(s.val) && (radix == 0 || radix == 10)) return (f64)PORF_NUM_OF_TEXT(s.val);
   char small[256];
   char* buf = porf_str_cstr(s, small, sizeof small);
   const u32 len = *(u32*)(MEM + (u32)s.val);
