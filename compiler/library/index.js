@@ -20,12 +20,19 @@ export default Body => {
     if (p.type !== C.jsval) { const t = kind(p.type); return { av: known(t), rep: repOf(t), code: p.code, t }; }
     return { av: ANY, rep: 'box', code: `porf_pack(${p.code})` };
   };
+  const LOOKUP = /^__Porffor_object_[gs]et_ic/;
   B.libraryReturn = function (v) {
     const { sig } = this.c;
     if (sig.ret === C.none) return this.line('return;');
     if (sig.ret !== C.jsval) return this.line(`return ${sig.ret === C.f64 ? this.payload(v) : this.integer(v, sig.ret)};`);
     const x = sig.type != null && sig.type !== TYPES.undefined && sig.type !== TYPES.number ? this.castTo(v, valueOf(sig.type)) : v;
-    this.line(`return ${this.em.conv(x, 'jv')};`);
+    const code = this.em.conv(x, 'jv'), call = this.lines.at(-1)?.match?.(/^(\w+) = (\x01F(\d+)\x01\(.*\));$/);
+    // others go up prototypes, which can have no end
+    if (call?.[1] === code && LOOKUP.test(sig.f.name)) {
+      const f = this.link.funcs[call[3]], types = f => f.params.map(p => p.type).join();
+      if (LOOKUP.test(f.name) && f.retType === C.jsval && types(f) === types(sig.f)) { this.lines.pop(); return this.line(`PORF_TAIL(\x01W${sig.f.index}\x01, ${call[2]});`); }
+    }
+    this.line(`return ${code};`);
   };
   B.guard = function (f) {
     const { blocks } = this.c.ssa, pure = i => /^(param|const|rawbin|cast|rawlen|env|this|flagless)$/.test(i.op) || i.op === 'intrinsic' && /^(type|IR\.(load|ptr)|object\.maybe)/.test(i.x.path) || i.op === 'bin' && /^[!=]==?$/.test(i.x);

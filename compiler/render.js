@@ -278,13 +278,13 @@ extern const porf_thk_t porf_thk_ptr[];
 #define porf_thk_of(idx) (porf_thk_ptr[idx])
 #endif
 extern const u32 porf_thk_count;
-${Array.from({ length: DYN_REGS + 1 }, (_, n) => `${st}PORF_NOINLINE jsval porf_call_nonfn${n}(${dynCallParams(n)});\n`).join('')}`;
+${Array.from({ length: DYN_REGS + 1 }, (_, n) => `${st}PORF_NOINLINE PORF_CC jsval porf_call_nonfn${n}(${dynCallParams(n)});\n`).join('')}`;
   const dynCallDefs = () => {
     let out = '';
     for (let n = 0; n <= DYN_REGS; n++) {
       const regs = Array.from({ length: DYN_REGS }, (_, j) => j < n ? `a${j}` : 'JV_UNDEFINED');
       out += `${split ? '' : 'static inline '}PORF_CC jsval porf_call${n}(${dynCallParams(n)}) {
-  if (__builtin_expect(porf_jv_type(fn) != ${TYPES.function}, 0)) return porf_call_nonfn${n}(fn, thisv${regs.slice(0, n).map(x => ', ' + x).join('')});
+  if (__builtin_expect(porf_jv_type(fn) != ${TYPES.function}, 0)) PORF_TAIL(porf_call${n}, porf_call_nonfn${n}(fn, thisv${regs.slice(0, n).map(x => ', ' + x).join('')}));
   const u32 rec = (u32)fn.val;
   const u32 idx = *(u32*)(MEM + rec);
   if (__builtin_expect(idx >= porf_thk_count, 0)) porf_unreachable("bad function index");
@@ -593,6 +593,7 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
       }
       case 'S': return needsCoro(funcs[n]) ? `porf_coro_start(${coroFlags(funcs[n])}u, ${fnIdxExpr(funcs[n])}, ` : `porf_async_call_sync(${fnIdxExpr(funcs[n])}, `;
       case 'T': return 'try_' + resolved('F', n);
+      case 'W': return fnSym(funcs[n]);
       case 'I': return fnIdxExpr(funcs[n]);
       case 'R': return `${fnrecOff[linkIdx[n]]}u`;
       case 'D': return `${dataOffsets[n]}u`;
@@ -1324,7 +1325,7 @@ ${splitThunks ? [ ...new Set(thkOf) ].map(x => `PORF_CC jsval ${x}(${dynThunkPar
 const u32 porf_thk_count = ${linkFuncs.length}u;
 `);
     // proxies and throws
-    for (let n = 0; n <= DYN_REGS; n++) emit(`${st}PORF_NOINLINE jsval porf_call_nonfn${n}(${dynCallParams(n)}) {
+    for (let n = 0; n <= DYN_REGS; n++) emit(`${st}PORF_NOINLINE PORF_CC jsval porf_call_nonfn${n}(${dynCallParams(n)}) {
   ${proxyCall ? `if (porf_jv_type(fn) == ${TYPES.proxy}) {
     jsbits argv[${n || 1}] = { ${n ? dynRegs(n).map((_, j) => `porf_pack(a${j})`).join(', ') : '0'} };
     return porf_call_dynamic(fn, thisv, JV_UNDEFINED, ${n}, argv);
@@ -4279,6 +4280,14 @@ static u8* porf_mem;
 #else
 #define PORF_CC
 #endif
+// clang makes no tail call of its own where another return of a jsval joins it, and what needs none gets its frame.
+// it may also take from a function's result what no caller looks at, and then it can't make the tail call: not from
+// functions that something names, as the empty asm does
+#if defined(__clang__) && (defined(__x86_64__) || defined(__aarch64__)) && !defined(__TINYC__)
+#define PORF_TAIL(self, call) do { __asm__ volatile("" : : "i"(self)); __attribute__((musttail)) return call; } while (0)
+#else
+#define PORF_TAIL(self, call) return call
+#endif
 #if defined(__clang__)
 // runs once, optimizing takes longer than it could save
 #define PORF_STARTUP __attribute__((noinline, minsize))
@@ -6670,20 +6679,20 @@ ${proxyGet ? `PORF_CC jsval ${proxyGet}(jsval, jsval, jsval);
 #define PORF_IC_KEY(k) porf_box((f64)((u32)(k) & ~1u), (k) & 1 ? ${TYPES.symbol} : ${TYPES.bytestring})
 ` : ''}// where code repeats the site is asked in place, and these are for the rest
 ${st}PORF_NOINLINE PORF_CC jsval porf_ic_miss(jsval o, i32 key, i32 slot) {
+  if (o.type == ${TYPES.object}) PORF_TAIL(porf_ic_miss, ${getIc}(o, key, slot));
   ${proxyGet ? `if (o.type == ${TYPES.proxy}) return ${proxyGet}(o, PORF_IC_KEY(key), o);
-  ` : ''}return o.type == ${TYPES.object} ? ${getIc}(o, key, slot) : ${getIcOther}(o, key, slot);
+  ` : ''}PORF_TAIL(porf_ic_miss, ${getIcOther}(o, key, slot));
 }
 // numbers, bigints and ropes, out of line as unpacking them calls
 ${st}PORF_NOINLINE PORF_CC jsval porf_ic_miss_number(jsbits b, i32 key, i32 slot) { return ${getIcOther}(porf_unpack(b), key, slot); }
 ${st}PORF_NOINLINE PORF_CC jsval porf_ic_miss_packed(jsbits b, i32 key, i32 slot) {
-  if (b >> 43 == (JV_PATTERN >> 43 | ${TYPES.object}u)) return ${getIc}(porf_box((f64)(u32)b, ${TYPES.object}), key, slot);
-  if ((b & JV_PATTERN) != JV_PATTERN || b & 1ull << 42) return porf_ic_miss_number(b, key, slot);
-  ${proxyGet ? `if (b >> 43 == (JV_PATTERN >> 43 | ${TYPES.proxy}u)) return ${proxyGet}(porf_unpack(b), PORF_IC_KEY(key), porf_unpack(b));
-  ` : ''}return ${getIcOther}(porf_unpack(b), key, slot);
+  if ((b & JV_PATTERN) != JV_PATTERN || b & 1ull << 42) PORF_TAIL(porf_ic_miss_packed, porf_ic_miss_number(b, key, slot));
+  return porf_ic_miss(porf_box((f64)(u32)b, (i32)(b >> 43 & 0xFF)), key, slot);
 }
 ${st}PORF_NOINLINE PORF_CC jsval porf_ic_get(jsval o, i32 key, i32 slot) {
   u32 at;
-  return __builtin_expect(o.type == ${TYPES.object} && porf_ic_has((u32)o.val, (u32)slot, &at), 1) ? porf_ic_own((u32)o.val, at) : porf_ic_miss(o, key, slot);
+  if (__builtin_expect(o.type == ${TYPES.object} && porf_ic_has((u32)o.val, (u32)slot, &at), 1)) return porf_ic_own((u32)o.val, at);
+  PORF_TAIL(porf_ic_get, porf_ic_miss(o, key, slot));
 }
 ` : ''}
 // o[k] by the key's address. null has shape 0 and no entries
@@ -7159,6 +7168,7 @@ ${st}PORF_NOINLINE i32 porf_key_delete(jsbits o, jsbits k) {
   return 1;
 }
 ${getAt ? `PORF_CC jsval ${getAt}(jsval, jsval);
+${st}PORF_NOINLINE PORF_CC jsval porf_index_other(jsbits o, i64 i, f64 d) { return ${getAt}(porf_unpack(o), porf_box_num(d)); }
 // o[d], i is the index it is
 ${st}PORF_NOINLINE PORF_CC jsval porf_index_get(jsbits o, i64 i, f64 d) {
   if (PORF_IS_OBJECT(o) && (u64)i < 2147483647u) {
@@ -7186,7 +7196,7 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_index_get(jsbits o, i64 i, f64 d) {
     }
     if (n == 0 && (u32)o != 0u && porf_chain_indexless(p)) return JV_UNDEFINED;
   }
-  return ${getAt}(porf_unpack(o), porf_box_num(d));
+  PORF_TAIL(porf_index_get, porf_index_other(o, i, d));
 }
 ${sti}PORF_CC jsval porf_num_get(jsbits o, f64 d) { return porf_index_get(o, porf_index_of(d), d); }
 ${sti}PORF_CC jsval porf_int_get(jsbits o, i64 i) { return porf_index_get(o, i, (f64)i); }
@@ -7215,7 +7225,7 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_dict_again(jsbits o, jsbits k) {
   const u32 i = porf_key_hint(k, (u32)o);
   const u8* const e = MEM + *(const u32*)(p + 12) + i * 20ull;
   if (porf_entry_same(p, e, i, k) && !(e[16] & 1u) && e[17] != ${TYPES.__porffor_rope}) return porf_box(porf_load_un_f64(e + 8), e[17]);
-  return porf_dict_get(o, k);
+  PORF_TAIL(porf_dict_again, porf_dict_get(o, k));
 }
 // one with a shape porf_key_slots doesn't know the key of
 ${st}PORF_NOINLINE PORF_CC jsval porf_shape_get(jsbits o, jsbits k) {
@@ -7226,7 +7236,7 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_shape_get(jsbits o, jsbits k) {
     const u8* const values = MEM + *(const u32*)(p + 12);
     return porf_box(((const f64*)values)[i + (i >> 3) + 1u], values[i + (i >> 3) * 64u]);
   }
-  return porf_key_find(o, k);
+  PORF_TAIL(porf_shape_get, porf_key_find(o, k));
 }
 ${st}PORF_NOINLINE PORF_CC jsval porf_key_get(jsbits o, jsbits k) {
   if (PORF_IS_OBJECT(o)) {
@@ -7238,15 +7248,16 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_key_get(jsbits o, jsbits k) {
       const u8* const e = values + i * 20ull;
       const u32 w = porf_entry_known(p, e, i, k), type = w >> 8 & 255u;
       if (!(w & 1u) && type != ${TYPES.__porffor_rope}) return porf_box(porf_load_un_f64(e + 8), type);
-      return porf_key_asked(k, (u32)o) ? porf_dict_again(o, k) : porf_dict_get(o, k);
+      if (porf_key_asked(k, (u32)o)) PORF_TAIL(porf_key_get, porf_dict_again(o, k));
+      PORF_TAIL(porf_key_get, porf_dict_get(o, k));
     }
     const porf_key_slot* const s = porf_key_known(k, shape);
-    if (s == NULL) return porf_shape_get(o, k);
+    if (s == NULL) PORF_TAIL(porf_key_get, porf_shape_get(o, k));
     const u32 at = s->at;
     if (at != 0u) return porf_box(((const f64*)values)[at & 32767u], values[at >> 16u]);
     if (s->found == PORF_KEY_NONE) return JV_UNDEFINED;
   }
-  return porf_key_find(o, k);
+  PORF_TAIL(porf_key_get, porf_key_find(o, k));
 }
 ` : ''}
 ${setAt || setAtStrict ? `// has to be there and writable, or be what an object like this got before
