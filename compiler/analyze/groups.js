@@ -1,8 +1,8 @@
 // what calling a method of the language does when its name is only known at runtime: all that those of one object do
-import { NUMBERS, Slot, known } from './index.js';
+import { Slot, known } from './index.js';
 import { heap } from './natives.js';
 import { ERRORS, MEMBERS } from '../library/names.js';
-import { CUSTOM, OTHERS, converts, effects, expose, iterator, list, matched, moves, pairs, plain, replace } from './effects.js';
+import { CUSTOM, OTHERS, converts, effects, expose, iterator, list, matched, moves, pairs, plain, rearranged, replace } from './effects.js';
 import * as V from './value.js';
 import { ANY, AV, BIGINT, BOOLEAN, BOT, D, I, LENGTH, NAN, NULL, NUMBER, O, OBJECT, S, STRING, SYMBOL, UNDEF, int, join, objOf, withFlags } from './value.js';
 
@@ -42,7 +42,7 @@ OTHERS['Array.prototype.*'] = (a, c, i, t, args) => {
   a.throws('TypeError');
   a.throws('RangeError');
   expose(a, t, ...args);
-  const e = held(a, c, i, t), given = joined(...args), node = a.node(c, i), acc = node.acc ??= new Slot('so far'), was = acc.av;
+  const e = held(a, c, i, t), given = args.length ? joined(...args) : UNDEF, size = t.o.every(x => x.kind === 'array') ? LENGTH : NUMBER, node = a.node(c, i), acc = node.acc ??= new Slot('so far'), was = acc.av;
   plain(a, args);
   converts(a, e);
   acc.av = joined(acc.av, e, given);
@@ -50,7 +50,7 @@ OTHERS['Array.prototype.*'] = (a, c, i, t, args) => {
   for (const x of args) if (a.spreads(x)) acc.av = join(acc.av, held(a, c, i, withFlags(x, 0))); else if (x.f & O && a.customizes(ANY, 'isConcatSpreadable')) { a.unknown(); acc.av = join(acc.av, ANY); }
   if (t.f || t.o.some(x => x.kind !== 'array') || a.spreads(t)) acc.av = join(acc.av, a.wrapped(t));
   if (f.o.length) {
-    acc.av = join(acc.av, a.callBack(f, join(args[1] ?? UNDEF, UNDEF), [ acc.av, join(LENGTH, e), joined(t, LENGTH, UNDEF), join(t, UNDEF) ]));
+    acc.av = join(acc.av, a.callBack(f, join(args[1] ?? UNDEF, UNDEF), [ acc.av, join(size, e), joined(t, size, UNDEF), join(t, UNDEF) ]));
     a.unknown();
   }
   if (acc.av !== was) a.push(node);
@@ -60,14 +60,11 @@ OTHERS['Array.prototype.*'] = (a, c, i, t, args) => {
       if (!a.frozen) x.rewritten = true;
       a.write(x.elem, given);
     } else if (known(x)) {
-      a.setAny(x, join(held(a, c, i, objOf(x)), given), LENGTH);
-      a.setProp(c, i, objOf(x), 'length', LENGTH);
-      a.removed(x, NUMBERS);
-      for (const y of x.digits ?? []) if (y.exists) a.maybeGone(y);
+      rearranged(a, c, i, x, given);
     } else if (!x.realm) a.escape(given);
   }
   const all = join(acc.av, within(a, acc.av)), made = list(a, i, all);
-  return joined(withFlags(t, 0), a.wrapped(t), all, made, PLACE, LENGTH, BOOLEAN, MAYBE_STRING, iterator(a, i, joined(e, LENGTH, pairs(a, i.x.node, LENGTH, e))));
+  return joined(withFlags(t, 0), a.wrapped(t), all, made, PLACE, size, BOOLEAN, MAYBE_STRING, iterator(a, i, joined(e, size, pairs(a, i.x.node, size, e))));
 };
 
 OTHERS['String.prototype.*'] = (a, c, i, t, args) => {
