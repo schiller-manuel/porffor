@@ -1809,6 +1809,7 @@ ${sti}void porf_gc_barrier_slot(u32 owner, u32 block, u32 slot) { (void)owner; (
 ${sti}void porf_gc_entries_moved(u32 from, u32 to) { (void)from; (void)to; }
 ${sti}void porf_gc_values_moved(u32 owner, u32 from) { (void)owner; (void)from; }
 ${sti}void porf_gc_free_large(u32 body) { (void)body; }
+${sti}void porf_gc_free_last(u32 body, u32 bytes) { (void)body; (void)bytes; }
 ${sti}int porf_gc_type_can_reference(i32 type) { (void)type; return 0; }
 ${st}i64 porf_gc_idle_due(void) { return -1; }
 ${st}void porf_gc_usage(f64* used, f64* total) { *used = *total = porf_heap_cur - porf_heap_base; }
@@ -2610,6 +2611,14 @@ ${st}void porf_gc_free_large(u32 body) {
   const i64 counted = (i64)npg * (i64)PORF_GC_SPAGE;
   porf_gc_span_bytes -= counted < porf_gc_span_bytes ? counted : porf_gc_span_bytes;
   porf_gc_release_run(pg, npg);
+}
+// shorter ones only when nothing of their size was allocated since, others stay as what holds nothing
+${sti}void porf_gc_free_last(u32 body, u32 bytes) {
+  if (bytes > PORF_GC_MAX_SMALL) { porf_gc_free_large(body); return; }
+  const u32 ci = porf_gc_cls_lut[(bytes + 7u) >> 3];
+  struct porf_gc_window* const w = &porf_gc_active[ci];
+  if (body >= w->lo && body + porf_gc_cls_size[ci] == w->cur) w->cur = body;
+    else porf_gc_kinds[body >> 4] = PORF_GC_KIND_LEAF;
 }
 ${st}void porf_gc_barrier_reclassify(u32 p, i32 type) {
   const u32 pg = p >> PORF_GC_SPAGE_SHIFT;
@@ -6635,6 +6644,12 @@ ${sti}void porf_table_put(u32 table, u32 entry, jsbits value) {
   *(jsbits*)(MEM + at) = value;
   PORF_TABLE_CARD(at);
 }
+// w: the slots at at. eight are written as eight are read, one alone would keep the next lookup waiting
+${sti}void porf_table_take(u8* slots, u32 mask, u32 at, u64 w, u32 hash, u32 entry) {
+  const u32 k = (u32)__builtin_ctzll(~w & 0x8080808080808080ull);
+  *(u64*)(slots + at) = w | (u64)(hash >> 24) << (k - 7);
+  ((u32*)(slots + mask + 8))[at + (k >> 3)] = entry;
+}
 // all of a new entry but its slot
 ${sti}void porf_table_add(porf_table* t, u32 i, jsbits key, u32 hash, jsbits value) {
   const u32 at = i << 3;
@@ -6667,14 +6682,11 @@ ${sti}PORF_ALWAYS_INLINE i32 porf_table_seek(u32 table, jsbits key, u32 hash, u3
       if (i >> 31) __builtin_unreachable();
       return (i32)i;
     }
-    const u64 left = ~w & 0x8080808080808080ull;
-    if (left == 0) continue;
+    if ((~w & 0x8080808080808080ull) == 0) continue;
     if (!set) return -1;
     const u32 i = (u32)PORF_ARR_LEN(t->keys);
     if (i == PORF_TABLE_ROOM(mask)) return -2;
-    at += (u32)__builtin_ctzll(left) >> 3;
-    slots[at] = (u8)like;
-    ((u32*)(slots + mask + 8))[at] = i;
+    porf_table_take(slots, mask, at, w, hash, i);
     porf_table_add(t, i, key, hash, value);
     return 0;
   }
@@ -6755,10 +6767,8 @@ ${st}i32 porf_table_find_any(u32 table, jsbits key) {
 ${sti}void porf_table_slot(u8* slots, u32 mask, u32 hash, u32 entry) {
   u32 at = hash & mask;
   u64 w;
-  while ((w = ~porf_load8(slots + at) & 0x8080808080808080ull) == 0) at = (at + 8) & mask;
-  at += (u32)__builtin_ctzll(w) >> 3;
-  slots[at] = (u8)(hash >> 24);
-  ((u32*)(slots + mask + 8))[at] = entry;
+  while ((~(w = porf_load8(slots + at)) & 0x8080808080808080ull) == 0) at = (at + 8) & mask;
+  porf_table_take(slots, mask, at, w, hash, entry);
 }
 // for those who are still going over them: which were deleted, and the new ones as capacity
 static void porf_table_replaced(u32 old, u32 keys) {
@@ -6777,10 +6787,50 @@ static void porf_table_room(u32 a, u32 cap) {
   porf_gc_card_fast(a);
   if (old != a + 16u) porf_gc_free_large(old);
 }
+// twice as many
+static u32 porf_table_widen(u32 a, u32 cap) {
+  const u32 ent = porf_alloc(cap << 3, 250u), old = PORF_ARR_ENT(a), n = cap << 2;
+  if (n > 192) {
+    memcpy(MEM + ent, MEM + old, n);
+    memset(MEM + ent + n, 0, porf_gc_alloc_size(ent, cap << 3) - n);
+  } else for (u32 i = 0; i < n; i += 48) {
+    porf_copy(MEM + ent + i, MEM + old + i, 32);
+    porf_copy(MEM + ent + i + 32, MEM + old + i + 32, 16);
+    porf_zero(MEM + ent + n + i, 48);
+  }
+  PORF_ARR_ENT(a) = ent; PORF_ARR_CAP(a) = (i32)cap;
+  porf_gc_card_fast(a);
+  return ent;
+}
 // twice the slots, or only without the deleted entries when those are half of them
 ${st}PORF_NOINLINE void porf_table_grow(u32 table) {
   porf_table* const t = PORF_TABLE(table);
   const u32 old = t->keys, before = t->slots, was = t->mask, n = (u32)PORF_ARR_LEN(old);
+  if (t->gone == 0) {
+    const u32 cap = n * 2, mask = was * 2 + 8, keys = t->key, vals = t->val;
+    const int both = t->vals != 0 && (u32)PORF_ARR_CAP(t->vals) < cap;
+    // those of weak ones are only found through the table
+    t->key = porf_table_widen(old, cap);
+    porf_gc_card_fast(table);
+    if (both) {
+      t->val = porf_table_widen(t->vals, cap);
+      porf_gc_card_fast(table);
+    }
+    const u32 slots = porf_alloc(8 * (mask + 8), ${TYPES.bytestring});
+    if (both && vals != t->vals + 16) porf_gc_free_last(vals, n << 3);
+    if (keys != old + 16) porf_gc_free_last(keys, n << 3);
+    // weak entries can be gone since the start
+    if (t->gone == 0) {
+      const u32* const had = (const u32*)(MEM + before + 5 * (was + 8));
+      u32* const hashes = (u32*)(MEM + slots + 5 * (mask + 8));
+      porf_zero(MEM + slots, mask + 8);
+      for (u32 k = 0; k < n; k++) porf_table_slot(MEM + slots, mask, hashes[k] = had[k], k);
+      t->slots = slots; t->mask = mask; t->first = 0;
+      porf_gc_card_fast(table);
+      if (was != 0) porf_gc_free_last(before, 8 * (was + 8));
+      return;
+    }
+  }
   const u32 mask = (n - t->gone) * 2 > n ? was * 2 + 8 : was, room = PORF_TABLE_ROOM(mask);
   const u32 keys = t->gone != 0 ? porf_arr_new(0, 4) : old;
   porf_table_room(keys, room);
