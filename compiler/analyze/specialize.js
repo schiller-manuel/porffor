@@ -64,11 +64,16 @@ const rounds = (a, c, i) => {
   return i.op === 'call' ? all(v) : a.methods(c, v, i.x.key).every(([ , f ]) => all(f));
 };
 
+// how long something unknown is
+const COUNT = new AV(I, 0, MAX32);
+const counts = (c, i, av) => i.op === 'getprop' && i.x === 'length' && (av.f & O) !== 0 && nearLoop(c.ssa, i) && (computed(c, i) || ordered(c, i));
+
 const assume = a => (c, i, av) => {
   // each assumption is a way out that keeps values alive
   if (c.large && !nearLoop(c.ssa, i)) return av;
   if (loads(i)) {
     if (wantsString(c, i, av)) return STRING;
+    if (c.general && counts(c.general, i, av)) return COUNT;
     if (constOf(av) || av.lo > MAX32 || av.hi < MIN32 || av.hi === TIME.hi) return av;
     // hashes and the like use all of the range
     if (i.op === 'getelem' && av.f === (I | U) && av.lo >= 0 && av.hi === 2 ** 32 - 1 && !av.o.length && !asked(c, i) && (l => l.length > 0 && l.every(x => x.type === 'Uint32Array'))(c.vals[i.a[0].id].o)) return without(av, U);
@@ -183,6 +188,8 @@ const specialize = (a, c, early) => {
     }
     if (i.op === 'toprim') { const v = f.vals[i.a[0].id]; if (v.f && v.o.length) f.checks.add(i); }
   }
+  // lengths alone don't make up for the size of another version
+  if ([ ...f.checks ].every(i => counts(c, i, c.vals[i.id]) && !wantsNumber(c, i, c.vals[i.id]))) return null;
   // only worth its size in loops
   if (f.large && ![ ...f.checks ].some(i => inLoop(c.ssa).has(i.b) || f.vals[i.id].f === S)) return null;
   return f.checks.size ? f : null;

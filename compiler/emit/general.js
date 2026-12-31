@@ -240,6 +240,7 @@ export default (Body, Emitter, typeOfAV) => {
     if (t === TYPES.array) return dbl(`(double)*(u32*)(MEM + (u32)${this.em.conv(o, 'box')})`);
     if (isText(t) || o.av.f === S && !o.av.o.length) return dbl(`(double)*(i32*)(MEM + (u32)${this.em.conv(o, 'box')})`);
     if (t != null && !(t & TYPE_FLAGS.length)) return this.getNamed(o, 'length', t, av);
+    if (o.unlisted) { this.asked('length', o, t); return this.lib('__Porffor_get_length', [ o ], av); }
     const r = this.hold(o), out = this.temp('jsval', 'JV_UNDEFINED');
     this.line(`if (porf_jv_type(${r.code}) == ${TYPES.array}) ${out} = porf_box_num((double)*(u32*)(MEM + (u32)${r.code}.val));`);
     this.line('else {');

@@ -3,7 +3,7 @@ import { litOf, NoClone, suspends, WRAPPED, SOME, slicesArgs, isOwnList } from '
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst } from './ops.js';
 import { tries } from '../analyze/build.js';
-import { ELEMENTS, C_TYPES, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, onlyBig, isBot, isTyped, isPrivate, isSymbolName, symbolName, keyText, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, isStatic, mayTrue, mayFalse } from '../analyze/value.js';
+import { ELEMENTS, C_TYPES, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, onlyBig, isBot, isTyped, isPrivate, isSymbolName, symbolName, keyText, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, isStatic, mayTrue, mayFalse, UINT32 } from '../analyze/value.js';
 import { valueRep, slotRep, argRep, SIZE, CTYPE } from './layout.js';
 import specialize, { intish } from '../analyze/specialize.js';
 import { TYPES } from '../types.js';
@@ -1032,6 +1032,8 @@ export class Body {
       if (intish(av)) {
         const wide = av.hi >= 2 ** 31 || av.lo < -(2 ** 31), known = !(raw.av.f & D) && raw.av.lo >= av.lo && raw.av.hi <= av.hi;
         const minus = d => this.c.nz?.[i.id] ? ` || BD(${d}) == 1ull << 63` : '', other = pair ? `!JISNUM(${pair}) || ` : '';
+        // where the general version knows less about the lower end
+        const below = n => av.lo > -(2 ** 31) && !(raw.av.lo >= av.lo) && !(this.slow.av(i).lo >= av.lo) ? ` || ${n} < ${av.lo}` : '';
         // the integer in a double, or a way out
         const whole = d => {
           if (known || wide) {
@@ -1039,17 +1041,18 @@ export class Body {
             return { av, rep: wide ? 'i64' : 'i32', code: `(${wide ? 'i64' : 'int'})${d}` };
           }
           const n = this.temp('int', `d2x(${d})`);
-          this.line(`if (UNLIKELY(${other}(double)${n} != ${d}${minus(d)})) ${leave}`);
+          this.line(`if (UNLIKELY(${other}(double)${n} != ${d}${below(n)}${minus(d)})) ${leave}`);
           return { av, rep: 'i32', code: n };
         };
-        if (raw.rep === 'ti') this.line(`if (UNLIKELY(!${/^(M\((?!\w+, LOCAL)|\(\(struct)/.test(raw.code) ? 'ISIM' : 'ISI'}(${t}))) ${leave}`);
+        if (raw.rep === 'ti') this.line(`if (UNLIKELY(!${/^(M\((?!\w+, LOCAL)|\(\(struct)/.test(raw.code) ? 'ISIM' : 'ISI'}(${t})${below(`(int)${t}`)})) ${leave}`);
           else if (raw.rep === 'f64' || raw.rep === 'box') {
             const d = raw.rep === 'box' ? this.temp('double', `UD(${t})`) : t, n = whole(d);
             set(rep === 'f64' ? d : this.em.conv(n, rep, av));
             return;
           }
-          else if (raw.rep === 'i64') { if (rep === 'i32' || rep === 'ti') this.line(`if (UNLIKELY(${t} != (int)${t})) ${leave}`); }
+          else if (raw.rep === 'i64') { if (rep === 'i32' || rep === 'ti') this.line(`if (UNLIKELY(${t} != (int)${t}${below(t)})) ${leave}`); }
           else if (raw.rep !== 'i32') { this.line(leave); return; }
+          else if (below(t)) this.line(`if (UNLIKELY(${below(t).slice(4)})) ${leave}`);
         set(raw.rep === 'ti' ? this.em.conv({ av, rep: 'i32', code: `(int)${t}` }, rep, av) : this.em.conv({ av: raw.av, rep: raw.rep, code: t }, rep, av));
         return;
       }
@@ -1803,6 +1806,16 @@ export class Body {
     const plain = !(o.av.f & O) && !o.av.o.length;
     const skip = !this.used.has(i) || this.known(i);
     if (plain && skip) return;
+    // the fast version takes nothing but whole numbers, and gets them from lists of anything without a double
+    if (key === 'length' && !skip && !o.unlisted && o.av.f & O && this.fast && this.v.checks.has(i) && intish(this.av(i))) {
+      const x = this.em.conv(o, 'box'), b = PACKED.test(x) && !bare(x) ? this.temp('u64', x) : x;
+      this.line(`if (LIKELY((${b} >> 43) == (${hex(boxBits(TYPES.array))} >> 43))) {`);
+      this.assign(i, { av: UINT32, rep: 'i64', code: `(i64)*(u32*)(MEM + (u32)${b})` });
+      this.line('} else {');
+      this.restProp(i, { ...o, unlisted: true }, key);
+      this.line('}');
+      return;
+    }
     if (key === 'length' && o.av.f & S) {
       const len = { av: LENGTH, rep: 'i32', code: o.char ? o.pairs ? `((${o.char} >= 0) + (${o.char} > 0xffff))` : `(${o.char} >= 0)` : o.slice ? `(int)${o.slice}.n` : `(int)SLEN(${o.code})` };
       if (o.av.f === S && !o.av.o.length) return this.assign(i, len);
