@@ -650,6 +650,7 @@ static u32 arr_new(u32 cid, u32 size, u32 kind, u32 len, u32 cap) {
   const u32 e = els_new(kind, cap);
   if (kind == EL8 && !len) M(Raw, e, 0) |= INTS;
   SETCID(a, cid); LEN(a) = len; CAP(a) = cap; ELS(a) = e;
+  for (u32 k = 16; k < size; k += 8) M(Raw8, a, k) = JV_UNDEFINED_BITS;
 #if PORF_GC_ENABLED
   if (UNLIKELY(porf_gc_old_block(a))) { M(Raw, a, 0) |= ${OLD}; WB(a, 12); }
 #endif

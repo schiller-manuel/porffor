@@ -1070,7 +1070,7 @@ static NOINLINE u32 rx_array(u64 s, u32 cid, u32 size, u32 kind, u32 n) {
   int cap[256];
   memcpy(cap, rx_cap, n * 8);
   u32 a = arr_new(cid, size, kind, n, (n + 1) & ~1u);
-  if (size > 16) { M(Any_int, a, 16) = cap[0]; M(Raw8, a, 24) = s; WB(a, 24); }
+  if (size > 24) { M(Any_int, a, 16) = cap[0]; M(Raw8, a, 24) = s; WB(a, 24); }
   for (u32 k = 0; k < n; k++) {
     const u64 x = cap[k * 2] < 0 ? JV_UNDEFINED_BITS : str_sub(s, cap[k * 2], cap[k * 2 + 1]);
     const u32 e = ELS(a);
