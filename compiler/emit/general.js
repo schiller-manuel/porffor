@@ -326,7 +326,7 @@ ${cases.map(([ types, f ]) => `    ${types.map(x => `case ${T(x)}:`).join(' ')} 
   };
   // null when nothing in the language has one like that
   B.caller = function (k, count) {
-    const { link } = this, all = link.prototypeFunctions(k).filter(x => !this.replaced(x)), hides = link.definesKey(k), args = Array.from({ length: count }, (_, i) => 'a' + i), taken = new Set();
+    const { link } = this, all = link.prototypeFunctions(k).filter(x => !this.replaced(x)), hides = link.hidesMethod(k), args = Array.from({ length: count }, (_, i) => 'a' + i), taken = new Set();
     let cases = '', direct = '';
     for (const x of all) {
       const owner = ownerOf(x), types = [ ...typesOf(owner) ];
@@ -453,7 +453,7 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
       const names = t === TYPES.bytestring ? [ 'ByteString', 'String' ] : [ TYPE_NAMES[t]?.replace(/^__porffor_/, 'Porffor_') ];
       if (TYPED_ARRAYS.some(x => TYPES[x] === t)) names.push('TypedArray');
       const own = link.prototypeFunctions(k).find(x => names.includes(ownerOf(x)));
-      if (own && !this.replaced(own) && !(link.definesKey(k) && !PRIMITIVES.has(ownerOf(own)))) {
+      if (own && !this.replaced(own) && !(link.hidesMethod(k) && !PRIMITIVES.has(ownerOf(own)))) {
         if (own === '__Function_prototype_call') return this.callValueAny(o, args[0] ?? this.em.constV(undefined), args.slice(1), av);
         return this.callBuiltin(own, o, args, av);
       }

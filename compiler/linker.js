@@ -452,6 +452,8 @@ export class Linker {
   patchArrayIterator() { this.mentions.arrayIterator = true; }
   proxies() { return this.mentions.keys.has('Proxy'); }
   definesKey(key) { return this.mentions.keys.has(key); }
+  // whether an object can have another method under it than its kind has, or none
+  hidesMethod(key) { return this.astray || this.definesKey(key); }
   replaced(name) { return this.mentions.replaced.has(name); }
   replace(name) { this.mentions.replace(name); }
   replaceGlobal(name) { if (this.objects.get('globalThis').props.some(p => p.key === name)) { this.replace(name); this.demandedGlobals.add(name); } }

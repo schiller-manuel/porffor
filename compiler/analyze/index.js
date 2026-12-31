@@ -115,7 +115,7 @@ export class Cls {
     this.linked = this.symbols = this.listed = this.named = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.strayed = this.going = this.calling = this.nameRead = this.rewrites = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = this.marks = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = this.some = this.wraps = undefined;
-    this.how = this.callers = this.callable = this.bound = this.heir = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = undefined;
+    this.how = this.callers = this.callable = this.bound = this.heir = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = this.turned = undefined;
   }
 }
 
@@ -133,6 +133,7 @@ export class EnvD {
   }
 }
 
+const KINDS = { __proto__: null, array: 'Array', func: 'Function', native: 'Function', regexp: 'RegExp', error: 'Error' };
 const ABOVE = new Set([ '__proto__', 'constructor', 'Iterator' ]), GET_PROTOTYPE = /^(Object|Reflect)\.getPrototypeOf$/;
 // what can give objects other prototypes, also by giving the setter of __proto__
 const MOVES = /^((Object|Reflect)\.(setPrototypeOf|set|getOwnPropertyDescriptors?)|Object\.prototype\.__lookupSetter__)$/;
@@ -446,6 +447,7 @@ export class Analysis {
     this.overNatives = new Set(); // instructions that count on these
     this.strays = new Slot('strays'); // whether unknown objects get other prototypes
     this.strayKeys = new Slot('stray keys'); // whether some are set by names that can be __proto__
+    this.strayed = it.strayed; // whether something else than an ordinary object got one, or was made with it
     this.strewn = new Slot('?[?]'); // given to unknown objects under names only known at runtime
     this.strewnSymbols = new Slot('?[symbol]');
     this.programSize = 0;
@@ -781,6 +783,7 @@ export class Analysis {
     this.loosenings++;
     if (!c.realm) c.leaked = true;
       else if (MOVES.test(c.native)) this.write(this.strays, ANY);
+      else if (c.native === 'Reflect.construct') this.strayed = true;
       else if (/^Proxy/.test(c.native)) this.answersAll();
     if (c.realm && this.secrets !== null) this.secrets.met(this.realm.paths.get(c.single) ?? c.native ?? 'other');
     this.retire(c);
@@ -950,6 +953,37 @@ export class Analysis {
     for (const n of x.askers ?? []) this.push(n);
   }
   mayStray(o) { return o.strayed || o.leaked && !o.realm && !isBot(this.read(this.strayKeys)); }
+  // whether a list, function, map ... can have lost the methods of its kind
+  astray() {
+    const given = this.strewnAs('__proto__');
+    if (this.strayed || !isBot(this.strays.av) || given.f & (O | N) || given.o.length) return true;
+    const { realm } = this, above = x => x.moved ? null : x.protoSlot ? x.protoSlot.av : x.proto ? objOf(x.proto) : NULL;
+    const language = p => p.realm && p !== this.ObjectPrototype && (p.single === realm.FunctionPrototype || realm.paths.get(p.single)?.endsWith('.prototype'));
+    // the prototypes of the language on some way up
+    const all = (list, out, seen = new Set()) => {
+      for (const p of list) if (!seen.has(p)) {
+        seen.add(p);
+        if (language(p)) out.add(p);
+        all(p.protoSlot ? p.protoSlot.av.o : p.proto ? [ p.proto ] : EMPTY, out, seen);
+      }
+      return out;
+    };
+    // whether every way up has it
+    const keeps = (p, top, seen = new Set()) => {
+      if (p === top || seen.has(p)) return true;
+      seen.add(p);
+      const up = above(p);
+      return up !== null && !(up.f & (O | N)) && up.o.every(q => keeps(q, top, seen));
+    };
+    for (const x of this.classes) if (x.moved || x.turned) {
+      // what `super()` makes then can be of any kind
+      if (x.realm || x.fn?.kind === 'derived') return true;
+      const had = all([ x ], new Set());
+      if (x.kind !== 'object') had.add(this.clsOf(realm[(KINDS[x.kind] ?? x.type) + 'Prototype']));
+      if (had.size && (x.moved || x.turned.f & (O | N) || [ ...had ].some(top => !x.turned.o.every(p => keeps(p, top))))) return true;
+    }
+    return false;
+  }
   // one class can be many objects, so it can't inherit from itself
   loops(x, list, seen = new Set()) {
     for (const y of list) {
@@ -971,6 +1005,7 @@ export class Analysis {
         for (const f of x.fields.values()) for (const n of f.readers) this.push(n);
         for (const n of x.askers ?? []) this.push(n);
       }
+      if (!fresh) x.turned = join(x.turned ?? BOT, to);
       this.write(x.protoSlot, to);
       this.expose(x);
       for (const y of to.o) if (!y.realm) this.expose(y);
@@ -3453,6 +3488,7 @@ export class Analysis {
   // `defined`: takes the place of accessors as well
   setAny(x, v, k, defined = false) {
     if (x.closed) this.expose(x);
+    if (!defined && x.kind !== 'object' && (v.f & (O | N) || v.o.length) && V.canBe(V.keyFacts(k), '__proto__')) this.strayed = true;
     if (x.loose) this.throws('TypeError'); else this.asking(x);
     if (x.kind === 'array') {
       const facts = x.facts & V.keyFacts(k);

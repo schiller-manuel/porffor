@@ -518,6 +518,7 @@ export class Emitter {
   run() {
     const { a } = this;
     if (a.ownIterators) this.link.patchArrayIterator();
+    this.link.astray = a.astray();
     findAppends(this);
     decideGiven(this, c => { const b = new Body(this, c, c, null); b.prepare(); return b; });
     // a method can be on several types, added when nothing new can be
