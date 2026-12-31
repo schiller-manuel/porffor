@@ -90,6 +90,13 @@ export const __Porffor_consoleColors = (): boolean => {
   return consoleColors == 1;
 };
 
+export const __Porffor_functionName = (f: any): any => {
+  if (Porffor.comptime.flag`hasFunc.__Function_prototype_bind`) {
+    if (__Porffor_function_targetOf(f) !== undefined) return ecma262.ToString(f.name);
+  }
+  return __Porffor_funcLut_name(f);
+};
+
 // what made an object, undefined for null prototypes
 export const __Porffor_className = (arg: any): any => {
   let proto: any = __Porffor_object_getPrototype(arg);
@@ -99,7 +106,7 @@ export const __Porffor_className = (arg: any): any => {
     if (slot != 0 && (__Porffor_object_slotFlags(proto, slot - 1) & 0b0001) == 0) {
       const constructor: any = __Porffor_object_slotValue(proto, slot - 1);
       if (Porffor.type(constructor) == Porffor.TYPES.function) {
-        const name: any = __Porffor_funcLut_name(constructor);
+        const name: any = __Porffor_functionName(constructor);
         if (name != '') return name;
       }
     }
@@ -314,7 +321,7 @@ export const __Porffor_print = (arg: any, colors: boolean = __Porffor_consoleCol
       const fnKeys: any[] = __Porffor_object_ownKeys(arg, 0b111);
       if (fnKeys.length != 0) if (!__Porffor_printEnter(arg)) return;
 
-      const fnName: bytestring = __Porffor_funcLut_name(arg);
+      const fnName: any = __Porffor_functionName(arg);
       if (fnName == '') Porffor.printStatic('[Function (anonymous)]');
         else {
           Porffor.printStatic('[Function: ');
@@ -709,7 +716,7 @@ export const __Porffor_tableCell = (value: any, nested: boolean): any => {
   if (Porffor.fastOr(Porffor.type(value) == Porffor.TYPES.bytestring, Porffor.type(value) == Porffor.TYPES.string)) return "'" + value + "'";
   if (Porffor.type(value) == Porffor.TYPES.bigint) return __Porffor_bigint_toString(value, 10) + 'n';
   if (Porffor.type(value) == Porffor.TYPES.symbol) return Porffor.callThis(__Symbol_prototype_toString, value);
-  if (Porffor.type(value) == Porffor.TYPES.function) return '[Function: ' + (__Porffor_funcLut_name(value) || '(anonymous)') + ']';
+  if (Porffor.type(value) == Porffor.TYPES.function) return '[Function: ' + (__Porffor_functionName(value) || '(anonymous)') + ']';
   if (Porffor.type(value) == Porffor.TYPES.number) if (Object.is(value, -0)) return '-0';
 
   if (Porffor.type(value) == Porffor.TYPES.array) {

@@ -226,7 +226,7 @@ export default (fn, body, rootScope) => {
       if (node._arguments) return passed;
       if (node._b) return readVar(node._b, node._early);
       if (node.name === 'undefined') return undef();
-      if (lib && node.name === '_argc') { const i = emit('intrinsic', [], { path: 'argc' }); i.t = I32; return i; }
+      if (lib && /^_(argc|env)$/.test(node.name)) { const i = emit('intrinsic', [], { path: node.name.slice(1) }); i.t = I32; return i; }
       return emit('global', [], node.name);
     };
     return node._with ? inWith(node, o => emit('getprop', [ o ], node.name), plain) : plain();

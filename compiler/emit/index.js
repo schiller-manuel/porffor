@@ -488,7 +488,7 @@ export class Emitter {
   }
   library(c, { params, ret, type }, f) {
     let n = 0;
-    const list = params.map(([ name, type ]) => ({ name, type, kind: name === '#this' ? 'this' : name === '#newtarget' ? 'newt' : name === '#argc' ? 'argc' : 'arg', n: /^#(this|newtarget|argc)$/.test(name) ? -1 : n++, code: name[0] === '#' ? 't' + name.slice(1) : 'v_' + name }));
+    const list = params.map(([ name, type ]) => ({ name, type, kind: name === '#this' ? 'this' : name === '#newtarget' ? 'newt' : /^#(argc|env)$/.test(name) ? 'argc' : 'arg', n: /^#(this|newtarget|argc|env)$/.test(name) ? -1 : n++, code: name[0] === '#' ? 't' + name.slice(1) : 'v_' + name }));
     c.sig = { library: true, generic: true, params: list, ret, type, f };
     this.signed(c);
     const b = new Body(this, c, c, null);

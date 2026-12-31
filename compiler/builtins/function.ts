@@ -20,7 +20,7 @@ export const __Porffor_function_setName = (fn: any, key: any, prefix: any): void
   __Porffor_object_define(__Porffor_object_underlying(fn), 'name', prefix + name, 0b0010);
 };
 
-// only there when the compiler wrote out a bound function
+// only there when something can be one
 export const __Porffor_function_isBound = (f: any): boolean =>
   Porffor.fastAnd((__Porffor_funcLut_flags(f) & 0b100) != 0, __Porffor_funcLut_coroKind(f) == 0);
 
@@ -72,61 +72,89 @@ export const __Function_prototype_Symbol_hasInstance = function (this: any, V: a
   return __Porffor_object_ordinaryHasInstance(this, V);
 };
 
-export const __Porffor_function_boundArgs = (args: any[], callArgs: any[]): any[] => {
-  const n: i32 = args.length;
-  if (n == 0) return callArgs;
-  const m: i32 = callArgs.length;
-  const out: any[] = Porffor.array.new(n + m);
-  for (let i: i32 = 0; i < n; i++) Porffor.array.fastPush(out, args[i]);
-  for (let i: i32 = 0; i < m; i++) Porffor.array.fastPush(out, callArgs[i]);
+// what a function is bound from is where others have their environment: target, this and arguments
+export const __Porffor_function_held = (held: i32, i: i32): any => {
+  let out: any = undefined;
+  Porffor.c`${out} = ((jsval*)(MEM + (u32)${held} + 8))[${i}];`;
   return out;
 };
 
-let targetKey: any = undefined;
+export const __Porffor_function_boundArgs = (held: i32, args: any[]): any[] => {
+  const n: i32 = Porffor.IR.loadI32(held, 4);
+  if (n == 2) return args;
+  const m: i32 = args.length;
+  const out: any[] = Porffor.array.new(n - 2 + m);
+  for (let i: i32 = 2; i < n; i++) Porffor.array.fastPush(out, __Porffor_function_held(held, i));
+  for (let i: i32 = 0; i < m; i++) Porffor.array.fastPush(out, args[i]);
+  return out;
+};
+
+// functions are bound to one of these, only constructors to the second. calls with few arguments don't get here
+export const __Porffor_function_boundCall = (_env: i32, ...args: any[]): any =>
+  Porffor.call(__Porffor_function_held(_env, 0), __Porffor_function_boundArgs(_env, args), __Porffor_function_held(_env, 1), undefined);
+
+export const __Porffor_function_boundConstruct = function (_env: i32, ...args: any[]): any {
+  const target: any = __Porffor_function_held(_env, 0);
+  const all: any[] = __Porffor_function_boundArgs(_env, args);
+  if (new.target === undefined) return Porffor.call(target, all, __Porffor_function_held(_env, 1), undefined);
+  // new.target passes through, the function itself maps to the target
+  if (Porffor.type(new.target) == Porffor.TYPES.function) if (Porffor.IR.loadI32(new.target, 4) == _env) return Porffor.call(target, all, null, target);
+  return Porffor.call(target, all, null, new.target);
+};
 
 // what a function was bound from, undefined for others and for those the compiler wrote out
 export const __Porffor_function_targetOf = (f: any): any => {
-  if (targetKey === undefined) return undefined;
-  const obj: any = Porffor.as(__Porffor_object_underlyingPtr(f), Porffor.TYPES.object);
-  if (Porffor.IR.ptr(obj) == 0) return undefined;
-  const at: i32 = __Porffor_object_find(obj, targetKey, __Porffor_object_hash(targetKey));
-  if (at == 0) return undefined;
-  return __Porffor_object_slotValue(obj, at - 1);
+  const code: i32 = Porffor.IR.loadI32(f, 0);
+  if (Porffor.fastAnd(code != Porffor.IR.loadI32(__Porffor_function_boundCall, 0), code != Porffor.IR.loadI32(__Porffor_function_boundConstruct, 0))) return undefined;
+  return __Porffor_function_held(Porffor.IR.loadI32(f, 4), 0);
+};
+
+// whose name and length it has, when these were not looked up as it was bound
+export const __Porffor_function_boundNames = (f: any, underlying: any): void => {
+  let name: any = '';
+  let taken: i32 = 0;
+  let from: any = f;
+  while (true) {
+    const target: any = __Porffor_function_targetOf(from);
+    if (target === undefined) break;
+    name += 'bound ';
+    taken += Porffor.IR.loadI32(Porffor.IR.loadI32(from, 4), 4) - 2;
+    from = target;
+  }
+  __Porffor_object_fastAdd(underlying, 'length', Math.max(__Porffor_funcLut_length(from) - taken, 0), 0b0010);
+  __Porffor_object_fastAdd(underlying, 'name', name + __Porffor_funcLut_name(from), 0b0010);
 };
 
 // those the compiler wrote out are constructed with null to learn whether obj is an instance of what they were bound from
 export const __Porffor_function_asks = (f: any, obj: any, by: any): boolean => !!Porffor.call(f, [ obj ], undefined, by);
 
 export const __Function_prototype_bind = function (this: Function, thisArg: any, ...args: any[]): Function {
-  // capture the receiver before bound's own `this` shadows it
   const target: any = this;
-  // only constructors bind to a constructor
-  const bound: any = ecma262.IsConstructor(target) ? function (...callArgs: any[]) {
-    // new.target passes through, bound itself maps to the target
-    if (new.target === undefined) return Porffor.call(target, __Porffor_function_boundArgs(args, callArgs), thisArg, undefined);
-    return Porffor.call(target, __Porffor_function_boundArgs(args, callArgs), null, new.target === bound ? target : new.target);
-  } : (...callArgs: any[]) => Porffor.call(target, __Porffor_function_boundArgs(args, callArgs), thisArg, undefined);
+  const code: any = ecma262.IsConstructor(target) ? __Porffor_function_boundConstruct : __Porffor_function_boundCall;
+  const kind: i32 = Porffor.TYPES.__porffor_closureenv;
+  let bound: any = undefined;
+  // nothing may allocate while it is filled
+  Porffor.c`{
+    const u32 list = (u32)${args}.val, n = (u32)PORF_ARR_LEN(list);
+    const u32 held = porf_alloc(40u + n * 16u, ${kind});
+    *(u32*)(MEM + held) = 0;
+    *(u32*)(MEM + held + 4) = n + 2u;
+    jsval* const to = (jsval*)(MEM + held + 8);
+    to[0] = ${target};
+    to[1] = ${thisArg};
+    for (u32 i = 0; i < n; i++) to[i + 2u] = porf_arr_get(list, i);
+    ${bound} = porf_box((f64)porf_fn_new(*(u32*)(MEM + (u32)${code}.val), held), ${code}.type);
+  }`;
+  // has the name and length its target has now. nobody can change them without giving it an object
+  if (Porffor.type(target) == Porffor.TYPES.function) if (__Porffor_object_underlyingPtr(target) == 0) return bound;
 
-  let name: any;
+  const underlying: any = __Porffor_object_underlying(bound);
+  let name: any = target.name;
   let length: number = 0;
-  if (Porffor.fastAnd(Porffor.type(target) == Porffor.TYPES.function, __Porffor_object_underlyingPtr(target) == 0)) {
-    name = __Porffor_funcLut_name(target);
-    length = __Porffor_funcLut_length(target) - args.length;
-  } else {
-    // chained binds see the bound name and length
-    name = (target as any).name;
-    const lengthDesc: any = Object.getOwnPropertyDescriptor(target, 'length');
-    if (lengthDesc !== undefined && Porffor.type(lengthDesc.value) == Porffor.TYPES.number) length = ecma262.ToIntegerOrInfinity(lengthDesc.value) - args.length;
-  }
+  const lengthDesc: any = Object.getOwnPropertyDescriptor(target, 'length');
+  if (lengthDesc !== undefined && Porffor.type(lengthDesc.value) == Porffor.TYPES.number) length = Math.max(ecma262.ToIntegerOrInfinity(lengthDesc.value) - args.length, 0);
   if ((Porffor.type(name) | 0b10000000) != Porffor.TYPES.bytestring) name = '';
-  if (length < 0) length = 0;
-
-  const underlying: any = __Porffor_object_underlyingOfBound(bound);
   __Porffor_object_slotWrite(underlying, 0, length);
   __Porffor_object_slotWrite(underlying, 1, 'bound ' + name);
-  if (Porffor.comptime.flag`hasFunc.__Porffor_function_targetOf`) {
-    if (targetKey === undefined) targetKey = Symbol();
-    __Porffor_object_fastAdd(underlying, targetKey, target, 0b10000);
-  }
   return bound;
 };
