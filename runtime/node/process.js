@@ -498,7 +498,8 @@ for (let i = 0, entry; (entry = envAt(i)) !== undefined; i++) {
   const eq = entry.indexOf('=');
   if (eq > 0) env[entry.slice(0, eq)] = entry.slice(eq + 1);
 }
-process.env = new Proxy(env, envTraps);
+// in a function, so that the compiler knows whose proxy it is
+process.env = (() => new Proxy(env, envTraps))();
 
 // node's default 'warning' listener, unless --no-warnings
 let traceHintShown = false;

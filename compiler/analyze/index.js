@@ -476,6 +476,7 @@ export class Analysis {
     this.defined = new Set();
     this.texts = root.texts ??= strings(root.node);
     this.renames = false; // functions are stored under names only known at runtime
+    this.answered = false; // see answersAll
     this.reached = false; // see checkTouched
     this.walkers = new Set(); // instructions that count on untouched
     this.instances = new Slot('instances'); // unknown functions are asked for theirs
@@ -765,6 +766,7 @@ export class Analysis {
     this.loosenings++;
     if (!c.realm) c.leaked = true;
       else if (MOVES.test(c.native)) this.write(this.strays, ANY);
+      else if (/^Proxy/.test(c.native)) this.answersAll();
     this.retire(c);
     c.why = this.loosening ? this.root_ : this.root_ = this.now;
     c.crowd = this.crowd;
@@ -1152,6 +1154,12 @@ export class Analysis {
     this.defined.add(name);
     for (const n of this.methodUsers.get(name) ?? []) this.push(n);
   }
+  // a proxy can have methods of any name, those of the runtime don't
+  answersAll() {
+    if (this.answered || this.inRuntime()) return;
+    this.answered = true;
+    for (const l of this.methodUsers.values()) for (const n of l) this.push(n);
+  }
   // whether the program can have put something of that name where it isn't followed
   givenTo(name) {
     const l = this.methodUsers.get(name);
@@ -1246,7 +1254,7 @@ export class Analysis {
     if ((!key || key === 'name' || key === 'length') && (o.f & O || o.o.some(x => x.kind === 'func'))) this.write(this.fnNames, V.TRUE);
   }
   onlyLanguage(name, on) {
-    if (this.givenTo(name)) return false;
+    if (this.givenTo(name) || this.answered) return false;
     if (!this.natives) {
       this.natives = new Map();
       const seen = new Set(), visit = (o, depth) => {
