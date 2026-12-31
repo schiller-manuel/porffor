@@ -1207,7 +1207,7 @@ export class Analysis {
   }
   there(f) {
     // what was written under names only known at runtime can be there already
-    if (!f.exists && this.wild(f.cls, f.name)) { f.absent = true; this.write(f, this.read(f.cls.extra)); }
+    if (!f.exists && (this.wild(f.cls, f.name) || f.cls.kind === 'array' && f.cls.anyText && V.canBe(f.cls.facts, f.name))) { f.absent = true; this.write(f, this.read(f.cls.extra)); }
     f.exists = true;
     if (this.secrets !== null && isSymbolName(f.name)) this.secrets.reveal(V.symbolOf(f.name));
     if (f.cls.realm && f.cls.kind === 'native') { this.adorned.add(f.cls); for (const n of this.overNatives) this.push(n); }
@@ -3593,6 +3593,7 @@ export class Analysis {
       }
       if (!defined) this.setters(x, v);
       this.write(x.elem, join(v, UNDEF)); this.write(x.extra, v);
+      for (const f of x.fields.values()) if (f.exists && V.canBe(facts, f.name)) this.write(f, v);
       return;
     }
     if (defined) this.asking(x); else this.setters(x, v);
