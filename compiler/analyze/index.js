@@ -3142,8 +3142,16 @@ export class Analysis {
   }
   settle(v) {
     let r = v.f & O ? ANY : V.withFlags(v, -1, []);
-    for (const o of v.o) r = join(r, o.value ? this.settling?.has(o) ? BOT : this.settleOnce(o) : this.awaited(o));
+    for (const o of v.o) r = join(r, !o.value ? this.awaited(o) : this.follows(o) ? ANY : this.settling?.has(o) ? BOT : this.settleOnce(o));
     return r;
+  }
+  // whether a promise has a then of its own, which gets called when another is resolved with it
+  follows(o) {
+    const t = this.lookup(o, 'then');
+    if (!t.f && t.o.length === 1 && t.o[0].native === 'Promise.prototype.then') return false;
+    this.loosen(o);
+    this.unknown();
+    return true;
   }
   settleOnce(o) {
     this.settling ??= new Set();
@@ -3157,6 +3165,7 @@ export class Analysis {
     let r = v.f & O ? ANY : BOT;
     for (const o of v.o) {
       if (!o.value) { const t = this.lookup(o, 'then'); if (t.f !== U || t.o.length) r = join(r, ANY); }
+        else if (this.follows(o)) r = ANY;
         else if (this.failing.has(o)) this.throws('TypeError'); // resolved with itself
         else {
           this.failing.add(o);
