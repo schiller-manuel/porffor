@@ -71,8 +71,21 @@ export const iterator = (a, i, e) => {
   return objOf(x);
 };
 const TAKES = { __proto__: null, Boolean: 1, String: 1, Number: 1, isNaN: 1, isFinite: 1, parseFloat: 1, parseInt: 2, 'Array.isArray': 1, 'Object.keys': 1, 'Object.values': 1, 'Object.entries': 1 };
+for (const [ n, names ] of [ 'pop shift reverse toReversed keys values entries', 'at flat join sort toSorted', 'every filter find findIndex findLast findLastIndex flatMap forEach includes indexOf lastIndexOf map reduce reduceRight slice some with', 'copyWithin fill' ].entries()) for (const x of names.split(' ')) TAKES['Array.prototype.' + x] = n;
 export const takes = name => +(TAKES[name] ?? Infinity);
 export const taken = (name, args) => args.length > takes(name) ? args.slice(0, takes(name)) : args;
+// what these do with one more argument they do with any number
+const ALIKE = { __proto__: null, 'Array.prototype.concat': 1, 'Array.prototype.splice': 3, 'Array.prototype.toSpliced': 3 };
+// all that can be given when any number of e follow, null when that isn't known
+export const given = (name, lead, e) => {
+  const most = name in ALIKE ? Math.max(ALIKE[name], lead.length + 1) : takes(name);
+  if (most === Infinity) return null;
+  const r = [ taken(name, lead) ];
+  while (!isBot(e) && r.at(-1).length < most) r.push([ ...r.at(-1), e ]);
+  // these throw without a function, after asking for the same
+  if (!lead.length && r.length > 1 && CALLING.has(name.slice(16))) r.shift();
+  return r;
+};
 
 // nothing of the program runs when it becomes a primitive
 export const quiet = (a, x, seen = new Set(), good = null) => {
@@ -669,10 +682,14 @@ export const effects = (a, c, i, name, thisv, args, isNew = false) => {
   if (CUSTOM[key] && args.length && a.customizes(args[0], CUSTOM[key]) || args.length && refuses(a, name, 0, args[0])) return null;
   if (kind === 'String') return thisv.o.length || thisv.f & ~S ? null : (TEXT[key] ?? LOOKS[key])?.(a, c, i, thisv, args) ?? null;
   if (kind === 'RegExp') return all(thisv, 'regexp') ? REGEX[key]?.(a, c, i, thisv, args) ?? null : null;
-  if (!ARRAY[key] || thisv.f & ~NIL || !thisv.o.length || !thisv.o.every(x => lists(x, key)) || CALLING.has(key) && (!args.length || args[0].f & ~(O | NIL) || !args[0].o.length && !(args[0].f & O))) return null;
-  if (ANOTHER.test(key) && !a.makesArrays(thisv)) return null;
-  // none given
-  if (CALLING.has(key) && args[0].f & NIL) { a.throws('TypeError'); args = [ withFlags(args[0], O), ...args.slice(1) ]; }
+  if (!ARRAY[key] || thisv.f & ~NIL || !thisv.o.length || !thisv.o.every(x => lists(x, key)) || ANOTHER.test(key) && !a.makesArrays(thisv)) return null;
+  if (CALLING.has(key)) {
+    const [ f = UNDEF, ...more ] = args;
+    if (f.f & ~O) a.throws('TypeError');
+    args = [ withFlags(f, O), ...more ];
+    // the length is read before
+    if (isBot(args[0])) return thisv.o.every(x => x.kind === 'array') ? BOT : null;
+  }
   expose(a, thisv);
   const r = ARRAY[key](a, c, i, thisv, args);
   return r && r.f & I && thisv.o.some(x => x.kind !== 'array') ? join(r, NUMBER) : r;
