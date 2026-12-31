@@ -558,7 +558,7 @@ const table = {
       b.line(`} else ${r} = ${by(b.str({ av: withFlags(args[0].av, ~U), rep: 'box', code: x }))};`);
       return ref(objOf(c), r);
     }
-    const re = regex(b, args[0], true, 'null');
+    const re = regex(b, args[0], true, 'null', true);
     if (re.text) return ref(b.av(i), `str_split(${s}, ${b.str(re.text)}, ${c.cid}, ${c.size})`);
     if (args[0].av.f & U) {
       const r = b.temp('u32', '0');
@@ -578,8 +578,8 @@ for (const x of [ 'slice', 'substring', 'substr' ]) table['String.prototype.' + 
 };
 table['Array.prototype.toString'] = (b, i, t) => table['Array.prototype.join'](b, i, t, []);
 
-// none: what undefined and null are as a pattern
-const regex = (b, v, caps, none_ = null) => {
+// none: what undefined and null are as a pattern. split looks everywhere, also with y
+const regex = (b, v, caps, none_ = null, split = false) => {
   const code = b.temp('u32', b.em.conv(v, 'ref')), list = v.av.o;
   if (v.av.f & ~(U | N) || !list.every(isTyped)) none();
   const nil = v.av.f !== 0;
@@ -588,10 +588,10 @@ const regex = (b, v, caps, none_ = null) => {
     const all = list.map(f), r = all.every(x => x === all[0]) ? String(all[0]) : list.slice(1).reduce((r, o, k) => `(CID(${code}) == ${o.cid} ? ${all[k + 1]} : ${r})`, all[0]);
     return nil && none_ ? `(UNLIKELY(${code} < 8) ? ${empty} : ${r})` : r;
   };
-  const { regexps } = b.em, of = list.map(regexOf);
+  const { regexps } = b.em, of = list.map(regexOf).map(({ source, flags }) => ({ source, flags: split ? flags.replace('y', '') : flags }));
   const re = {
     code, list,
-    get fn() { return sel(o => regexps.compile(regexOf(o).source, regexOf(o).flags, caps), nil && none_ && `(${code} == 1 ? ${regexps.compile(none_, '', caps)} : ${regexps.compile('null', '', caps)})`); },
+    get fn() { return sel((o, k) => regexps.compile(of[k].source, of[k].flags, caps), nil && none_ && `(${code} == 1 ? ${regexps.compile(none_, '', caps)} : ${regexps.compile('null', '', caps)})`); },
     global: sel(o => regexOf(o).flags.includes('g') ? 1 : 0, 0),
     groups: sel(o => regexps.groups(regexOf(o).source, regexOf(o).flags), nil && none_ && regexps.groups(none_, '')),
     state: of.some(r => /[gy]/.test(r.flags)), mixed: of.some(r => /[gy]/.test(r.flags)) && of.some(r => !/[gy]/.test(r.flags)),

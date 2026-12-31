@@ -67,6 +67,11 @@ for (const wide of [ '', 'λ' ]) for (let m = 1; m <= marks.length; m++) {
   if (text.split(sep).join(by) !== want) fail('joined with ' + by, text.split(sep).join(by), want);
 }
 
+// a sticky expression finds everywhere too
+const later = String(Date.now()).slice(99), list = 'a,b,,c' + later;
+same('sticky', list.split(/,/y), [ 'a', 'b', '', 'c' ]);
+same('sticky and global', list.split(/b|,/gy), [ 'a', '', '', '', 'c' ]);
+
 // narrow text in a wide string
 const narrowed = 'λabc,def'.slice(1), wideComma = 'λ,'.slice(1);
 same('narrowed text', narrowed.split(','), [ 'abc', 'def' ]);
