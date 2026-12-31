@@ -4125,7 +4125,7 @@ export class Analysis {
     if (this.frozen) return;
     const by = new Map();
     for (const x of list) if (x.alloc && known(x) && !x.insts.length && !x.match && !x.protoSlot && !x.accessors && (x.kind === 'array' && (!isBot(x.elem.av) || list.length > URGENT) || x.kind === 'object' && x.keys !== undefined && !x.ctor && !x.late)) {
-      const k = (x.loose ? '~' : '') + (x.kind === 'array' ? `${x.changed || !x.at ? '' : x.at.length} ${sortOf(x.elem.av)}` : `${x.proto?.id} ${x.keys.map(k => `${k}:${sortOf(x.fields.get(k)?.av ?? BOT)}`).join()}`), l = by.get(k);
+      const k = (x.loose ? '~' : '') + (x.kind === 'array' ? `[${x.changed || !x.at ? '' : x.at.length} ${sortOf(x.elem.av)}` : `${x.proto?.id} ${x.keys.map(k => `${k}:${sortOf(x.fields.get(k)?.av ?? BOT)}`).join()}`), l = by.get(k);
       if (l) l.push(x); else by.set(k, [ x ]);
     }
     for (const l of by.values()) {
