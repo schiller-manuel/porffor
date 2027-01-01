@@ -1303,12 +1303,17 @@ export class Body {
       if (sizes.size) for (const b of set) this.fresh.set(b, loop);
     }
   }
+  // whether a loop after it fills the new list i
+  gathers(i) {
+    return i.uses.some(u => u.a[0] === i && /^(rt|callm)$/.test(u.op) && (u.x.name ?? u.x.key) === 'push' && this.v.vals[u.id] && this.depths[u.b.id] > this.depths[i.b.id]);
+  }
   // the size of what i makes, 0 when that takes another way
   takes(i) {
     const env = i.op.endsWith('env'), c = env ? this.a.rootEnv(this.av(i)) : this.av(i).o[0];
     if (env) return this.layout.dynamic(c) && !this.c.ssa.none.has(i) ? c.size : 0;
     if (c.kind !== 'array') return this.homes?.has(i) ? 0 : c.size;
-    return i.op === 'rt' ? this.blockOf(c, 0, true) : this.sameLists(c, i.a.map(x => this.av(x))) ? c.size : this.blockOf(c, i.a.length);
+    const filled = this.gathers(i);
+    return i.op === 'rt' ? this.blockOf(c, 0, true) : !filled && this.sameLists(c, i.a.map(x => this.av(x))) ? c.size : this.blockOf(c, i.a.length, undefined, filled);
   }
   guesses(from, to) {
     const loop = this.fresh?.get(to);
@@ -3144,7 +3149,7 @@ export class Body {
         if (spreads && !n) return this.assign(i, this.emptyArray(this.av(i), () => this.roomOf(i)));
         if (!isTyped(c)) return this.genericArray(i, spreads ? `${n} + ${this.roomOf(i)}` : null);
         const values = i.a.map(x => x.x === HOLE && x.op === 'const' ? em.constV(undefined) : this.val(x));
-        return this.literalArray(c, values, 'v' + i.id, spreads ? this.roomOf(i) : null);
+        return this.literalArray(c, values, 'v' + i.id, spreads ? this.roomOf(i) : null, this.gathers(i));
       }
       case 'regexp': {
         const c = this.av(i).o[0];
@@ -3165,16 +3170,16 @@ export class Body {
   allKnown(all) { return all.every(v => this.layout.isConst(v) && !v.sym && (constOf(v) || isTyped(v.o[0]))); }
   // whether all lists a literal makes have the same elements, which never change
   sameLists(c, all) { return (all.length > 0 || !c.grows) && !c.stored && !c.resized && !c.rewritten && this.allKnown(all); }
-  // more: room for that many more
-  literalArray(c, values, to, more = null) {
+  // more: room for that many more. filled: whether a loop will fill it
+  literalArray(c, values, to, more = null, filled = false) {
     const { em } = this, n = values.length, rep = em.rep(c.elem), all = values.map(v => v.av);
-    if (!more && this.sameLists(c, all)) {
+    if (!more && !filled && this.sameLists(c, all)) {
       const e = em.image.elements(values.map(v => em.image.valueOf(v.av)), rep);
       this.line(`${to} = ${this.newBlock(c.size)}; SETCID(${to}, ${c.cid}); LEN(${to}) = ${n}; CAP(${to}) = 0; ELS(${to}) = IMG + ${e};`);
       return this.initMore(c, to);
     }
     const made = this.kindOf(c, values);
-    this.line(`${to} = ${more ? `arr_new(${c.cid}, ${c.size}, ${made.kind}, ${n}, ${n} + ${more})` : this.newArray(c, n, undefined, made.kind)};`);
+    this.line(`${to} = ${more ? `arr_new(${c.cid}, ${c.size}, ${made.kind}, ${n}, ${n} + ${more})` : this.newArray(c, n, undefined, made.kind, filled)};`);
     this.initMore(c, to);
     if (n >= 32 && this.allKnown(all)) this.line(`memcpy(P(ELS(${to}), 8), P(IMG + ${em.image.elements(values.map(v => em.image.valueOf(v.av)), rep)}, 8), ${n * SIZE[rep]});`);
     else if (n) this.fill(c, to, made.values);
@@ -3191,12 +3196,12 @@ export class Body {
     return { kind: `${kind} | ${rest.length ? `(${[ ...asked.values() ].map(v => `ISI(${v.code})`).join(' && ')} ? INTS : 0)` : 'INTS'}`, values: values.map(v => asked.get(v) ?? v) };
   }
   // the size of one with its elements in the same block, if they are
-  blockOf(c, n, grows = c.grows || c.resized) {
-    const w = SIZE[this.em.rep(c.elem)], size = 24 + (grows ? Math.max(n + (n >> 1) + 1, 40 / w) : n) * w + 15 & ~15;
+  blockOf(c, n, grows = c.grows || c.resized, filled = false) {
+    const w = SIZE[this.em.rep(c.elem)], size = 24 + (filled || grows ? Math.max(n + (n >> 1) + 1, filled ? 12 : 40 / w) : n) * w + 15 & ~15;
     return c.size === 16 && size <= 160 ? size : 0;
   }
-  newArray(c, n, grows, kind = KIND[this.em.rep(c.elem)]) {
-    const size = this.blockOf(c, n, grows), next = this.nextOf(size), given = `${c.cid}, ${size ? '' : `${c.size}, `}${kind}, ${n}`;
+  newArray(c, n, grows, kind = KIND[this.em.rep(c.elem)], filled = false) {
+    const size = this.blockOf(c, n, grows, filled), next = this.nextOf(size), given = `${c.cid}, ${size ? '' : `${c.size}, `}${kind}, ${n}`;
     return next ? `arr_next(${given}, ${size}, &${next})` : size ? `arr_few(${given}, ${size})` : `arr_new(${given}, ${n + (n & 1) || 4})`;
   }
   initMore(c, obj) { if (c.more) this.line(`M(${this.em.struct(c.more)}, ${obj}, ${this.layout.group(c.more).off}) = JV_UNDEFINED_BITS;`); }
