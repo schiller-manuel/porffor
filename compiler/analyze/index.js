@@ -18,6 +18,7 @@ import { MEMBERS } from '../library/names.js';
 import './groups.js';
 import { known as knownAs, found } from '../emit/intrinsics.js';
 import { answers, outcomes, passing, told } from './tests.js';
+import { reread } from './rereads.js';
 
 let nextSlot = 0, nextSite = 0;
 const EMPTY = [];
@@ -1285,11 +1286,11 @@ export class Analysis {
   indexed(f) {
     if (f.cls.realm && isNumber(f.name) && !this.beneath.includes(f) && (f.cls.single === this.realm.ObjectPrototype || this.primitiveProto(-1).includes(f.cls))) {
       this.beneath.push(f);
-      for (const x of new Set(this.clones.values())) for (const i of x.ssa.instrs) if (i.op === 'getelem') this.push(this.node(x, i));
+      for (const x of new Set(this.clones.values())) for (const i of x.ssa.instrs) if (i.op === 'getelem' || x.ssa.again?.has(i)) this.push(this.node(x, i));
     }
     if (!f.cls.realm || !isNumber(f.name) || f.cls.single !== this.realm.ArrayPrototype && f.cls.single !== this.realm.ObjectPrototype || this.above.includes(f)) return;
     this.above.push(f);
-    for (const x of new Set(this.clones.values())) for (const i of x.ssa.instrs) if (i.op === 'getelem' || i.op === 'callm' || i.op === 'call') this.push(this.node(x, i));
+    for (const x of new Set(this.clones.values())) for (const i of x.ssa.instrs) if (i.op === 'getelem' || i.op === 'callm' || i.op === 'call' || x.ssa.again?.has(i)) this.push(this.node(x, i));
   }
   there(f) {
     this.alters(f.cls, f.name);
@@ -1848,6 +1849,11 @@ export class Analysis {
     n.queued = true;
     this.work.push(n);
   }
+  // a value has changed
+  pushUsers(c, i) {
+    for (const u of i.uses) this.push(this.node(c, u));
+    if (c.ssa.wakes !== null) for (const u of c.ssa.wakes.get(i) ?? EMPTY) this.push(this.node(c, u));
+  }
   pushBlock(c, id) {
     const b = c.ssa.blocks[id];
     for (let i = b.ins.length - 1; i >= 0; i--) this.push(this.node(c, b.ins[i]));
@@ -1943,7 +1949,7 @@ export class Analysis {
         if (likely !== av && V.covers(likely, old)) av = likely;
       }
       if (!(av instanceof AV)) {
-        if (old !== av) { c.vals[i.id] = av; for (const u of i.uses) this.push(this.node(c, u)); }
+        if (old !== av) { c.vals[i.id] = av; this.pushUsers(c, i); }
         continue;
       }
       av = join(old, av);
@@ -1951,7 +1957,7 @@ export class Analysis {
       if (av.o.length > MANY) this.gather(av.o);
       if (++c.grows[i.id] > 3 && i.op === 'phi' || c.grows[i.id] > 40) av = V.widen(old, av);
       c.vals[i.id] = av;
-      for (const u of i.uses) this.push(this.node(c, u));
+      this.pushUsers(c, i);
     }
     this.now = null;
     this.steps = (this.steps ?? 0) + steps;
@@ -2201,7 +2207,7 @@ export class Analysis {
         if (e !== BOT) i.x.env.forEach((b, n) => { if (i.a[n + 2] !== c.ssa.unset) this.write(this.varSlot(e, b), val(n + 2)); });
         return e;
       }
-      case 'getvar': return val(0) === BOT ? BOT : this.read(this.varSlot(val(0), i.x));
+      case 'getvar': return val(0) === BOT ? BOT : this.again(c, i, this.read(this.varSlot(val(0), i.x)));
       case 'setvar': if (val(0) !== BOT) this.write(this.varSlot(val(0), i.x), val(1)); return;
       case 'getmem': {
         this.read(this.memSlot(c, i.x));
@@ -2323,35 +2329,9 @@ export class Analysis {
         return t && no ? BOOLEAN : t ? V.TRUE : V.FALSE;
       }
       case 'answer': i.x(); return null;
-      case 'refine': {
-        const v = val(0);
-        if (i.x === 'index') return V.int(0, Math.min(this.read(this.lengths).hi, 2 ** 31 - 1) - 1);
-        if (i.x === 'instanceof' || i.x === '!instanceof') {
-          const f = val(1);
-          if (isBot(f)) return BOT;
-          if (this.decides(f)) return v;
-          const keep = v.o.filter(o => this.isInstance(o, f) !== (i.x !== 'instanceof'));
-          return V.withFlags(v, i.x !== 'instanceof' ? -1 : v.f & O && this.keeps(f) ? 0 : O, keep.length === v.o.length ? v.o : keep);
-        }
-        if (i.a.length > 1 && isBot(val(1))) return BOT;
-        let r;
-        if (i.x.of !== undefined) r = this.owners(v, i.x, i.a.length > 1 ? val(1) : null);
-        else if (i.x.in !== undefined) r = this.having(v, i.x.in, val(1), i.a.length > 2 ? val(2) : null);
-        else if (i.x.yes !== undefined) {
-          let by = val(1);
-          if (i.x.key !== null) by = by.f & ~NIL ? ANY : by.o.reduce((r, o) => join(r, this.lookup(o, i.x.key)), BOT);
-          r = by.f & O || !by.o.length ? v : by.o.reduce((r, o) => join(r, passing(this, o, i.x, told(o, i.x, v))), BOT);
-          for (const x of v.o) if (x.kind === 'object' && !x.leaked && !r.o.includes(x)) this.asking(x);
-        } else {
-          const how = i.x.startsWith('after ') ? after(c, i) : i.x, by = i.a.length > 1 ? val(1) : null;
-          if (by && v.f & O) for (const x of by.o) if (!x.leaked && !x.realm) this.asking(x);
-          r = how === null ? v : V.refine(how, v, by);
-        }
-        if (r.s?.length > 1 && !v.s) for (const x of r.s) this.built.add(x);
-        return r;
-      }
+      case 'refine': return this.refined(c, i, val(0));
 
-      case 'getprop': return this.isUnset(c, i) ? this.inherited(c.custom, i.x, c, i) : this.getProp(c, i, this.recv(val(0), i), i.x);
+      case 'getprop': return this.isUnset(c, i) ? this.inherited(c.custom, i.x, c, i) : this.again(c, i, this.getProp(c, i, this.recv(val(0), i), i.x));
       case 'setprop': this.setProp(c, i, this.recv(val(0), i), i.x, val(1)); return;
       case 'getelem': case 'setelem': if (this.watched && !constOf(val(1)) && val(0).o.includes(this.watched)) throw SHARED;
         if (val(1).sym) {
@@ -2362,7 +2342,7 @@ export class Analysis {
         }
         if (i.op === 'getelem') {
           const o = this.recv(val(0), i, val(1));
-          return this.ownElem(c, i, o, val(1)) ?? this.getElem(c, i, o, val(1), i.x === 'sure');
+          return this.again(c, i, this.ownElem(c, i, o, val(1)) ?? this.getElem(c, i, o, val(1), i.x === 'sure'));
         }
         {
           const o = this.recv(val(0), i, val(1)), from = this.sameKey(c, i);
@@ -2662,6 +2642,38 @@ export class Analysis {
     }
     throw new Error('op ' + i.op);
   }
+
+  // what is left of v, a value a condition says something about
+  refined(c, i, v) {
+    const val = n => c.vals[i.a[n].id];
+    if (i.x === 'index') return V.int(0, Math.min(this.read(this.lengths).hi, 2 ** 31 - 1) - 1);
+    if (i.x === 'instanceof' || i.x === '!instanceof') {
+      const f = val(1);
+      if (isBot(f)) return BOT;
+      if (this.decides(f)) return v;
+      const keep = v.o.filter(o => this.isInstance(o, f) !== (i.x !== 'instanceof'));
+      return V.withFlags(v, i.x !== 'instanceof' ? -1 : v.f & O && this.keeps(f) ? 0 : O, keep.length === v.o.length ? v.o : keep);
+    }
+    if (i.a.length > 1 && isBot(val(1))) return BOT;
+    let r;
+    if (i.x.of !== undefined) r = this.owners(v, i.x, i.a.length > 1 ? val(1) : null);
+    else if (i.x.in !== undefined) r = this.having(v, i.x.in, val(1), i.a.length > 2 ? val(2) : null);
+    else if (i.x.yes !== undefined) {
+      let by = val(1);
+      if (i.x.key !== null) by = by.f & ~NIL ? ANY : by.o.reduce((r, o) => join(r, this.lookup(o, i.x.key)), BOT);
+      r = by.f & O || !by.o.length ? v : by.o.reduce((r, o) => join(r, passing(this, o, i.x, told(o, i.x, v))), BOT);
+      for (const x of v.o) if (x.kind === 'object' && !x.leaked && !r.o.includes(x)) this.asking(x);
+    } else {
+      const how = i.x.startsWith('after ') ? after(c, i) : i.x, by = i.a.length > 1 ? val(1) : null;
+      if (by && v.f & O) for (const x of by.o) if (!x.leaked && !x.realm) this.asking(x);
+      r = how === null ? v : V.refine(how, v, by);
+    }
+    if (r.s?.length > 1 && !v.s) for (const x of r.s) this.built.add(x);
+    return r;
+  }
+
+  // what a read can still give after what was said about it before
+  again(c, i, v) { return c.ssa.again !== null && c.ssa.again.has(i) ? reread(this, c, i, v) : v; }
 
   // the fast version assumes an object, or a string when only those have the method
   recv(v, i, k) { return this.assume ? this.likely(v, i, k) : v; }
@@ -4558,7 +4570,7 @@ export class Analysis {
     for (const x of slots) if (x.av.o.length && has(x.av)) { x.av = change(x.av); if (changed) for (const n of x.readers) if (!n.c.dropped) this.push(n); }
     for (const c of new Set(this.clones.values())) for (let k = 0; k < c.vals.length; k++) if (c.vals[k].o?.length && has(c.vals[k])) {
       c.vals[k] = change(c.vals[k]);
-      if (changed) for (const u of c.ssa.instrs[k].uses) this.push(this.node(c, u));
+      if (changed) this.pushUsers(c, c.ssa.instrs[k]);
     }
     for (const x of some.keys()) x.going = false;
   }

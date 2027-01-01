@@ -68,6 +68,9 @@ export const signedZeros = a => {
     if (c.sees[i.id]) return;
     c.sees[i.id] = 1;
     for (const x of i.a) if (c.vals[x.id].f !== undefined) instr(c, x);
+    // what is known of the first read is taken over
+    const first = c.ssa.again?.get(i)?.of;
+    if (first) instr(c, first);
   };
   const seen = new Set(), printed = av => {
     if (av.f !== undefined && shows(a, av)) for (const x of a.targets) if (isTyped(x) && !seen.has(x)) printed(objOf(x));

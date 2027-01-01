@@ -30,6 +30,8 @@ export class Binding {
     this.init = this.set = this.type = this.from = undefined;
   }
 }
+// variables that only get a value where they're declared, so before anything can read them
+export const once = x => x.kind === 'const' || x.kind === 'self' || x.kind !== 'var' && x.writes <= (/^(let|class|catch)$/.test(x.kind) ? 1 : 0);
 
 export class Scope {
   constructor(func, parent, node) {

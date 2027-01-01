@@ -2,6 +2,7 @@
 import { HOLE, keyOf } from './interp.js';
 import { nameOf, MAX_INT } from './value.js';
 import { tests } from './tests.js';
+import { rereads } from './rereads.js';
 import { makesFunctions, isIntrinsic, isRaw, TRANSPARENT } from '../syntax/scope.js';
 // run nothing of the program
 const QUIET = new Set([ 'const', 'object', 'array', 'closure', 'env', 'envof', 'param', 'this', 'phi', 'refine', 'typeof', 'getvar', 'setvar', 'getmem', 'setmem', 'makeenv' ]);
@@ -66,7 +67,7 @@ export const isSteady = (b, fn) => !fn.library && b.captured && !b.kept && !b.in
 
 const under = v => { while (v.op === 'refine' || v.op === 'tdz') v = v.a[0]; return v; };
 // the value itself, also where branches that leave it alone meet
-const itself = v => {
+export const itself = v => {
   v = under(v);
   if (v.op !== 'phi') return v;
   const seen = new Set([ v ]);
@@ -1569,6 +1570,7 @@ export default (fn, body, rootScope, g = null) => {
 
   const ssa = finish(blocks, guards, read, unset);
   if (!lib && ssa.ops.has('bin')) exactly(ssa);
+  if ((!lib || g) && ssa.ops.has('br') && (ssa.ops.has('getelem') || ssa.ops.has('getprop') || ssa.ops.has('getvar'))) rereads(ssa);
   // inline c looks at what its variables are given
   if (!lib && !ssa.ops.has('rawc')) {
     tests(fn);
@@ -1746,7 +1748,7 @@ const finish = (blocks, guards, read, unset) => {
     const { a } = x;
     for (let n = 0; n < a.length; n++) if (n === 0 || a.indexOf(a[n]) === n) { const y = a[n]; if (y.uses === NONE) y.uses = [ x ]; else y.uses.push(x); }
   }
-  return { blocks: order, instrs, ops, edges, none, maybe, unset, makes: undefined, scopes: undefined, looped: undefined, checked: undefined, sees: undefined, calls: undefined, tries: undefined, own: undefined, unsets: undefined, exact: null, wakes: null };
+  return { blocks: order, instrs, ops, edges, none, maybe, unset, makes: undefined, scopes: undefined, looped: undefined, checked: undefined, sees: undefined, calls: undefined, tries: undefined, own: undefined, unsets: undefined, exact: null, again: null, wakes: null };
 };
 
 const number = v => v.op === 'const' && typeof v.x === 'number' ? v.x : null;

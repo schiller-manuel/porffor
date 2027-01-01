@@ -4,13 +4,12 @@
 // the same number for a read and for something that uses it, nothing came between them, also not in a loop
 import { ARGS, BIG, ELEMENTS, NIL, NUM, NZ, O, S, SYM, buffers, isStatic, isTyped, keeps, onlyBig } from '../analyze/value.js';
 import { NoClone, litOf } from '../analyze/index.js';
+import { once } from '../syntax/scope.js';
 import { isIter } from './ops.js';
 
 const number = av => !(av.f & ~(NUM | NZ)) && !av.o.length, primitive = av => !(av.f & (O | ARGS)) && !av.o.length;
 const simple = av => primitive(av) && !(av.f & (S | BIG | SYM)), typed = av => !(av.f & ~NIL) && av.o.length > 0 && av.o.every(isTyped);
 
-// variables that only get a value where they're declared, so before anything can read them
-const once = x => x.kind === 'const' || x.kind === 'self' || x.kind !== 'var' && x.writes <= (/^(let|class|catch)$/.test(x.kind) ? 1 : 0);
 const waits = f => f.async || f.generator;
 // whether a property of typed arrays and DataViews is one of their sizes, given by the language's own getter
 export const sized = (a, av, key) => /^(byteL|l)ength$|^byteOffset$/.test(key) && !(av.f & ~NIL) && av.o.length > 0 && av.o.every(x => x.kind === 'host' && (x.type in ELEMENTS || x.type === 'DataView') && a.getterOf(x, key)?.sure);
