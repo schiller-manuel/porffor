@@ -7655,14 +7655,16 @@ ${sti}u16* porf_text_hint(porf_words x, u32 o) {
 // that takes only its address, for a text that was made anew it is what it says
 ${sti}PORF_ALWAYS_INLINE u8* porf_text_entry(u32 o, jsbits k) {
   const u32 m = porf_address_mix(k, o), count = *(const u32*)(MEM + o), own = porf_key_entries[m >> 17] & 65535u;
+  if (count == 0u) return NULL;
   u8* const entries = MEM + *(const u32*)(MEM + o + 12u);
-  u8* e = entries + own * 20ull;
-  if (own < count && *(const u32*)(e + 4) == (u32)k && e[18] == ${TYPES.bytestring}) return e;
+  // a table that has become shorter: the first entry, without a branch. whether keys are there can't be predicted
+  u8* e = entries + (own < count ? own : 0u) * 20ull;
+  if ((*(const u32*)(e + 4) == (u32)k) & (e[18] == ${TYPES.bytestring})) return e;
   const u32 n = *(const u32*)(MEM + (u32)k);
   const porf_words x = porf_words_of(MEM + (u32)k, n);
   const u32 i = *porf_text_hint(x, o);
-  e = entries + i * 20ull;
-  if (i >= count || e[18] != ${TYPES.bytestring} || !porf_words_same(x, porf_words_of(MEM + *(const u32*)(e + 4), n))) return NULL;
+  e = entries + (i < count ? i : 0u) * 20ull;
+  if (e[18] != ${TYPES.bytestring} || !porf_words_same(x, porf_words_of(MEM + *(const u32*)(e + 4), n))) return NULL;
   if (*(const u32*)(e + 4) == (u32)k) porf_key_entries[m >> 17] = (m << 15 & 0xffff0000u) | i;
   return e;
 }
