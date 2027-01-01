@@ -27,6 +27,7 @@ const ieee754_binary64 = value => {
 const NEVER_INLINE = new Set([
   '__Porffor_object_get_icDictionary', '__Porffor_object_set_icDictionary', '__Porffor_object_get_icSlow', '__Porffor_object_get_icMiss', '__Porffor_object_set_icMiss', '__Porffor_object_get_withHash', '__Porffor_object_getPrototypeWithHidden', '__Porffor_object_keyIndexNew', '__Porffor_array_holeGet', '__Porffor_array_undefinedGet',
   '__ecma262_ToNumeric', '__RegExp_prototype_exec', '__Porffor_object_set_icRest', '__Porffor_object_instanceofTypeWalk',
+  '#forin_visits', '#make_key_list_any', '#make_key_list_box',
   '__Porffor_proxy_trapAsked', '__Porffor_proxy_getRest', '__Porffor_proxy_setRest', '__Porffor_proxy_hasRest', '__Porffor_proxy_checkGet', '__Porffor_proxy_checkSet', '__Porffor_proxy_checkHas'
 ]);
 
@@ -2014,7 +2015,7 @@ static int porf_gc_held = 0;
 // the record of the last finished for of over a set or map, for the next one
 ${st}u32 porf_iter_spare = 0;
 // what is kept without being a root is as old as this
-static u32 porf_gc_count = 0;
+static u32 porf_gc_count = 1;
 
 `;
 };
@@ -2414,7 +2415,7 @@ static u64 porf_gc_used_then = 0;
 // the record of the last finished for of over a set or map, for the next one
 ${st}u32 porf_iter_spare = 0;
 // what is kept without being a root is as old as this
-static u32 porf_gc_count = 0;
+static u32 porf_gc_count = 1;
 // while a value is made that goes into a block not filled yet
 static int porf_gc_held = 0;
 // registers and stack from before the allocator ran, its own values look like roots

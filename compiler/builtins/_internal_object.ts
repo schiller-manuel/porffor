@@ -926,6 +926,7 @@ export const __Porffor_object_icEpoch = (): i32 => icEpoch;
 export const __Porffor_object_icBump = (): void => {
   icEpoch += 1;
   Porffor.c`
+    porf_gc_count++;
 #ifdef PORF_IC_SITES
     porf_ic_forget(1);
 #endif`;

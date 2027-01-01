@@ -373,6 +373,7 @@ export default (B, E) => {
   };
   B.findFolds = function () {
     this.folded = new Set();
+    this.foldKeys();
     if (!this.c.ssa.ops.has('bin') || this.c.fn.program && this.c.ssa.instrs.length > 4000) return;
     // the general version goes on from where the fast one leaves, which is before a part that can be done again
     for (const i of this.c.ssa.instrs) if (this.used.has(i) && this.partial(i) && this.used.has(i.uses[0]) && (!this.slow || this.slow.folded.has(i) || this.again(i))) this.folded.add(i);

@@ -934,7 +934,6 @@ export default B => {
   B.pause = function (i) {
     const k = (this.points ??= []).length + 1, keep = this.keepAt(i), live = this.liveAt(i, true);
     for (const x of live) {
-      if (x.op === 'forinkeys' && this.moreVars?.has(`fi${x.id}`)) keep.push([ `fs${x.id}`, 'u32' ], [ `fi${x.id}`, 'u32' ]);
       if (x.op === 'rt' && x.x.name === 'getiter' && !this.placed(x.a[0]) && !this.placed(x)) for (const [ n, t ] of this.moreVars ?? []) if (/^i[a-z](\d+)/.exec(n)?.[1] === String(x.id)) keep.push([ n, t ]);
     }
     for (const x of this.grownOf(live)) if (this.measured(x)) keep.push([ `g${x.id}`, 'u64' ]);

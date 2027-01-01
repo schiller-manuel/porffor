@@ -810,7 +810,9 @@ export class Body {
   held(i) {
     const { used } = this;
     if (!used) return false;
-    const stored = i.op === 'getelem' || i.op === 'rt' && i.x.name === 'itervalue' || i.op === 'param' && !wideArg(this.c, i.x)
+    // what objects have under a name is in the other form already
+    const named = i.op === 'getelem' && this.av(i.a[1]).f === S && !this.av(i.a[1]).o.length && (this.av(i.a[0]).f & O) !== 0;
+    const stored = i.op === 'getelem' && !named || i.op === 'rt' && i.x.name === 'itervalue' || i.op === 'param' && !wideArg(this.c, i.x)
       || (i.op === 'phi' || i.op === 'refine') && !i.a.some(x => this.av(x) instanceof AV && !this.isConst(x) && this.wide(x));
     return stored && i.uses.every(u => {
       if (!used.has(u)) return true;
@@ -842,6 +844,7 @@ export class Body {
   val(i) {
     const av = this.av(i), rep = this.rep(i), home = this.homes?.get(i);
     if (home && av.o.length) return { av: withFlags(av, 0), rep: 'ref', i, code: `LOCAL(${home.code})` };
+    if (i.op === 'getelem' && this.folded?.has(i)) return this.keyText(i);
     if (this.char(i)) return { av, rep, i, code: this.made.get(i) ?? this.textOf(i), char: 'v' + i.id, pairs: this.char(i) === 'pairs' };
     if (this.sliced(i)) return { av, rep, i, code: this.made.get(i) ?? this.withSlices(`slice_text(v${i.id})`), slice: 'v' + i.id };
     const digits = this.digits(i);
@@ -2089,8 +2092,9 @@ export class Body {
       const { id } = i.a[0], at = `(u32)${this.index(this.val(i.a[1]))}`;
       if (this.moreVars?.has(`fi${id}`)) this.line(`fi${id} = ${at};`);
       if (this.moreVars?.has(`kp${id}`)) this.line(`kp${id} = kb${id} + ${at};`);
+      if (this.folded.has(i)) return;
     }
-    const own = !view && this.used.has(i) && !this.known(i) && !(this.fast && this.v.checks.has(i)) && !this.appendOf(i) ? this.loopKey(i.a[0], i.a[1], false) : null;
+    const own = !view && this.used.has(i) && !this.known(i) && !this.appendOf(i) ? this.loopKey(i.a[0], i.a[1], false) : null;
     if (own) {
       this.line(`if (${own.test}) {`);
       this.assign(i, own.get());
