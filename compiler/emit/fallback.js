@@ -843,8 +843,10 @@ export default (Body, Emitter) => {
     let shape = null;
     if (v.av.f & O || v.av.o.some(x => !isTyped(x))) (this.moreVars ??= new Map()).set(shape = `fs${i.id}`, 'u32').set(`fi${i.id}`, 'u32');
     const ownKeys = c => ({ text: String(c.id), v: this.a.keysOf(c) });
+    // in a loop around it the object before this one can have been an unknown one
+    const known = write => o => { if (shape) this.line(`${shape} = 0;`); write(o); };
     // no array has a layout then
-    if (!isTyped(cls)) return this.split(v, o => this.dispatch(o.av.o, o.code, ownKeys, keys => this.give(i, { type: 'ArrayExpression', elements: keys.map(literal) })),
+    if (!isTyped(cls)) return this.split(v, known(o => this.dispatch(o.av.o, o.code, ownKeys, keys => this.give(i, { type: 'ArrayExpression', elements: keys.map(literal) }))),
       v => this.keysMemo(v, shape, l => this.assign(i, { av: OBJECT, rep: 'box', code: `(${ARRAY_B} | (u64)${l})` }), v => { const l = this.keysOf(v, shape); this.assign(i, l); return `(u32)${l.code}`; }));
     const rep = em.rep(cls.elem), set = code => this.set(i, code);
     const list = keys => {
@@ -860,13 +862,13 @@ export default (Body, Emitter) => {
       return `v${i.id}`;
     };
     if (isBot(cls.elem.av)) return set(list([]));
-    this.split(v, o => this.dispatch(o.av.o, o.code, c => c.kind === 'array' ? { text: 'a', v: null } : ownKeys(c), keys => {
+    this.split(v, known(o => this.dispatch(o.av.o, o.code, c => c.kind === 'array' ? { text: 'a', v: null } : ownKeys(c), keys => {
       if (keys) return set(list(keys));
       const n = this.temp('u32', `LEN(${o.code})`), k = 'x' + this.temps++;
       set(`arr_new(${cls.cid}, ${cls.size}, ${KIND[rep]}, ${n}, ${n} + 2)`);
       // the list can be old before its last texts are made
       this.line(`for (u32 ${k} = 0; ${k} < ${n}; ${k}++) { M(${em.struct(cls.elem)}, ELS(v${i.id}), 8 + ${k} * 8) = num_str(${k}); WBA(v${i.id}, ELS(v${i.id}), 8 + ${k} * 8); }`);
-    }), v => {
+    })), v => {
       if (!(v.av.f & (S | O)) && !v.av.o.length && this.a.primitiveProto(v.av.f).every(p => this.a.keysOf(p)?.length === 0)) return set(list([]));
       this.keysMemo(v, shape, set, copy);
     });
