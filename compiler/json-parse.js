@@ -239,16 +239,12 @@ static inline u8* revive_entry(jsval of, jsval name, u32 i) {
 static PORF_NOINLINE jsval revive_get(jsval of, jsval name, u32 i) {
   const u8* const e = revive_entry(of, name, i);
   if (!e) return ${call('__Porffor_object_get')}(of, name);
-  f64 v;
-  memcpy(&v, e + 8, 8);
-  return porf_box(v, e[17]);
+  return porf_entry_value(e);
 }
 static PORF_NOINLINE void revive_put(jsval of, jsval name, u32 i, jsval v) {
   u8* const e = porf_jv_type(v) ? revive_entry(of, name, i) : NULL;
   if (!e) { ${call('__Porffor_json_put')}(of, name, v); return; }
-  const f64 val = porf_jv_val(v);
-  memcpy(e + 8, &val, 8);
-  e[17] = (u8)porf_jv_type(v);
+  porf_store_un_u64(e + 8, porf_pack(v));
   if (porf_gc_type_can_reference(porf_jv_type(v))) porf_gc_card_fast(porf_jv_ptr(of));
 }
 static void revive_array(jsval of, jsval fn) {

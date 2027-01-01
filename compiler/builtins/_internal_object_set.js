@@ -97,8 +97,7 @@ export const ${name} = (_obj: any, key: any, value: any): any => {
   if (trueType == Porffor.TYPES.object) if (Porffor.IR.ptr(_obj) != 0) {
     const entryPtr: i32 = __Porffor_object_knownEntry(_obj, key);
     if (entryPtr != 0) if ((Porffor.IR.loadU8(entryPtr, 16) & 0b1001) == 0b1000) {
-      Porffor.IR.storeUnF64(entryPtr, 8, value);
-      Porffor.IR.storeU8(entryPtr, 17, Porffor.type(value));
+      __Porffor_object_entryWrite(entryPtr, value);
       Porffor.IR.gcBarrierValue(_obj, Porffor.TYPES.object, value);
       return value;
     }

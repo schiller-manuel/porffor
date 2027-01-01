@@ -587,9 +587,7 @@ static inline jsval json_next(u32 obj, jsval key, u32* next) {
     if (*(const u32*)(e + 4) != at || e[18] != (u8)porf_jv_type(key)) continue;
     *next = i + 1;
     if (e[16] & 1) break;
-    f64 v;
-    memcpy(&v, e + 8, 8);
-    return porf_box(v, e[17]);
+    return porf_entry_value(e);
   }
   return JSON_READ;
 }

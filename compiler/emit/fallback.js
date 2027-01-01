@@ -654,7 +654,7 @@ export default (Body, Emitter) => {
     this.line(`int ${found} = 0; u64 ${v} = 0;`);
     const plain = origin(list.a[0]) === origin(o) ? '' : ` && (${b} >> 43) == (NULL_B >> 43)`;
     this.line(`if (${fs} > 0xffffu${plain} && *(const u16*)(MEM + (u32)${b} + 6) == (u16)${fs}) { ${v} = ((const jsbits*)(MEM + *(const u32*)(MEM + (u32)${b} + 12)))[${fi}]; ${found} = 1; }`);
-    this.line(`else if (${fs} == ${DICTIONARY}u${plain}) { const u32 at = ${this.loopAt(list, b, this.val(k))}; if (at) { ${v} = porf_pack(porf_box(porf_load_un_f64(MEM + at), MEM[at + 9u])); ${found} = 1; } }`);
+    this.line(`else if (${fs} == ${DICTIONARY}u${plain}) { const u32 at = ${this.loopAt(list, b, this.val(k))}; if (at) { ${v} = porf_load_un_u64(MEM + at); ${found} = 1; } }`);
     return { test: found, get: () => ({ av: ANY, rep: 'box', code: v }) };
   };
   B.loopAt = function (list, o, k) { return `(u32)${this.em.loopAt()}((u32)${o}, fi${list.id}, (u32)${this.em.conv(k, 'box')})`; };

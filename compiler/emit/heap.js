@@ -132,7 +132,8 @@ static inline __attribute__((always_inline)) int JISNIL(jsval x) { return x.b ==
 static inline __attribute__((always_inline)) int JISOBJECT(jsval x) { return ISOBJECT(x.b); }
 #define JSLEN(x) (*(u32*)(MEM + porf_jv_ptr((x))))
 #define JUD(x) (porf_jv_num((x)))
-#define JUDU(x) UDU((x).b)
+// a jsval never has the other zero
+static inline __attribute__((always_inline)) f64 JUDU(jsval x) { return x.b == JV_UNDEFINED_BITS ? UNDEF_D : DB(x.b); }
 static inline __attribute__((always_inline)) int box_true(u64 x) {
   if (x < JV_PATTERN) return fabs(DB(x)) > 0; // NaN isn't
   return ISSTR(x) ? porf_truthy_call((jsval){ x }) : ${used.has(TYPES.bigint) ? `ISTAG(x, ${TYPES.bigint}) ? x != PORF_BIG_NONE : ` : ''}(u32)x != 0;

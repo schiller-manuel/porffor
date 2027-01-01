@@ -16,20 +16,21 @@
 // dictionaries have entries of 20:
 //  key - hash (u32, 4)
 //  key - value (u32, 4)
-//  value (f64, 8) or accessor pair (u32, 4 each)
+//  value (8, as porf_pack makes it) or accessor pair (u32, 4 each)
 //  flags (u8, 1):
 //   accessor - 0b0001
 //   configurable - 0b0010
 //   enumerable - 0b0100
 //   writable - 0b1000
 //   private - 0b10000, also on deleted entries (null symbols)
-//  value - type (u8, 1)
+//  value - kind (u8, 1): the type of a text that still grows, else 0. of accessors it can be 255
 //  key - type (u8, 1)
 //  padding (u8, 1): 0xa0 | log2 of the capacity in the first entry, and 0x40 once the object is known to be frozen
 // 20-byte stride means the value payload is only 8-aligned every other entry: it needs unaligned loads/stores
 // objects with a capacity of 16+ (a power of 2) keep a key index after their entries:
 //  capacity * 2 slots of entry index + 1 (0 empty), open addressed by key hash, u16 or u32 past 32768
 //  packed in the first 16 of every 20 bytes so the gc, which scans whole entries blocks, reads zero flags/types
+//  and no word of an object in place of the value, which would need more entries than there can be
 
 // hash key for hashmap
 export const __Porffor_object_hashAvalanche = (hash: i32): i32 => {
@@ -416,9 +417,8 @@ export const __Porffor_object_valuesToEntries = (obj: any): i32 => {
       memcpy(e + 8, MEM + (u32)b, 8);
       e[17] = 255;
     } else {
-      const jsval v = { b };
-      porf_store_un_f64(e + 8, porf_jv_val(v));
-      e[17] = (u8)porf_jv_type(v);
+      porf_store_un_u64(e + 8, b);
+      e[17] = 0;
     }`;
   }
 
@@ -535,12 +535,25 @@ export const __Porffor_rope_add = (a: any, b: any): any => {
   return __Porffor_add(__Porffor_rope_flat(a), b);
 };
 
+// what an entry holds, a rope as it is
+export const __Porffor_object_entryValue = (entryPtr: i32): any => {
+  let out: any;
+  Porffor.c`${out} = porf_entry_value(MEM + (u32)${entryPtr});`;
+  return out;
+};
+
+export const __Porffor_object_entryWrite = (entryPtr: i32, value: any): void => {
+  Porffor.c`u8* const e = MEM + (u32)${entryPtr};
+  porf_store_un_u64(e + 8, porf_pack(${value}));
+  e[17] = porf_jv_is(${value}, 58) ? 58 : 0;`;
+};
+
 // a dictionary's rope as stored, shaped objects never hold one so they take the inline cache
 export const __Porffor_object_getAppend = (obj: any, key: any, hash: i32, ic: i32): any => {
   if (Porffor.fastAnd(Porffor.type(obj) == Porffor.TYPES.object, Porffor.IR.ptr(obj) != 0) && Porffor.IR.loadU16(obj, 6) == 0) {
     const slot: i32 = __Porffor_object_find(obj, key, hash);
     const entryPtr: i32 = Porffor.IR.loadI32(obj, 12) + (slot - 1) * 20;
-    if (slot != 0 && (Porffor.IR.loadU8(entryPtr, 16) & 0b0001) == 0) return Porffor.as(Porffor.IR.loadUnF64(entryPtr, 8), Porffor.IR.loadU8(entryPtr, 17));
+    if (slot != 0 && (Porffor.IR.loadU8(entryPtr, 16) & 0b0001) == 0) return __Porffor_object_entryValue(entryPtr);
   }
   if (ic != 0) return __Porffor_object_get_ic(obj, Porffor.IR.ptr(key), ic);
   return __Porffor_object_get_withHash(obj, key, hash);
@@ -564,8 +577,7 @@ export const __Porffor_object_setAppend = (obj: any, key: any, hash: i32, value:
 export const __Porffor_object_slotWrite = (obj: any, i: i32, value: any): void => {
   if (Porffor.IR.loadU16(obj, 6) == 0) {
     const entryPtr: i32 = Porffor.IR.loadI32(obj, 12) + i * 20;
-    Porffor.IR.storeUnF64(entryPtr, 8, value);
-    Porffor.IR.storeU8(entryPtr, 17, Porffor.type(value));
+    __Porffor_object_entryWrite(entryPtr, value);
   } else {
     const values: i32 = Porffor.IR.loadI32(obj, 12);
     __Porffor_object_valueWrite(values, i, value);
@@ -752,8 +764,8 @@ export const __Porffor_object_add = (obj: any, key: any, hash: i32, flags: i32):
   const entryPtr: i32 = entriesPtr + i * 20;
   Porffor.IR.storeI32(obj, 0, i + 1);
   __Porffor_object_writeKey(entryPtr, key, hash);
+  __Porffor_object_entryWrite(entryPtr, undefined);
   Porffor.IR.storeU8(entryPtr, 16, flags);
-  Porffor.IR.storeU8(entryPtr, 17, 0);
   __Porffor_object_indexAppend(obj, i, hash);
   Porffor.IR.gcBarrierValue(obj, Porffor.TYPES.object, key);
   return i;
@@ -928,7 +940,7 @@ export const __Porffor_object_fixedAdd = (obj: any, key: any, value: any, flags:
 };
 
 export const __Porffor_object_readValue = (entryPtr: i32): any => {
-  const value: any = Porffor.as(Porffor.IR.loadUnF64(entryPtr, 8), Porffor.IR.loadU8(entryPtr, 17));
+  const value: any = __Porffor_object_entryValue(entryPtr);
   if (Porffor.comptime.flag`hasFunc.__Porffor_rope_add`) {
     if (Porffor.type(value) == Porffor.TYPES.__porffor_rope) return __Porffor_rope_flat(value);
   }
@@ -2152,10 +2164,10 @@ export const __Porffor_object_get_icDictionary = (_obj: any, key: i32, slot: i32
       const u32 w = *(const u32*)(e + 16);
       s[17] = (u32)${own} - 1u;
       // no accessor, no rope
-      if (!(w & 1u) && (w >> 8 & 255u) != 58) {
+      if (PORF_ENTRY_PLAIN(w)) {
         // the site's text is as good as the one that was there
         if (!(k & 1u)) *(u32*)(e + 4) = k;
-        return porf_box(porf_load_un_f64(e + 8), w >> 8 & 255u);
+        return porf_entry_value(e);
       }
     } else if (${own} == 0 && m != MEM && porf_chain_lacks(m, h)) return JV_UNDEFINED;
   }`;
@@ -2255,8 +2267,8 @@ export const __Porffor_object_get_icOther = (_obj: any, key: i32, slot: i32): an
           if (at >> 16 == 0xffffu && *(const u16*)(from + 6) == 0 && (at & 0xffffu) < *(const u32*)from) {
             const u8* const e = MEM + *(const u32*)(from + 12) + (at & 0xffffu) * 20ull;
             const u32 w = *(const u32*)(e + 16);
-            if (*(const u32*)(e + 4) == ((u32)${key} & ~1u) && (w >> 16 & 255u) == ((u32)${key} & 1u ? 5u : 195u) && !(w & 1u) && (w >> 8 & 255u) != 58)
-              return porf_box(porf_load_un_f64(e + 8), w >> 8 & 255u);
+            if (*(const u32*)(e + 4) == ((u32)${key} & ~1u) && (w >> 16 & 255u) == ((u32)${key} & 1u ? 5u : 195u) && PORF_ENTRY_PLAIN(w))
+              return porf_entry_value(e);
           }
           from = 0;
         }
@@ -2863,13 +2875,14 @@ export const __Porffor_object_set_icDictionary = (_obj: any, key: i32, value: an
     u8* const entries = MEM + *(const u32*)(m + 12);
     u8* e = entries + s[17] * 20ull;
     // as get_ic does, and it has to be writable
-    i32 known = s[17] < n && *(const u32*)(e + 4) == k && (*(const u32*)(e + 16) & 0xff0009u) == 0xc30008u;
+    i32 known = s[17] < n && *(const u32*)(e + 4) == k && (*(const u32*)(e + 16) & 0xffff09u) == 0xc30008u;
     if (!known && o != 0 && h != 0) {
       const porf_place x = porf_dict_search(m, k, h, 2);
       if (x.n > 0) {
         e = entries + (u32)(x.n - 1) * 20ull;
         known = (e[16] & 9u) == 8u;
         if (known) {
+          e[17] = 0;
           if (!(k & 1u)) *(u32*)(e + 4) = k;
           s[17] = (u32)x.n - 1u;
         }
@@ -2883,6 +2896,7 @@ export const __Porffor_object_set_icDictionary = (_obj: any, key: i32, value: an
           *(u32*)e = h;
           *(u32*)(e + 4) = k & ~1u;
           e[16] = 14;
+          e[17] = 0;
           e[18] = k & 1u ? 5 : 195;
           porf_dict_added(m, entries, capacity, x.at, n);
           *(u32*)m = n + 1u;
@@ -2892,8 +2906,7 @@ export const __Porffor_object_set_icDictionary = (_obj: any, key: i32, value: an
       }
     }
     if (known) {
-      porf_store_un_f64(e + 8, porf_jv_val(${value}));
-      e[17] = (u8)porf_jv_type(${value});
+      porf_store_un_u64(e + 8, porf_pack(${value}));
       if (porf_gc_type_can_reference((i32)porf_jv_type(${value}))) porf_gc_card_inline(o);
       return ${value};
     }`;

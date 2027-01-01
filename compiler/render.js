@@ -3371,8 +3371,9 @@ static void porf_gc_scan_object_entries_range(i32 entries, u32 from, u32 to) {
       if (get != 0) porf_gc_mark_js((f64)get, ${TYPES.function});
       if (set != 0) porf_gc_mark_js((f64)set, ${TYPES.function});
     } else {
-      const i32 value_type = *(u8*)(MEM + entry + 17);
-      if (porf_gc_type_can_reference(value_type)) porf_gc_mark_js(porf_load_un_f64(MEM + entry + 8), value_type);
+      // what the index behind them has there never looks like one
+      const jsbits b = porf_load_un_u64(MEM + entry + 8);
+      if ((b & JV_PATTERN) == JV_PATTERN && (u32)b != 0u && (u32)(b >> 43 & 255u) > ${TYPES.boolean}) porf_gc_mark_jsbits(b);
     }
   }
 }
@@ -7117,6 +7118,14 @@ ${sti}i32 porf_text_is(u32 a, u32 b) {
   const u32 n = *(const u32*)(MEM + b);
   return n <= 12u ? porf_short_eq(MEM + a, MEM + b, n) : *(const u32*)(MEM + a) == n && memcmp(MEM + a + 4, MEM + b + 4, n) == 0;
 }
+// what an entry holds unless it's an accessor: a word as porf_pack makes it
+${sti}jsval porf_entry_value(const u8* e) { return (jsval){ porf_load_un_u64(e + 8) }; }
+// from the word with its flags: no accessor, and no text that still grows. and that it can be written
+#define PORF_ENTRY_PLAIN(w) (((w) & 0xff01u) == 0u)
+#define PORF_ENTRY_OWN(w) (((w) & 0xff09u) == 8u)
+// the same, and that its key has the type of k, in one comparison
+#define PORF_ENTRY_READS(w, k) (((k) >> 43 << 43) == (JV_PATTERN | (u64)((w) & 0xffff01u) << 27))
+#define PORF_ENTRY_WRITES(w, k) (((k) >> 43 << 43) == (JV_PATTERN | (u64)((w) & 0xffff09u ^ 8u) << 27))
 // has an entry with this hash this key: an index is its hash. k is odd for symbols, which are equal by address
 ${sti}i32 porf_entry_is(const u8* e, u32 k, u32 h) {
   const u32 own = *(const u32*)(e + 4);
@@ -7271,7 +7280,7 @@ ${sti}i32 porf_shape_find(u32 shape, u32 h) {
   }
 }
 ${sti}i32 porf_is_dict(jsbits o) { return PORF_IS_OBJECT(o) && (u32)o != 0u && *(const u16*)(MEM + (u32)o + 6u) == 0u; }
-// flags, type of the value and of the key when entry i has this one, else 1
+// flags, the byte behind them and the type of the key when entry i has this one, else 1
 ${sti}u32 porf_entry_known(const u8* p, const u8* e, u32 i, jsbits k) {
   if (i >= *(const u32*)p || *(const u32*)(e + 4) != (u32)k) return 1u;
   const u32 w = *(const u32*)(e + 16);
@@ -7471,7 +7480,7 @@ static u32 porf_list_run(const porf_listing* l, u32 at, u32 groups, u32 count, c
       to[at++] = key;
       continue;
     }
-    jsval v = dict ? porf_box(porf_load_un_f64(e + 8), e[17]) : (jsval){ ((const jsbits*)values)[i] };
+    jsval v = dict ? porf_entry_value(e) : (jsval){ ((const jsbits*)values)[i] };
     if (porf_jv_is(v, ${TYPES.__porffor_rope})) {
       v = porf_rope_flat(v);
       porf_gc_card_fast(out);
@@ -7591,10 +7600,7 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_index_get(jsbits o, i64 i, f64 d) {
         n = porf_dict_search(p, 0u, h, 0).n;
         e = values + (u32)(n - 1) * 20ull;
       }
-      if (n > 0) {
-        const u32 w = *(const u32*)(e + 16), type = w >> 8 & 255u;
-        if (!(w & 1u) && type != ${TYPES.__porffor_rope}) return porf_box(porf_load_un_f64(e + 8), type);
-      }
+      if (n > 0 && PORF_ENTRY_PLAIN(*(const u32*)(e + 16))) return porf_entry_value(e);
     } else {
       n = porf_shape_find(shape, h);
       if (n > 0) {
@@ -7627,9 +7633,9 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_dict_get(jsbits o, jsbits k) {
   const porf_place x = porf_dict_look((u32)o, k);
   if (x.n > 0) {
     const u8* const e = MEM + *(const u32*)(p + 12) + (u32)(x.n - 1) * 20ull;
-    const u32 w = *(const u32*)(e + 16), type = w >> 8 & 255u;
+    const u32 w = *(const u32*)(e + 16);
+    if (PORF_ENTRY_PLAIN(w)) return porf_entry_value(e);
     if (w & 1u) PORF_TAIL(porf_dict_get, porf_getter_call(o, *(const u32*)(e + 8)));
-    if (type != ${TYPES.__porffor_rope}) return porf_box(porf_load_un_f64(e + 8), type);
   } else if (x.n == 0 && (u32)o != 0u && porf_chain_lacks(p, (u32)x.hash)) return JV_UNDEFINED;
   return ${getAt}(porf_unpack(o), porf_unpack(k));
 }
@@ -7638,7 +7644,7 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_dict_again(jsbits o, jsbits k) {
   const u8* const p = MEM + (u32)o;
   const u32 i = porf_key_hint(k, (u32)o);
   const u8* const e = MEM + *(const u32*)(p + 12) + i * 20ull;
-  if (porf_entry_same(p, e, i, k) && !(e[16] & 1u) && e[17] != ${TYPES.__porffor_rope}) return porf_box(porf_load_un_f64(e + 8), e[17]);
+  if (porf_entry_same(p, e, i, k) && PORF_ENTRY_PLAIN(*(const u32*)(e + 16))) return porf_entry_value(e);
   PORF_TAIL(porf_dict_again, porf_dict_get(o, k));
 }
 // one with a shape porf_key_slots doesn't know the key of
@@ -7661,9 +7667,9 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_key_get(jsbits o, jsbits k) {
     if (shape == 0u) {
       const u32 i = porf_key_hint(k, (u32)o);
       const u8* const e = values + i * 20ull;
-      const u32 w = porf_entry_known(p, e, i, k), type = w >> 8 & 255u;
-      if (!(w & 1u) && type != ${TYPES.__porffor_rope}) return porf_box(porf_load_un_f64(e + 8), type);
+      if (i < *(const u32*)p && *(const u32*)(e + 4) == (u32)k && PORF_ENTRY_READS(*(const u32*)(e + 16), k)) return porf_entry_value(e);
       // 1 is an entry that isn't known
+      const u32 w = porf_entry_known(p, e, i, k);
       if (w != 1u && w & 1u) PORF_TAIL(porf_key_get, porf_getter_call(o, *(const u32*)(e + 8)));
       if (porf_key_asked(k, (u32)o)) PORF_TAIL(porf_key_get, porf_dict_again(o, k));
       PORF_TAIL(porf_key_get, porf_dict_get(o, k));
@@ -7690,9 +7696,8 @@ ${sti}PORF_ALWAYS_INLINE i32 porf_key_put(jsbits o, jsbits k, jsval v) {
   if (shape == 0u) {
     const u32 i = porf_key_hint(k, (u32)o);
     u8* const e = values + i * 20ull;
-    if ((porf_entry_known(p, e, i, k) & 9u) != 8u) return 0;
-    porf_store_un_f64(e + 8, porf_jv_val(v));
-    e[17] = (u8)porf_jv_type(v);
+    if (i >= *(const u32*)p || *(const u32*)(e + 4) != (u32)k || !PORF_ENTRY_WRITES(*(const u32*)(e + 16), k)) return 0;
+    porf_store_un_u64(e + 8, porf_pack(v));
   } else {
     const porf_key_slot* const s = porf_key_known(k, shape);
     if (s == NULL) return 0;
@@ -7730,8 +7735,8 @@ ${sti}PORF_ALWAYS_INLINE i32 porf_index_put(jsbits o, i64 i, jsval v) {
       porf_dict_added(p, entries, capacity, x.at, n);
       *(u32*)p = n + 1u;
     }
-    porf_store_un_f64(e + 8, porf_jv_val(v));
-    e[17] = (u8)porf_jv_type(v);
+    porf_store_un_u64(e + 8, porf_pack(v));
+    e[17] = 0;
   } else {
     const i32 n = porf_shape_find(shape, h);
     const u32 j = (u32)n - 1u;
@@ -7782,8 +7787,8 @@ ${st}i32 porf_dict_put(jsbits o, jsbits k, jsval v) {
     *(u32*)p = i + 1u;
     porf_key_hinted(k, (u32)o, i);
   }
-  porf_store_un_f64(e + 8, porf_jv_val(v));
-  e[17] = (u8)porf_jv_type(v);
+  porf_store_un_u64(e + 8, porf_pack(v));
+  e[17] = 0;
   porf_gc_barrier((u32)o, ${TYPES.object});
   return 1;
 }
@@ -7802,9 +7807,8 @@ ${st}PORF_NOINLINE PORF_CC void porf_index_set${mode}_far(jsbits o, i64 i, f64 d
 ${st}PORF_NOINLINE PORF_CC void porf_index_set${mode}(jsbits o, i64 i, f64 d, jsval v) {
   if (PORF_IS_OBJECT(o) && (u64)i < 2147483647u) {
     u8* const e = porf_index_guess(MEM + (u32)o, porf_index_hash((u32)i));
-    if (e != NULL && (e[16] & 9u) == 8u) {
-      porf_store_un_f64(e + 8, porf_jv_val(v));
-      e[17] = (u8)porf_jv_type(v);
+    if (e != NULL && PORF_ENTRY_OWN(*(const u32*)(e + 16))) {
+      porf_store_un_u64(e + 8, porf_pack(v));
       if (porf_gc_type_can_reference(porf_jv_type(v))) porf_gc_barrier((u32)o, ${TYPES.object});
       return;
     }
