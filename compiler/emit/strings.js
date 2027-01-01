@@ -494,12 +494,14 @@ export default (B, E) => {
   // constant text, whole numbers, other numbers and strings, with the most characters a number takes
   B.partsOf = function (parts) {
     const out = [];
-    for (const p of parts) {
-      const k = constOf(p.av), last = out.at(-1);
+    for (let p of parts) {
+      const k = constOf(p.av), last = out.at(-1), { digits } = p;
+      if (digits && digits.radix === 10 && !digits.to) p = this.val(digits.of);
       if (k && typeof k.v !== 'symbol') {
         if (last?.text) last.text += String(k.v); else if (String(k.v)) out.push({ text: String(k.v) });
       } else if (p.char) out.push({ chr: p.char, box: this.str(p) });
         else if (p.slice) out.push({ str: p.slice + '.s', part: p.slice, box: this.str(p) });
+        else if (p.digits) out.push(this.numeralPart(p));
         else if (p.av.f & ~(NUM | NZ) || p.av.o.length) out.push({ str: this.temp('const u64', this.str(p)), n: sized(p.av) });
         else if (valueRep(p.av, false) === 'f64') out.push({ num: this.temp('const double', this.f64(p)), most: 25 });
         else out.push({ int: this.temp('const i64', p.rep === 'i64' ? p.code : p.rep === 'i32' ? this.int32(p) : `(i64)${this.f64(p)}`), most: Math.max(String(p.av.lo).length, String(p.av.hi).length) });
@@ -516,6 +518,7 @@ export default (B, E) => {
       const n = p.text?.length, end = k === parts.length - 1 && !spare ? '' : ' o +=';
       if (n === 1 || p.chr) this.line(`*o${end && '++'} = ${p.chr ? `(u8)${p.chr}` : p.text.charCodeAt(0)};`);
         else if (n) this.line(`memcpy(o, ${n <= 8 ? bytesOf(p.text) : `SCHARS(${this.em.str(p.text)})`}, ${n});${end && `${end} ${n};`}`);
+        else if (p.put) this.line(`${end ? 'o = ' : ''}${p.put(p.n || p.len)};`);
         else if (p.n) this.line(p.n === 1 ? `*o${end && '++'} = *SCHARS(${p.str});` : `memcpy(o, SCHARS(${p.str}), ${p.n});${end && `${end} ${p.n};`}`);
         else if (p.str) this.line(spare ? `o = ${p.part ? 'slice_put' : 'put_short'}(o, ${p.part ?? p.str});` : `porf_copy(o, ${p.part ? `slice_chars(${p.part})` : `SCHARS(${p.str})`}, ${lengthOf(p)});${end && `${end} ${lengthOf(p)};`}`);
         else if (p.int) this.line(`${end ? 'o = ' : ''}put_int(o, ${p.int}, ${p.len ?? `int_len(${p.int})`});`);
@@ -529,7 +532,7 @@ export default (B, E) => {
       p.chars = 'c' + this.temps++;
       this.line(`u8 ${p.chars}[32];`);
       p.len = this.temp('const u32', `(u32)(put_num(${p.chars}, ${p.num}) - ${p.chars})`);
-    } else if (p.int) p.len = this.temp('const u32', `int_len(${p.int})`);
+    } else if (p.int && !p.n) p.len = this.temp('const u32', p.size ?? `int_len(${p.int})`);
     return (spare && parts.filter(p => p.str && !p.n).length > 1 ? '(u64)' : '') + [ ...known ? [ known ] : [], ...parts.filter(p => !p.text && !p.chr && !p.n && !(spare && p.most)).map(p => p.str ? lengthOf(p) : p.len) ].join(' + ');
   };
   B.sumOf = function (i) {
@@ -554,7 +557,7 @@ export default (B, E) => {
       const number = p => !(p.av.f & ~(NUM | NZ)) && !p.av.o.length;
       // what runs once or ends in an error isn't worth more code
       const seldom = !this.repeats(i) && (this.c.fn.program || this.c.fn.library || i.b.ins.at(-1).op === 'throw');
-      if (some.length < 2 || some.length === 2 && (seldom || !some.some(p => p.char || p.slice || number(p) || constOf(p.av) || sized(p.av)))) {
+      if (some.length < 2 || some.length === 2 && (seldom || !some.some(p => p.char || p.slice || p.digits || number(p) || constOf(p.av) || sized(p.av)))) {
         const [ x, y ] = [ some[0] ?? list[0], some[1] ?? list[1] ].map(shared);
         return { av: this.av(i), rep: 'box', code: `str_cat(${this.str(x)}, ${this.str(y)})` };
       }

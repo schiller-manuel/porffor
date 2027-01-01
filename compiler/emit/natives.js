@@ -436,7 +436,16 @@ const table = {
   'String.prototype.endsWith': beside(true),
   'String.prototype.toUpperCase': cased(1),
   'String.prototype.toLowerCase': cased(0),
-  'String.prototype.padStart': padded(1),
+  'String.prototype.padStart': (b, i, t, args, isNew, name) => {
+    const d = b.filled(i), fill = padded(1);
+    if (!d) return fill(b, i, t, args, isNew, name);
+    if (d.sure) return string(b.numeralText(d));
+    const r = b.temp('u64', b.numeralText(d));
+    b.line(`if (UNLIKELY(!${r})) {`);
+    b.line(`${r} = ${fill(b, i, t, args, isNew, name).code};`);
+    b.line('}');
+    return string(r);
+  },
   'String.prototype.padEnd': padded(0),
   'String.prototype.repeat': (b, i, t, args, isNew, name) => {
     extra(b, FILLED);
@@ -510,7 +519,18 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
     return onlyBig(t.av) && r >= 2 && r <= 36 ? string(`porf_pack(porf_big_text(${b.em.conv(t, 'big')}, ${Math.trunc(r)}))`) : none();
   },
   'BigInt.prototype.valueOf': (b, i, t) => onlyBig(t.av) ? t : none(),
-  'Number.prototype.toString': (b, i, t, args) => string(missing(args[0]) && !t.av.o.length && !(t.av.f & ~(NUM | NZ)) ? b.str(t) : none()),
+  'Number.prototype.toString': (b, i, t, args, isNew, name) => {
+    const [ radix ] = args, number = v => !v.av.o.length && !(v.av.f & ~(NUM | NZ));
+    if (!number(t)) none();
+    if (missing(radix)) return string(b.str(t));
+    const x = number(radix) && b.inBase(t, radix) || none();
+    if (x.sure) return string(x.code);
+    const r = b.temp('u64', x.code);
+    b.line(`if (UNLIKELY(!${r})) {`);
+    b.genericNative(i, name, t, args, false, v => b.line(`${r} = ${b.em.conv(v, 'box')};`));
+    b.line('}');
+    return string(r);
+  },
   'Number.prototype.toFixed': (b, i, t, args) => {
     const f = missing(args[0]) ? 0 : constOf(args[0].av)?.v;
     if (t.av.o.length || t.av.f & ~(NUM | NZ) || !Number.isInteger(f) || f < 0 || f > 100) none();

@@ -23,6 +23,7 @@ import json from './json.js';
 import local, { localOf } from './local.js';
 import strings, { findAppends } from './strings.js';
 import chars from './chars.js';
+import digits from './digits.js';
 import slices from './slices.js';
 import parts, { decideGiven } from './parts.js';
 import eaten from './eaten.js';
@@ -689,6 +690,7 @@ export class Body {
     this.words = null; // see words.js
     this.wides = new Map();
     this.chars = new Map();
+    this.numerals = new Map(); // see digits.js
     this.slices = new Map();
     this.hits = slow ? slow.hits : new Map();
     this.made = new Map(); // texts for the instruction being written
@@ -720,7 +722,7 @@ export class Body {
   // one to write some of the same code elsewhere with
   apart() {
     const b = new Body(this.em, this.c, this.v, this.slow);
-    b.reps = this.reps; b.lows = this.lows; b.words = this.words; b.wides = this.wides; b.chars = this.chars; b.slices = this.slices; b.hits = this.hits; b.made = this.made; b.exits = this.exits; b.temps = this.temps; b.fast = this.fast;
+    b.reps = this.reps; b.lows = this.lows; b.words = this.words; b.wides = this.wides; b.chars = this.chars; b.numerals = this.numerals; b.slices = this.slices; b.hits = this.hits; b.made = this.made; b.exits = this.exits; b.temps = this.temps; b.fast = this.fast;
     b.f = this.f; b.first = this.first; b.used = this.used; b.at = this.at; b.out = this.out; b.liveIn = this.liveIn; b.catches = this.catches;
     b.tracked = this.tracked; b.folded = this.folded; b.loops = this.loops; b.depths = this.depths; b.views = this.views; b.fresh = this.fresh; b.extended = this.extended;
     b.growing = this.growing; b.heldIn = this.heldIn; b.spares = this.spares; b.tried = this.tried; b.tabled = this.tabled; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
@@ -831,6 +833,8 @@ export class Body {
     if (home && av.o.length) return { av: withFlags(av, 0), rep: 'ref', i, code: `LOCAL(${home.code})` };
     if (this.char(i)) return { av, rep, i, code: this.made.get(i) ?? this.textOf(i), char: 'v' + i.id, pairs: this.char(i) === 'pairs' };
     if (this.sliced(i)) return { av, rep, i, code: this.made.get(i) ?? this.withSlices(`slice_text(v${i.id})`), slice: 'v' + i.id };
+    const digits = this.digits(i);
+    if (digits) return { av, rep, i, code: this.numeralText(digits), digits };
     if (!this.isConst(i) && this.hit(i)) { const hit = this.hitAt(i); return { av, rep, i, code: av.f & U ? `(${hit}.s > 1 ? 8u : (u32)${hit}.s)` : av.f ? `(${hit}.s ? 8u : 0u)` : '8u', hit }; }
     return { av, rep, i, t: i.t, code: rep === 'x' ? '0' : this.isConst(i) ? this.em.literal(av, rep) : this.sealed(i, this.wide(i) ? `${packer(av)}(v${i.id})` : 'v' + i.id) };
   }
@@ -2966,9 +2970,10 @@ export class Body {
         return this.assign(i, { av, rep: 'f64', code: `-${this.f64(v)}` });
       }
       case 'typeof': return this.typeOf(i);
-      case 'toprim': return this.ropeCopy(i) ? this.ropePrimitive(i) : this.toprim(i);
+      case 'toprim': return this.digits(i) ? undefined : this.ropeCopy(i) ? this.ropePrimitive(i) : this.toprim(i);
       case 'bin': {
         if (this.folded.has(i)) return this.refuseText(i);
+        if (this.digits(i)) return;
         const rope = this.appendOf(i);
         if (rope?.general) return this.ropeAdd(i, rope);
         if (this.extended.has(i) && this.isMaybe(i)) return this.maybeAdd(i, () => this.binary(i));
@@ -2979,7 +2984,7 @@ export class Body {
       case 'refine':
         // it isn't null
         if (this.homes?.has(i.a[0]) && !this.homes.has(i)) return this.assign(i, em.constV(this.av(i).f & N ? null : undefined));
-        return this.ropeCopy(i) ? undefined : this.assign(i, this.val(i.a[0]));
+        return this.ropeCopy(i) || this.digits(i) ? undefined : this.assign(i, this.val(i.a[0]));
       case 'getprop': return this.getprop(i);
       case 'setprop': return this.setprop(i);
       case 'getelem': return this.getelem(i);
@@ -3016,7 +3021,7 @@ export class Body {
       }
       case 'forinkeys': return this.forInKeys(i);
       case 'forinhas': return this.assign(i, this.forInHas(i));
-      case 'call': case 'callm': return this.folded.has(i) ? undefined : this.a.takesAll(this.v, i) ? this.arrayFrom(i) : this.call(i);
+      case 'call': case 'callm': return this.folded.has(i) || this.digits(i) ? undefined : this.a.takesAll(this.v, i) ? this.arrayFrom(i) : this.call(i);
       case 'new': return this.construct(i);
       case 'catch': return this.assign(i, { av: this.av(i), rep: 'box', code: 'porf_pack(porf_exception)' });
     }
@@ -3531,6 +3536,7 @@ json(Body, Emitter);
 local(Body, Emitter);
 strings(Body.prototype, Emitter.prototype);
 chars(Body.prototype);
+digits(Body.prototype);
 slices(Body.prototype, Emitter.prototype);
 parts(Body.prototype);
 eaten(Body.prototype, Emitter.prototype);
