@@ -510,7 +510,7 @@ export const above = (a, v) => {
   for (const x of v.o) {
     a.asking(x);
     // iterators don't say what they inherit from
-    const l = !x.proto && x.kind !== 'object' || x.fn?.async || x.fn?.generator || x.single?.under || a.mayMove(x) ? null : a.protosOf(x);
+    const l = !x.proto && x.kind !== 'object' || x.fn?.async || x.fn?.generator || x.single?.under || a.mayMove(x) || a.mayStray(x) ? null : a.protosOf(x);
     if (!l) { if (V.isTyped(x)) a.expose(x); r = join(r, V.withFlags(ANY, O | N, [])); continue; }
     for (const p of l) r = join(r, objOf(p, p.single));
     if (x.protoSlot ? a.read(x.protoSlot).f & N : !l.length) r = join(r, NULL);

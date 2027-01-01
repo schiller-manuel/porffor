@@ -380,6 +380,7 @@ export const OTHERS = {
     let [ to ] = args;
     if (to.f & NIL) { a.throws('TypeError'); to = withFlags(to, ~NIL); }
     if (isBot(to)) return BOT;
+    if (args.some((x, n) => n > 0 && (x.f & O || x.o.some(y => !known(y) || y.extra)))) { for (const x of to.o) a.stray(x, STRING); a.write(a.strayKeys, ANY); }
     if (to.f && args.length < 2) return join(withFlags(to, to.f & O), a.wrapped(to));
     if (to.f) return null;
     // setters run

@@ -112,7 +112,7 @@ export class Cls {
     this.protoSlot = null; // for prototypes only known at runtime
     this.owner = null; // the class or version it is only there for
     // all are set here so objects have one shape
-    this.linked = this.symbols = this.listed = this.named = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.going = this.calling = this.nameRead = this.rewrites = false;
+    this.linked = this.symbols = this.listed = this.named = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.strayed = this.going = this.calling = this.nameRead = this.rewrites = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = this.marks = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = this.some = this.wraps = undefined;
     this.how = this.callers = this.callable = this.bound = this.heir = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = undefined;
@@ -442,6 +442,7 @@ export class Analysis {
     this.adorned = new Set(); // functions of the language the program gave something
     this.overNatives = new Set(); // instructions that count on these
     this.strays = new Slot('strays'); // whether unknown objects get other prototypes
+    this.strayKeys = new Slot('stray keys'); // whether some are set by names that can be __proto__
     this.strewn = new Slot('?[?]'); // given to unknown objects under names only known at runtime
     this.strewnSymbols = new Slot('?[symbol]');
     this.programSize = 0;
@@ -939,6 +940,13 @@ export class Analysis {
   }
   // whether something can have given it another prototype
   mayMove(o) { return o.moved || (o.realm || o.leaked) && !isBot(this.read(this.strays)); }
+  // names only known when it runs can be __proto__. methods are looked up as if they never were, but who asks for the prototype gets what is there
+  stray(x, k) {
+    if (x.strayed || x.realm || !(k.f & (S | O)) && !k.o.length || !V.canBe(V.keyFacts(k), '__proto__')) return;
+    x.strayed = true;
+    for (const n of x.askers ?? []) this.push(n);
+  }
+  mayStray(o) { return o.strayed || o.leaked && !o.realm && !isBot(this.read(this.strayKeys)); }
   // one class can be many objects, so it can't inherit from itself
   loops(x, list, seen = new Set()) {
     for (const y of list) {
@@ -2582,7 +2590,7 @@ export class Analysis {
   }
   inherits(o, target) {
     if (!o.realm) this.asking(o);
-    if (this.mayMove(o)) return null;
+    if (this.mayMove(o) || this.mayStray(o)) return null;
     const list = this.protosOf(o);
     if (list === null) return null;
     if (o.protoSlot && (!list.length || o.protoSlot.av.f & N)) return null;
@@ -3586,6 +3594,7 @@ export class Analysis {
       this.escape(k); this.escape(v); this.unknown();
       if (k.f === S && k.s) for (const s of k.s) this.writeName(s, v); else this.strew(k, v);
       if (!V.numberedKey(k)) this.long(v);
+      if (V.canBe(V.keyFacts(k), '__proto__')) this.write(this.strayKeys, ANY);
     }
     if (o.f & (S | NUM | BOOL | BIG | SYM)) this.throws('TypeError');
     for (const x of o.o) {
@@ -3609,6 +3618,7 @@ export class Analysis {
       if (x.kind === 'host' && x.type in V.ELEMENTS && !(k.f & ~(NUM | NZ | U)) && !k.o.length && !(v.f & (O | BIG | SYM)) && !v.o.length) continue;
       const names = x.loose && !x.realm && !known(x) ? null : this.keyStrings(k);
       if (names === null) {
+        this.stray(x, k);
         if (this.named(x) || x.loose && known(x)) { this.setAny(x, v, k); continue; }
         if (known(x)) { this.expose(x); this.setAny(x, v, k); continue; }
         if (x.realm && x !== this.global) this.nameAny(x, v, k);
@@ -4301,6 +4311,7 @@ export class Analysis {
       if (x.strung) y.strung = true;
       if (x.anything) y.anything = true;
       if (x.anyKey) y.anyKey = true;
+      if (x.strayed) y.strayed = true;
       if (x.listed) y.listed = true;
       for (const k of new Set([ ...x.fields.keys(), ...y.fields.keys() ])) {
         const f = this.field(x, k), g = this.field(y, k);
