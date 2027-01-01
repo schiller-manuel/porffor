@@ -174,8 +174,12 @@ for (const k in GOES) {
   FROM[k + ' self'] = () => '() { return this; }';
 }
 export const goes = name => Object.hasOwn(GOES, name);
+// the function can add entries and take some away
+const entries = value => callback(f => `let k = KEYS(this); for (let i = NEXT(this, FIRST(this)); i >= 0; i = NEXT(this, i)) { ${f(value, 'KEY(this, i)')}; const l = KEYS(this); i = i + 1 | 0; if (l !== k) { i = FORWARD(this, k, i); k = l; } }`);
+FROM['Map.prototype.forEach'] = entries('VALUE(this, i)');
+FROM['Set.prototype.forEach'] = entries('KEY(this, i)');
 // the table of a map or set is the same whatever is done with it
-export const overTable = name => goes(name) && name[0] !== 'A';
+export const overTable = name => /^(Map|Set)\.prototype\./.test(name) && Object.hasOwn(FROM, name);
 const within = (argc, store) => { const args = list(argc, 'x').join(', '); return `(${store}f${args && ', ' + args}) { const outer = __Porffor_promise_getContext(); this.enterWith(${store ? 's' : 'undefined'}); try { return f(${args}); } finally { __Porffor_promise_setContext(outer); } }`; };
 // replace with a function, a: where something was found, o: the new text up to there
 const turned = args => `const v = \`\${f(${args.join(', ')})}\`;`;
@@ -250,7 +254,7 @@ export const covers = (a, name, thisv, args) => {
     }
     return true;
   }
-  if (overTable(name)) return !thisv.f && thisv.o.length > 0 && thisv.o.every(x => x.kind === 'host' && x.type === name.slice(0, 3)) && a.plainIterators();
+  if (overTable(name)) return !thisv.f && thisv.o.length > 0 && thisv.o.every(x => x.kind === 'host' && x.type === name.slice(0, 3)) && (goes(name) ? a.plainIterators() : called(a, args[0], args[1]));
   if (COLLECTIONS.has(name)) return args.length === 1 && builtin(a, name, name.endsWith('Map') ? 'set' : 'add') && !copies(a, name, args[0]) && goneOver(a, withFlags(args[0], ~NIL));
   if (name in ELEMENTS) return args.length === 1 && otherKinds(args[0], name) && name + ' typed';
   if (/^(Object|Map)\.groupBy$/.test(name)) return args.length > 1 && goneOver(a, args[0]) && callable(a, args[1]) && builtin(a, 'Array', 'push') && (name[0] === 'O' || [ 'get', 'set' ].every(k => builtin(a, 'Map', k)));

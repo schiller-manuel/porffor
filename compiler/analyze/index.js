@@ -922,7 +922,7 @@ export class Analysis {
   retire(c) {
     if (!c.lent) return;
     for (const [ n, f ] of c.lent) {
-      if (f.fn.goesOver && !c.leaked || overTable(f.fn.written)) continue;
+      if (f.fn.goesOver && !c.leaked || c.kind === 'host' && overTable(f.fn.written)) continue;
       n.general = true;
       this.push(n);
       f.callers.delete(n);
