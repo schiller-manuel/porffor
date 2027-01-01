@@ -45,7 +45,7 @@ const callOf = (callee, args, thisv = null) => ({ type: 'CallExpression', callee
 const HOST_TYPES = { __proto__: null, bound: 'function', Date: 'date', Map: 'map', Set: 'set', WeakMap: 'weakmap', WeakSet: 'weakset', Promise: 'promise', ArrayBuffer: 'arraybuffer', DataView: 'dataview', Uint8Array: 'uint8array', Float64Array: 'float64array', Int32Array: 'int32array', Uint32Array: 'uint32array', Uint16Array: 'uint16array', Int8Array: 'int8array', Int16Array: 'int16array', Float32Array: 'float32array', Uint8ClampedArray: 'uint8clampedarray', BigInt64Array: 'bigint64array', BigUint64Array: 'biguint64array' };
 // null when only told apart at runtime
 const hostType = name => Object.hasOwn(HOST_TYPES, name) ? TYPES[HOST_TYPES[name]] : null;
-const typeOfAV = av => {
+export const typeOfAV = av => {
   if (!av.o.length) {
     if (!av.f) return null;
     if (!(av.f & ~(NUM | NZ))) return TYPES.number;

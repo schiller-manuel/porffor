@@ -18,7 +18,7 @@ import library, { takes } from '../library/index.js';
 import { kindOf } from '../library/names.js';
 import { outcomes, watched } from '../analyze/tests.js';
 import { RegexCompiler, REGEX } from './regex.js';
-import fallback from './fallback.js';
+import fallback, { typeOfAV } from './fallback.js';
 import json from './json.js';
 import local, { localOf } from './local.js';
 import strings, { findAppends } from './strings.js';
@@ -1604,7 +1604,8 @@ export class Body {
     this.line('}');
   }
 
-  receiver(i) {
+  // asks: what comes next asks for the kind of value
+  receiver(i, asks = false) {
     const v = this.val(i.a[0]);
     const likely = this.fast ? this.a.likely(v.av, i, /elem/.test(i.op) ? this.av(i.a[1]) : undefined) : v.av;
     if (likely !== v.av && !likely.o.length) {
@@ -1625,9 +1626,10 @@ export class Body {
       }
       return { av: likely, rep: 'ref', code };
     }
-    // general code checks this itself
-    if (v.av.f & NIL && !(v.av.f & O)) this.throwNil(v, i);
     const av = withFlags(v.av, ~NIL);
+    // general code finds this out itself
+    if (asks && v.rep === 'box' && v.av.f & NIL && av.o.some(x => !isTyped(x)) && typeOfAV(av) === null && !buffers(av)) return v;
+    if (v.av.f & NIL && !(v.av.f & O)) this.throwNil(v, i);
     if (!av.f && av.o.length && av.o.every(isTyped)) return { av, rep: 'ref', code: this.em.conv({ ...v, av }, 'ref') };
     return { ...v, av };
   }
@@ -1769,7 +1771,7 @@ export class Body {
 
   getprop(i, key = i.x) {
     if (!this.isConst(i.a[0]) && this.hit(i.a[0])) return this.ofHit(i);
-    let o = this.receiver(i);
+    let o = this.receiver(i, !isPrivate(key));
     if (isBot(o.av)) return;
     const view = key === 'length' && this.used.has(i) && !this.known(i) ? this.viewOf(i) : null;
     if (view && !view.bytes && (this.clean || !view.kind && !o.av.f)) {
@@ -1858,7 +1860,7 @@ export class Body {
     if (isBot(f.av)) { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot set property ${keyText(key)} of ${this.inWords(of)} which has only a getter`)); return; }
     this.callValue(i, f, self, [ v ], r => { if (r.effect) this.line(r.code + ';'); });
   }
-  setprop(i, key = i.x, v = this.val(i.a[1]), o = this.receiver(i)) {
+  setprop(i, key = i.x, v = this.val(i.a[1]), o = this.receiver(i, !isPrivate(key))) {
     if (isBot(o.av)) return;
     if (isPrivate(key)) { o = this.ownPrivate(o, key); if (isBot(o.av)) return; }
     const grows = i.op === 'setprop' && this.appendOf(i), rope = grows?.general;
@@ -2015,7 +2017,7 @@ export class Body {
     return k.av.o.some(isTyped) ? this.primitive(i, k, 'string') : k;
   }
   anyelem(i) {
-    const o = this.receiver(i);
+    const o = this.receiver(i, true);
     if (isBot(o.av)) return;
     const k = this.key(i, i.a[1]);
     if (this.appendOf(i)) return this.ropeGet(i, o, k);
@@ -2168,7 +2170,7 @@ export class Body {
     if (rep === 'ti' && !this.whole(v.av)) this.line(`if (${v.av.f & I ? `!ISI(${code}) && ` : ''}ELKIND(${els}) & INTS) ELKIND(${els}) &= ~INTS;`);
   }
   anysetelem(i) {
-    const o = this.receiver(i), v = this.val(i.a[2]);
+    const o = this.receiver(i, true), v = this.val(i.a[2]);
     if (isBot(o.av)) return;
     const k = this.key(i, i.a[1]), grows = this.appendOf(i);
     if (grows) return this.ropeSet(i, o, grows, k);
