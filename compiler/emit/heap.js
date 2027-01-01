@@ -22,12 +22,43 @@ export const PUSH_SUM = `static PORF_COLD void arr_push_sum(u32 a, i64 x) {
   if (x != (int)x && ELKIND(e) & INTS) ELKIND(e) &= ~INTS;
   LEN(a) = n + 1;
 }`;
+
+const few = (head, alloc) => `static inline ${head} {
+  const u32 cap = (size - 24) / (kind == EL4 || kind == ELREF ? 4 : 8), a = ${alloc}, e = a + 16;
+  SETCID(a, cid); LEN(a) = len; CAP(a) = cap; ELS(a) = e;
+  M(Raw, e, 0) = ELS_TAG | INSIDE | kind | (kind == EL8 && !len ? INTS : 0);
+  els_clear(e, kind, cap);
+  return a;
+}`;
 // what x is in isn't freed before this
 export const KEEP = `#if PORF_GC_ENABLED && !defined(__TINYC__)
 #define KEEP(x) __asm__ volatile("" : : "r"(x))
 #else
 #define KEEP(x) ((void)0)
 #endif`;
+// for loops: where the next one of a size will be is guessed, it doesn't wait for what the one before stored
+export const NEXT = `#if PORF_GC_ENABLED
+#define NEXT_AT(size) porf_gc_active[((size) - 1) >> 4].cur
+#ifdef __TINYC__
+#define AS_BRANCH(x) ((void)0)
+#else
+#define AS_BRANCH(x) __asm__ volatile("" : "+r"(x))
+#endif
+static inline __attribute__((always_inline)) u32 ALLOC_NEXT(u32 size, u32 *next) {
+  struct porf_gc_window *w = &porf_gc_active[(size - 1) >> 4];
+  const u32 cur = w->cur, n = (size + 15) & ~15u;
+  u32 p = *next;
+  if (UNLIKELY(p != cur)) { p = cur; AS_BRANCH(p); }
+  if (LIKELY(p < w->end)) { w->cur = p + n; porf_gc_kinds[p >> 4] = porf_gc_kind_for_type(${TYPES.__porffor_typed}); }
+    else p = porf_alloc_slow(n, ${TYPES.__porffor_typed});
+  *next = p + n;
+  return p;
+}
+#else
+#define NEXT_AT(size) 0
+#define ALLOC_NEXT(size, next) ALLOC(size)
+#endif
+${few('__attribute__((always_inline)) u32 arr_next(u32 cid, u32 kind, u32 len, u32 size, u32 *next)', 'ALLOC_NEXT(size, next)')}`;
 
 const tag = type => 0xFFF8000000000000n | BigInt(type) << 43n;
 export const boxBits = (type, payload = 0) => tag(type) | BigInt(payload >>> 0);
@@ -690,13 +721,7 @@ static u32 els_new(u32 kind, u32 cap) {
   return p;
 }
 // with its elements in one block of that size
-static inline u32 arr_few(u32 cid, u32 kind, u32 len, u32 size) {
-  const u32 cap = (size - 24) / (kind == EL4 || kind == ELREF ? 4 : 8), a = ALLOC(size), e = a + 16;
-  SETCID(a, cid); LEN(a) = len; CAP(a) = cap; ELS(a) = e;
-  M(Raw, e, 0) = ELS_TAG | INSIDE | kind | (kind == EL8 && !len ? INTS : 0);
-  els_clear(e, kind, cap);
-  return a;
-}
+${few('u32 arr_few(u32 cid, u32 kind, u32 len, u32 size)', 'ALLOC(size)')}
 // size: more than four words when it has properties
 static u32 arr_new(u32 cid, u32 size, u32 kind, u32 len, u32 cap) {
   if (size == 16 && cap <= (kind == EL4 || kind == ELREF ? 32 : 16)) return arr_few(cid, kind, len, (24 + cap * (kind == EL4 || kind == ELREF ? 4 : 8) + 15) & ~15u);

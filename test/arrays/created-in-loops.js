@@ -12,6 +12,30 @@ for (let i = 0; i < N; i++) list.push((i * 7919) % 101);
   same('the same list twice', recs(a, a, Z + 30), '2142 16: 0 4101 8202 2203 6304 305 4406 8507 2508 6609 610 4711 312 1013 14 4115 8216 2217 2218 6319 320 4421 8522 2523 6624 6625 626 4727 328 1029');
 }
 {
+  // others of the same size are made by what the loop calls and by loops in it
+  const more = (n, last) => { let t = last; for (let i = 0; i < n; i++) t = { v: i, next: t }; return t; };
+  const mix = n => {
+    const a = [], b = [], c = []; let t = null;
+    for (let i = 0; i < n; i++) { a.push({ v: i, w: i * 2 }); if (i % 3 === 0) t = more(i & 3, t); b.push([ i, i + 1 ]); for (let j = 0; j < (i & 3); j++) { c.push({ v: j, w: i }); if (j === 1) b.push([ j, i ]); } }
+    let s = ''; for (let z = 0; t && z < 50; t = t.next, z++) s += t.v;
+    return `${s} ${a.map(x => x.v + x.w).join(' ')} | ${b.map(x => x[0] * 100 + x[1]).join(' ')} | ${c.map(x => x.v * 100 + x.w).join(' ')}`;
+  };
+  same('one size', mix(Z + 17), '210010210 0 3 6 9 12 15 18 21 24 27 30 33 36 39 42 45 48 | 1 102 203 102 304 103 405 506 607 106 708 107 809 910 1011 110 1112 111 1213 1314 1415 114 1516 115 1617 | 1 2 102 3 103 203 5 6 106 7 107 207 9 10 110 11 111 211 13 14 114 15 115 215');
+  // and texts and lists that grow take some
+  const texts = (n, r) => {
+    const out = [], far = []; let u = '';
+    for (let i = 0; i < n; i++) {
+      const o = { v: i, w: i + 1 }, s = 't' + i, t = 'some letters ' + i, p = { a: i, b: 1, c: 2, d: 3, e: i * 2 };
+      u += s; out.push(o, { v: s.length, w: t.length }); r.push(i);
+      far.push({ a: p.e, b: u.length, c: i, d: 4, e: 5 }, p);
+      if (i % 5 === 1) { const l = []; for (let j = 0; j < i; j++) l.push(j * 3); out.push({ v: l.length, w: l[i - 1] }); }
+      out.push({ v: ('quite a few more letters than that ' + i).length, w: -i });
+    }
+    return `${u} ${r.length}: ${out.map(o => o.v * 100 + o.w).join(' ')} | ${far.map(o => o.a + o.b * 10 + o.c + o.d * 100 + o.e).join(' ')}`;
+  };
+  same('between texts', texts(Z + 14, [ 5 ]), 't0t1t2t3t4t5t6t7t8t9t10t11t12t13 15: 1 214 3600 102 214 100 3599 203 214 3598 304 214 3597 405 214 3596 506 214 3595 607 214 615 3594 708 214 3593 809 214 3592 910 214 3591 1011 315 3690 1112 315 1130 3689 1213 315 3688 1314 315 3687 | 425 312 448 315 471 318 494 321 517 324 540 327 563 330 586 333 609 336 632 339 665 342 698 345 731 348 764 351');
+}
+{
   const range = (n, f) => { const r = []; for (let i = 0; i < n; i++) r.push(i * f & 1023); return r; };
   const sum = n => { let last = null, t = 0; for (let k = 0; k < 4; k++) { const from = range(n, k + 3); for (let i = 0; i < from.length; i++) last = { v: from[i], k, of: i & 127 ? last : null }; for (let o = last; o; o = o.of) t = (t * 31 + o.v + o.k) | 0; } return t; };
   same('only the loop has the list, while garbage is collected', String(sum(Z + 400000)), '1163075456');

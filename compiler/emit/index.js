@@ -10,7 +10,7 @@ import { TYPES } from '../types.js';
 import { C, packedList } from './c.js';
 import { single } from '../library/annotations.js';
 import { BLOCK, boxOf, wordOf } from '../bigint.js';
-import typedHeap, { boxBits, hex, UNDEF_NUM, EL, ELS_TAG, INTS, GAPS, OLD, PUSH_SUM, KEEP } from './heap.js';
+import typedHeap, { boxBits, hex, UNDEF_NUM, EL, ELS_TAG, INTS, GAPS, OLD, PUSH_SUM, KEEP, NEXT } from './heap.js';
 import { emitNative, finding, rejoin } from './natives.js';
 import { told } from './told.js';
 import intrinsics, { repOf } from './intrinsics.js';
@@ -693,7 +693,7 @@ export class Body {
     this.temps = 0;
     this.fast = slow !== null;
     // all are set here so objects have one shape
-    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.catches = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.heldIn = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
+    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.catches = this.tracked = this.folded = this.loops = this.depths = this.views = this.fresh = this.extended = this.growing = this.heldIn = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
     this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.spots = this.unsure = this.passed = this.small = this.tests = this.places = this.laters = this.part = this.handlers = this.tested = this.entering = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
@@ -719,7 +719,7 @@ export class Body {
     const b = new Body(this.em, this.c, this.v, this.slow);
     b.reps = this.reps; b.lows = this.lows; b.words = this.words; b.wides = this.wides; b.chars = this.chars; b.slices = this.slices; b.hits = this.hits; b.made = this.made; b.exits = this.exits; b.temps = this.temps; b.fast = this.fast;
     b.f = this.f; b.first = this.first; b.used = this.used; b.at = this.at; b.out = this.out; b.liveIn = this.liveIn; b.catches = this.catches;
-    b.tracked = this.tracked; b.folded = this.folded; b.loops = this.loops; b.depths = this.depths; b.views = this.views; b.extended = this.extended;
+    b.tracked = this.tracked; b.folded = this.folded; b.loops = this.loops; b.depths = this.depths; b.views = this.views; b.fresh = this.fresh; b.extended = this.extended;
     b.growing = this.growing; b.heldIn = this.heldIn; b.spares = this.spares; b.tried = this.tried; b.tabled = this.tabled; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
     b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
     b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on; b.handed = this.handed; b.starts = this.starts;
@@ -1163,6 +1163,7 @@ export class Body {
       return false;
     };
     const calm = [ ...loops ].filter(([ , set ]) => [ ...set ].every(b => b.ins.every(i => !this.v.vals[i.id] || quiet(i, set)))).sort((x, y) => y[1].size - x[1].size);
+    this.findFresh(calm);
     const nameOf = base => base.op !== 'getvar' || base.variable || this.isConst(base) ? base.id : base.id + 'v';
     for (const [ h, set ] of calm) {
       const around = this.views.get(h) ?? null, list = new Map(), had = base => around?.list.has(base);
@@ -1216,6 +1217,39 @@ export class Body {
   }
   // something new, without running any code of the program
   makes(i) { return /^(object|array|closure|regexp|(new|make|copy)env)$/.test(i.op) || i.op === 'rt' && i.x.name === 'room'; }
+  // for what loops make, a variable with where the next one of that size probably goes
+  findFresh(loops) {
+    this.fresh = new Map();
+    for (const [ h, set ] of loops) if (!this.fresh.has(h)) {
+      const sizes = new Map(), loop = { header: h, set, sizes };
+      for (const b of set) for (const i of b.ins) if (this.v.vals[i.id] && this.makes(i)) {
+        const n = this.takes(i) + 15 & ~15;
+        if (n && n <= 256) sizes.set(n, `a${h.id}_${n}`);
+      }
+      if (sizes.size) for (const b of set) this.fresh.set(b, loop);
+    }
+  }
+  // the size of what i makes, 0 when that takes another way
+  takes(i) {
+    const env = i.op.endsWith('env'), c = env ? this.a.rootEnv(this.av(i)) : this.av(i).o[0];
+    if (env) return this.layout.dynamic(c) && !this.c.ssa.none.has(i) ? c.size : 0;
+    if (c.kind !== 'array') return this.homes?.has(i) ? 0 : c.size;
+    return i.op === 'rt' ? this.blockOf(c, 0, true) : this.sameLists(c, i.a.map(x => this.av(x))) ? c.size : this.blockOf(c, i.a.length);
+  }
+  guesses(from, to) {
+    const loop = this.fresh?.get(to);
+    if (loop?.header !== to || loop.set.has(from)) return '';
+    this.em.needs(NEXT);
+    return [ ...loop.sizes ].map(([ n, name ]) => `${name} = NEXT_AT(${n}); `).join('');
+  }
+  nextOf(size) {
+    const name = this.fresh?.get(this.at?.b)?.sizes.get(size + 15 & ~15);
+    if (name) this.em.needs(NEXT);
+    return name;
+  }
+  newBlock(size) { const next = this.nextOf(size); return next ? `ALLOC_NEXT(${size}, &${next})` : `ALLOC(${size})`; }
+  // a new one of that class
+  newOne(c, to) { this.line(this.nextOf(c.size) ? `${to} = ${this.newBlock(c.size)}; SETCID(${to}, ${c.cid});${this.em.starting(c, to)}` : `${to} = ${this.em.allocator(c)}();`); }
   // whether the collector may run meanwhile
   allocates(i) {
     if (this.makes(i) || this.resized(i)) return true;
@@ -2841,7 +2875,7 @@ export class Body {
       case 'newenv': {
         const d = this.a.rootEnv(this.av(i)), p = this.av(i.a[0]);
         if (!this.layout.dynamic(d) || this.c.ssa.none.has(i)) return;
-        this.line(`v${i.id} = ALLOC(${d.size}); SETCID(v${i.id}, ${d.cid}); M(Env, v${i.id}, 4) = ${p ? this.envRef(i.a[0]) : 0};`);
+        this.line(`v${i.id} = ${this.newBlock(d.size)}; SETCID(v${i.id}, ${d.cid}); M(Env, v${i.id}, 4) = ${p ? this.envRef(i.a[0]) : 0};`);
         this.initEnv(i, d);
         return;
       }
@@ -2856,7 +2890,7 @@ export class Body {
           const code = none ? em.literal(UNDEF, rep) : this.as(x, rep, g.av);
           vals.push(`M(G${g.id}, ${v}, ${s.off}) = ${none || this.isConst(x) || /^v\d+$/.test(code) ? code : this.temp(CTYPE[rep], code)};`);
         }
-        this.line(`${v} = ALLOC(${d.size}); SETCID(${v}, ${d.cid}); M(Env, ${v}, 4) = ${this.av(i.a[1]) ? this.envRef(i.a[1]) : 0};`);
+        this.line(`${v} = ${this.newBlock(d.size)}; SETCID(${v}, ${d.cid}); M(Env, ${v}, 4) = ${this.av(i.a[1]) ? this.envRef(i.a[1]) : 0};`);
         for (const x of vals) this.line(x);
         if (some) this.line('}');
         return;
@@ -2864,7 +2898,7 @@ export class Body {
       case 'copyenv': {
         const d = this.a.rootEnv(this.av(i));
         if (!this.layout.dynamic(d) || this.c.ssa.none.has(i)) return;
-        this.line(`v${i.id} = ALLOC(${d.size}); memcpy(P(v${i.id}, 0), P(v${i.a[0].id}, 0), ${d.size});`);
+        this.line(`v${i.id} = ${this.newBlock(d.size)}; memcpy(P(v${i.id}, 0), P(v${i.a[0].id}, 0), ${d.size});`);
         // a text can't grow in both
         for (const s of d.slots) { const g = this.layout.group(s); if (g.grows) this.line(`${this.layout.repOf(g) === 'jv' ? 'porf_' : ''}str_seal(M(G${g.id}, v${i.id}, ${s.off}));`); }
         return;
@@ -2949,7 +2983,7 @@ export class Body {
         const c = this.av(i).o[0];
         if (!isTyped(c)) return this.genericObject(i);
         const home = this.homes?.get(i), obj = home ? this.makeLocal(home, c).code : 'v' + i.id;
-        if (!home) this.line(`${obj} = ${em.allocator(c)}();`);
+        if (!home) this.newOne(c, obj);
         const marks = em.marksOf(c, k => i.x.keys.includes(k));
         if (marks) this.store(c.marks, obj, this.layout.group(c.marks).off, em.constV(marks));
         let n = 0;
@@ -2969,7 +3003,7 @@ export class Body {
       case 'regexp': {
         const c = this.av(i).o[0];
         if (!isTyped(c)) return this.genericRegexp(i);
-        this.line(`v${i.id} = ${em.allocator(c)}();`);
+        this.newOne(c, 'v' + i.id);
         const f = this.a.field(c, 'lastIndex');
         if (f.stored) this.store(f, 'v' + i.id, this.layout.group(f).off, em.constV(0));
         return;
@@ -2982,20 +3016,21 @@ export class Body {
     }
     this.general(i);
   }
+  allKnown(all) { return all.every(v => this.layout.isConst(v) && !v.sym && (constOf(v) || isTyped(v.o[0]))); }
+  // whether all lists a literal makes have the same elements, which never change
+  sameLists(c, all) { return (all.length > 0 || !c.grows) && !c.stored && !c.resized && !c.rewritten && this.allKnown(all); }
   // more: room for that many more
   literalArray(c, values, to, more = null) {
-    const { em } = this, n = values.length, rep = em.rep(c.elem);
-    const fixed = values.every(v => this.layout.isConst(v.av) && !v.av.sym && (constOf(v.av) || isTyped(v.av.o[0])));
-    if ((n || !c.grows) && !more && !c.stored && !c.resized && !c.rewritten && fixed) {
-      // elements that never change are shared
+    const { em } = this, n = values.length, rep = em.rep(c.elem), all = values.map(v => v.av);
+    if (!more && this.sameLists(c, all)) {
       const e = em.image.elements(values.map(v => em.image.valueOf(v.av)), rep);
-      this.line(`${to} = ALLOC(${c.size}); SETCID(${to}, ${c.cid}); LEN(${to}) = ${n}; CAP(${to}) = 0; ELS(${to}) = IMG + ${e};`);
+      this.line(`${to} = ${this.newBlock(c.size)}; SETCID(${to}, ${c.cid}); LEN(${to}) = ${n}; CAP(${to}) = 0; ELS(${to}) = IMG + ${e};`);
       return this.initMore(c, to);
     }
     const made = this.kindOf(c, values);
     this.line(`${to} = ${more ? `arr_new(${c.cid}, ${c.size}, ${made.kind}, ${n}, ${n} + ${more})` : this.newArray(c, n, undefined, made.kind)};`);
     this.initMore(c, to);
-    if (n >= 32 && fixed) this.line(`memcpy(P(ELS(${to}), 8), P(IMG + ${em.image.elements(values.map(v => em.image.valueOf(v.av)), rep)}, 8), ${n * SIZE[rep]});`);
+    if (n >= 32 && this.allKnown(all)) this.line(`memcpy(P(ELS(${to}), 8), P(IMG + ${em.image.elements(values.map(v => em.image.valueOf(v.av)), rep)}, 8), ${n * SIZE[rep]});`);
     else if (n) this.fill(c, to, made.values);
   }
   fill(c, arr, values) {
@@ -3009,9 +3044,14 @@ export class Body {
     const asked = new Map(rest.map(v => [ v, { av: v.av, rep, code: this.temp('u64', this.em.conv(v, rep)) } ]));
     return { kind: `${kind} | ${rest.length ? `(${[ ...asked.values() ].map(v => `ISI(${v.code})`).join(' && ')} ? INTS : 0)` : 'INTS'}`, values: values.map(v => asked.get(v) ?? v) };
   }
-  newArray(c, n, grows = c.grows || c.resized, kind = KIND[this.em.rep(c.elem)]) {
+  // the size of one with its elements in the same block, if they are
+  blockOf(c, n, grows = c.grows || c.resized) {
     const w = SIZE[this.em.rep(c.elem)], size = 24 + (grows ? Math.max(n + (n >> 1) + 1, 40 / w) : n) * w + 15 & ~15;
-    return c.size === 16 && size <= 160 ? `arr_few(${c.cid}, ${kind}, ${n}, ${size})` : `arr_new(${c.cid}, ${c.size}, ${kind}, ${n}, ${n + (n & 1) || 4})`;
+    return c.size === 16 && size <= 160 ? size : 0;
+  }
+  newArray(c, n, grows, kind = KIND[this.em.rep(c.elem)]) {
+    const size = this.blockOf(c, n, grows), next = this.nextOf(size), given = `${c.cid}, ${size ? '' : `${c.size}, `}${kind}, ${n}`;
+    return next ? `arr_next(${given}, ${size}, &${next})` : size ? `arr_few(${given}, ${size})` : `arr_new(${given}, ${n + (n & 1) || 4})`;
   }
   initMore(c, obj) { if (c.more) this.line(`M(${this.em.struct(c.more)}, ${obj}, ${this.layout.group(c.more).off}) = JV_UNDEFINED_BITS;`); }
   typedArray(c, values, room = null) {
@@ -3028,7 +3068,7 @@ export class Body {
     const own = this.layout.fieldsOf(c), made = c.fn.prototyped ? own.find(f => f.name === 'prototype' && f !== c.more) : null;
     // first, the collector reads what is in the function's slots as soon as something else is allocated
     const p = made ? this.a.protoOf(c) : null, t = made && this.temp('u32', `${this.em.allocator(p)}()`);
-    this.line(`v${i.id} = ALLOC(${c.size}); SETCID(v${i.id}, ${c.cid}); M(Env, v${i.id}, 4) = ${env};`);
+    this.line(`v${i.id} = ${this.newBlock(c.size)}; SETCID(v${i.id}, ${c.cid}); M(Env, v${i.id}, 4) = ${env};`);
     for (const f of own) {
       const g = this.layout.group(f), rep = this.layout.repOf(g);
       if (f === made) {
@@ -3095,7 +3135,7 @@ export class Body {
       if (code !== 'v' + p.id) moves.push([ this.ctype(p), 'v' + p.id, code ]);
     }
     moves.push(...this.bring(to, k));
-    const region = this.views.get(to), enters = region?.header === to && !region.set.has(from), enter = first + (enters ? this.setViews(region, region.own) + ' ' : '') + (this.callees.size ? this.readCallees(from, to) : '');
+    const region = this.views.get(to), enters = region?.header === to && !region.set.has(from), enter = first + (enters ? this.setViews(region, region.own) + ' ' : '') + this.guesses(from, to) + (this.callees.size ? this.readCallees(from, to) : '');
     const clean = enters ? region.twice : !!this.clean?.set.has(to), [ keep, test ] = this.tests?.size && this.loops.has(to) && !this.loops.get(to).has(from) ? this.testOf(to, clean) : [ '', '' ];
     const go = `${keep}${test && `if (UNLIKELY(!(${test}))) goto Lb${to.id}; `}goto ${clean ? 'La' : 'Lb'}${to.id};`;
     if (!moves.length) return enter || keep || test ? `{ ${enter}${go} }` : go;
@@ -3279,6 +3319,7 @@ export class Body {
     for (const [ type, names ] of vars) out.push(`${type} ${names.join(', ')};`);
     for (const h of new Set(this.homes?.values())) if (!h.given) out.push(`u64 ${h.code}[${h.size / 8}];`);
     for (const { n, p, m, c, w } of new Set([ ...new Set(this.views.values()) ].flatMap(x => [ ...x.list.values() ]))) out.push(`u32 ${n}; char *${p};${m ?? w ? ` u32 ${m ?? w};` : ''}${c ? ` u32 ${c};` : ''}`);
+    for (const { sizes } of new Set(this.fresh?.values())) out.push(`u32 ${[ ...sizes.values() ].map(x => `${x} = 0`).join(', ')};`);
     for (const h of this.keeps) out.push(`int k${h.id} = 0;`);
     for (const [ b, s ] of this.c.mem) if (!isBot(s.av)) {
       const rep = argRep(s.av, !!s.nz), start = s.av.f & U ? ` = ${this.em.conv(this.em.constV(undefined), rep, s.av)}` : '';

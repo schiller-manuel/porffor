@@ -390,7 +390,7 @@ export default B => {
       this.link.uses(TYPES.array);
       return { av, rep: 'box', code: `(${ARRAY_B} | ${this.temp('u32', `porf_arr_new(0, ${room()})`)})` };
     }
-    const code = this.temp('u32', `ALLOC(${c.size})`);
+    const code = this.temp('u32', this.newBlock(c.size));
     this.line(`SETCID(${code}, ${c.cid}); LEN(${code}) = 0; CAP(${code}) = 0; ELS(${code}) = IMG + ${this.em.image.nothing(this.em.rep(c.elem))};`);
     this.initMore(c, code);
     return { av, rep: 'ref', code };

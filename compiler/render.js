@@ -48,7 +48,7 @@ const CALLS = [ 'porf_call_dynamic', 'porf_call_dynamic_arr', 'porf_call_args', 
 const MATCHER_BYTES = 48 * 1024;
 
 // what C calls without anything being thrown
-const CALM = /^(if|for|while|switch|return|sizeof|[MP]|(UN)?LIKELY|J?IS[A-Z]+|[BUT]D|JUD|DB|B[ILN]|BNU|LOCAL|CID|S?LEN|CAP(_ALONE)?|ELS|ELKIND|WB[AES]?|PORF_IN_MEMORY|porf_try_(save|ensure)|[pu][kp]_\w+|new\d+_\w+|ALLOC|KEEP|arr_few|str_new|put_int|int_len|STR_B|js_pow|porf_(box|box_num|pack|unpack)|__builtin_\w+|fabs|floor|ceil|trunc|sqrt)$/;
+const CALM = /^(if|for|while|switch|return|sizeof|[MP]|(UN)?LIKELY|J?IS[A-Z]+|[BUT]D|JUD|DB|B[ILN]|BNU|LOCAL|CID|S?LEN|CAP(_ALONE)?|ELS|ELKIND|WB[AES]?|PORF_IN_MEMORY|porf_try_(save|ensure)|[pu][kp]_\w+|new\d+_\w+|ALLOC(_NEXT)?|NEXT_AT|KEEP|arr_few|arr_next|str_new|put_int|int_len|STR_B|js_pow|porf_(box|box_num|pack|unpack)|__builtin_\w+|fabs|floor|ceil|trunc|sqrt)$/;
 
 const UNIT_HEAD = '#define PORF_SET_ONCE const\n#include "porf.h"\n';
 
