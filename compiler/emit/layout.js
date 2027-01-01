@@ -408,9 +408,9 @@ export class Layout {
       c.taken = [];
       this.types.push(c);
     }
-    // the same offset in all their classes, wide ones first
+    // the same offset in all their classes, wide ones first, then as the program makes them
     const groups = new Map();
-    for (const c of this.types) for (const f of this.fieldsOf(c)) {
+    for (const c of this.types) for (const f of this.inOrder(c)) {
       const g = this.group(f);
       if (!groups.has(g)) groups.set(g, new Set());
       groups.get(g).add(c);
@@ -461,6 +461,13 @@ export class Layout {
   }
 
   dynamic(e) { e = this.a.rootEnv(e); return !!e && (!e.env || !!e.shared); }
+  // neighbours are used together, the analysis can have met them in another order
+  inOrder(c) {
+    const at = new Map();
+    for (const k of [ ...c.insts[0]?.props.keys() ?? [], ...c.keys ?? [] ]) if (!at.has(k)) at.set(k, at.size);
+    const place = f => at.get(f.name) ?? at.size;
+    return this.fieldsOf(c).sort((x, y) => place(x) - place(y));
+  }
   fieldsOf(c) {
     const out = [];
     if (c.kind !== 'array') for (const f of c.fields.values()) if (f.exists && f.stored) out.push(f);
