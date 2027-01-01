@@ -7,6 +7,7 @@ import { tries, isSteady } from '../analyze/build.js';
 import { regexOf } from '../analyze/natives.js';
 import { C, num32, piece } from './c.js';
 import { hashOf } from './general.js';
+import { dropped, unreadBy, handOn } from './unread.js';
 import { valueRep } from './layout.js';
 import { TYPES } from '../types.js';
 
@@ -189,8 +190,13 @@ const hasAccessor = (o, key) => {
 
 // s += x, found for the whole program first as every other read has to know
 export const findAppends = em => {
-  const { a, layout } = em;
+  const { a, layout } = em, giving = new Set(); // what gives the text as well, see unread.js
+  let unread;
   for (const c of new Set(a.clones.values())) {
+    const add = info => {
+      if (info.given && !giving.has(c)) { giving.add(c); c.unread = { appends: [], c: null }; }
+      for (const i of [ info.get, info.sum, info.set ]) if (info.given) c.unread.appends.push([ i, info ]); else (c.appends ??= new Map()).set(i, info);
+    };
     if (c.ssa.ops.has('bin')) for (const i of c.ssa.instrs) {
       if (!c.reach[i.b.id] || i.op !== 'bin' || i.x !== '+') continue;
       const kept = c.vals[i.id].f & S ? keptIn(c, i) : null;
@@ -198,20 +204,19 @@ export const findAppends = em => {
         const slot = a.varSlot(c.vals[kept.a[0].id], kept.x);
         if (!layout.isConst(slot.av) && slot.off !== undefined && /^(box|jv)$/.test(layout.repOf(layout.group(slot))) && comesBack(i)) layout.group(slot).grows = true;
       }
-      const uses = usesOf(i), to = uses[0];
-      if (uses.length !== 1) continue;
+      const [ to, ...more ] = usesOf(i), given = more.length > 0;
+      if (!to || given && !(dropped(c, more, true) && (unread ??= unreadBy(a)).has(c))) continue;
       if (!/^set(var|prop|elem)$/.test(to.op) || to.a.at(-1) !== i || !storedNext(i, to)) continue;
       const from = uncopied(leftmost(c.vals, i));
       if (from.uses.length !== 1 || from.op !== to.op.replace('set', 'get') || !sameAs(from.a[0], to.a[0])) continue;
       if (to.op === 'setelem') {
         const o = c.vals[to.a[0].id], k = c.vals[to.a[1].id];
         if (from.a[1] !== to.a[1] || !addsTo(to) || !(k.f & (S | O | NUM)) || k.o.length || o.o.some(isTyped) || !(o.f & O) && !o.o.some(x => x.loose && !x.realm) || !(c.vals[from.id].f & S) || uncopied(i.a[0]) !== from) continue;
-        const info = { get: from, sum: i, set: to, general: true, key: to.a[1] };
-        (c.appends ??= new Map()).set(from, info).set(i, info).set(to, info);
+        add({ get: from, sum: i, set: to, general: true, key: to.a[1], given });
         continue;
       }
       if (from.x !== to.x) continue;
-      const info = { get: from, sum: i, set: to, general: false };
+      const info = { get: from, sum: i, set: to, general: false, given };
       if (to.op === 'setvar') {
         if (!isSum(c.vals, i) && !maybeSum(c.vals, i)) continue;
         const slot = a.varSlot(c.vals[to.a[0].id], to.x);
@@ -231,9 +236,10 @@ export const findAppends = em => {
         }
         if (info.own) for (const g of groups) g.grows = true;
       }
-      (c.appends ??= new Map()).set(from, info).set(i, info).set(to, info);
+      add(info);
     }
   }
+  if (giving.size) handOn(giving, unread);
 };
 
 export default (B, E) => {

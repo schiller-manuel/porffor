@@ -207,6 +207,7 @@ export class Clone {
     this.nz = this.fast = this.sig = this.custom = this.generic = this.slowFunc = this.sums = this.restCls = this.appends = this.general = this.checks = this.given = this.adds = undefined;
     this.locals = this.lents = this.lent = this.filled = this.whole = undefined; // see emit/local.js
     this.narrowed = this.kinds = this.suffix = undefined; // see emit/narrow.js
+    this.unread = this.mute = undefined; // see emit/unread.js
     this.open = this.awake = this.argcs = this.large = this.often = this.adopts = this.eager = false;
     this.all = null; // what is in its arguments object
     this.secrets = null; // arguments that are symbols nobody else sees, by index

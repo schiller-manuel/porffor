@@ -34,6 +34,7 @@ import early from './early.js';
 import narrow from './narrow.js';
 import words from './words.js';
 import numbers from './numbers.js';
+import unread from './unread.js';
 
 export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL4', i64: 'EL8', f64: 'EL8', ti: 'EL8', bi: 'EL8', bu: 'EL8' };
 const IRT = { __proto__: null, b: C.i32, i32: C.i32, ref: C.u32, i64: C.i64, f64: C.f64, ti: C.u64, big: C.u64, bi: C.i64, bu: C.u64, box: C.u64, slice: 'slice' };
@@ -471,7 +472,7 @@ export class Emitter {
       if (fn.rest !== null && this.restOf(c)) p.push({ name: '#rest', rep: isTyped(this.restOf(c)) ? 'ref' : 'box', kind: 'rest' });
       if (c.all && this.allOf(c)) p.push({ name: '#all', rep: isTyped(this.allOf(c)) ? 'ref' : 'box', kind: 'all' });
       if (c.lent?.includes('r')) p.push({ name: '#r', rep: 'ref', kind: 'out', slot: c.ret, local: true });
-      sig.ret = isBot(c.ret.av) || layout.isConst(c.ret.av) || fn.program || c.filled ? null : argRep(c.ret.av, !!c.ret.nz);
+      sig.ret = isBot(c.ret.av) || layout.isConst(c.ret.av) || fn.program || c.filled || c.mute ? null : argRep(c.ret.av, !!c.ret.nz);
       sig.wide = sig.ret === 'box' && ((c.ret.av.f & (O | BIG | SYM)) !== 0 || this.returnsSum(c));
       for (const x of p) x.type = x.local ? 'u64*' : x.jsval ? C.jsval : IRT[x.rep];
     }
@@ -1478,7 +1479,7 @@ export class Body {
   }
   operandsOf(i) {
     if (i.op === 'rt' && (i.x.name === 'iterstep' || i.x.name === 'itervalue') && !this.counts(i.a[0])) return [ i.a[0] ];
-    if (this.c.ssa.none.has(i)) return [];
+    if (this.c.ssa.none.has(i) || i.op === 'ret' && this.c.mute) return [];
     if (this.readBefore(i)) return [ ...i.a, i.x.first ];
     if (i.op === 'makeenv') return this.layout.dynamic(this.av(i)) ? [ ...this.c.ssa.maybe.has(i.a[0]) ? [ i.a[0] ] : [], i.a[1], ...this.startsWith(i).map(([ , x ]) => x) ] : [];
     // what it was compared with is only for the analysis, and may be known on one of the ways here
@@ -2285,9 +2286,9 @@ export class Body {
       const own = x.native === 'Function.prototype.bind' ? a.binderFor(this.c, i, thisv.av, args.map(x => x.av)) : a.library(this.c, i, x.native, thisv.av, args.map(x => x.av), !!opts.isNew);
       if (own) {
         const maker = a.maker(x.native, opts.isNew);
-        return this.callTarget(i, own, em.constV(undefined), maker ? { av: maker, rep: 'box', code: em.literal(maker, 'box') } : thisv, args, done);
+        return this.callTarget(i, own, em.constV(undefined), maker ? { av: maker, rep: 'box', code: em.literal(maker, 'box') } : thisv, args, done, { ignored: opts.ignored });
       }
-      if (x.native === 'Function.prototype.call') return this.callValue(i, thisv, args[0] ?? em.constV(undefined), args.slice(1), done);
+      if (x.native === 'Function.prototype.call') return this.callValue(i, thisv, args[0] ?? em.constV(undefined), args.slice(1), done, { ignored: opts.ignored });
       const from = slicesArgs(x.native, thisv.av, args.map(x => x.av));
       if (from !== null) {
         const [ to ] = this.av(i).o, typed = isTyped(to);
@@ -2295,14 +2296,14 @@ export class Body {
       }
       if (x.native === 'Function.prototype.apply') {
         const self = args[0] ?? em.constV(undefined), list = args[1];
-        return !list || !(list.av.f & ~NIL) && !list.av.o.length ? this.callValue(i, thisv, self, [], done) : this.callList(i, thisv, self, this.applied(list), done);
+        return !list || !(list.av.f & ~NIL) && !list.av.o.length ? this.callValue(i, thisv, self, [], done, { ignored: opts.ignored }) : this.callList(i, thisv, self, this.applied(list), done);
       }
       return done(emitNative(this, i, x.native, thisv, args, !!opts.isNew));
     }
     if (x.kind !== 'func') { this.line(this.throwText('TypeError', 'value is not a function')); return; }
     if (opts.list) args = this.spread(opts.list, x.fn);
     if (!opts.isNew && !opts.isSuper && x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) { this.line(this.throwText('TypeError', `Class constructor ${x.fn.jsName} cannot be invoked without 'new'`)); return; }
-    let t = opts.list && !isTyped(x) && (this.c.general ?? this.c).nodes[i.id]?.blind ? a.cloneFor(x, ANY, 0, null, true) : this.versionOf(x, thisv, args, i, opts.list ? null : args.length);
+    let t = opts.list && !isTyped(x) && (this.c.general ?? this.c).nodes[i.id]?.blind ? a.cloneFor(x, ANY, 0, null, true) : this.versionOf(x, thisv, args, i, opts.list ? null : args.length, opts.ignored);
     const place = t.fn.generator ? this.placed(i) : null;
     if (place) t = place.steps; else if (suspends(t)) return this.callCoroutine(i, t, fv, thisv, args, done, opts);
     if (this.often(i)) t.often = true;
@@ -2350,6 +2351,7 @@ export class Body {
     const code = `${sig.call}(${given.join(', ')})`;
     if (sig.ret) { done({ av: t.ret.av, rep: sig.ret, code: sig.wide ? `${packer(t.ret.av)}(${code})` : code, effect: true }); return; }
     this.line(code + ';');
+    if (t.mute) return;
     if (t.filled) return done(em.constV(undefined));
     if (isBot(t.ret.av)) { this.line('__builtin_unreachable();'); return; }
     const rep = valueRep(t.ret.av);
@@ -2381,9 +2383,9 @@ export class Body {
   }
 
   call(i) {
-    const done = v => this.awaited(i) ? this.waitFor(v) : this.assign(i, v);
+    const done = v => this.awaited(i) ? this.waitFor(v) : this.assign(i, v), opts = { ignored: this.ignores(i) };
     if (i.op === 'call') {
-      this.callValue(i, this.val(i.a[0]), this.val(i.a[1]), this.args(i, 2), done);
+      this.callValue(i, this.val(i.a[0]), this.val(i.a[1]), this.args(i, 2), done, opts);
       if (this.shaky?.has(i)) this.refresh(i);
       return;
     }
@@ -2393,7 +2395,7 @@ export class Body {
     if (isBot(o.av) || this.readBefore(i) && isBot(this.av(i.x.first))) return;
     const bytes = i.op === 'callm' && this.bytesOf(i);
     if (bytes) return this.bytesCall(i, o, bytes);
-    this.split(o, o => this.callMethod(i, o, key, args, done), o => this.callRest(i, o, key, args, done));
+    this.split(o, o => this.callMethod(i, o, key, args, done, opts), o => this.callRest(i, o, key, args, done, opts));
   }
   // the others throw
   callable(o, key) {
@@ -2404,27 +2406,27 @@ export class Body {
     this.line(`if (UNLIKELY(${is.includes('object') ? not.map(test).join(' || ') : `!(${is.map(test).join(' || ')})`})) ${this.throwText('TypeError', `${key} is not a function`)}`);
     return { ...o, av, rep: 'box', code: b };
   }
-  callRest(i, o, key, args, done) {
+  callRest(i, o, key, args, done, opts) {
     const over = (this.c.general ?? this.c).nodes[i.id]?.over;
-    if (!over) return this.callOthers(i, o, key, args, done);
+    if (!over) return this.callOthers(i, o, key, args, done, opts);
     const b = this.temp('u64', this.em.conv(o, 'box'));
     this.line(`if (LIKELY((${b} >> 43) == (${ARRAY_B} >> 43) && porf_arr_plain((u32)${b}))) {`);
-    this.callTarget(i, over.f, this.em.constV(undefined), { av: over.on, rep: 'box', code: b }, args.slice(0, takes('Array.prototype.' + key)), done);
+    this.callTarget(i, over.f, this.em.constV(undefined), { av: over.on, rep: 'box', code: b }, args.slice(0, takes('Array.prototype.' + key)), done, opts);
     this.line('} else {');
-    this.callOthers(i, { ...o, rep: 'box', code: b }, key, args, done);
+    this.callOthers(i, { ...o, rep: 'box', code: b }, key, args, done, opts);
     this.line('}');
   }
-  callOthers(i, o, key, args, done) {
+  callOthers(i, o, key, args, done, opts) {
     const text = o.av.f & O && (this.c.general ?? this.c).nodes[i.id]?.text;
-    if (!text) return this.callUntyped(i, o, key, args, done);
+    if (!text) return this.callUntyped(i, o, key, args, done, opts);
     const jv = this.em.conv(o, 'jv'), v = /^\w+$/.test(jv) ? { av: o.av, rep: 'jv', code: jv } : { ...o, rep: 'box', code: this.temp('u64', this.em.conv(o, 'box')) };
-    const is = `${v.rep === 'jv' ? 'J' : ''}ISSTR(${v.code})`, typed = code => this.callTarget(i, text.f.o[0], this.em.constV(undefined), { av: STRING, rep: 'box', code }, args, done);
+    const is = `${v.rep === 'jv' ? 'J' : ''}ISSTR(${v.code})`, typed = code => this.callTarget(i, text.f.o[0], this.em.constV(undefined), { av: STRING, rep: 'box', code }, args, done, opts);
     const given = this.em.conv({ ...v, av: STRING }, 'box');
     if (!text.only) {
       this.line(`if (${is}) {`);
       typed(given);
       this.line('} else {');
-      this.callUntyped(i, v, key, args, done);
+      this.callUntyped(i, v, key, args, done, opts);
       return this.line('}');
     }
     const s = this.temp('u64', given);
@@ -2433,7 +2435,7 @@ export class Body {
     this.line('}');
     typed(s);
   }
-  callUntyped(i, o, key, args, done) {
+  callUntyped(i, o, key, args, done, opts) {
     const general = () => this.genericMethod(i, o, key, args, done);
     if ((this.c.general ?? this.c).nodes[i.id]?.outside || this.a.leaves(this.v, i, o.av)) return general();
     if (o.av.f & O || this.a.now?.general) {
@@ -2454,7 +2456,7 @@ export class Body {
       if (!f.o.length) return this.line(this.throwText('TypeError', `${key} is not a function`));
       const rep = valueRep(thisAv, true);
       const k = this.layout.isConst(f) ? this.constSource(f).v : this.readBefore(i)?.rest ? { ...this.val(i.x.first), av: f } : this.methodOf(o, key, f);
-      this.callValue(i, k, { av: thisAv, rep, code: this.em.conv(o, rep, thisAv), char: o.char, pairs: o.pairs, slice: o.slice }, args, done);
+      this.callValue(i, k, { av: thisAv, rep, code: this.em.conv(o, rep, thisAv), char: o.char, pairs: o.pairs, slice: o.slice }, args, done, opts);
     };
     if (list.length === 1 || list.every(([ , f ]) => f.o[0] === list[0][1].o[0])) return each(list.length === 1 ? list[0] : [ o.av, list[0][1] ]);
     const b = this.em.conv(o, 'box');
@@ -2465,7 +2467,7 @@ export class Body {
     });
     this.line('}');
   }
-  callMethod(i, o, key, args, done) {
+  callMethod(i, o, key, args, done, opts = {}) {
     const read = this.readBefore(i)?.typed ? this.val(i.x.first) : null;
     this.dispatch(o.av.o, o.code, c => {
       const src = this.source(c, key, o.code), held = this.a.heldBy(c, o.av.inst, key), f = held ?? src.v.av;
@@ -2473,15 +2475,15 @@ export class Body {
       if (src.v.getter) return { text: src.text, v: { get: src.v, thisAv: objOf(c, o.av.inst) } };
       const thisAv = objOf(c, o.av.inst);
       const fixed = this.layout.isConst(f) && f.o.length === 1 && f.o[0].kind === 'func' && !(f.o[0].fn.cls && f.o[0].fn.constructs);
-      const t = fixed ? this.versionOf(f.o[0], { av: thisAv, code: o.code }, args, i) : null;
+      const t = fixed ? this.versionOf(f.o[0], { av: thisAv, code: o.code }, args, i, args.length, opts.ignored) : null;
       // one version can be of several closures
       const own = t && this.em.signature(t).params.some(p => p.kind === 'env' || p.kind === 'self');
       return { text: !t ? `${src.text} ${c.id}` : own ? `c${t.id} ${f.o[0].id}` : `c${t.id}`, v: { f: held ? this.constSource(held).v : src.v, thisAv } };
     }, (v, classes) => {
       const av = classes.length === 1 ? v.thisAv : withFlags(o.av, 0, classes);
       // the getter runs even when nothing of the function it gives is needed
-      if (v.get) return this.found(i, v.get, classes, o, f => this.callValue(i, f.effect ? { av: f.av, rep: f.rep, code: this.temp(CTYPE[f.rep], f.code) } : f, { av, rep: 'ref', code: o.code }, args, done));
-      this.callValue(i, v.f, { av, rep: 'ref', code: o.code }, args, done);
+      if (v.get) return this.found(i, v.get, classes, o, f => this.callValue(i, f.effect ? { av: f.av, rep: f.rep, code: this.temp(CTYPE[f.rep], f.code) } : f, { av, rep: 'ref', code: o.code }, args, done, opts));
+      this.callValue(i, v.f, { av, rep: 'ref', code: o.code }, args, done, opts);
     });
   }
   construct(i, args = this.args(i, 1), opts = {}) {
@@ -3075,6 +3077,7 @@ export class Body {
   }
   ret(i) {
     this.at = i;
+    if (this.c.mute) return this.line('return;');
     const { sig } = this.c, v = this.val(i.a[0]);
     if (sig.library) return this.libraryReturn(v);
     if (sig.generic) return this.genericReturn(v);
@@ -3348,3 +3351,4 @@ early(Body.prototype);
 narrow(Emitter);
 words(Body.prototype, Emitter.prototype);
 numbers(Body.prototype);
+unread(Body.prototype, Emitter.prototype);

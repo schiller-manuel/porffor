@@ -3,6 +3,7 @@
 import { NoClone, litOf } from '../analyze/index.js';
 import { U, N, TDZ, ARGS, O, ANY, constOf, isTyped, objOf, withFlags } from '../analyze/value.js';
 import { CTYPE } from './layout.js';
+import { dropped } from './unread.js';
 
 // bytes of one, and of all in a function
 const LARGEST = 256, ROOM = 512;
@@ -50,12 +51,12 @@ export default (Body, Emitter) => {
     });
     const accessor = (x, key) => B.accessor.call({ a }, x, key);
     const find = u => {
-      const all = [], isNew = u.op === 'new' || u.op === 'super' || u.op === 'superspread', o = av(u.a[0]);
+      const all = [], isNew = u.op === 'new' || u.op === 'super' || u.op === 'superspread', o = av(u.a[0]), ignored = (u.op === 'call' || u.op === 'callm') && dropped(c, u.uses);
       const to = (f, thisv, args) => !a.callsAny(f) && f.o.every(x => {
         if (x.kind !== 'func') return false;
         if (isNew ? !x.fn.constructs : x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) return !isNew;
         const t = args.of ? version(a, x, thisv, args.of(x.fn), null) : version(a, x, thisv, args);
-        if (t) all.push(t);
+        if (t) all.push(ignored ? this.mute(t) : t);
         return t !== null;
       });
       const each = f => !(o.f & ~(U | N | TDZ)) && o.o.every(x => isTyped(x) && f(x, objOf(x, o.inst)));
@@ -270,15 +271,16 @@ export default (Body, Emitter) => {
     const h = this.homes?.get(i);
     return h && h.root === i && (i.op === 'call' || i.op === 'callm' || i.op === 'getprop') ? h.code : null;
   };
-  B.versionOf = function (x, thisv, args, i, argc = args.length) {
-    const keys = [ ...localOf(thisv) ? [ 'this' ] : [], ...args.flatMap((y, n) => localOf(y) ? [ n ] : []), ...this.placeFor(i) ? [ OUT ] : [] ];
+  B.versionOf = function (x, thisv, args, i, argc = args.length, ignored = false) {
+    const place = this.placeFor(i), keys = [ ...localOf(thisv) ? [ 'this' ] : [], ...args.flatMap((y, n) => localOf(y) ? [ n ] : []), ...place ? [ OUT ] : [] ];
+    const version = t => ignored && !place ? this.em.mute(t) : t;
     if (!keys.length) {
-      const t = this.a.cloneFor(x, thisv.av, argc, args.map(y => y.lit ?? null), false, args.map(y => y.av));
+      const t = version(this.a.cloneFor(x, thisv.av, argc, args.map(y => y.lit ?? null), false, args.map(y => y.av)));
       return this.fast || this.c.kinds ? this.em.narrowed(t, args) : t;
     }
     // what the fast version knows better can't matter here
     const { vals } = this.c.whole ?? this.c, av = y => y.i ? vals[y.i.id] : y.av;
-    return this.em.lent(this.a.cloneFor(x, av(thisv), argc, args.map(y => y.lit ?? null), false, args.map(av)), keys);
+    return this.em.lent(version(this.a.cloneFor(x, av(thisv), argc, args.map(y => y.lit ?? null), false, args.map(av))), keys);
   };
 
   B.makeLocal = function (home, cls) {
