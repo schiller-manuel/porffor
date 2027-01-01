@@ -5,12 +5,19 @@ Porffor.c`
 #include <sys/resource.h>
 #include <sys/utsname.h>
 
-// TYPES.number, TYPES.string, TYPES.bytestring, TYPES.array, TYPES.uint8array
+// TYPES.number, TYPES.string, TYPES.bytestring, TYPES.array, TYPES.arraybuffer, TYPES.sharedarraybuffer, TYPES.dataview
 #define PORF_NODE_NUMBER 1
 #define PORF_NODE_STRING 67
 #define PORF_NODE_BYTESTRING 195
 #define PORF_NODE_ARRAY 72
+#define PORF_NODE_ARRAYBUFFER 13
+#define PORF_NODE_SHAREDARRAYBUFFER 14
+#define PORF_NODE_DATAVIEW 15
+// TYPES.uint8clampedarray to TYPES.float64array, those from the float16array on have no whole numbers
+#define PORF_NODE_UINT8CLAMPEDARRAY 80
 #define PORF_NODE_UINT8ARRAY 81
+#define PORF_NODE_FLOAT16ARRAY 89
+#define PORF_NODE_FLOAT64ARRAY 91
 
 // the top bit of every byte, and what is set in units that are not ascii
 #define PORF_NODE_HIGH 0x8080808080808080ull
@@ -376,6 +383,26 @@ static i32 porf_node_size(jsval v) {
 static inline u32 porf_node_length(jsval v) {
   const i32 n = porf_node_size(v);
   return n < 0 ? 0 : (u32)n;
+}
+
+// how many bytes any view or buffer has and where they are, -1 for other values, none for detached ones
+static i32 porf_node_source(jsval v, const u8 **bytes) {
+  const u32 type = (u32)porf_jv_type(v), typed = type - PORF_NODE_UINT8CLAMPEDARRAY;
+  const i32 *const view = (const i32*)(MEM + porf_jv_ptr(v));
+  *bytes = NULL;
+  if (type == PORF_NODE_ARRAYBUFFER || type == PORF_NODE_SHAREDARRAYBUFFER) {
+    *bytes = (const u8*)(view + 2);
+    return view[0] < 0 ? 0 : view[0];
+  }
+  if (typed > PORF_NODE_FLOAT64ARRAY - PORF_NODE_UINT8CLAMPEDARRAY && type != PORF_NODE_DATAVIEW) return -1;
+  *bytes = (const u8*)porf_node_u8(v);
+  // the bytes of an element as a power of two, two bits for each kind
+  const u32 shift = type == PORF_NODE_DATAVIEW ? 0 : 0xe7e940u >> typed * 2 & 3;
+  const i64 all = *(const i32*)(MEM + (u32)(view[1] - view[2] - 4)), rest = all - view[2];
+  if (all < 0 || rest < 0) return 0;
+  if (view[0] == -1) return (i32)(rest >> shift << shift);
+  const i64 n = (i64)(view[0] < 0 ? -2 - view[0] : view[0]) << shift;
+  return n > rest ? 0 : (i32)n;
 }
 
 // how many of them can be written, -2 where the memory can't change

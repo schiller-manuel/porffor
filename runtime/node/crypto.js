@@ -4,10 +4,10 @@ import { Buffer } from './buffer.js';
 import { Transform } from './stream.js';
 import { DOMException } from './internal/domexception.js';
 import { codedError, errInvalidArgType, errInvalidArgValue, errOutOfRange } from './internal/errors.js';
-import { validateString, validateFunction, validateObject, validateBoolean, validateInteger, validateInt32, validateUint32, validateOneOf } from './internal/validators.js';
+import { validateString, validateFunction, validateObject, validateBoolean, validateNumber, validateInteger, validateInt32, validateUint32, validateOneOf } from './internal/validators.js';
 import { queueWork } from './internal/uv.js';
 import { nextTick } from './internal/loop.js';
-import { adoptBytes, roomOf } from './internal/bytes.js';
+import { roomOf, normalizeEncoding } from './internal/bytes.js';
 
 Porffor.link`static libcrypto`;
 
@@ -32,6 +32,27 @@ static inline const unsigned char *porf_crypto_in(jsval v) {
   return porf_jv_type(v) != 0 && porf_node_length(v) > 0 ? (const unsigned char*)porf_node_u8(v) : empty;
 }
 
+// the bytes of a view, or of a text that has the same ones in its encoding, 0 where it takes more
+static i32 porf_crypto_bytes(jsval v, jsval encoding, const u8 **bytes, size_t *len) {
+  const i32 type = porf_jv_type(v);
+  if (type != PORF_NODE_BYTESTRING) {
+    const i32 n = type == PORF_NODE_ARRAYBUFFER || type == PORF_NODE_SHAREDARRAYBUFFER ? -1 : porf_node_source(v, bytes);
+    *len = (size_t)n;
+    return n >= 0;
+  }
+
+  *bytes = MEM + porf_jv_ptr(v) + 4;
+  *len = *(const u32*)(*bytes - 4);
+  if (porf_jv_type(encoding) != 0) {
+    if (porf_jv_type(encoding) != PORF_NODE_BYTESTRING) return 0;
+    const char *const name = (const char*)(MEM + porf_jv_ptr(encoding) + 4);
+    const u32 n = *(const u32*)(name - 4);
+    if (n == 6 && (memcmp(name, "latin1", 6) == 0 || memcmp(name, "binary", 6) == 0)) return 1;
+    if (!(n == 4 && memcmp(name, "utf8", 4) == 0) && !(n == 5 && memcmp(name, "utf-8", 5) == 0)) return 0;
+  }
+  return porf_node_ascii(*bytes, *len) == *len;
+}
+
 static void porf_crypto_random(u8 *to, size_t n) {
   if (RAND_bytes_ex(NULL, to, n, 0) <= 0) abort();
 }
@@ -44,6 +65,20 @@ static void porf_crypto_few(u8 *to, u32 n) {
   porf_crypto_left -= n;
   memcpy(to, porf_crypto_stock + porf_crypto_left, n);
   memset(porf_crypto_stock + porf_crypto_left, 0, n);
+}
+
+// fills a view for getRandomValues. 0, or why not: 1 no view, 2 of shared memory, 3 its buffer can change its size, 4 not of whole numbers, 5 too long
+static i32 porf_crypto_fill(jsval v) {
+  const u8 *bytes;
+  const i32 n = porf_node_source(v, &bytes), type = porf_jv_type(v);
+  if (n < 0 || type == PORF_NODE_ARRAYBUFFER || type == PORF_NODE_SHAREDARRAYBUFFER) return 1;
+  const u32 *const view = (const u32*)(MEM + porf_jv_ptr(v)), flags = *(const u32*)(MEM + view[1] - view[2]);
+  if (flags >> 31) return 2;
+  if (flags < 0x7ffffffeu) return 3;
+  if (type == PORF_NODE_DATAVIEW || type >= PORF_NODE_FLOAT16ARRAY) return 4;
+  if (n > 65536) return 5;
+  if (n > 0) porf_crypto_random((u8*)bytes, (size_t)n);
+  return 0;
 }
 
 // the eight hex digits of four bytes
@@ -90,14 +125,49 @@ static f64 porf_crypto_below(f64 range) {
   return (f64)(x % n);
 }
 
+// the last digests by the name they were asked for, as finding one takes long
+typedef struct { u32 len; char name[28]; EVP_MD *md; } porf_crypto_digest;
+static porf_crypto_digest porf_crypto_known[8];
+static u32 porf_crypto_known_next;
+
+// the context of a finished hash, the next one takes it over: making one takes longer than hashing a short text
+static EVP_MD_CTX *porf_crypto_spare;
+
+// so with an hmac, for the next one of the same digest
+typedef struct { EVP_MAC_CTX *ctx; EVP_MD *md; } porf_crypto_mac;
+static porf_crypto_mac *porf_crypto_spare_mac;
+
+static void porf_crypto_mac_free(porf_crypto_mac *m) {
+  if (!m) return;
+  EVP_MAC_CTX_free(m->ctx);
+  EVP_MD_free(m->md);
+  free(m);
+}
+
 // legacy names and aliases (RSA-SHA256, sha256WithRSAEncryption) resolve through the old tables first
-static inline EVP_MD *porf_crypto_md(jsval name) {
+static EVP_MD *porf_crypto_md(jsval name) {
+  const u8 *const text = MEM + porf_jv_ptr(name);
+  const u32 len = porf_jv_type(name) == PORF_NODE_BYTESTRING ? *(const u32*)text : 0;
+  const i32 fits = len != 0 && len <= sizeof(porf_crypto_known[0].name);
+  if (fits) for (u32 i = 0; i < 8; i++) {
+    if (porf_crypto_known[i].len != len || memcmp(porf_crypto_known[i].name, text + 4, len) != 0) continue;
+    EVP_MD_up_ref(porf_crypto_known[i].md);
+    return porf_crypto_known[i].md;
+  }
+
   char *s = porf_node_bytes(name, NULL);
   const EVP_MD *legacy = EVP_get_digestbyname(s);
   ERR_set_mark();
   EVP_MD *md = EVP_MD_fetch(NULL, legacy ? EVP_MD_get0_name(legacy) : s, NULL);
   ERR_pop_to_mark();
   free(s);
+  if (md && fits) {
+    const u32 i = porf_crypto_known_next++ & 7;
+    EVP_MD_free(porf_crypto_known[i].md);
+    porf_crypto_known[i].len = len;
+    memcpy(porf_crypto_known[i].name, text + 4, len);
+    EVP_MD_up_ref(porf_crypto_known[i].md = md);
+  }
   return md;
 }
 
@@ -172,7 +242,7 @@ typedef struct {
   EVP_KDF_CTX *kdf;
   EVP_PKEY_CTX *keygen;
   EVP_MD_CTX *hash;
-  EVP_MAC_CTX *mac;
+  porf_crypto_mac *mac;
   EVP_CIPHER_CTX *cipher;
   i32 tag;
   BIGNUM *candidate, *add, *rem;
@@ -274,8 +344,8 @@ static void porf_crypto_run(void *arg) {
     j->len = len;
   } else if (j->mac) {
     j->data = malloc(EVP_MAX_MD_SIZE);
-    EVP_MAC_update(j->mac, j->in, j->in_len);
-    EVP_MAC_final(j->mac, j->data, &j->len, EVP_MAX_MD_SIZE);
+    EVP_MAC_update(j->mac->ctx, j->in, j->in_len);
+    EVP_MAC_final(j->mac->ctx, j->data, &j->len, EVP_MAX_MD_SIZE);
   } else if (j->cipher) {
     porf_crypto_gcm(j);
   } else if (j->candidate || j->bits) {
@@ -333,7 +403,15 @@ const osslError = (message, code = 0) => {
   return err;
 };
 
-const isBufferSource = x => ArrayBuffer.isView(x) || x instanceof ArrayBuffer;
+// any view or buffer
+const isBufferSource = x => {
+  let is = 0;
+  Porffor.c`{
+  const u8 *bytes;
+  ${is} = porf_node_source(${x}, &bytes) >= 0;
+}`;
+  return is === 1;
+};
 
 // any buffer source as a Uint8Array over the same memory
 const viewOf = x => x instanceof Uint8Array ? x : ArrayBuffer.isView(x) ? new Uint8Array(x.buffer, x.byteOffset, x.byteLength) : new Uint8Array(x);
@@ -344,10 +422,29 @@ const bytesOf = (value, name, encoding) => {
   return viewOf(value);
 };
 
+// what hashes take: a text in an unknown encoding counts as utf-8
+const updateBytes = (data, encoding) => {
+  if (typeof data !== 'string') {
+    if (!ArrayBuffer.isView(data)) throw errInvalidArgType('data', [ 'string', 'Buffer', 'TypedArray', 'DataView' ], data);
+    return data;
+  }
+  if (!Buffer.isEncoding(encoding)) return Buffer.from(data);
+  if (data.length % 2 !== 0 && encoding.toLowerCase() === 'hex') throw errInvalidArgValue('encoding', encoding, `is invalid for data of length ${data.length}`);
+  return Buffer.from(data, encoding);
+};
+
 const encode = (buf, encoding) => encoding && encoding !== 'buffer' ? buf.toString(encoding) : buf;
 
+// a digest stays a Buffer for an unknown encoding
+const encodeDigest = (buf, encoding) => encoding && Buffer.isEncoding(encoding = `${encoding}`) ? buf.toString(encoding) : buf;
+
 // malloc'd bytes from c -> Buffer, null for a null pointer
-const take = (p, n) => p ? Object.setPrototypeOf(adoptBytes(p, n), Buffer.prototype) : null;
+const take = (p, n) => {
+  if (!p) return null;
+  const out = Buffer.allocUnsafeSlow(n);
+  Porffor.c`memcpy(porf_node_u8(${out}), (const void*)(u64)porf_jv_val(${p}), (size_t)porf_jv_val(${n})); free((void*)(u64)porf_jv_val(${p}));`;
+  return out;
+};
 
 const toArrayBuffer = buf => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
 
@@ -362,7 +459,7 @@ const finishJob = (job, convert) => {
   EVP_KDF_CTX_free(j->kdf);
   EVP_PKEY_CTX_free(j->keygen);
   EVP_MD_CTX_free(j->hash);
-  EVP_MAC_CTX_free(j->mac);
+  porf_crypto_mac_free(j->mac);
   EVP_CIPHER_CTX_free(j->cipher);
   BN_free(j->candidate);
   BN_free(j->add);
@@ -439,7 +536,8 @@ const hashNew = name => {
   Porffor.c`{
   EVP_MD *md = porf_crypto_md(${name});
   if (md) {
-    EVP_MD_CTX *c = EVP_MD_CTX_new();
+    EVP_MD_CTX *c = porf_crypto_spare ? porf_crypto_spare : EVP_MD_CTX_new();
+    porf_crypto_spare = NULL;
     if (EVP_DigestInit_ex2(c, md, NULL)) ${ctx} = (f64)(u64)c;
       else EVP_MD_CTX_free(c);
     EVP_MD_free(md);
@@ -448,8 +546,17 @@ const hashNew = name => {
   return ctx;
 };
 
-const hashUpdate = (ctx, data) => {
-  Porffor.c`EVP_DigestUpdate((EVP_MD_CTX*)(u64)porf_jv_val(${ctx}), porf_crypto_in(${data}), porf_node_length(${data}));`;
+const hashUpdate = (ctx, data, encoding) => {
+  let done = 0;
+  Porffor.c`{
+  const u8 *bytes;
+  size_t len;
+  if (porf_crypto_bytes(${data}, ${encoding}, &bytes, &len)) {
+    EVP_DigestUpdate((EVP_MD_CTX*)(u64)porf_jv_val(${ctx}), bytes, len);
+    ${done} = 1;
+  }
+}`;
+  if (done === 0) hashUpdate(ctx, updateBytes(data, encoding));
 };
 
 const hashCopy = ctx => {
@@ -465,20 +572,22 @@ const hashCopy = ctx => {
 
 // frees the context; xof length defaults to node's pre-openssl 3.4 sizes
 const hashFinal = (ctx, length) => {
-  let p = 0, n = 0;
+  let n = 0;
+  Porffor.c`{
+  const EVP_MD *md = EVP_MD_CTX_get0_md((EVP_MD_CTX*)(u64)porf_jv_val(${ctx}));
+  ${n} = (EVP_MD_get_flags(md) & EVP_MD_FLAG_XOF) == 0 ? EVP_MD_get_size(md) : porf_jv_type(${length}) != 0 ? porf_jv_val(${length}) : EVP_MD_is_a(md, "SHAKE-128") ? 16 : 32;
+}`;
+  const out = Buffer.allocUnsafeSlow(n);
   Porffor.c`{
   EVP_MD_CTX *c = (EVP_MD_CTX*)(u64)porf_jv_val(${ctx});
-  const EVP_MD *md = EVP_MD_CTX_get0_md(c);
-  const i32 xof = (EVP_MD_get_flags(md) & EVP_MD_FLAG_XOF) != 0;
-  unsigned int len = !xof ? EVP_MD_get_size(md) : porf_jv_type(${length}) != 0 ? (u32)porf_jv_val(${length}) : EVP_MD_is_a(md, "SHAKE-128") ? 16 : 32;
-  unsigned char *out = malloc(len + 1);
-  if (xof) EVP_DigestFinalXOF(c, out, len);
-    else EVP_DigestFinal_ex(c, out, &len);
-  ${p} = (f64)(u64)out;
-  ${n} = len;
-  EVP_MD_CTX_free(c);
+  const i32 xof = (EVP_MD_get_flags(EVP_MD_CTX_get0_md(c)) & EVP_MD_FLAG_XOF) != 0;
+  if (xof) EVP_DigestFinalXOF(c, (u8*)porf_node_u8(${out}), (size_t)${n});
+    else EVP_DigestFinal_ex(c, (u8*)porf_node_u8(${out}), NULL);
+  // its length would stay in the context of an xof
+  if (xof || porf_crypto_spare) EVP_MD_CTX_free(c);
+    else porf_crypto_spare = c;
 }`;
-  return take(p, n);
+  return out;
 };
 
 const errFinalized = () => codedError(Error, 'ERR_CRYPTO_HASH_FINALIZED', 'Digest already called');
@@ -495,15 +604,20 @@ export class Hash extends LazyTransform {
   constructor(algorithm, options, copyOf) {
     super(options);
     if (!copyOf) validateString(algorithm, 'algorithm');
+    const length = options?.outputLength;
+    if (length !== undefined) validateUint32(length, 'options.outputLength');
     this.#ctx = copyOf ? hashCopy(copyOf.#ctx) : hashNew(algorithm);
     if (!this.#ctx) throw osslError('Digest method not supported');
-    this.#length = options?.outputLength;
+    this.#length = length;
   }
 
-  // frees the context: nothing may use it after
+  // the first one frees the context
   #digest() {
-    this.#finalized = true;
-    return this.#result ??= hashFinal(this.#ctx, this.#length);
+    if (this.#result === null) {
+      this.#result = hashFinal(this.#ctx, this.#length);
+      this.#ctx = 0;
+    }
+    return this.#result;
   }
 
   copy(options) {
@@ -511,20 +625,23 @@ export class Hash extends LazyTransform {
     return new Hash(undefined, options, this);
   }
 
+  // after the end of the stream there can still be a digest
   update(data, encoding) {
-    if (this.#finalized) throw errFinalized();
-    hashUpdate(this.#ctx, bytesOf(data, 'data', encoding));
+    if (!this.#ctx) throw this.#finalized ? errFinalized() : errUpdate();
+    hashUpdate(this.#ctx, data, encoding);
     return this;
   }
 
   digest(encoding) {
     if (this.#finalized) throw errFinalized();
-    return encode(this.#digest(), encoding);
+    const out = encodeDigest(this.#digest(), encoding);
+    this.#finalized = true;
+    return out;
   }
 
   _transform(chunk, encoding, callback) {
-    if (this.#finalized) return callback(errUpdate());
-    hashUpdate(this.#ctx, bytesOf(chunk, 'data', encoding));
+    if (!this.#ctx) return callback(errUpdate());
+    hashUpdate(this.#ctx, chunk, encoding);
     callback();
   }
 
@@ -536,13 +653,27 @@ export class Hash extends LazyTransform {
 
 export const createHash = (algorithm, options) => new Hash(algorithm, options);
 
-export const hash = (algorithm, data, options = 'hex') => {
+export const hash = (algorithm, data, options) => {
   validateString(algorithm, 'algorithm');
-  const { outputEncoding = 'hex', outputLength } = typeof options === 'string' ? { outputEncoding: options } : options;
+  if (typeof data !== 'string' && !ArrayBuffer.isView(data)) throw errInvalidArgType('input', [ 'Buffer', 'TypedArray', 'DataView', 'string' ], data);
+  let encoding = options, length;
+  if (options !== undefined && typeof options !== 'string') {
+    validateObject(options, 'options');
+    length = options.outputLength;
+    encoding = options.outputEncoding;
+  }
+  encoding ??= 'hex';
+  if (encoding !== 'hex') {
+    validateString(encoding, 'outputEncoding');
+    const known = normalizeEncoding(encoding);
+    if (known === undefined && encoding.toLowerCase() !== 'buffer') throw errInvalidArgValue('outputEncoding', encoding);
+    encoding = known;
+  }
+  if (length !== undefined) validateUint32(length, 'outputLength');
   const ctx = hashNew(algorithm);
-  if (!ctx) throw osslError('Digest method not supported');
-  hashUpdate(ctx, bytesOf(data, 'data'));
-  return encode(hashFinal(ctx, outputLength), outputEncoding);
+  if (!ctx) throw osslError(`Digest method ${algorithm} is not supported`);
+  hashUpdate(ctx, data);
+  return encodeDigest(hashFinal(ctx, length), encoding);
 };
 
 const macNew = (name, key) => {
@@ -550,35 +681,53 @@ const macNew = (name, key) => {
   Porffor.c`{
   EVP_MD *md = porf_crypto_md(${name});
   if (md) {
-    EVP_MAC *mac = EVP_MAC_fetch(NULL, "HMAC", NULL);
-    EVP_MAC_CTX *c = EVP_MAC_CTX_new(mac);
-    OSSL_PARAM params[] = { OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST, (char*)EVP_MD_get0_name(md), 0), OSSL_PARAM_construct_end() };
-    if (EVP_MAC_init(c, porf_crypto_in(${key}), porf_node_length(${key}), params)) ${ctx} = (f64)(u64)c;
-      else EVP_MAC_CTX_free(c);
-    EVP_MAC_free(mac);
-    EVP_MD_free(md);
+    porf_crypto_mac *m = porf_crypto_spare_mac;
+    porf_crypto_spare_mac = NULL;
+    // it has its digest still
+    const i32 same = m && m->md == md;
+    if (same) EVP_MD_free(md);
+    else {
+      porf_crypto_mac_free(m);
+      EVP_MAC *mac = EVP_MAC_fetch(NULL, "HMAC", NULL);
+      m = malloc(sizeof(*m));
+      m->ctx = EVP_MAC_CTX_new(mac);
+      m->md = md;
+      EVP_MAC_free(mac);
+    }
+    const OSSL_PARAM params[] = { OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST, (char*)EVP_MD_get0_name(md), 0), OSSL_PARAM_construct_end() };
+    if (EVP_MAC_init(m->ctx, porf_crypto_in(${key}), porf_node_length(${key}), same ? NULL : params)) ${ctx} = (f64)(u64)m;
+      else porf_crypto_mac_free(m);
   }
 }`;
   return ctx;
 };
 
-const macUpdate = (ctx, data) => {
-  Porffor.c`EVP_MAC_update((EVP_MAC_CTX*)(u64)porf_jv_val(${ctx}), porf_crypto_in(${data}), porf_node_length(${data}));`;
+const macUpdate = (ctx, data, encoding) => {
+  let done = 0;
+  Porffor.c`{
+  const u8 *bytes;
+  size_t len;
+  if (porf_crypto_bytes(${data}, ${encoding}, &bytes, &len)) {
+    EVP_MAC_update(((porf_crypto_mac*)(u64)porf_jv_val(${ctx}))->ctx, bytes, len);
+    ${done} = 1;
+  }
+}`;
+  if (done === 0) macUpdate(ctx, updateBytes(data, encoding));
 };
 
 // frees the context
 const macFinal = ctx => {
-  let p = 0, n = 0;
+  let n = 0;
+  Porffor.c`${n} = EVP_MAC_CTX_get_mac_size(((porf_crypto_mac*)(u64)porf_jv_val(${ctx}))->ctx);`;
+  const out = Buffer.allocUnsafeSlow(n);
   Porffor.c`{
-  EVP_MAC_CTX *c = (EVP_MAC_CTX*)(u64)porf_jv_val(${ctx});
-  size_t len = 0, size = EVP_MAC_CTX_get_mac_size(c);
-  unsigned char *out = malloc(size + 1);
-  EVP_MAC_final(c, out, &len, size);
-  ${p} = (f64)(u64)out;
-  ${n} = len;
-  EVP_MAC_CTX_free(c);
+  porf_crypto_mac *m = (porf_crypto_mac*)(u64)porf_jv_val(${ctx});
+  size_t len;
+  EVP_MAC_final(m->ctx, (u8*)porf_node_u8(${out}), &len, (size_t)${n});
+  porf_crypto_mac_free(porf_crypto_spare_mac);
+  porf_crypto_spare_mac = m;
 }`;
-  return take(p, n);
+  return out;
 };
 
 export class Hmac extends LazyTransform {
@@ -600,17 +749,17 @@ export class Hmac extends LazyTransform {
 
   update(data, encoding) {
     if (!this.#ctx) throw errFinalized();
-    macUpdate(this.#ctx, bytesOf(data, 'data', encoding));
+    macUpdate(this.#ctx, data, encoding);
     return this;
   }
 
   digest(encoding) {
-    return encode(this.#digest(), encoding);
+    return encodeDigest(this.#digest(), encoding);
   }
 
   _transform(chunk, encoding, callback) {
     if (!this.#ctx) return callback(errUpdate());
-    macUpdate(this.#ctx, bytesOf(chunk, 'data', encoding));
+    macUpdate(this.#ctx, chunk, encoding);
     callback();
   }
 
@@ -699,7 +848,7 @@ export const getCipherInfo = (nameOrNid, options) => {
 };
 
 const fillRandom = view => {
-  if (roomOf(view) > 0) Porffor.c`if (RAND_bytes_ex(NULL, (unsigned char*)porf_node_u8(${view}), porf_node_length(${view}), 0) <= 0) abort();`;
+  if (roomOf(view) > 0) Porffor.c`porf_crypto_random((u8*)porf_node_u8(${view}), porf_node_length(${view}));`;
   return view;
 };
 
@@ -735,14 +884,19 @@ export const randomFill = (buf, offset, size, callback) => {
   });
 };
 
+const validateSize = size => {
+  validateNumber(size, 'size');
+  if (!(size >= 0 && size <= 2147483647)) throw errOutOfRange('size', '>= 0 && <= 2147483647', size);
+};
+
 const randomBytesSync = size => {
-  validateUint32(size, 'size');
-  return fillRandom(Buffer.alloc(size));
+  validateSize(size);
+  return fillRandom(Buffer.allocUnsafeSlow(size));
 };
 
 export const randomBytes = (size, callback) => {
   if (callback === undefined) return randomBytesSync(size);
-  validateUint32(size, 'size');
+  validateSize(size);
   validateFunction(callback, 'callback');
   let job = 0;
   Porffor.c`{
@@ -794,22 +948,28 @@ export const randomUUID = options => uuid(4, options, 0);
 export const randomUUIDv7 = options => uuid(7, options, Date.now());
 
 export const getRandomValues = array => {
-  if (!ArrayBuffer.isView(array) || array instanceof DataView || array instanceof Float32Array || array instanceof Float64Array) {
-    throw new DOMException('The data argument must be an integer-type TypedArray', 'TypeMismatchError');
-  }
-  if (array.byteLength > 65536) throw new DOMException('The requested length exceeds 65,536 bytes', 'QuotaExceededError');
-  fillRandom(viewOf(array));
-  return array;
+  let wrong = 0;
+  Porffor.c`${wrong} = porf_crypto_fill(${array});`;
+  if (wrong === 0) return array;
+  if (wrong === 4) throw new DOMException('The data argument must be an integer-type TypedArray', 'TypeMismatchError');
+  if (wrong === 5) throw new DOMException('The requested length exceeds 65,536 bytes', 'QuotaExceededError');
+  const failed = "Failed to execute 'getRandomValues' on 'Crypto': ";
+  throw codedError(TypeError, 'ERR_INVALID_ARG_TYPE', `${failed}1st argument is ${wrong === 1 ? 'not an ArrayBufferView.'
+    : (wrong === 2 ? 'a view on a SharedArrayBuffer' : 'backed by a resizable ArrayBuffer') + ', which is not allowed.'}`);
 };
 
 export const timingSafeEqual = (buf1, buf2) => {
-  if (!isBufferSource(buf1)) throw errInvalidArgType('buf1', [ 'ArrayBuffer', 'Buffer', 'TypedArray', 'DataView' ], buf1);
-  if (!isBufferSource(buf2)) throw errInvalidArgType('buf2', [ 'ArrayBuffer', 'Buffer', 'TypedArray', 'DataView' ], buf2);
-  if (buf1.byteLength !== buf2.byteLength) throw codedError(RangeError, 'ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH', 'Input buffers must have the same byte length');
-  const a = viewOf(buf1), b = viewOf(buf2);
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
-  return diff === 0;
+  let same = -1;
+  Porffor.c`{
+  const u8 *a, *b;
+  const i32 n = porf_node_source(${buf1}, &a), m = porf_node_source(${buf2}, &b);
+  if (n >= 0 && n == m) ${same} = CRYPTO_memcmp(a, b, (size_t)n) == 0;
+}`;
+  if (same >= 0) return same === 1;
+  if (!isBufferSource(buf1) || !isBufferSource(buf2)) {
+    throw codedError(TypeError, 'ERR_INVALID_ARG_TYPE', `The "${isBufferSource(buf1) ? 'buf2' : 'buf1'}" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView.`);
+  }
+  throw codedError(RangeError, 'ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH', 'Input buffers must have the same byte length');
 };
 
 const derivePbkdf2 = (password, salt, iterations, keylen, digest, callback, queue) => {
@@ -1616,7 +1776,7 @@ export class Sign {
 
   update(data, encoding) {
     if (!this.#ctx) throw errNotInitialised();
-    hashUpdate(this.#ctx, bytesOf(data, 'data', encoding));
+    hashUpdate(this.#ctx, data, encoding);
     return this;
   }
 
@@ -1828,7 +1988,7 @@ const digestJob = (ctx, mac, data) => {
   let job = 0;
   Porffor.c`{
   porf_crypto_job *j = calloc(1, sizeof(*j));
-  if (porf_jv_val(${mac})) j->mac = (EVP_MAC_CTX*)(u64)porf_jv_val(${ctx});
+  if (porf_jv_val(${mac})) j->mac = (porf_crypto_mac*)(u64)porf_jv_val(${ctx});
     else j->hash = (EVP_MD_CTX*)(u64)porf_jv_val(${ctx});
   porf_crypto_input(j, ${data}, 1);
   ${job} = (f64)(u64)j;
@@ -2023,7 +2183,16 @@ export const subtle = {
   }
 };
 
-export const webcrypto = { subtle, getRandomValues, randomUUID: () => uuid(4, undefined, 0) };
+export const webcrypto = {
+  subtle,
+  getRandomValues(array) {
+    if (arguments.length === 0) throw codedError(TypeError, 'ERR_MISSING_ARGS', "Failed to execute 'getRandomValues' on 'Crypto': 1 argument required, but only 0 present.");
+    return getRandomValues(array);
+  },
+  randomUUID() {
+    return uuid(4, undefined, 0);
+  }
+};
 
 const opensslVersion = () => {
   let version = 0;
