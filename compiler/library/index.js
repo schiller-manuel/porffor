@@ -7,7 +7,7 @@ import { keysOf } from '../syntax/walk.js';
 import { resultOf, rawOf, typesOf } from './results.js';
 import { Interp } from '../analyze/interp.js';
 import { C, piece, undef } from '../emit/c.js';
-import { ANY, UNDEF, OBJECT, constOf } from '../analyze/value.js';
+import { ANY, UNDEF, constOf } from '../analyze/value.js';
 import { declared, valueOf, kind } from './annotations.js';
 import { known, repOf } from '../emit/intrinsics.js';
 import { LIBRARY_LENGTHS, libraryName } from './names.js';
@@ -106,9 +106,14 @@ export default Body => {
       this.end('goto Lb0;');
     });
   };
-  B.madeFor = function (newt) {
+  B.madeFor = function (f, newt) {
+    const { link } = this, out = this.temp('u64', 'JV_UNDEFINED_BITS');
+    // who asks for the prototype can only be seen where there are proxies
+    if (link.proxies()) this.line(`if (!${link.call('__Porffor_function_makes', [ this.arg(f) ]).text}) {`);
     const proto = this.gen({ type: 'MemberExpression', object: this.operand(newt), property: { type: 'Identifier', name: 'prototype' }, computed: false, optional: false });
-    return { av: OBJECT, rep: 'box', code: this.temp('u64', `porf_pack(${this.link.call('__Porffor_object_newFrom', [ this.arg(proto), piece(C.i32, '4'), this.link.site(this.f) ]).text})`) };
+    this.line(`${out} = porf_pack(${link.call('__Porffor_object_newFrom', [ this.arg(proto), piece(C.i32, '4'), link.site(this.f) ]).text});`);
+    if (link.proxies()) this.line('}');
+    return { av: ANY, rep: 'box', code: out };
   };
   B.shared = function (name, type) {
     const init = this.em.inits.get(name);
@@ -211,6 +216,8 @@ const read = (a, promised = false) => {
 };
 // parameters that are no arguments: how many there are, the environment
 const HIDDEN = /^_(argc|env)$/;
+// what these give back has its prototype already, all others get the one of new.target afterwards
+const FINISHED = /^#|^(Symbol|BigInt|Proxy|(Weak)?(Map|Set)|__Porffor_function_boundConstruct)$/;
 export const define = (name, node) => {
   const arrow = node.type === 'ArrowFunctionExpression', async = !!node.async, generator = !!node.generator;
   const self = !arrow && node.params[0]?.name === 'this' ? node.params[0] : null, own = node.params.filter(p => p !== self && !HIDDEN.test(p.name));
@@ -289,7 +296,7 @@ export const open = (link, realm, analyse, emitter) => {
       const f = node._f;
       f.shared = true;
       if (/^__(?!Porffor_(?!Generator_))(.*)_prototype_/.test(name)) f.method = name.replace(/^__(Porffor_)?/, '').replace('_prototype_', '.prototype.');
-      if (sig.params[0]?.[0] === '#newtarget' && sig.ret === C.jsval && !/^#|^(Symbol|BigInt)$/.test(name)) f.constructed = name;
+      if (sig.params[0]?.[0] === '#newtarget' && sig.ret === C.jsval && !FINISHED.test(name)) f.constructed = name;
       const cls = a.clsOf(it.declare(program, own, name));
       a.frozen = false;
       a.enterGeneric(cls);

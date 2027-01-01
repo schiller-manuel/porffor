@@ -2,8 +2,7 @@
 export const __Porffor_AsyncLocalStorage = function (options: any): object {
   if (!new.target) throw new TypeError("Class constructor AsyncLocalStorage cannot be invoked without 'new'");
   const out: object = {};
-  if (new.target === __Porffor_AsyncLocalStorage) Porffor.object.setPrototype(out, __Porffor_AsyncLocalStorage_prototype);
-    else __Porffor_object_setPrototypeFromConstructor(out, new.target);
+  Porffor.object.setPrototype(out, __Porffor_AsyncLocalStorage_prototype);
   let defaultValue: any = undefined, name: any = '';
   if (options !== undefined) {
     defaultValue = options.defaultValue;

@@ -3,12 +3,9 @@
 
 export const Iterator = function (): object {
   if (Porffor.fastOr(new.target === undefined, new.target === Iterator)) throw new TypeError('Iterator is an abstract class');
-  if (Porffor.object.isObject(this)) return this;
 
   const obj: object = {};
-  let proto: any = new.target.prototype;
-  if (!Porffor.object.isObject(proto)) proto = __Iterator_prototype;
-  Porffor.object.setPrototype(obj, proto);
+  Porffor.object.setPrototype(obj, __Iterator_prototype);
   return obj;
 };
 

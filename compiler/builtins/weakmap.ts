@@ -26,10 +26,10 @@ export const WeakMap = function (iterable: any): WeakMap {
   if (!new.target) throw new TypeError("Constructor WeakMap requires 'new'");
 
   const out: WeakMap = __Porffor_hashtableNew(Porffor.TYPES.weakmap);
+  if (new.target !== WeakMap) __Porffor_object_setPrototypeFromConstructor(out, new.target);
 
   if (iterable != null) {
-    // a subclass's adder is looked up on its prototype
-    if (new.target !== WeakMap) __Porffor_object_setPrototypeFromConstructor(out, new.target);
+    // a subclass has its own
     const adder: any = __Porffor_object_get(out, 'set');
     if (typeof adder != 'function') throw new TypeError('WeakMap.prototype.set is not a function');
 

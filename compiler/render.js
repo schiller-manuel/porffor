@@ -1025,7 +1025,7 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `    ${n < DYN_REGS ? `case ${n
     if (users) parts = rt.keep([ ...outside, ...users.map(x => x.c), ...matching.map(x => x.header + x.impl), ...heavy.map(f => f.header + f.impl) ], parts);
     // hidden: addressed without going through the GOT
     const header = `#ifdef __clang__\n#pragma clang diagnostic ignored "-Wstatic-in-inline"\n#endif\n#ifdef __TINYC__\n#define PORF_HIDDEN\n#else\n#define PORF_HIDDEN __attribute__((visibility("hidden")))\n#endif\n` + rt.header +
-      `PORF_HIDDEN extern const u8 porf_fnflags[];\n${usesSyncAsync ? 'PORF_HIDDEN extern const u8 porf_fnneeds_coro[];\n' : ''}PORF_HIDDEN extern const u16 porf_fnlen[];\n${funcByName.has('__Porffor_funcLut_takes') ? 'PORF_HIDDEN extern const u8 porf_fntakes[];\n' : ''}PORF_HIDDEN extern const u32 porf_fnname[];\n` +
+      `PORF_HIDDEN extern const u8 porf_fnflags[];\n${usesSyncAsync ? 'PORF_HIDDEN extern const u8 porf_fnneeds_coro[];\n' : ''}PORF_HIDDEN extern const u16 porf_fnlen[];\n${funcByName.has('__Porffor_funcLut_takes') ? 'PORF_HIDDEN extern const u8 porf_fntakes[];\n' : ''}${funcByName.has('__Porffor_funcLut_makes') ? 'PORF_HIDDEN extern const u8 porf_fnmakes[];\n' : ''}PORF_HIDDEN extern const u32 porf_fnname[];\n` +
       linkProtos.join('');
     // take long to compile, so they get files of their own
     const matchers = [];
@@ -1332,6 +1332,8 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `    ${n < DYN_REGS ? `case ${n
   link.push(`${st}const u16 porf_fnlen[] = { ${linkFuncs.map(f => f.jsLength ?? 0).join(', ') || '0'} };\n`);
   // how many arguments a function can look at
   if (funcByName.has('__Porffor_funcLut_takes')) link.push(`${st}const u8 porf_fntakes[] = { ${linkFuncs.map(f => dynRegThunk(f) ? Math.min(f.params.filter(p => p.name[0] !== '#').length, 255) : 255).join(', ')} };\n`);
+  // constructors that make their object themselves
+  if (funcByName.has('__Porffor_funcLut_makes')) link.push(`${st}const u8 porf_fnmakes[] = { ${linkFuncs.map(f => f?.constr && (f.internal || f.bound) ? 1 : 0).join(', ')} };\n`);
   link.push(`${st}const u32 porf_fnname[] = { ${fnNameOff.join(', ') || '0'} };\n`);
   link.push(`const u32 porf_static_end = ${staticEnd}u;\nconst u32 porf_heap_base = (${staticEnd}u + PORF_HEAP_ALIGN - 1u) & ~(PORF_HEAP_ALIGN - 1u);\n`);
   link.push(`const u32 porf_num_strs = ${numStrs}u;\nconst u32 porf_char_strs = ${charStrs}u;\nconst u32 porf_stack_text = ${stackText}u;\n`);
