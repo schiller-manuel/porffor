@@ -4628,6 +4628,23 @@ static inline PORF_ALWAYS_INLINE i32 porf_jv_type(jsval v) {
 }
 // of a number
 static inline PORF_ALWAYS_INLINE f64 porf_jv_num(jsval v) { return porf_bits_to_f64(v.b); }
+// Whether it is one, asked where arithmetic needs the value: as a double everything else is NaN, so one comparison most
+// often tells, for two of them as well. Only NaN is looked at again, behind a barrier so that C compilers don't ask both
+// questions at once
+#ifdef __TINYC__
+static inline PORF_ALWAYS_INLINE u64 porf_odd(f64 d) { return porf_f64_to_bits(d); }
+#define PORF_UNORDERED(a, b) ((a) != (a) || (b) != (b))
+#else
+#ifdef __x86_64__
+static inline PORF_ALWAYS_INLINE u64 porf_odd(f64 d) { __asm__("" : "+x"(d)); return porf_f64_to_bits(d); }
+#else
+static inline PORF_ALWAYS_INLINE u64 porf_odd(f64 d) { __asm__("" : "+w"(d)); return porf_f64_to_bits(d); }
+#endif
+#define PORF_UNORDERED(a, b) __builtin_isunordered(a, b)
+#endif
+static inline PORF_ALWAYS_INLINE int porf_is_num(f64 d) { return __builtin_expect(d == d, 1) || porf_odd(d) < JV_PATTERN; }
+static inline PORF_ALWAYS_INLINE int porf_are_num(f64 a, f64 b) { return __builtin_expect(!PORF_UNORDERED(a, b), 1) || (porf_odd(a) < JV_PATTERN && porf_odd(b) < JV_PATTERN); }
+static inline PORF_ALWAYS_INLINE int porf_jv_are_num(jsval a, jsval b) { return porf_are_num(porf_jv_num(a), porf_jv_num(b)); }
 // of anything else
 #ifdef PORF_CHECKED
 PORF_NORETURN static void porf_jv_wrong(const char* what, u64 b, int line) { fprintf(stderr, "%s of %llx in line %d\\n", what, (unsigned long long)b, line); abort(); }
@@ -6524,10 +6541,10 @@ ${st}PORF_NOINLINE i32 porf_cmp_js_slow(jsval a, jsval b) {
   return c == 3 ? ${compare}(a, b) : c;
 }
 // relational ops: numbers inline, the rest out of line
-${sti}i32 porf_lt_js(jsval a, jsval b) { return porf_jv_is_num(a) && porf_jv_is_num(b) ? porf_jv_val(a) < porf_jv_val(b) : porf_cmp_js_slow(a, b) == -1; }
-${sti}i32 porf_gt_js(jsval a, jsval b) { return porf_jv_is_num(a) && porf_jv_is_num(b) ? porf_jv_val(a) > porf_jv_val(b) : porf_cmp_js_slow(a, b) == 1; }
-${sti}i32 porf_le_js(jsval a, jsval b) { return porf_jv_is_num(a) && porf_jv_is_num(b) ? porf_jv_val(a) <= porf_jv_val(b) : porf_cmp_js_slow(a, b) <= 0; }
-${sti}i32 porf_ge_js(jsval a, jsval b) { return porf_jv_is_num(a) && porf_jv_is_num(b) ? porf_jv_val(a) >= porf_jv_val(b) : (u32)porf_cmp_js_slow(a, b) <= 1u; }
+${sti}i32 porf_lt_js(jsval a, jsval b) { return porf_jv_are_num(a, b) ? porf_jv_num(a) < porf_jv_num(b) : porf_cmp_js_slow(a, b) == -1; }
+${sti}i32 porf_gt_js(jsval a, jsval b) { return porf_jv_are_num(a, b) ? porf_jv_num(a) > porf_jv_num(b) : porf_cmp_js_slow(a, b) == 1; }
+${sti}i32 porf_le_js(jsval a, jsval b) { return porf_jv_are_num(a, b) ? porf_jv_num(a) <= porf_jv_num(b) : porf_cmp_js_slow(a, b) <= 0; }
+${sti}i32 porf_ge_js(jsval a, jsval b) { return porf_jv_are_num(a, b) ? porf_jv_num(a) >= porf_jv_num(b) : (u32)porf_cmp_js_slow(a, b) <= 1u; }
 ` : ''}
 // 0/1, or 2 when it takes __Porffor_looseEq
 static inline int porf_is_prim_type(i32 t) {

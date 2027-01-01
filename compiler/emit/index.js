@@ -1047,6 +1047,13 @@ export class Body {
     return `goto Lx${n};`;
   }
 
+  // whether it only goes on here when it is a number
+  asksNumber(i) {
+    if (!this.fast || !this.v.checks.has(i) || this.early.has(i) || !this.used.has(i) || this.homes?.has(i) || this.rep(i) === 'x') return false;
+    const av = this.av(i);
+    return !(av.f & ~(NUM | NZ)) && !av.o.length;
+  }
+
   assign(i, raw) {
     if (this.homes?.has(i)) { if (raw.effect) this.line(raw.code + ';'); return; }
     const checks = this.fast && this.v.checks.has(i) && !this.early.has(i);
@@ -1061,8 +1068,8 @@ export class Body {
       const none = av.f & U && av.f & NUM, after = (this.after(i) || !!raw.done) && !this.again(i);
       const char = raw.rep === 'box' && this.char(i), n = char && this.temp('int', this.charOf(raw.code));
       // what isn't packed yet is tested without
-      const own = raw.rep === 'box' && !char ? bare(raw.code) : null, pair = own && (/^\w+$/.test(own) ? own : this.temp('jsval', own)), pack = av => `${packer(av)}(${pair})`;
-      const t = char ? this.textOf(i, n) : pair ? pack(raw.av) : this.temp(CTYPE[raw.rep], raw.code);
+      const { real } = raw, own = raw.rep === 'box' && !char ? bare(raw.code) : null, pair = own && (/^\w+$/.test(own) ? own : this.temp('jsval', own)), pack = av => `${packer(av)}(${pair})`;
+      const t = char ? this.textOf(i, n) : real ? raw.code : pair ? pack(raw.av) : this.temp(CTYPE[raw.rep], raw.code);
       const to = this.slow.rep(i), toAv = this.slow.av(i);
       const out = after ? this.exit(i, { av: toAv, rep: to, code: 'r' + i.id }) : this.exit(i);
       if (after && to !== 'x') (this.results ??= new Map()).set(i, to);
@@ -1085,7 +1092,7 @@ export class Body {
         };
         if (raw.rep === 'ti') this.line(`if (UNLIKELY(!${/^(M\((?!\w+, LOCAL)|\(\(struct)/.test(raw.code) ? 'ISIM' : 'ISI'}(${t})${below(`(int)${t}`)})) ${leave}`);
           else if (raw.rep === 'f64' || raw.rep === 'box') {
-            const d = raw.rep === 'box' ? this.temp('double', `UD(${t})`) : t, n = whole(d);
+            const d = real ?? (raw.rep === 'box' ? this.temp('double', `UD(${t})`) : t), n = whole(d);
             set(rep === 'f64' ? d : this.em.conv(n, rep, av));
             return;
           }
@@ -1102,6 +1109,11 @@ export class Body {
       }
       if (!(av.f & ~(none ? NUM | NZ | U : NUM | NZ)) && (pair || raw.av.f & ~(NUM | NZ | U) || raw.av.o.length)) {
         if (raw.rep !== 'box') { this.line(leave); return; }
+        if (real) {
+          this.line(`if (UNLIKELY(!porf_is_num(${real}))) ${leave}`);
+          set(this.em.conv({ av: NUMBER, rep: 'f64', code: real }, rep, av));
+          return;
+        }
         this.line(`if (UNLIKELY(!ISNUM(${t})${none ? ` && ${t} != JV_UNDEFINED_BITS` : ''})) ${leave}`);
         set(this.em.conv({ av: none ? av : NUMBER, rep: 'f64', code: `${none ? 'UDU' : 'UD'}(${t})` }, rep, av));
         return;
