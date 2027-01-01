@@ -25,6 +25,7 @@ import local, { localOf } from './local.js';
 import strings, { findAppends } from './strings.js';
 import chars from './chars.js';
 import digits from './digits.js';
+import hashes from './hashes.js';
 import slices from './slices.js';
 import parts, { decideGiven } from './parts.js';
 import eaten from './eaten.js';
@@ -3234,7 +3235,7 @@ export class Body {
     const copied = x => this.views.get(x) || this.plain?.get(x);
     return !copied(b) && !copied(b.succs[0]) && !b.preds.some(copied);
   }
-  entered(b) { return b.preds.reduce((sum, p, n) => sum + (!this.v.reach[p.id] || !this.v.edges[b.first + n] ? 0 : this.passes(p) ? this.entered(p) : this.views.get(p)?.twice || this.plain?.get(p) ? 2 : 1), 0); }
+  entered(b) { return b.preds.reduce((sum, p, n) => sum + (!this.v.reach[p.id] || !this.v.edges[b.first + n] ? 0 : this.passes(p) ? this.entered(p) : (this.views.get(p)?.twice || this.plain?.get(p) ? 2 : 1) + this.skips(p, b)), 0); }
   jump(from, to) {
     if (!this.v.reach[to.id]) return '__builtin_unreachable();';
     if (this.plainly && !this.plainly.region.set.has(to)) return this.leavePlain(from, to);
@@ -3266,11 +3267,13 @@ export class Body {
     }
     moves.push(...this.bring(to, k));
     const region = this.views.get(to), enters = region?.header === to && !region.set.has(from), enter = first + (enters ? this.setViews(region, region.own) + ' ' : '') + this.guesses(from, to) + (this.callees.size ? this.readCallees(from, to) : '');
-    const clean = enters ? region.twice : !!this.clean?.set.has(to), [ keep, test ] = this.tests?.size && this.loops.has(to) && !this.loops.get(to).has(from) ? this.testOf(to, clean) : [ '', '' ];
+    const begins = this.loops?.has(to) && !this.loops.get(to).has(from), sums = begins ? this.hashed(to) : '';
+    const clean = enters ? region.twice : !!this.clean?.set.has(to), [ keep, test ] = this.tests?.size && begins ? this.testOf(to, clean) : [ '', '' ];
     let go = `${keep}${test && `if (UNLIKELY(!(${test}))) goto Lb${to.id}; `}goto ${this.plainly ? 'Lp' : clean ? 'La' : 'Lb'}${to.id};`;
     const tries = this.plain?.get(to)?.header === to && (this.plainly ? enters : !this.clean);
     if (tries) go = this.plainGo(to, go);
-    if (!moves.length) return enter || keep || test || tries ? `{ ${enter}${go} }` : go;
+    go = sums + go;
+    if (!moves.length) return enter || sums || keep || test || tries ? `{ ${enter}${go} }` : go;
     if (moves.length === 1) return `{ ${enter}${moves[0][1]} = ${moves[0][2]}; ${go} }`;
     const early = new Set(moves.filter(([ , name ], n) => moves.some(([ , , c ], k) => k > n && c.includes(name) && new RegExp(`\\b${name}\\b`).test(c))));
     return `{ ${enter}${moves.map(m => early.has(m) ? `${m[0]} p${m[1].replace(/^v/, '')} = ${m[2]};` : `${m[1]} = ${m[2]};`).join(' ')}${[ ...early ].map(([ , name ]) => ` ${name} = p${name.replace(/^v/, '')};`).join('')} ${go} }`;
@@ -3665,6 +3668,7 @@ local(Body, Emitter);
 strings(Body.prototype, Emitter.prototype);
 chars(Body.prototype);
 digits(Body.prototype);
+hashes(Body.prototype);
 slices(Body.prototype, Emitter.prototype);
 parts(Body.prototype);
 eaten(Body.prototype, Emitter.prototype);
