@@ -2522,7 +2522,15 @@ export class Body {
     }
     this.toPrimitive(i, v, i.x, v => { if (i.numeric) this.refuseSymbol(v); this.assign(i, v); });
   }
-  refuseSymbol(v) { if (v.av.f & SYM) this.line(`if (UNLIKELY(${this.hasType(v, 'symbol')})) ${this.throwText('TypeError', 'Cannot convert a Symbol value to a number')}`); }
+  refuseSymbol(v, to = 'number') { if (v.av.f & SYM) this.line(`if (UNLIKELY(${this.hasType(v, 'symbol')})) ${this.throwText('TypeError', `Cannot convert a Symbol value to a ${to}`)}`); }
+  // a part of a sum fails before anything after it happens
+  refuseText(i) {
+    const parts = i.a.filter(x => this.av(x).f & SYM && !this.folded.has(x));
+    if (!parts.length) return;
+    let [ sum ] = i.uses;
+    while (this.folded.has(sum)) [ sum ] = sum.uses;
+    if (this.c.ssa.instrs.slice(i.id + 1, sum.id).some(x => !this.folded.has(x) && this.effect(x))) for (const x of parts) this.refuseSymbol(this.val(x), 'string');
+  }
   primitive(i, v, hint) {
     if (!v.av.o.length && !(v.av.f & O)) return v;
     let av = withFlags(v.av, ~O, []);
@@ -2776,7 +2784,7 @@ export class Body {
       case 'typeof': return this.typeOf(i);
       case 'toprim': return this.ropeCopy(i) ? this.ropePrimitive(i) : this.toprim(i);
       case 'bin': {
-        if (this.folded.has(i)) return;
+        if (this.folded.has(i)) return this.refuseText(i);
         const rope = this.appendOf(i);
         if (rope?.general) return this.ropeAdd(i, rope);
         if (this.extended.has(i) && this.isMaybe(i)) return this.maybeAdd(i, () => this.binary(i));
