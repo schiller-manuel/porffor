@@ -89,7 +89,7 @@ export default B => {
         const b = any(this.temp('u64', this.em.conv(f, 'box')), f.av);
         // as in callValue
         if (sure) {
-          this.line(`if (UNLIKELY((${b.code} >> 43) != (${FUNC_B} >> 43))) ${this.throwText('TypeError', 'Super constructor is not a constructor')}`);
+          this.line(`if (UNLIKELY(!ISTAG(${b.code}, ${TYPES.function}))) ${this.throwText('TypeError', 'Super constructor is not a constructor')}`);
           return known(own[0], { ...b, av: objOf(own[0], own[0].single) });
         }
         const ok = this.builtin('__ecma262_IsConstructor', [ b ], BOOLEAN);

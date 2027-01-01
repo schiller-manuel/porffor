@@ -131,7 +131,6 @@ enum { EL4 = 1, ELREF = 2, EL8 = 3, ELBOX = 4, EL1 = 5 };
 #define NULL_B ${hex(tag(TYPES.object))}
 #define BOOL_B ${hex(tag(TYPES.boolean))}
 #define FUNC_B ${hex(tag(TYPES.function))}
-#define PROXY_B ${hex(tag(TYPES.proxy))}
 #define TDZ_B ${hex(tag(TYPES.__porffor_closureenv))}
 #define EMPTY_B ${hex(tag(TYPES.bytestring))}
 #define UNDEF_N ${hex(UNDEF_NUM)}
@@ -140,10 +139,10 @@ static inline __attribute__((always_inline)) u64 BD(double d) { u64 x; memcpy(&x
 static inline __attribute__((always_inline)) double DB(u64 x) { double d; memcpy(&d, &x, 8); return d; }
 #define UNDEF_D DB(UNDEF_N)
 // all of the upper bits: those of the type alone are also in numbers such as 1.009765625
-#define ISTAG(x, type) (((x) >> 43) == (JV_PATTERN >> 43 | (type)))
-static inline __attribute__((always_inline)) int ISTYPED(u64 x) { return (x >> 43) == (TYPED_B >> 43); }
-static inline __attribute__((always_inline)) int ISSTR(u64 x) { return ((x >> 43) | 0x80) == (EMPTY_B >> 43); }
-static inline __attribute__((always_inline)) int ISBOOL(u64 x) { return (x >> 43) == (BOOL_B >> 43); }
+#define ISTAG PORF_IS
+static inline __attribute__((always_inline)) int ISTYPED(u64 x) { return ISTAG(x, ${TYPES.__porffor_typed}); }
+static inline __attribute__((always_inline)) int ISSTR(u64 x) { return PORF_IS_TEXT(x); }
+static inline __attribute__((always_inline)) int ISBOOL(u64 x) { return ISTAG(x, ${TYPES.boolean}); }
 static inline __attribute__((always_inline)) int ISNUM(u64 x) { return x < JV_PATTERN || x == JV_ZERO_BITS; }
 static inline __attribute__((always_inline)) int ISNIL(u64 x) { return x == JV_UNDEFINED_BITS || x == NULL_B; }
 // the types are in this order: primitives, functions, null and all other objects. only texts are behind them
@@ -464,7 +463,7 @@ static NOINLINE u64 str_cat(u64 a, u64 b) {
 static inline __attribute__((always_inline)) u64 str_append(u64 a, u64 b) { return pk_obj(porf_str_append(up_obj(a), up_obj(b))); }
 static inline __attribute__((always_inline)) u64 str_grow(u64 a, u64 b) { return pk_obj(porf_str_append_slow(up_obj(a), up_obj(b))); }
 static inline __attribute__((always_inline)) u64 str_seal(u64 s) { if (ISSTR(s)) porf_str_seal_at((u32)s); return s; }
-static inline __attribute__((always_inline)) int ISROPE(u64 x) { return (x >> 43) == (${hex(tag(TYPES.__porffor_rope))} >> 43); }
+static inline __attribute__((always_inline)) int ISROPE(u64 x) { return ISTAG(x, ${TYPES.__porffor_rope}); }
 static NOINLINE u64 rope_add(u64 a, u64 b) { return porf_pack(porf_rope_add(porf_unpack(a), porf_unpack(b))); }
 static inline __attribute__((always_inline)) int ISCOUNT(u64 x) { if (x == JV_ZERO_BITS) return 1; const double d = DB(x); return x < JV_PATTERN && d >= 0 && d < 1e9 && (double)(int)d == d; }
 static u8 *put_text(u8 *out, u64 x, int wide) {
@@ -588,7 +587,7 @@ static inline __attribute__((always_inline)) int str_is_long(u64 s, u64 t, u32 n
   if (UNLIKELY(SWIDE(s))) return str_eq_slow(s, t);
   return ((str_word(s, 0) ^ first) | (str_word(s, n - 8) ^ last)) == 0;
 }
-static inline __attribute__((always_inline)) int ISFUNC(u64 x) { return (x >> 43) == (FUNC_B >> 43); }
+static inline __attribute__((always_inline)) int ISFUNC(u64 x) { return ISTAG(x, ${TYPES.function}); }
 // Function.prototype, an object at runtime: null doesn't count before it is made
 static inline __attribute__((always_inline)) int CALLSNOTHING(u64 x) { return x == (NULL_B | porf_function_prototype); }
 static inline __attribute__((always_inline)) int str_eq(u64 a, u64 b) {
@@ -919,7 +918,7 @@ static inline __attribute__((always_inline)) u64 arr_stored(u32 a, u64 i) {
 static inline __attribute__((always_inline)) u64 arr_object(u32 a, u64 i) {
   if (i >= (u32)PORF_ARR_CAP(a)) return 0;
   const u64 b = *(const u64*)(MEM + PORF_ARR_ENT(a) + (i << 3));
-  return LIKELY((b >> 43) == (NULL_B >> 43)) || (b & (JV_PATTERN | 1ull << 42)) != (JV_PATTERN | 1ull << 42) ? b : 0;
+  return LIKELY(ISTAG(b, ${TYPES.object})) || (b & (JV_PATTERN | 1ull << 42)) != (JV_PATTERN | 1ull << 42) ? b : 0;
 }
 // and numbers first
 static inline __attribute__((always_inline)) u64 arr_number(u32 a, u64 i) {
@@ -928,7 +927,7 @@ static inline __attribute__((always_inline)) u64 arr_number(u32 a, u64 i) {
   return LIKELY(b - 1 < JV_PATTERN - 1) || (b & (JV_PATTERN | 1ull << 42)) != (JV_PATTERN | 1ull << 42) ? b : 0;
 }
 ${Object.keys(KEPT).some(x => used.has(TYPES[x])) ? `// one of a typed array, when it is there
-#define ISBUFFER(b) (((b) >> 43) - ${hex(tag(TYPES.uint8clampedarray) >> 43n)} < ${TYPES.float64array - TYPES.uint8clampedarray + 1}u)
+#define ISBUFFER(b) ((u64)(porf_tag(b) - PORF_TAGGED(${TYPES.uint8clampedarray})) < ${TYPES.float64array - TYPES.uint8clampedarray + 1}u)
 static inline __attribute__((always_inline)) int typed_elem(u64 b, u64 i, double* v) {
   const i32 n = *(const i32*)(MEM + (u32)b);
   if (n < 0 || i >= (u64)n || PORF_VIEW_GONE(b)) return 0;

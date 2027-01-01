@@ -501,7 +501,7 @@ export const __Porffor_object_valuesToEntries = (obj: any): i32 => {
     const entryPtr: i32 = entries + i * 20;
     Porffor.c`const jsbits b = ((const jsbits*)(MEM + (u32)${values}))[(u32)${i}];
     u8* const e = MEM + (u32)${entryPtr};
-    if (b >> 43 == (JV_PATTERN >> 43 | 255u)) {
+    if (PORF_IS(b, 255)) {
       // they have both themselves
       memcpy(e + 8, MEM + (u32)b, 8);
       e[17] = 255;
@@ -1658,7 +1658,7 @@ export const __Porffor_object_instanceProto = (constr: any): i32 => {
     const u32* const e = porf_instances[(shape ^ *(const u32*)(m + 8) >> 3) & 63u];
     if (e[0] == (u32)${epoch} && e[1] == ((u32)m[5] << 16 | shape) && e[2] == *(const u32*)(m + 8)) {
       const jsbits v = ((const jsbits*)(MEM + *(const u32*)(m + 12)))[e[3]];
-      if (v >> 43 == (JV_PATTERN >> 43 | 7u)) ${proto} = (i32)(u32)v;
+      if (PORF_IS(v, 7)) ${proto} = (i32)(u32)v;
     }
   }`;
   return proto;

@@ -246,7 +246,7 @@ export default (Body, Emitter, typeOfAV) => {
     const isVar = code => /^\w+$/.test(code), v = this.em.conv(o, 'jv'), box = this.em.conv(o, 'box');
     if (isVar(v)) return { v, of: `porf_jv_ptr(${v})`, isObject: `porf_jv_is(${v}, ${TYPES.object})` };
     const b = isVar(box) ? box : this.temp('u64', box);
-    return { b, of: `(u32)${b}`, isObject: `(${b} >> 43) == (NULL_B >> 43)` };
+    return { b, of: `(u32)${b}`, isObject: `ISTAG(${b}, ${TYPES.object})` };
   };
   // what asks the runtime for a property of o, where o is and whether it is an object
   B.inPlace = function (o, hidden = false) {
@@ -284,7 +284,7 @@ export default (Body, Emitter, typeOfAV) => {
   B.pointerOf = function (key) { const [ , seg ] = this.link.string(constOf(key.av).v); return seg === null ? '0u' : `\x01D${seg}\x01`; };
   // see __Porffor_object_icKey
   B.siteKey = function (key) { return key.av.sym ? `(i32)((u32)${this.em.conv(key, 'box')} | 1u)` : `(i32)${this.pointerOf(key)}`; };
-  B.isPrototype = function (x, name) { return `((${x} >> 43) == (NULL_B >> 43) && (u32)${x} != 0 && (u32)${x} == ${this.link.prototypeAddress(name).text})`; };
+  B.isPrototype = function (x, name) { return `(ISTAG(${x}, ${TYPES.object}) && (u32)${x} != 0 && (u32)${x} == ${this.link.prototypeAddress(name).text})`; };
   // the library always means its own
   B.replaced = function (name) { return !this.em.main && this.link.replaced(name); };
   B.lengthAny = function (o, t, av) {

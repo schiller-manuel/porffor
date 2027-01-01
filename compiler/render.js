@@ -4724,13 +4724,25 @@ static inline f64 porf_bits_to_f32(u32 b) { f32 f; memcpy(&f, &b, 4); return (f6
 static inline u32 porf_f32_to_bits(f64 d) { f32 f = (f32)d; u32 b; memcpy(&b, &f, 4); return b; }
 
 static inline PORF_ALWAYS_INLINE int porf_jv_is_num(jsval v) { return v.b < JV_PATTERN; }
+// What is above the address, PORF_TAGGED(type) for anything but numbers. As a signed number that's small there, and arm64
+// compares with those in one instruction, where it needs two more to have the other side. The barrier keeps C compilers
+// from taking the shift apart again
+#if defined(__aarch64__) && !defined(__TINYC__)
+static inline PORF_ALWAYS_INLINE i64 porf_tag(u64 b) { i64 t = (i64)b >> 43; __asm__("" : "+r"(t)); return t; }
+#define PORF_TAGGED(type) ((i64)(type) - 256)
+#else
+#define porf_tag(b) ((u64)(b) >> 43)
+#define PORF_TAGGED(type) (JV_PATTERN >> 43 | (type))
+#endif
 // not for numbers
-static inline PORF_ALWAYS_INLINE int porf_jv_is(jsval v, u32 type) { return v.b >> 43 == (JV_PATTERN >> 43 | type); }
+#define PORF_IS(b, type) (porf_tag(b) == PORF_TAGGED(type))
+#define PORF_IS_TEXT(b) ((porf_tag(b) | 128) == PORF_TAGGED(${TYPES.bytestring}))
+static inline PORF_ALWAYS_INLINE int porf_jv_is(jsval v, u32 type) { return PORF_IS(v.b, type); }
 // neither a number nor undefined nor a boolean
 static inline PORF_ALWAYS_INLINE int porf_jv_refers(jsval v) { return v.b >= (JV_PATTERN | ${TYPES.boolean + 1}ull << 43); }
-static inline PORF_ALWAYS_INLINE int porf_jv_is_str(jsval v) { return (v.b >> 43 | 128) == (JV_PATTERN >> 43 | ${TYPES.bytestring}); }
+static inline PORF_ALWAYS_INLINE int porf_jv_is_str(jsval v) { return PORF_IS_TEXT(v.b); }
 static inline PORF_ALWAYS_INLINE i32 porf_jv_type(jsval v) {
-  const u32 t = (u32)((i64)v.b >> 43) + 256u;
+  const u32 t = (u32)porf_tag(v.b) - (u32)PORF_TAGGED(0);
   return t > 255u ? ${TYPES.number} : (i32)t;
 }
 // of a number
@@ -4827,7 +4839,7 @@ ${detaches ? `static i32 porf_detached;
 ${cuts ? `// whether a buffer was moved away or got shorter
 static i32 porf_cut;
 ` : ''}static inline __attribute__((always_inline)) u32 porf_view_bytes(u64 b) {
-  if ((b >> 43) != (JV_PATTERN >> 43 | ${TYPES.dataview}u)) return 0;
+  if (!PORF_IS(b, ${TYPES.dataview})) return 0;
   const u32* const v = (const u32*)(MEM + (u32)b);${cuts ? `
   if (__builtin_expect(porf_cut != 0, 0) && (i64)v[2] + v[3] > *(const i32*)(MEM + (v[1] - v[2] - 4u))) return 0;` : ''}
   return v[3];
@@ -6828,7 +6840,7 @@ ${sti}void porf_ways_learnt(u32 own, u32 type, u32 epoch, u32 ways) {
 #define PORF_TABLES ${walkPlain ? 1 : 0}
 ` : ''}${walkPlain ? `PORF_CC i32 ${walkPlain}(jsval, i32);
 ` : ''}${walkPlain && (tables || !asking) ? `static inline PORF_ALWAYS_INLINE i32 porf_walk_start(jsbits of, i32 how, u32* list, u32* at) {
-  if ((u32)(of >> 43) - ((u32)(JV_PATTERN >> 43) | ${TYPES.set}u) > 1u || !${walkPlain}(porf_unpack(of), how)) return 0;
+  if ((u32)(porf_tag(of) - PORF_TAGGED(${TYPES.set})) > 1u || !${walkPlain}(porf_unpack(of), how)) return 0;
   *list = PORF_TABLE((u32)of)->keys;
   *at = PORF_TABLE((u32)of)->first;
   return 1;
@@ -6859,7 +6871,7 @@ static inline PORF_ALWAYS_INLINE i32 porf_walk_step(jsbits of, i32 how, u32* lis
 }
 ` : walking ? `#define porf_pair(key, value) 0
 ` : ''}${asking ? `// the same for lists, how is never 0
-static inline PORF_ALWAYS_INLINE i32 porf_list_start(jsbits of, i32 how) { return of >> 43 == (JV_PATTERN >> 43 | ${TYPES.array}u) && ${walkPlain}(porf_unpack(of), how); }
+static inline PORF_ALWAYS_INLINE i32 porf_list_start(jsbits of, i32 how) { return PORF_IS(of, ${TYPES.array}) && ${walkPlain}(porf_unpack(of), how); }
 ` : ''}${tables ? `// entries that fit: three quarters of the slots
 #define PORF_TABLE_ROOM(mask) ((mask) - ((mask) >> 2) + 6)
 #define PORF_TABLE_CARD(at) ${prefs.gc === false ? '(void)0' : 'porf_gc_cards[(at) >> 9] = 1'}
@@ -6880,7 +6892,7 @@ ${st}u32 porf_hash_text(jsbits key) {
 }
 // key is a string
 ${sti}i32 porf_key_eq(jsbits had, jsbits key) {
-  if ((had ^ key) >> 32 != 0) return (had >> 43 | 128) == (JV_PATTERN >> 43 | ${TYPES.bytestring}) && porf_str_eq(porf_unpack(had), porf_unpack(key));
+  if ((had ^ key) >> 32 != 0) return PORF_IS_TEXT(had) && porf_str_eq(porf_unpack(had), porf_unpack(key));
   const u8 *const p = MEM + (u32)had, *const q = MEM + (u32)key;
   const u32 n = *(u32*)q;
   return *(u32*)p == n && memcmp(p + 4, q + 4, key >> 50 & 1 ? n : (size_t)n * 2) == 0;
@@ -7017,11 +7029,11 @@ ${sti}i32 porf_table_find_s64(u32 table, i64 x, u32 hash) {
 ${sti}i32 porf_table_find_big_word(u32 table, u64 w, u32 hash) { return w & 1 ? porf_table_find_block(table, PORF_BIG_BOX(w >> 32), hash) : porf_table_find_s64(table, (i64)w >> 1, hash); }
 ` : ''}// for all kinds of keys
 #define PORF_KEY_NUM(key) (((key) & JV_PATTERN) != JV_PATTERN)
-#define PORF_KEY_TEXT(key) (((key) >> 43 | 128) == (JV_PATTERN >> 43 | ${TYPES.bytestring}))
+#define PORF_KEY_TEXT PORF_IS_TEXT
 ${sti}PORF_ALWAYS_INLINE jsbits porf_key_any(jsbits key) { return PORF_KEY_NUM(key) ? porf_key_num(porf_bits_to_f64(key)) : key; }
 ${sti}u32 porf_hash_any(jsbits key) {
   return PORF_KEY_TEXT(key) ? porf_hash_text(key) : PORF_KEY_NUM(key) ? porf_hash_num(porf_bits_to_f64(key))
-    : ${bigints ? `key >> 43 == (JV_PATTERN >> 43 | ${TYPES.bigint}) ? porf_hash_big(key) : ` : ''}porf_hash_word((u32)key);
+    : ${bigints ? `PORF_IS(key, ${TYPES.bigint}) ? porf_hash_big(key) : ` : ''}porf_hash_word((u32)key);
 }
 ${sti}i32 porf_table_find_hashed(u32 table, jsbits key, u32 hash) {
   return PORF_KEY_TEXT(key) ? porf_table_find_text(table, key, hash)
@@ -7369,7 +7381,7 @@ ${st}PORF_NOINLINE u32 porf_table_fill(u32 table, u32 a, u32 i) {
     jsbits key = from[i], value = JV_UNDEFINED_BITS;
     if (pairs) {
       of = (u32)key; at = 0;
-      if (key >> 43 != (JV_PATTERN >> 43 | ${TYPES.array}) || PORF_ARR_LEN(of) < 2 || PORF_ARR_CAP(of) < 2) break;
+      if (!PORF_IS(key, ${TYPES.array}) || PORF_ARR_LEN(of) < 2 || PORF_ARR_CAP(of) < 2) break;
       const jsbits* const pair = (const jsbits*)(MEM + PORF_ARR_ENT(of));
       key = pair[0]; value = pair[1];
       if (key == 0 || value == 0) break;
@@ -7742,7 +7754,7 @@ ${st}PORF_LEAF jsval rare_porf_ic_miss(jsval o, i32 key, i32 slot) {
 }
 ${st}PORF_LEAF jsval rare_porf_ic_miss_packed(jsbits b, i32 key, i32 slot) {
   jsval v;
-  return b >> 43 == (JV_PATTERN >> 43 | ${TYPES.object}u) && porf_ic_knows((u32)b, key, slot, &v) ? v : porf_ic_rest_packed(b, key, slot);
+  return PORF_IS(b, ${TYPES.object}) && porf_ic_knows((u32)b, key, slot, &v) ? v : porf_ic_rest_packed(b, key, slot);
 }
 ${st}PORF_LEAF jsval rare_porf_ic_get(jsval o, i32 key, i32 slot) {
   jsval v;
@@ -7767,7 +7779,7 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_ic_private_miss(jsbits b, i32 key, i32 slo
 }
 ${sti}i32 porf_ic_knows_private(jsbits b, i32 key, i32 slot, jsval* v) {
   u32 at;
-  if (b >> 43 != (JV_PATTERN >> 43 | ${TYPES.object}u)) return porf_ic_knows_type((jsval){ b }, slot, v);
+  if (!PORF_IS(b, ${TYPES.object})) return porf_ic_knows_type((jsval){ b }, slot, v);
   if (!porf_ic_has((u32)b, (u32)slot, &at)) return porf_ic_knows((u32)b, key, slot, v);
   *v = porf_ic_own((u32)b, at);
   return 1;
@@ -7784,11 +7796,11 @@ ${st}PORF_LEAF jsval rare_porf_ic_private(jsbits b, i32 key, i32 slot) {
 }
 ` : ''}` : ''}
 // o[k] by the key's address. null has shape 0 and no entries
-#define PORF_IS_OBJECT(b) ((b) >> 43 == (JV_PATTERN >> 43 | ${TYPES.object}u))
-#define PORF_IS_BYTES(b) ((b) >> 43 == (JV_PATTERN >> 43 | ${TYPES.bytestring}u))
-#define PORF_IS_ARRAY(b) ((b) >> 43 == (JV_PATTERN >> 43 | ${TYPES.array}u))
+#define PORF_IS_OBJECT(b) PORF_IS(b, ${TYPES.object})
+#define PORF_IS_BYTES(b) PORF_IS(b, ${TYPES.bytestring})
+#define PORF_IS_ARRAY(b) PORF_IS(b, ${TYPES.array})
 // texts and symbols. any other key becomes one of them first
-#define PORF_IS_NAME(b) (PORF_IS_BYTES(b) || (b) >> 43 == (JV_PATTERN >> 43 | ${TYPES.symbol}u) || (b) >> 43 == (JV_PATTERN >> 43 | ${TYPES.string}u))
+#define PORF_IS_NAME(b) (PORF_IS_BYTES(b) || PORF_IS(b, ${TYPES.symbol}) || PORF_IS(b, ${TYPES.string}))
 // an index hashes to itself with the top bit, which no other hash has
 ${sti}u32 porf_index_hash(u32 i) { return i | 0x80000000u; }
 // from one slot to the next while others have them. indexes next to each other take a whole row of slots
@@ -9531,7 +9543,7 @@ static const u8* porf_direct = &porf_never;
 static inline i32 porf_goes_on(const u8* direct) { return *direct == 0 && porf_jobs.next == porf_jobs.end; }
 // what is awaited turned into its value, 0 while it has none
 static inline i32 porf_promise_ready(jsbits* value) {
-  if (*value >> 43 != (JV_PATTERN >> 43 | ${TYPES.promise}u)) return 1;
+  if (!PORF_IS(*value, ${TYPES.promise})) return 1;
   porf_promise* const a = PORF_PROMISE((u32)*value);
   if (a->state == 0) return 0;
   porf_promise_handle((u32)*value);

@@ -1429,7 +1429,7 @@ export class Body {
   // whether it asks how many elements there are
   asksCount(i) { return i.op === 'getprop' && (i.x === 'length' || i.x === 'byteLength' && buffers(this.av(i.a[0]))?.every(x => ELEMENTS[x].size === 1)) && this.used.has(i) && !this.known(i); }
   setViews(region, list = region.list) {
-    return [ ...list.values() ].map(({ n, p, m, c, code, base, kind, hope, bytes, w, any, after, open }) => any ? after ? '' : this.plainView({ base, n, p, open }) : bytes ? this.bytesAt(base, n, p, w, hope) : (code ??= kind ? null : this.baseVal(base).code, kind) ? `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0; if ((b >> 43) == (${hex(boxBits(this.em.hostType(kind)))} >> 43)) { const i32 l = BUFLEN(b); if (l > 0 && !PORF_VIEW_GONE(b)) { ${n} = (u32)l; ${p} = P(BUFELS(b), 0); } } }` : `if (${code} > 1) { ${n} = LEN(${code}); ${p} = P(ELS(${code}), 8);${m ? ` ${m} = arr_ints(ELS(${code}), ${n});` : ''}${c ? ` ${c} = CAP_ALONE(${code});` : ''} } else { ${n} = 0; ${p} = 0;${m ? ` ${m} = 0;` : ''}${c ? ` ${c} = 0;` : ''} }`).join(' ');
+    return [ ...list.values() ].map(({ n, p, m, c, code, base, kind, hope, bytes, w, any, after, open }) => any ? after ? '' : this.plainView({ base, n, p, open }) : bytes ? this.bytesAt(base, n, p, w, hope) : (code ??= kind ? null : this.baseVal(base).code, kind) ? `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0; if (ISTAG(b, ${this.em.hostType(kind)})) { const i32 l = BUFLEN(b); if (l > 0 && !PORF_VIEW_GONE(b)) { ${n} = (u32)l; ${p} = P(BUFELS(b), 0); } } }` : `if (${code} > 1) { ${n} = LEN(${code}); ${p} = P(ELS(${code}), 8);${m ? ` ${m} = arr_ints(ELS(${code}), ${n});` : ''}${c ? ` ${c} = CAP_ALONE(${code});` : ''} } else { ${n} = 0; ${p} = 0;${m ? ` ${m} = 0;` : ''}${c ? ` ${c} = 0;` : ''} }`).join(' ');
   }
 
   refresh(i) { const r = i && this.views?.get(i.b); if (r) this.line(this.setViews(r) + this.forget(i.b)); }
@@ -1479,7 +1479,7 @@ export class Body {
   // none when the builtin has to look
   bytesAt(base, n, p, w, hope) {
     if (hope) return `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = porf_view_bytes(b); ${p} = ${n} ? P(BUFELS(b), 0) : 0; }`;
-    return `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0;${w ? ` ${w} = 0;` : ''} if ((b >> 43) == (${hex(boxBits(TYPES.dataview))} >> 43)) { const i32* v = (const i32*)P(b, 0); const i32* f = (const i32*)P(v[1] - v[2] - 4, 0); if (v[0] > 0 && (i64)v[2] + v[0] <= f[0]) { ${n} = (u32)v[0]; ${p} = P(v[1], 4);${w ? ` if ((f[1] & 0x7fffffff) != 0x7ffffffe) ${w} = ${n};` : ''} } } }`;
+    return `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0;${w ? ` ${w} = 0;` : ''} if (ISTAG(b, ${TYPES.dataview})) { const i32* v = (const i32*)P(b, 0); const i32* f = (const i32*)P(v[1] - v[2] - 4, 0); if (v[0] > 0 && (i64)v[2] + v[0] <= f[0]) { ${n} = (u32)v[0]; ${p} = P(v[1], 4);${w ? ` if ((f[1] & 0x7fffffff) != 0x7ffffffe) ${w} = ${n};` : ''} } } }`;
   }
   bytesCall(i, o, type) {
     const set = i.x.key[0] === 's', size = parseInt(type.match(/\d+/)[0]) / 8, args = this.args(i, 1), little = args[set ? 2 : 1], used = this.used.has(i) && !this.known(i);
@@ -1515,7 +1515,7 @@ export class Body {
     const at = this.temp(wide ? 'i64' : 'u32', wide || n?.rep === 'i32' ? n.code : `d2at(${n ? n.code : `UD(${this.em.conv(x, 'box')})`})`);
     // what has to be one of several kinds is looked at
     const to = set && !(big ? onlyBig(v.av) : !(v.av.f & (O | BIG | SYM)) && !v.av.o.length) ? this.temp('u64', this.em.conv(v, 'box')) : null;
-    const fits = [ ...view && this.clean && this.safe.has(i) ? [] : [ ...wide ? [ `(u64)${at} < 1ull << 32` ] : [], `(u64)${at} + ${size} <= ${view ? view.n : `porf_view_bytes(${b})`}` ], ...to ? [ big ? `(${to} >> 43) == (${hex(boxBits(TYPES.bigint))} >> 43)` : `ISNUM(${to})` ] : [] ].join(' && ');
+    const fits = [ ...view && this.clean && this.safe.has(i) ? [] : [ ...wide ? [ `(u64)${at} < 1ull << 32` ] : [], `(u64)${at} + ${size} <= ${view ? view.n : `porf_view_bytes(${b})`}` ], ...to ? [ big ? `ISTAG(${to}, ${TYPES.bigint})` : `ISNUM(${to})` ] : [] ].join(' && ');
     const go = () => {
       this.bytesMove(i, type, `${view ? view.p : `P(BUFELS(${b}), 0)`} + ${at}`, to ? [ x, { av: big ? BIGINT : NUMBER, rep: 'box', code: to }, ...args.slice(2) ] : args);
       if (set && used) this.assign(i, this.em.constV(undefined));
@@ -1720,13 +1720,13 @@ export class Body {
       case 'number': return `ISNUM(${x})`;
       case 'boolean': return `ISBOOL(${x})`;
       case 'undefined': return `(${x} == JV_UNDEFINED_BITS)`;
-      case 'symbol': return `((${x} >> 43) == (${hex(boxBits(TYPES.symbol))} >> 43))`;
-      case 'bigint': return `((${x} >> 43) == (${hex(boxBits(TYPES.bigint))} >> 43))`;
+      case 'symbol': return `(ISTAG(${x}, ${TYPES.symbol}))`;
+      case 'bigint': return `(ISTAG(${x}, ${TYPES.bigint}))`;
     }
     const odd = [];
     if (av.f & O || av.o.some(callsNothing)) odd.push(`CALLSNOTHING(${x})`);
     if (funcs.length) odd.push(`ISTYPED(${x}) && (${this.among(`CID((u32)${x})`, funcs, typed)})`);
-    if (av.f & O && this.link.definesKey('Proxy')) odd.push(`(${x} >> 43) == (PROXY_B >> 43) && ${this.em.callable()}(${x})`);
+    if (av.f & O && this.link.definesKey('Proxy')) odd.push(`ISTAG(${x}, ${TYPES.proxy}) && ${this.em.callable()}(${x})`);
     if (name === 'function') return `(${[ ...av.f & O || typed.length < av.o.length ? [ `ISFUNC(${x})` ] : [], ...odd ].join(' || ') || '0'})`;
     return `(ABOVEFUNC(${x})${av.f & S ? ` && !ISSTR(${x})` : ''}${odd.length ? ` && !(${odd.join(' || ')})` : ''})`;
   }
@@ -2095,7 +2095,7 @@ export class Body {
     // the fast version takes nothing but whole numbers, and gets them from lists of anything without a double
     if (key === 'length' && !skip && !o.unlisted && (o.av.f & O || o.av.o.some(x => x.kind === 'array')) && this.fast && this.v.checks.has(i) && intish(this.av(i))) {
       const x = this.em.conv(o, 'box'), b = PACKED.test(x) && !bare(x) ? this.temp('u64', x) : x;
-      this.line(`if (LIKELY((${b} >> 43) == (${hex(boxBits(TYPES.array))} >> 43))) {`);
+      this.line(`if (LIKELY(ISTAG(${b}, ${TYPES.array}))) {`);
       this.assign(i, { av: UINT32, rep: 'i64', code: `(i64)*(u32*)(MEM + (u32)${b})` });
       this.line('} else {');
       this.restProp(i, { ...o, unlisted: true }, key);
@@ -2707,7 +2707,7 @@ export class Body {
     const known = f.av.o.filter(x => (x.kind === 'func' || x.kind === 'native') && !x.some);
     const others = f.av.o.filter(x => !known.includes(x));
     if (!known.length) return this.line(this.throwText('TypeError', 'value is not a function'));
-    if (f.av.f || others.some(x => !isTyped(x))) this.line(`if (UNLIKELY(${f.rep === 'ref' ? `${f.code} < 2` : f.rep === 'box' ? known.some(x => !isTyped(x)) ? `(${f.code} >> 43) != (${FUNC_B} >> 43) && !ISTYPED(${f.code})${known.some(callsNothing) ? ` && !CALLSNOTHING(${f.code})` : ''}` : `!ISTYPED(${f.code})` : '1'})) ${this.throwText('TypeError', 'value is not a function')}`);
+    if (f.av.f || others.some(x => !isTyped(x))) this.line(`if (UNLIKELY(${f.rep === 'ref' ? `${f.code} < 2` : f.rep === 'box' ? known.some(x => !isTyped(x)) ? `!ISTAG(${f.code}, ${TYPES.function}) && !ISTYPED(${f.code})${known.some(callsNothing) ? ` && !CALLSNOTHING(${f.code})` : ''}` : `!ISTYPED(${f.code})` : '1'})) ${this.throwText('TypeError', 'value is not a function')}`);
     const cids = others.some(isTyped) && this.among(`CID((u32)${f.code})`, others.filter(isTyped), f.av.o.filter(isTyped));
     if (cids) this.line(`if (UNLIKELY(${f.rep === 'box' ? `ISTYPED(${f.code}) && (${cids})` : f.av.f ? `${f.code} > 1 && (${cids})` : cids})) ${this.throwText('TypeError', 'value is not a function')}`);
     const on = x => opts.read ? { ...thisv, av: this.a.calledOn(i, x, thisv.av), all: this.a.calledOn(i, x, (this.c.whole ?? this.c).vals[i.a[1].id]) } : thisv;
@@ -2764,8 +2764,8 @@ export class Body {
   callable(o, key) {
     const { av, is, not } = this.a.callees(o.av, key);
     if (!is) return o;
-    const b = this.temp('u64', this.em.conv(o, 'box')), test = kind => ({ String: `ISSTR(${b})`, Number: `ISNUM(${b})`, Boolean: `ISBOOL(${b})`, BigInt: `(${b} >> 43) == (${hex(boxBits(TYPES.bigint))} >> 43)`,
-      Symbol: `(${b} >> 43) == (${hex(boxBits(TYPES.symbol))} >> 43)`, typed: `ISTYPED(${b})`, array: `(${b} >> 43) == (${ARRAY_B} >> 43)`, function: `(${b} >> 43) == (${FUNC_B} >> 43)` })[kind];
+    const b = this.temp('u64', this.em.conv(o, 'box')), test = kind => ({ String: `ISSTR(${b})`, Number: `ISNUM(${b})`, Boolean: `ISBOOL(${b})`, BigInt: `ISTAG(${b}, ${TYPES.bigint})`,
+      Symbol: `ISTAG(${b}, ${TYPES.symbol})`, typed: `ISTYPED(${b})`, array: `ISTAG(${b}, ${TYPES.array})`, function: `ISTAG(${b}, ${TYPES.function})` })[kind];
     this.line(`if (UNLIKELY(${is.includes('object') ? not.map(test).join(' || ') : `!(${is.map(test).join(' || ')})`})) ${this.throwText('TypeError', `${key} is not a function`)}`);
     return { ...o, av, rep: 'box', code: b };
   }
@@ -2775,7 +2775,7 @@ export class Body {
     const b = this.temp('u64', this.em.conv(o, 'box'));
     // what these make depends on Array.prototype.constructor and its Symbol.species, which something unknown can be
     const makes = ANOTHER.test(key) && (this.link.changesSpecies() || this.a.givenTo('constructor')) ? ` && ${this.link.call('__Porffor_array_makesArrays', []).text}` : '';
-    this.line(`if (LIKELY((${b} >> 43) == (${ARRAY_B} >> 43) && porf_arr_plain((u32)${b})${makes})) {`);
+    this.line(`if (LIKELY(ISTAG(${b}, ${TYPES.array}) && porf_arr_plain((u32)${b})${makes})) {`);
     this.callTarget(i, over.f, this.em.constV(undefined), { av: over.on, rep: 'box', code: b }, args.slice(0, takes('Array.prototype.' + key)), done, opts);
     this.line('} else {');
     this.callOthers(i, { ...o, rep: 'box', code: b }, key, args, done, opts);
@@ -2970,7 +2970,7 @@ export class Body {
       const none = () => {
         if (this.link.proxies() && (o.av.f & O || o.av.o.some(x => x.type === TYPES.proxy))) {
           const b = this.temp('u64', this.em.conv(o, 'box'));
-          this.line(`if ((${b} >> 43) == (PROXY_B >> 43)) {`);
+          this.line(`if (ISTAG(${b}, ${TYPES.proxy})) {`);
           this.genericNative(i, 'Object.prototype.isPrototypeOf', { av: OBJECT, rep: 'jv', code: this.link.object('__Object_prototype').text }, [ { ...o, rep: 'box', code: b } ], false, () => {});
           this.line('}');
         }
@@ -3744,9 +3744,7 @@ const tidy = s => s.replace(/\b(?:porf_unpack|up_obj|up_num)\((?:porf_pack|pk_ob
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) (BOOL_B\b|\(BOOL_B \| 1\))(?! \|)/g, (_, x, op, k) => `${op === '==' ? '' : '!'}porf_is_const(${x}, ${TYPES.boolean}, ${k === 'BOOL_B' ? 0 : 1}u)`)
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) JV_UNDEFINED_BITS\b/g, `porf_jv_type($1) $2 ${TYPES.undefined}`)
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) NULL_B\b/g, (_, x, op) => `${op === '==' ? '' : '!'}JISNULL(${x})`)
-  .replace(/\((?:porf_pack|pk_obj|pk_num)\((\w+)\) >> 43\) == \(PROXY_B >> 43\)/g, `porf_jv_is($1, ${TYPES.proxy})`)
-  // the other way around clang warns about the parentheses around it
-  .replace(/\((?:porf_pack|pk_obj|pk_num)\((\w+)\) >> 43\) == \((0x[0-9a-f]+)ull >> 43\)/g, (_, x, bits) => `${Number(BigInt(bits) >> 43n & 0xFFn)} == porf_jv_type(${x})`)
+  .replace(/\bISTAG\((?:porf_pack|pk_obj|pk_num)\((\w+)\), /g, 'porf_jv_is($1, ')
   .replace(/\bISBUFFER\((?:porf_pack|pk_obj|pk_num)\((\w+)\)\)/g, 'ISBUFFER_J($1)')
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) TDZ_B\b/g, `porf_jv_type($1) $2 ${TYPES.__porffor_closureenv}`)
   .replace(/\(u32\)(?:porf_pack|pk_obj|pk_num)\((\w+)\)/g, 'porf_jv_ptr($1)');

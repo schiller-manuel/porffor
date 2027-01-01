@@ -94,7 +94,7 @@ export default Body => {
       case 'rawlen': return this.assign(i, { av: INT32, rep: 'i32', code: `*(i32*)(MEM + ${this.address(this.val(i.a[0]))})` });
       case 'anyelem': {
         const [ o, k ] = i.a.map(x => this.val(x)), b = this.temp('u64', this.em.conv(o, 'box')), at = this.elemIndex(k);
-        const x = this.temp('u64', `(${b} >> 43) == (${hex(boxBits(TYPES.array))} >> 43) ? arr_stored((u32)${b}, ${at}) : 0`);
+        const x = this.temp('u64', `ISTAG(${b}, ${TYPES.array}) ? arr_stored((u32)${b}, ${at}) : 0`);
         return this.assign(i, { av: ANY, rep: 'jv', code: `(LIKELY(${x} != 0) ? porf_unpack(${x}) : ${this.link.call('__Porffor_object_get', [ piece(C.jsval, `porf_unpack(${b})`), this.arg(k) ]).text})`, effect: true });
       }
       case 'rawelem': { const [ o, k ] = i.a.map(x => this.val(x)); return this.assign(i, { av: ANY, rep: 'jv', code: `porf_arr_get(${this.address(o)}, ${this.elemIndex(k)})` }); }

@@ -6,16 +6,14 @@
 import { AV, ARGS, NUM, NZ, O, S, TDZ, BOOLEAN, NUMBER, LENGTH, constOf, isPrivate, isSymbolName, isTyped, join, withFlags } from '../analyze/value.js';
 import { TYPES } from '../types.js';
 import { hashOf } from './general.js';
-import { boxBits, hex } from './heap.js';
 import { emitNative } from './natives.js';
 
-const ARRAY_B = hex(boxBits(TYPES.array));
 // instructions in the outermost loop
 const MOST = 400;
 // rounds that are worth what is done before a try
 const HELPED = 3;
 const LISTS = `// length and elements of a list, no elements when it isn't one or something else is asked of it
-#define PLAIN_LIST(n, q, b, also) { const u64 b_ = (b); n = 0; q = 0; if ((b_ >> 43) == (${ARRAY_B} >> 43)) { const u32 a_ = (u32)b_, l_ = (u32)PORF_ARR_LEN(a_); if (l_ <= (u32)PORF_ARR_CAP(a_) also) { n = l_; q = P(PORF_ARR_ENT(a_), 0); } } }
+#define PLAIN_LIST(n, q, b, also) { const u64 b_ = (b); n = 0; q = 0; if (ISTAG(b_, ${TYPES.array})) { const u32 a_ = (u32)b_, l_ = (u32)PORF_ARR_LEN(a_); if (l_ <= (u32)PORF_ARR_CAP(a_) also) { n = l_; q = P(PORF_ARR_ENT(a_), 0); } } }
 #define PLAIN_OPEN && PORF_ARR_UNDERLYING(a_) == 0`;
 const NUMBERS = `// only the zeros, the least numbers and what isn't a number need a second look: their squares aren't above 0. asking for less
 // and for more than 0 would be two jumps, which nobody can guess when signs are mixed
@@ -499,7 +497,7 @@ export default B => {
       // what the program asks for is found out first: most numbers say so with their square, and need none of the other questions
       const asked = !list && !object && !fixed && asksForNumber(b, i) ? { is: b.variableOf('int', 'nn' + i.id), d: b.variableOf('double', 'nd' + i.id) } : null;
       if (asked) { b.em.needs(NUMBERS); b.line(`${asked.d} = DB(${x}); ${asked.is} = !PLAIN_ODD(${asked.d});`); }
-      if (list || object) b.line(`if (UNLIKELY((${x} >> 43) != (${list ? ARRAY_B : 'NULL_B'} >> 43))) ${b.fall(to)}`);
+      if (list || object) b.line(`if (UNLIKELY(!ISTAG(${x}, ${list ? TYPES.array : TYPES.object}))) ${b.fall(to)}`);
         else if (entry) b.line(`if (${asked ? `!${asked.is} && ` : ''}UNLIKELY(!${x} || (${x} & (JV_PATTERN | 1ull << 42)) == (JV_PATTERN | 1ull << 42)${fixed ? ` || ISNUM(${x})` : ''})) ${b.fall(to)}`);
       b.assign(i, { av: b.full(i), rep: 'box', code: x });
       if (list || object) keep(b, list ? 'lists' : 'objects', i, {});
@@ -535,7 +533,7 @@ export default B => {
     // what is above its length is empty like a hole, so the room it has does as well
     const open = all.some(x => x.op === 'setelem'), room = !all.some(x => x.op === 'getprop'), x = b.temp('u64', b.em.conv(b.baseVal(base), 'box')), at = `((u32)${x})`;
     const list = { base, n: b.variableOf('u32', 'nl' + tagOf(base)), p: b.variableOf('char*', 'ql' + tagOf(base)), open, room, tested: true };
-    const tests = [ had ? '' : `(${x} >> 43) != (${ARRAY_B} >> 43)`, open ? `PORF_ARR_UNDERLYING${at} != 0` : '', room ? '' : `(u32)PORF_ARR_LEN${at} > (u32)PORF_ARR_CAP${at}` ].filter(x => x);
+    const tests = [ had ? '' : `!ISTAG(${x}, ${TYPES.array})`, open ? `PORF_ARR_UNDERLYING${at} != 0` : '', room ? '' : `(u32)PORF_ARR_LEN${at} > (u32)PORF_ARR_CAP${at}` ].filter(x => x);
     if (tests.length) b.line(`if (UNLIKELY(${tests.join(' || ')})) ${b.fall(to)}`);
     b.line(`${list.n} = (u32)PORF_ARR_${room ? 'CAP' : 'LEN'}${at}; ${list.p} = P(PORF_ARR_ENT${at}, 0);`);
     keep(b, 'lists', base, list);
@@ -560,7 +558,7 @@ export default B => {
       return { at: `((u64*)${view.p})[${at}]`, barrier: n => `WBG(${b.em.conv(b.baseVal(view.base), 'box')}, (u32)(${view.p} - (char*)MEM), (u32)${at} << 3, 8);` };
     }
     const x = b.temp('u64', b.em.conv(b.baseVal(base), 'box')), known = recall(b, 'lists', base), fixed = i.op === 'setelem' ? ` || PORF_ARR_UNDERLYING((u32)${x}) != 0` : '';
-    b.line(`if (UNLIKELY(${known ? '' : `(${x} >> 43) != (${ARRAY_B} >> 43) || `}(u64)${at} >= (u32)PORF_ARR_CAP((u32)${x})${fixed})) ${b.fall(to)}`);
+    b.line(`if (UNLIKELY(${known ? '' : `!ISTAG(${x}, ${TYPES.array}) || `}(u64)${at} >= (u32)PORF_ARR_CAP((u32)${x})${fixed})) ${b.fall(to)}`);
     return { at: `*(u64*)(MEM + PORF_ARR_ENT((u32)${x}) + ((u64)${at} << 3))`, barrier: () => `WBG((u32)${x}, PORF_ARR_ENT((u32)${x}), (u32)${at} << 3, 8);` };
   };
   const siteOf = (b, i) => {
@@ -686,7 +684,7 @@ export default B => {
         if (!property(this, i)) return false;
         if (i.x === 'length') {
           const view = listOf(this, i), b = view ? null : this.temp('u64', this.em.conv(this.val(i.a[0]), 'box'));
-          if (!view?.tested) this.line(`if (UNLIKELY(${view ? `!${view.p}` : `(${b} >> 43) != (${ARRAY_B} >> 43) || PORF_ARR_LEN((u32)${b}) < 0`})) ${this.fall(i)}`);
+          if (!view?.tested) this.line(`if (UNLIKELY(${view ? `!${view.p}` : `!ISTAG(${b}, ${TYPES.array}) || PORF_ARR_LEN((u32)${b}) < 0`})) ${this.fall(i)}`);
           gives(this, i, { av: LENGTH, rep: 'i32', code: view ? `(int)${view.n}` : `(int)PORF_ARR_LEN((u32)${b})` });
           return true;
         }
@@ -728,7 +726,7 @@ export default B => {
         const it = this.iterFor(g), view = this.views.get(i.b).list.get(g) ?? { base: g, n: this.variableOf('u32', 'nl' + g.id), p: this.variableOf('char*', 'ql' + g.id) };
         if (i.x.name === 'getiter') {
           const b = this.temp('u64', this.em.conv(this.val(i.a[0]), 'box'));
-          this.line(`if (UNLIKELY((${b} >> 43) != (${ARRAY_B} >> 43)${it.k.bare.includes('Array') ? ` || PORF_ARR_UNDERLYING((u32)${b}) != 0` : ''})) ${this.fall(i)}`);
+          this.line(`if (UNLIKELY(!ISTAG(${b}, ${TYPES.array})${it.k.bare.includes('Array') ? ` || PORF_ARR_UNDERLYING((u32)${b}) != 0` : ''})) ${this.fall(i)}`);
           for (const [ type, name ] of [ [ 'int', it.kind ], [ 'u64', it.of ], [ 'u32', it.at ] ]) this.variableOf(type, name);
           this.line(`${it.kind} = 1; ${it.of} = ${b}; ${it.at} = 0;`);
         } else if (i.x.name === 'iterstep') {

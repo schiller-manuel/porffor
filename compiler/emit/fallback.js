@@ -209,7 +209,7 @@ export default (Body, Emitter) => {
     const box = k.av.f & ~(NUM | NZ) || k.av.o.length ? this.temp('u64', this.em.conv(k, 'box')) : null;
     const at = box ? `ISNUM(${box}) ? d2idx(UD(${box})) : -1` : this.index(k), number = this.fast && this.v.checks.has(i) && !(this.av(i).f & ~(NUM | NZ)) && !this.av(i).o.length;
     const array = !o.av.f && o.av.o.every(x => x.kind === 'array'), stored = `arr_${number ? 'number' : this.held(i) ? 'object' : 'stored'}((u32)${b}, (u64)(${at}))`;
-    const x = this.temp('u64', array ? stored : `(${b} >> 43) == (${ARRAY_B} >> 43) ? ${stored} : 0`);
+    const x = this.temp('u64', array ? stored : `ISTAG(${b}, ${TYPES.array}) ? ${stored} : 0`);
     this.line(`if (LIKELY(${x} != 0)) {`);
     this.assign(i, { av: this.full(i), rep: 'box', code: x });
     if (text) {
@@ -237,7 +237,7 @@ export default (Body, Emitter) => {
         b.line(`return ${this.elemAt(int)}(porf_pack(to), tk);`);
         return;
       }
-      b.line(`const i64 i = ${at}; const u64 x = (to >> 43) == (${ARRAY_B} >> 43) ? arr_stored((u32)to, (u64)i) : 0; if (LIKELY(x != 0)) return x;`);
+      b.line(`const i64 i = ${at}; const u64 x = ISTAG(to, ${TYPES.array}) ? arr_stored((u32)to, (u64)i) : 0; if (LIKELY(x != 0)) return x;`);
       if (!this.a.inheritNumbers()) b.line('if (ISSTR(to)) return str_at(to, i);');
       b.line('double d; if (ISBUFFER(to) && typed_elem(to, (u64)i, &d)) return BDC(d);');
       b.line(`return ${b.em.conv(b.getAny({ av: ANY, rep: 'box', code: 'to' }, { av: NUMBER, rep: int ? 'i64' : 'f64', code: 'tk' }), 'box')};`);
@@ -572,7 +572,7 @@ export default (Body, Emitter) => {
       });
     return { ...out, plain: true, fresh: fresh && !kept, kept, lead: [], given: lead, e };
   };
-  B.isPlainArray = x => `(${x} >> 43) == (${ARRAY_B} >> 43) && porf_arr_plain((u32)${x})`;
+  B.isPlainArray = x => `ISTAG(${x}, ${TYPES.array}) && porf_arr_plain((u32)${x})`;
   // how many arguments a list is and where, when they stand together and stay as they are
   B.rowOf = function (list) {
     if (list.lead?.length) return null;
@@ -965,7 +965,7 @@ export default (Body, Emitter) => {
         b.line('return r;');
       });
       b.line('static u64 memo[512][4];');
-      b.line(`if (UNLIKELY((to >> 43) != (NULL_B >> 43) || (u32)to == 0)) return ${make}(to, 0);`);
+      b.line(`if (UNLIKELY(!ISTAG(to, ${TYPES.object}) || (u32)to == 0)) return ${make}(to, 0);`);
       // the shape, the prototype and its type
       b.line('const u64 word = porf_load_un_u64(MEM + (u32)to + 4) >> 8; u64* const e = memo[word >> 8 & 511u];');
       b.line(`return LIKELY(e[0] == word && e[2] == porf_gc_count) ? e[1] : ${make}(to, (u64)(uintptr_t)e);`);
@@ -992,7 +992,7 @@ export default (Body, Emitter) => {
     const found = 'x' + this.temps++, v = 'x' + this.temps++;
     this.line(`int ${found} = 0; jsval ${v} = {0};`);
     // the visit found out whether the object it's about is still the same
-    const self = origin(list.a[0]) === origin(o), plain = self ? '' : ` && (${b} >> 43) == (NULL_B >> 43)`;
+    const self = origin(list.a[0]) === origin(o), plain = self ? '' : ` && ISTAG(${b}, ${TYPES.object})`;
     this.line(`if (LIKELY(${self ? `fh${list.id}` : fs + plain} && *(const u16*)(MEM + (u32)${b} + 6) == ${fs})) { ${v}.b = ((const jsbits*)(MEM + *(const u32*)(MEM + (u32)${b} + 12)))[${fi}]; ${found} = 1; }`);
     this.line(`else if (${fs} == ${DICTIONARY}u${plain}) { const u32 at = ${this.loopAt(list, b, this.val(k))}; if (at) { ${v}.b = porf_load_un_u64(MEM + at); ${found} = 1; } }`);
     return { test: found, get: () => ({ av: ANY, rep: 'jv', code: v }) };
@@ -1089,7 +1089,7 @@ export default (Body, Emitter) => {
     return this.helper('#forin_list', [ { name: '#o', type: C.u64 } ], C.u64, b => {
       const o = { av: ANY, rep: 'box', code: 'to' }, i32 = code => ({ av: NUMBER, rep: 'i32', code });
       const call = (name, args) => { const t = b.builtin(name, args); return `(u32)${b.em.conv(t, 'f64')}`; };
-      b.line('const u32 plain = (to >> 43) == (NULL_B >> 43) && (u32)to != 0, shape = plain ? *(u16*)(MEM + (u32)to + 6) : 0;');
+      b.line(`const u32 plain = ISTAG(to, ${TYPES.object}) && (u32)to != 0, shape = plain ? *(u16*)(MEM + (u32)to + 6) : 0;`);
       b.line('if (shape) {');
       b.line(`if (!${call('__Porffor_object_hasInheritedEnumerable', [ o ])}) {`);
       b.line(`if ((${call('__Porffor_object_shapeKind', [ i32('(int)shape') ])} & 1u) == 0) {`);
@@ -1130,7 +1130,7 @@ export default (Body, Emitter) => {
     return this.helper('#forin_visits', [ { name: '#o', type: C.u64 }, { name: '#k', type: C.u64 }, { name: '#shape', type: C.i32 } ], C.i32, b => {
       const o = { av: OBJECT, rep: 'box', code: 'to' }, k = { av: ANY, rep: 'box', code: 'tk' };
       b.line('if ((u32)tshape >> 16 && *(const u16*)(MEM + (u32)to + 6) == (u32)tshape >> 16) return 1;');
-      b.line(`if (!ISOBJECT(to)${proxies ? '' : ' || (to >> 43) == (PROXY_B >> 43)'}) return 1;`);
+      b.line(`if (!ISOBJECT(to)${proxies ? '' : ` || ISTAG(to, ${TYPES.proxy})`}) return 1;`);
       if (proxies) b.line(`return ${this.link.call('__Porffor_object_visits', [ o, k ].map(x => b.arg(x))).text};`);
         else b.line(`return ${this.conv(b.gen({ type: 'BinaryExpression', operator: 'in', left: b.operand(k), right: b.operand(o) }, BOOLEAN), 'b')};`);
     });

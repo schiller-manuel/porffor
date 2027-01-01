@@ -973,7 +973,7 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
     // others can't be held weakly
     if (weak && /^[sa]/.test(name) && k.av.f & ~(O | SYM)) {
       const x = boxed(b, k);
-      b.line(`if (UNLIKELY(!ISOBJECT(${x})${k.av.f & SYM ? ` && (${x} >> 43) != (JV_PATTERN >> 43 | ${TYPES.symbol})` : ''})) ${b.throwText('TypeError', `Value in ${type} needs to be an object or symbol`)}`);
+      b.line(`if (UNLIKELY(!ISOBJECT(${x})${k.av.f & SYM ? ` && !ISTAG(${x}, ${TYPES.symbol})` : ''})) ${b.throwText('TypeError', `Value in ${type} needs to be an object or symbol`)}`);
     }
     return f(b, b.temp('u32', `(u32)${b.em.conv(t, 'box')}`), k, v, t, b.spotOf(i));
   }; };

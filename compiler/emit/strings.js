@@ -1,6 +1,5 @@
 // sums are made at once, growing strings are extended in place
 // such a string is sealed before anything else can see it
-import { ARRAY_B } from './index.js';
 import { AV, STRING, S, I, O, BIG, SYM, NUM, NZ, NIL, ARGS, BOOL, constOf, isTyped, lengthIn, withFlags } from '../analyze/value.js';
 import { addsTo, COPIES } from '../analyze/index.js';
 import { tries, isSteady } from '../analyze/build.js';
@@ -772,7 +771,7 @@ export default (B, E) => {
   // a general object can hold a growing string as a rope: an element of a list, or what has a text as its key
   B.ropePlace = function (o, k) {
     const list = this.em.conv(o, 'box'), [ kind, key ] = this.anyKey(k), at = { int: key, num: `d2idx(${key})`, key: `d2idx(UD(${key}))` }[kind];
-    const tests = [ typeOfAV(o.av) !== TYPES.array && `(${list} >> 43) == (${ARRAY_B} >> 43)`, kind === 'key' && `ISNUM(${key})` ].filter(x => x);
+    const tests = [ typeOfAV(o.av) !== TYPES.array && `ISTAG(${list}, ${TYPES.array})`, kind === 'key' && `ISNUM(${key})` ].filter(x => x);
     return { text: kind === 'key' ? `ISSTR(${key})` : null, element: [ ...tests, '' ].join(' && '), at: `(u32)${list}, ${at}` };
   };
   B.ropeGet = function (i, o, k = null) {
