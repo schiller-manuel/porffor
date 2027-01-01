@@ -187,7 +187,7 @@ export default B => {
       if (type === 'Pair') return this.line(`${t} = ${it.at} > 1; if (!${t} && ${it.at}++) ${it.val} = ${it.half};`);
       if (type in ELEMENTS) {
         if (it.view) return step(it.view.n, how === 'entries' ? `${this.variableOf(CTYPE[ELEMENTS[type].rep], `${it.elem}_${n}`)} = ${this.elemIn(it, type, at).code};` : '');
-        this.line(`{ i32 n = BUFLEN(${p}); if (UNLIKELY(n < 0 || M(BufLen, M(BufAt, ${p}, 4) - M(BufAt, ${p}, 8) - 4, 0) < 0)) n = ${this.em.viewLength()}(${it.of});`);
+        this.line(`{ i32 n = BUFLEN(${p}); if (UNLIKELY(n < 0 || PORF_VIEW_GONE(${p}))) n = ${this.em.viewLength()}(${it.of});`);
         step('(u32)n', how === 'entries' ? `${this.variableOf(CTYPE[ELEMENTS[type].rep], `${it.elem}_${n}`)} = ${this.elemIn(it, type, at).code};` : '');
         return this.line('}');
       }
@@ -470,7 +470,7 @@ export default B => {
         v = { ...this.halves({ ...it, how: 'entries' }, kind)[first ? 0 : 1], code: 'e[k]' };
         e = `const u32 l = *(u32*)(MEM + p), gone = *(u32*)(MEM + p + 16); const u64* const q = (const u64*)(MEM + PORF_ARR_ENT(l)); const u64* const e = ${first ? 'q' : '(const u64*)(MEM + PORF_ARR_ENT(*(u32*)(MEM + p + 4)))'};`;
       } else if (kind > 3) { v = this.loaded(type, 'e[k].v'); e = `const struct El_${ELEMENTS[type].c}* const e = (const struct El_${ELEMENTS[type].c}*)P(BUFELS(p), 0);`; }
-    if (kind > 3 && !table) n = `(u32)(UNLIKELY(BUFLEN(p) < 0 || M(BufLen, M(BufAt, p, 4) - M(BufAt, p, 8) - 4, 0) < 0) ? ${em.viewLength()}(ts) : BUFLEN(p))`;
+    if (kind > 3 && !table) n = `(u32)(UNLIKELY(BUFLEN(p) < 0 || PORF_VIEW_GONE(p)) ? ${em.viewLength()}(ts) : BUFLEN(p))`;
     const item = isBot(v.av) ? null : em.conv({ ...v, code: 'x' }, rep, told(g));
     return em.helper(`#more ${[ 'typed', 'array', 'text' ][kind] ?? type}${from} ${it.how ?? ''} ${g?.id} ${item}`, [ { name: '#a', type: C.u32 }, { name: '#s', type: C.u64 }, { name: '#r', type: C.u32 } ], C.none, b => {
       if (item === null) return;

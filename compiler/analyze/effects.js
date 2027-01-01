@@ -798,7 +798,7 @@ for (const x of V.TYPED) OTHERS[x] = (a, c, i, t, args, isNew) => {
     expose(a, lists);
     converts(a, e);
   }
-  return V.atLeast(objOf(a.host(x)), elementsOf(a, args));
+  return a.sized(objOf(a.host(x)), elementsOf(a, args));
 };
 // these only look at what kind of value they get
 for (const k of [ 'Number.isInteger', 'Number.isSafeInteger', 'Number.isFinite', 'Number.isNaN', 'Object.is' ]) OTHERS[k] = () => BOOLEAN;

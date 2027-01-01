@@ -417,7 +417,7 @@ for (const x of V.TYPED) heap[x] = (a, c, i, t, args, isNew) => {
   const e = elems(a, args[0]);
   if (e.f & (V.holdsBigs(x) ? ~BIG : O | BIG | SYM) || e.o.length || a.above.length) bail();
   if (x[0] === 'F') a.sees();
-  return V.atLeast(objOf(a.host(x)), elementsOf(a, args));
+  return a.sized(objOf(a.host(x)), elementsOf(a, args));
 };
 // a new typed array has at least
 export const elementsOf = (a, [ x, ...more ]) => {
@@ -447,7 +447,7 @@ const RETURNS = [
   [ /^Promise\.prototype\.(then|catch|finally)$/, (a, name, thisv) => a.customizes(thisv, 'species') || !name.endsWith('then') && ownThen(a, thisv) ? ANY : null ],
   [ /^\w+Array\.prototype\.(subarray|slice|map|filter|with|toReversed|toSorted)$/, (a, name, thisv, args) => {
     if (/(subarray|slice|map|filter)$/.test(name) && thisv.o.some(o => { const k = a.lookup(o, 'constructor'); return !V.isStatic(k) || k.o[0]?.native !== o.type; })) return ANY;
-    const kinds = V.buffers(V.withFlags(thisv, O)); return kinds && V.atLeast(kinds.reduce((r, x) => join(r, objOf(a.host(x))), BOT), /filter$/.test(name) ? 0 : /(subarray|slice)$/.test(name) ? partOf(thisv, args) : thisv.least); } ],
+    const kinds = V.buffers(V.withFlags(thisv, O)); return kinds && a.sized(kinds.reduce((r, x) => join(r, objOf(a.host(x))), BOT), /filter$/.test(name) ? 0 : /(subarray|slice)$/.test(name) ? partOf(thisv, args) : thisv.least); } ],
   // these are in runtime/
   [ /^console\.(table|profile|profileEnd|timeStamp)$/, () => UNDEF ]
 ];

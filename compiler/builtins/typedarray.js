@@ -118,7 +118,8 @@ export const __Porffor_typedArray_validIndex = (ta: any, n: number): boolean => 
 export const __Porffor_typedArray_getIndex = (ta: any, n: number): any => {
   const i: i32 = n;
   let len: i32 = Porffor.IR.loadI32(ta, 0);
-  if (len < 0) len = __Porffor_typedArray_length(ta);
+  if (Porffor.comptime.flag\`hasFunc.__Porffor_arraybuffer_detach\`) len = __Porffor_typedArray_length(ta);
+    else if (len < 0) len = __Porffor_typedArray_length(ta);
   if (Porffor.fastOr(i < 0, i >= len, n !== i)) return undefined;
   const data: i32 = Porffor.IR.loadI32(ta, 4);
   switch (Porffor.type(ta)) {

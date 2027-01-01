@@ -13,7 +13,7 @@ import { Secrets, keyOf as secretKey } from './secrets.js';
 import { ANOTHER, ERRORS, kindOf } from '../library/names.js';
 import { TYPES } from '../types.js';
 import { canMatch } from '../emit/regex.js';
-import { SHARED, strings } from '../syntax/scope.js';
+import { SHARED, mentions, strings } from '../syntax/scope.js';
 import { MEMBERS } from '../library/names.js';
 import './groups.js';
 import { known as knownAs, found } from '../emit/intrinsics.js';
@@ -346,6 +346,8 @@ const after = (c, i) => {
 };
 // what gives the own names of an object
 const LISTS_OWN = new Map([ [ 'keys', /^Object\.keys$/ ], [ 'ownKeys', /^Reflect\.ownKeys$/ ], [ 'getOwnPropertyNames', /^Object\.getOwnPropertyNames$/ ] ]);
+// with these a buffer's bytes can be given to another one
+const DETACHING = new Set([ 'transfer', 'transferToFixedLength', 'transferToImmutable', 'detachArrayBuffer' ]);
 // names that other values than texts have too
 const NAMES_OTHERS = /^(-?\d|-?Infinity$|NaN$|undefined$|null$|true$|false$)/;
 // the names a key was compared with and isn't
@@ -499,6 +501,7 @@ export class Analysis {
     // names of properties unknown code can see, and the calls of unknown methods by name
     this.defined = new Set();
     this.texts = root.texts ??= strings(root.node);
+    this.detaches = root.detaches ??= mentions(root.node, DETACHING);
     this.renames = false; // functions are stored under names only known at runtime
     this.answered = false; // see answersAll
     this.reached = false; // see checkTouched
@@ -1219,7 +1222,9 @@ export class Analysis {
   }
   overlaid(key) { return !isBot(this.read(this.overlaySlot(key))); }
 
-  avOf(v) { return v instanceof HObj ? V.atLeast(objOf(this.clsOf(v), v), v.type in V.ELEMENTS ? v.list.length : 0) : v instanceof Moment ? V.int(-V.MAX_INT, V.MAX_INT) : constAV(v); }
+  // a typed array with at least n elements. those of buffers that are moved away have none
+  sized(av, n) { return this.detaches ? av : V.atLeast(av, n); }
+  avOf(v) { return v instanceof HObj ? this.sized(objOf(this.clsOf(v), v), v.type in V.ELEMENTS ? v.list.length : 0) : v instanceof Moment ? V.int(-V.MAX_INT, V.MAX_INT) : constAV(v); }
 
   field(c, key) {
     let f = c.fields.get(key);

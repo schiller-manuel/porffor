@@ -66,7 +66,11 @@ export const __Porffor_get_length = (o: any): any => {
       if (__Porffor_object_isTypedArray(Porffor.type(o))) if (__Porffor_typedArray_hides(o)) return Porffor.get(o, 'length');
     }
     const n: i32 = Porffor.IR.loadI32(o, 0);
-    return n < 0 ? __Porffor_typedArray_length(o) : n;
+    if (n < 0) return __Porffor_typedArray_length(o);
+    if (Porffor.comptime.flag`hasFunc.__Porffor_arraybuffer_detach`) {
+      if (__Porffor_object_isTypedArray(Porffor.type(o))) return __Porffor_typedArray_length(o);
+    }
+    return n;
   }
   return Porffor.get(o, 'length');
 };
