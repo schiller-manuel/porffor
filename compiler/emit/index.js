@@ -2657,6 +2657,11 @@ export class Body {
         else if (!/^(b|i32|i64|bi|bu)$/.test(rep)) this.line(`M(G${g.id}, v${i.id}, ${s.off}) = ${this.em.literal(UNDEF, rep)};`);
     }
   }
+  // what can add to a text, or move it, from a read of it until the sum made with that. null when that is further away
+  stirs(get, sum) {
+    const from = get.b.ins.indexOf(get), to = sum.b === get.b ? get.b.ins.indexOf(sum) : -1;
+    return to < from ? null : get.b.ins.slice(from + 1, to).filter(x => !/^(br|tdz|global)$/.test(x.op) && this.effect(x));
+  }
   grown(i) { const x = this.c.appends?.get(i); return !!x && x.get === i && (!x.general || x.own); }
   measured(i) { return this.grown(i) && this.used.has(i) && !this.isConst(i); }
   grownOf(live) { return [ ...new Set(live.map(x => { while (/^(refine|toprim|tdz)$/.test(x.op)) x = x.a[0]; return x; })) ].filter(x => this.grown(x)); }
@@ -2664,10 +2669,8 @@ export class Body {
   lengthOf(i, own = false) {
     if (!this.measured(i)) return;
     const s = this.em.conv({ av: this.av(i), rep: this.rep(i), code: 'v' + i.id }, 'box');
-    // what runs before the append can add to the text as well, or move it
-    const { sum } = this.c.appends.get(i), from = i.b.ins.indexOf(i), to = sum.b === i.b ? i.b.ins.indexOf(sum) : -1;
-    const between = to < from ? null : i.b.ins.slice(from + 1, to), runs = between?.filter(x => !/^(br|tdz|global)$/.test(x.op) && this.effect(x));
-    const known = runs?.every(x => x.op === 'toprim' && !between.includes(x.a[0])) ? runs.map(x => this.val(x.a[0])) : null;
+    const runs = this.stirs(i, this.c.appends.get(i).sum), early = x => x.b !== i.b || i.b.ins.indexOf(x) <= i.b.ins.indexOf(i);
+    const known = runs?.every(x => x.op === 'toprim' && early(x.a[0])) ? runs.map(x => this.val(x.a[0])) : null;
     const held = known === null ? '1' : known.map(v => v.rep === 'jv' ? `JMAYOBJECT(${v.code})` : v.rep === 'box' ? `!ISSTR(${v.code}) && !ISNUM(${v.code})` : '1').join(' || ');
     this.line(`g${i.id} = ${own ? '1ull << 33 | ' : ''}${own ? '(' : ''}ISSTR(${s}) ? SLEN(${s}) : 0xffffffffull${own ? ')' : ''};`); // what it is made into has nothing added yet
     if (held) this.line(`${held === '1' ? '' : `if (UNLIKELY(${held})) `}{ porf_str_held++; g${i.id} |= 1ull << 32; }`);

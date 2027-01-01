@@ -277,6 +277,7 @@ static u32 str_new(u32 n, int wide) { const u32 p = porf_alloc(4 + (wide ? n * 2
 #define BAD_LENGTH() porf_throw_text(${TYPES.rangeerror}, "Invalid array length")
 #define BAD_TEXT() porf_throw_text(${TYPES.rangeerror}, "Invalid string length")
 static inline __attribute__((always_inline)) u64 str_append(u64 a, u64 b) { return pk_obj(porf_str_append(up_obj(a), up_obj(b))); }
+static inline __attribute__((always_inline)) u64 str_grow(u64 a, u64 b) { return pk_obj(porf_str_append_slow(up_obj(a), up_obj(b))); }
 static inline __attribute__((always_inline)) u64 str_seal(u64 s) { if (ISSTR(s)) porf_str_seal_at((u32)s); return s; }
 static inline __attribute__((always_inline)) int ISROPE(u64 x) { return (x >> 43) == (${hex(tag(TYPES.__porffor_rope))} >> 43); }
 static NOINLINE u64 rope_add(u64 a, u64 b) { return porf_pack(porf_rope_add(porf_unpack(a), porf_unpack(b))); }

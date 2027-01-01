@@ -130,6 +130,11 @@ static NOINLINE u64 str_adds(u64 s, u32 n, u64 *parts) {
   for (u32 i = 0; i < n; i++) o = put_text(o, parts[i], wide);
   SLEN(s) += (u32)len;
   return s;
+}
+static NOINLINE u64 str_wider_far(u64 s, u64 n) { return porf_pack(porf_str_widen(porf_unpack(s), n, 0)); }
+static NOINLINE u64 str_wider(u64 s, u64 n) {
+  const u32 p = porf_str_again((u32)s, n);
+  return LIKELY(p) ? (SLEN(p) = SLEN(s), STR_B(p, 0)) : str_wider_far(s, n);
 }`;
 // a text added to nothing is taken as it is
 const FIRST = `
@@ -547,10 +552,11 @@ export default (B, E) => {
     const first = added && this.str(list[0]), holder = this.heldIn.get(this.ropeOf(from[0]));
     const s = this.temp('u64', !added ? this.em.str('') : holder && holder !== this.heldIn.get(i) ? this.seal(first) : first);
     if (added && (info || this.tabled.has(i))) {
-      const g = info && `g${info.get.id}`;
+      const g = info && `g${info.get.id}`, runs = info && this.stirs(info.get, i);
+      // a fast version counts it up for what it only checks as well
+      if (g && (!runs || runs.length || this.entries)) this.line(`if (${g} >> 32) porf_str_held--;`);
       // it can have grown since it was read
-      if (g) this.line(`if (${g} >> 32) porf_str_held--;`);
-      if (g) this.cutBack(s, g);
+      if (g && (!runs || runs.some(x => this.acts(x)))) this.cutBack(s, g);
       const parts = this.partsOf(some), own = { av: this.av(i), rep: 'box', code: s };
       if (!parts.length) return own;
       if (parts.length === 1 && parts[0].str && !parts[0].part) {
@@ -560,19 +566,22 @@ export default (B, E) => {
         this.line(`${s} = str_append(${s}, ${parts[0].str});`);
         return own;
       }
+      const [ one ] = parts, single = parts.length === 1 && !!(one.chr || one.text);
       extra(PARTS);
       extra(SHORT);
       extra(ADDS);
       if (!parts.some(p => LONG.test(p.text))) {
         const size = this.temp('const u64', this.sizeOf(parts, true)), room = this.temp('const u32', `PORF_STR_ROOM((u32)${s})`), n = this.temp('const u32', `SLEN(${s})`);
-        const fits = [ `${room} < 32`, ...narrow(parts), `(${[ s, ...parts.filter(p => p.str).map(p => p.str) ].join(' & ')}) >> 50 & 1`, `${n} + ${size} + 20 <= 1ull << ${room}` ];
-        this.line(`if (LIKELY(${fits.join(' && ')})) {`);
+        const fits = [ ...narrow(parts), `(${[ s, ...parts.filter(p => p.str).map(p => p.str) ].join(' & ')}) >> 50 & 1` ], has = `${n} + ${size} + 20 <= 1ull << ${room}`;
+        // the first thing can stay the text it is, several are put behind each other as soon as there is room
+        this.line(`if (LIKELY(${[ ...single ? [ `${room} < 32`, has ] : [], ...fits ].join(' && ')})) {`);
+        if (!single) this.line(`if (UNLIKELY(${room} >= 32 || !(${has}))) ${s} = str_wider(${s}, ${size});`);
         this.line(`u8 *o = (u8*)SCHARS(${s}) + ${n};`);
         this.putParts(parts, true);
         this.line(`SLEN(${s}) = ${parts.every(p => !p.most) ? `${n} + (u32)${size}` : `(u32)(o - SCHARS(${s}))`};`);
         this.line('} else');
       }
-      this.line(`${s} = str_adds(${s}, ${parts.length}, ${this.boxesOf(parts)});`);
+      this.line(`${s} = ${single ? `str_grow(${s}, ${one.chr ? one.box : this.em.str(one.text)})` : `str_adds(${s}, ${parts.length}, ${this.boxesOf(parts)})`};`);
       return own;
     }
     extra(PARTS);

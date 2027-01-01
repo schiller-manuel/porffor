@@ -5723,13 +5723,36 @@ ${sti}PORF_ALWAYS_INLINE jsval porf_str_seal(jsval v) {
   return v;
 }
 
-// a, or what takes its place, with room for n characters more. 16 bytes behind them stay free
+// log2 of the block for a growing text with that many bytes of characters. 16 bytes behind them stay free,
+// and while it is short there is room for as much again
+${sti}PORF_ALWAYS_INLINE u32 porf_str_bits(u64 bytes) {
+  const u64 twice = bytes * 2u + 20u, least = bytes > 236u ? bytes + 20u : 256u;
+  return 64u - (u32)__builtin_clzll((twice < least ? twice : least) - 1u);
+}
+// a short text again with room for n characters more. 0 when its size has no free block left in the window
+${sti}PORF_ALWAYS_INLINE u32 porf_str_again(u32 a, u64 n) {
+#if PORF_GC_ENABLED
+  const u32 la = *(u32*)(MEM + a);
+  if (la + n > 236u) return 0;
+  const u32 bits = porf_str_bits(la + n);
+  struct porf_gc_window* const w = &porf_gc_active[(1u << bits >> 4) - 1u];
+  const u32 s = w->cur;
+  if (__builtin_expect(s >= w->end, 0)) return 0;
+  w->cur = s + (1u << bits);
+  porf_gc_kinds[s >> 4] = (u8)(PORF_GC_KIND_GROWS + bits);
+  for (u32 i = 0; i < la; i += 16u) memcpy(MEM + s + 4 + i, MEM + a + 4 + i, 16);
+  return s;
+#else
+  return 0;
+#endif
+}
+// a, or what takes its place, with room for n characters more
 ${st}PORF_NOINLINE jsval porf_str_widen(jsval a, u64 n, u32 wide) {
   volatile u32 keep_a = porf_jv_ptr(a);
   const u32 pa = keep_a, la = *(u32*)(MEM + pa), room = PORF_STR_ROOM(pa), was = porf_jv_is(a, ${TYPES.string});
   const u64 bytes = ((la + n) << wide) + 20u;
   if (room < 32u && wide == was && bytes <= 1ull << room) return a;
-  const u32 bits = bytes <= 32u ? 5u : 64u - (u32)__builtin_clzll(bytes - 1u);
+  const u32 bits = porf_str_bits(bytes - 20u);
   const u32 s = porf_alloc(bits < 31u ? 1u << bits : bytes < 0xffffe000u ? (u32)bytes : 0xffffe000u, wide ? ${TYPES.string} : ${TYPES.bytestring});
   if (bits < 31u) porf_gc_kinds[s >> 4] = (u8)(PORF_GC_KIND_GROWS + bits);
   if (wide == was) memcpy(MEM + s + 4, MEM + pa + 4, (size_t)la << wide);
@@ -5739,18 +5762,26 @@ ${st}PORF_NOINLINE jsval porf_str_widen(jsval a, u64 n, u32 wide) {
   if (room < 32u && porf_str_held == 0) porf_gc_free_large(pa);
   return porf_box((f64)s, wide ? ${TYPES.string} : ${TYPES.bytestring});
 }
-${st}PORF_NOINLINE jsval porf_str_append_slow(jsval a, jsval b) {
+${st}PORF_NOINLINE jsval porf_str_append_far(jsval a, jsval b) {
   volatile u32 keep_b = porf_jv_ptr(b);
   const u32 pb = keep_b, la = *(u32*)(MEM + porf_jv_ptr(a)), lb = *(u32*)(MEM + pb), from = porf_jv_is(b, ${TYPES.string});
-  if (lb == 0) return a;
   const u32 wide = porf_jv_is(a, ${TYPES.string}) || from;
-  if (la == 0 && wide == from) return porf_str_seal(b);
   a = porf_str_widen(a, lb, wide);
   const u32 pa = porf_jv_ptr(a);
   if (wide == from) memcpy(MEM + pa + 4 + ((size_t)la << wide), MEM + pb + 4, (size_t)lb << wide);
     else for (u32 i = 0; i < lb; i++) ((u16*)(MEM + pa + 4))[la + i] = MEM[pb + 4 + i];
   *(u32*)(MEM + pa) = la + lb;
   return a;
+}
+${st}PORF_NOINLINE jsval porf_str_append_slow(jsval a, jsval b) {
+  const u32 pa = porf_jv_ptr(a), pb = porf_jv_ptr(b), la = *(u32*)(MEM + pa), lb = *(u32*)(MEM + pb), narrow = (a.b & b.b) >> 50 & 1u;
+  if (lb == 0) return a;
+  if (la == 0 && (narrow || porf_jv_is(b, ${TYPES.string}))) return porf_str_seal(b);
+  const u32 s = narrow ? porf_str_again(pa, lb) : 0;
+  if (__builtin_expect(s == 0, 0)) return porf_str_append_far(a, b);
+  for (u32 i = 0; i < lb; i += 16u) memcpy(MEM + s + 4 + la + i, MEM + pb + 4 + i, 16);
+  *(u32*)(MEM + s) = la + lb;
+  return porf_box_ptr(s, ${TYPES.bytestring});
 }
 // a + b, where a can grow from then on: porf_str_seal before anything else can see it
 ${st}PORF_NOINLINE jsval porf_str_append(jsval a, jsval b) {
