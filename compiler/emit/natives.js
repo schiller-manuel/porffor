@@ -119,6 +119,11 @@ const keep = (b, x) => b.layout.isConst(x.av) ? x : { ...x, code: b.temp(CTYPE[x
 const owns = (b, o, k) => {
   if (o.av.f) b.line(nil(b, o));
   o = { ...o, av: withFlags(o.av, 0) };
+  if (k.index && o.av.o.every(x => x.kind === 'array')) {
+    const out = b.temp('int', 0);
+    b.hasIndex({ ...o, rep: 'ref', code: b.em.conv(o, 'ref') }, k, r => b.line(`${out} = ${r.code};`));
+    return bool(out);
+  }
   const name = constOf(k.av), own = c => { const v = name ? b.a.ownsAlways(c, String(name.v)) : null; return { text: String(v), v }; };
   if (o.av.o.some(c => own(c).v === null)) return bool(`${b.em.typedHas(o.av)}(${b.em.conv(o, 'box')}, ${b.str(k)})`);
   const out = b.temp('int', 0);
@@ -536,7 +541,7 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
     return Math.max(-lo, hi) <= Number.MAX_SAFE_INTEGER ? { av: int(lo, hi), rep: 'i64', code: `(i64)${x}` } : { av: NUMBER, rep: 'f64', code: `(double)${x}` };
   },
   'Boolean': (b, i, t, args) => bool(args.length ? `(${b.truth(args[0])})` : '0'),
-  'parseInt': (b, i, t, args) => dbl(`str_int(${reads(b, arg(b, args, 0))}, ${missing(args[1]) ? '0' : b.int32(args[1])})`),
+  'parseInt': (b, i, t, args) => args[0]?.index && (missing(args[1]) || constOf(args[1].av)?.v === 10) ? b.num(args[0]) : dbl(`str_int(${reads(b, arg(b, args, 0))}, ${missing(args[1]) ? '0' : b.int32(args[1])})`),
   'parseFloat': (b, i, t, args) => dbl(`str_float(${reads(b, arg(b, args, 0))})`),
   'isNaN': (b, i, t, args) => { const x = b.f64(arg(b, args, 0)); return bool(`isnan(${x})`); },
   'isFinite': (b, i, t, args) => bool(`isfinite(${b.f64(arg(b, args, 0))})`),

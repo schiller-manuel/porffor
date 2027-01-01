@@ -13,6 +13,8 @@ import ops, { ident, literal, memberAt } from './ops.js';
 import general, { hashOf } from './general.js';
 
 const IDENT = /^[A-Za-z_$][\w$]*$/;
+// small ones are there once somebody needed them
+const INDEX_TEXT = `static inline u64 index_text(u32 i) { const u32 p = porf_num_strs + i * 8u; return LIKELY(i < 1024u && *(const u32*)(MEM + p) != 0) ? EMPTY_B | p : num_str((double)i); }`;
 // a function of the constructor owner does the same on v as on its owner, some make what they are called on
 const sameOn = (name, owner, { f, o }) => /^(Promise\.|\w+Array\.(from|of)$)/.test(name) ? !f && o.every(x => x.single === owner) :
   !/^Array\.(from|of|fromAsync)$/.test(name) || !(f & O) && o.every(x => x.realm && (x.kind !== 'native' || x.single === owner));
@@ -857,6 +859,11 @@ export default (Body, Emitter) => {
       em.image.relocs.push([ p + 12, 0, em.image.seg, false, e ]);
       return `(IMG + ${p})`;
     };
+    if (this.byPlace(i)) {
+      (this.moreVars ??= new Map()).set(`fi${i.id}`, 'u32').set(`fn${i.id}`, 'u32');
+      set(list([]));
+      return this.split(v, o => this.line(`fn${i.id} = LEN(${o.code});`), () => this.line(`fn${i.id} = 0;`));
+    }
     if (isBot(cls.elem.av)) return set(list([]));
     this.split(v, known(o => this.dispatch(o.av.o, o.code, c => c.kind === 'array' ? { text: 'a', v: null } : ownKeys(c), (keys, c) => {
       if (keys) { numbered(c); return set(list(keys)); }
@@ -868,6 +875,20 @@ export default (Body, Emitter) => {
       if (!(v.av.f & (S | O)) && !v.av.o.length && this.a.primitiveProto(v.av.f).every(p => this.a.keysOf(p)?.length === 0)) return set(list([]));
       set(this.keysOf(v, shape, cls));
     });
+  };
+  // the keys of arrays are their places, no list of texts is made for them
+  B.byPlace = function (list) {
+    const { f, o } = this.av(list.a[0]);
+    return !(f & ~NIL) && o.length > 0 && o.every(x => x.kind === 'array' && isTyped(x)) && !this.inPieces() && (!this.slow || this.slow.byPlace(list));
+  };
+  // the variable with the place k is the text of
+  B.keyPlace = function (k) {
+    const list = this.c.ssa.ops.has('forinkeys') ? loopOf(k) : null;
+    return list && this.byPlace(list) ? `fi${list.id}` : null;
+  };
+  B.indexText = function (at) {
+    this.em.needs(INDEX_TEXT);
+    return `index_text(${at})`;
   };
   // whether its keys are known, and which is which by number
   B.keysHave = function (cls) { return isTyped(cls) && cls.kind !== 'array' && this.a.keysOf(cls) !== null; };
@@ -912,7 +933,7 @@ export default (Body, Emitter) => {
     const out = new Set();
     for (const x of live) {
       const loop = x.op === 'forinkeys' ? x : loopOf(x);
-      if (loop) for (const n of [ 'kb', 'kp', 'fs', 'fi', 'fh' ]) out.add(n + loop.id);
+      if (loop) for (const n of [ 'kb', 'kp', 'fs', 'fi', 'fh', 'fn' ]) out.add(n + loop.id);
     }
     return [ ...out ];
   };
@@ -953,11 +974,14 @@ export default (Body, Emitter) => {
   // the same variable or property, maybe written in between
   const alike = (x, y) => (x = origin(x)) === (y = origin(y)) || x.op === y.op && x.x === y.x && /^(getvar|getprop|env|this)$/.test(x.op) && x.a.every((v, n) => alike(v, y.a[n]));
   // the for in k is a key of
-  const loopOf = k => k && (k = origin(k)).op === 'getelem' && k.a[0].op === 'forinkeys' ? k.a[0] : null;
+  const loopOf = k => {
+    while ((k = k && origin(k))?.op === 'toprim') [ k ] = k.a;
+    return k?.op === 'getelem' && k.a[0].op === 'forinkeys' ? k.a[0] : null;
+  };
   // the keys of o that k is from, or with same = false of one like it
   B.loopList = function (o, k, same = true) {
     const list = loopOf(k);
-    if (!o || !this.moreVars?.has(`fi${list?.id}`)) return null;
+    if (!o || !this.moreVars?.has(`fs${list?.id}`)) return null;
     return (same ? alike(list.a[0], o) : origin(list.a[0]) === origin(o) || this.av(o).f & O || this.av(o).o.some(x => x.kind === 'object' && !isTyped(x))) ? list : null;
   };
   // o[k] with k from for in over o: the property is where the key is
@@ -977,7 +1001,9 @@ export default (Body, Emitter) => {
   B.foldKeys = function () {
     if (!this.c.ssa.ops.has('forinkeys')) return;
     for (const k of this.c.ssa.instrs) {
-      if (k.op !== 'getelem' || k.a[0].op !== 'forinkeys' || !this.used.has(k) || this.isConst(k) || this.checked(k) || this.slow && !this.slow.folded.has(k)) continue;
+      if (k.op !== 'getelem' || k.a[0].op !== 'forinkeys' || !this.used.has(k) || this.isConst(k) || this.checked(k)) continue;
+      if (this.byPlace(k.a[0])) { this.foldPlace(k); continue; }
+      if (this.slow && !this.slow.folded.has(k)) continue;
       const [ of ] = k.a[0].a, v = this.av(of), unknown = av => (av.f & O) !== 0 || av.o.some(x => x.kind === 'object' && !isTyped(x));
       if (this.av(k.a[0]).f || !this.av(k.a[0]).o.every(x => isTyped(x) && x.kind === 'array') || !unknown(v)) continue;
       // o[k] and whether o has k
@@ -986,7 +1012,56 @@ export default (Body, Emitter) => {
       if (k.uses.every(u => !this.used.has(u) || u.op === 'forinhas' || asks(u))) this.folded.add(k);
     }
   };
+  // the text of a place is made where something asks for it, when that is only once
+  B.foldPlace = function (k) {
+    if (!this.loops) this.findLoops();
+    const all = new Set([ k ]);
+    let texts = 0;
+    for (const x of all) for (const u of x.uses) {
+      if (!this.used.has(u) || u.op === 'refine' && u.a[0] !== x) continue;
+      if (!/^(refine|toprim|tdz)$/.test(u.op)) { if (!this.asPlace(u, x)) texts += this.textOnce(u, x, k) ? 1 : 2; continue; }
+      if (this.isConst(u) || this.checked(u) || u.op === 'tdz' && this.av(x).f & TDZ) return;
+      all.add(u);
+    }
+    if (texts < 2) for (const x of all) this.folded.add(x);
+  };
+  // what looks into something made on the way takes the text as well
+  B.textOnce = function (u, x, k) { return u.op !== 'phi' && u.op !== 'rt' && this.depths[u.b.id] <= this.depths[k.b.id] && !(/^callm?$/.test(u.op) && (u.op === 'callm' && u.a[0] === x || this.a.takesAll(this.v, u))); };
+  // whether u does with the place of its operand x
+  B.asPlace = function (u, x) {
+    const at = n => u.a.every((y, m) => (y === x) === (m === n)), arrays = ({ f, o }) => !(f & ~NIL) && o.every(y => isTyped(y) && y.kind === 'array');
+    switch (u.op) {
+      case 'forinhas': return true;
+      case 'getelem': case 'setelem': return at(1) && !this.c.appends?.has(u);
+      case 'in': return at(0) && arrays(this.av(u.a[1]));
+      case 'un': return u.x !== '!';
+      case 'callm': return at(1) && /^(hasOwn|hasOwnProperty)$/.test(u.x.key) && arrays(this.av(u.a[0]));
+      case 'call': {
+        const { f, o } = this.av(u.a[0]), name = !f && o.length === 1 && o[0].native, by = u.a[3];
+        return at(2) && !this.isGeneral(u) && (name === 'Number' || name === 'parseInt' && (!by || constOf(this.av(by))?.v === 10));
+      }
+      case 'bin': {
+        const y = u.a[u.a[0] === x ? 1 : 0], { f, o } = this.av(y), k = constOf(this.av(y))?.v;
+        if (f & (O | ARGS | BIG | SYM) || o.length) return false;
+        if (u.x === '+') return k !== '' && !this.c.appends?.get(u)?.general;
+        if (/^[!=]==?$/.test(u.x)) return y !== x && this.keyPlace(y) !== null || typeof k === 'string' || u.x.length === 2 && !(f & ~(NUM | NZ));
+        return !/^[<>]/.test(u.x) || /^(<<|>>>?)$/.test(u.x) || !(f & S);
+      }
+    }
+    return false;
+  };
+  // two places, or one with a text that is none or has one
+  B.compareKeys = function (op, a, b) {
+    if (op[0] !== '=' && op[0] !== '!') return null;
+    if (!a.index) return this.compareKeys(op, b, a);
+    const k = constOf(b.av)?.v, n = Number(k), at = b.index ?? (typeof k !== 'string' ? null : String(n) === k && n >= 0 && n < 2 ** 32 - 1 && n % 1 === 0 ? n + 'u' : '');
+    if (at === '') return op[0] === '!' ? '1' : '0';
+    if (at !== null) return `(${a.index} ${op[0]}= ${at})`;
+    return op.length === 2 && !(b.av.f & ~(NUM | NZ)) && !b.av.o.length ? this.compare(op, this.num(a), b) : null;
+  };
   B.keyText = function (k) {
+    const at = this.keyPlace(k);
+    if (at) return { av: this.av(k), rep: 'box', i: k, index: at, code: this.made.get(k) ?? this.indexText(at) };
     const list = this.val(k.a[0]), g = this.layout.group(list.av.o[0].elem), rep = this.layout.repOf(g);
     return { av: this.av(k), rep, i: k, code: `M(G${g.id}, ELS(${this.em.conv(list, 'ref')}), 8 + (i64)(${this.index(this.val(k.a[1]))}) * ${SIZE[rep]})` };
   };
@@ -1748,7 +1823,7 @@ export default (Body, Emitter) => {
       }
       case 'in': {
         const { sym } = this.av(i.a[0]), k = constOf(this.av(i.a[0])), key = sym ? symbolName(sym) : k ? String(k.v) : null;
-        if (this.a.numbers(this.av(i.a[0])) && v(1).av.o.every(x => x.kind === 'array')) return this.split(v(1), o => this.hasIndex(o, v(0), done), o => give({ type: 'BinaryExpression', operator: 'in', left: this.operand(v(0)), right: this.operand(o) }));
+        if ((this.a.numbers(this.av(i.a[0])) || v(0).index) && v(1).av.o.every(x => x.kind === 'array')) return this.split(v(1), o => this.hasIndex(o, v(0), done), o => give({ type: 'BinaryExpression', operator: 'in', left: this.operand(v(0)), right: this.operand(o) }));
         return this.split(v(1), o => key === null ? done({ av: BOOLEAN, rep: 'b', code: this.temp('int', `${this.em.typedIn(o.av)}(${this.em.conv(o, 'box')}, ${this.em.conv(v(0), 'box')})`) })
           : this.dispatch(o.av.o, o.code, c => { const yes = this.a.contains(c, key); return { text: String(yes), v: yes }; }, yes => done(this.em.constV(yes))),
           o => give({ type: 'BinaryExpression', operator: 'in', left: this.operand(v(0)), right: this.operand(o) }));

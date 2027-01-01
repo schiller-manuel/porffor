@@ -117,8 +117,12 @@ export default B => {
   B.makeTexts = function (i) {
     if (this.folded.has(i)) return;
     const need = x => {
-      if (this.folded.has(x)) return x.a.forEach(need);
       if (this.made.has(x)) return;
+      if (this.folded.has(x)) {
+        if (!this.keyPlace(x)) return x.a.forEach(need);
+        if (!this.asPlace(i, x)) this.made.set(x, this.temp('const u64', this.keyText(x).code));
+        return;
+      }
       if (this.char(x) && !this.looksAt(i, x) && !(passes(i) && this.char(i))) this.made.set(x, this.temp('const u64', this.textOf(x)));
       if (this.sliced(x) && !this.looksIn(i, x) && !(passes(i) && this.sliced(i))) this.made.set(x, this.ownText(x));
     };
