@@ -377,6 +377,7 @@ export const OTHERS = {
     if ([ 'value', 'get', 'set', 'writable', 'enumerable', 'configurable' ].some(x => { const f = a.field(a.ObjectPrototype, x); a.read(f); return f.exists; })) return null;
     const has = key => d.o.some(x => { const f = a.field(x, key); a.read(f); return f.exists; }), at = key => d.o.reduce((r, x) => join(r, a.lookup(x, key)), BOT);
     const key = k.sym ? symbolName(k.sym) : constOf(k)?.v, live = has('get') || has('set'), v = has('value') ? at('value') : UNDEF;
+    if (live && (at('get').f | at('set').f) & O) return null;
     // elements of arrays have no accessors as far as the analysis goes
     const element = !k.sym && (typeof key !== 'string' || /^\d/.test(key));
     if (key === 'length') for (const x of o.o) if (x.kind === 'array') a.stretch(x, v);

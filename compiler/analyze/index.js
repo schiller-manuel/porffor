@@ -813,6 +813,8 @@ export class Analysis {
     for (const f of x.fields.values()) for (const n of f.readers) this.push(n);
     for (const n of x.askers ?? []) this.push(n);
   }
+  // whether something can have given it another prototype
+  mayMove(o) { return o.moved || (o.realm || o.leaked) && !isBot(this.read(this.strays)); }
   // one class can be many objects, so it can't inherit from itself
   loops(x, list, seen = new Set()) {
     for (const y of list) {
@@ -2308,6 +2310,7 @@ export class Analysis {
   }
   inherits(o, target) {
     if (!o.realm) this.asking(o);
+    if (this.mayMove(o)) return null;
     const list = this.protosOf(o);
     if (list === null) return null;
     if (o.protoSlot && (!list.length || o.protoSlot.av.f & N)) return null;
@@ -2332,7 +2335,7 @@ export class Analysis {
     if (o.realm && isSymbolName(key) && !o.single?.ownSymbols) return null;
     if (o === this.global && this.realm.globals.has(key) && !o.deleted?.has(key)) return true;
     if (o === this.global && this.realm.lacks(key)) return null;
-    if (this.wild(o, key)) return null;
+    if (this.wild(o, key) || this.inExtra(o, key)) return null;
     if (o.realm) this.asking(o);
     if (o.realm && (o.anyName || !isBot(this.read(this.nameSlot(key))))) return null;
     const list = this.protosOf(o);
@@ -2499,8 +2502,9 @@ export class Analysis {
       } else {
         if (p === o && (p.kind === 'host' ? this.plainHost(p, f) : p.kind !== 'object' && p.proto?.realm && !p.protoSlot && !f.exists)) {
           const q = this.find(o, p.proto, key, c, i, recv);
-          if (q.o.length === 1 && q.f === 0 && q.o[0].kind === 'native') return join(q, this.read(this.nameSlot(key)));
-          if (PLAIN[p.kind] && !PLAIN[p.kind].test(key) && !NUMBERED_NAME.test(key) && !p.anyName && !p.anyText && isBot(this.read(this.strays))) {
+          const kept = !this.mayMove(p);
+          if (kept && q.o.length === 1 && q.f === 0 && q.o[0].kind === 'native') return join(q, this.read(this.nameSlot(key)));
+          if (kept && PLAIN[p.kind] && !PLAIN[p.kind].test(key) && !NUMBERED_NAME.test(key) && !p.anyName && !p.anyText) {
             const v = this.strewnAs(key);
             if (v.f & O) this.unknown();
             return join(q, v);
@@ -2962,7 +2966,7 @@ export class Analysis {
   }
   long(k) { if (k.f & NUM && k.lo > V.MAX_LENGTH && k.hi < 2 ** 32) this.write(this.lengths, V.int(0, 2 ** 32 - 1)); }
   inExtra(x, key) {
-    return x.kind === 'array' && isTyped(x) && !this.field(x, key).exists && !isBot(this.read(x.extra)) && (x.anyText || /^(true|false|null|undefined|NaN|-|Infinity)/.test(key)) &&
+    return x.kind === 'array' && known(x) && !this.field(x, key).exists && !isBot(this.read(x.extra)) && (x.anyText || /^(true|false|null|undefined|NaN|-|Infinity)/.test(key)) &&
       !isSymbolName(key) && ![ this.realm.ArrayPrototype, this.realm.ObjectPrototype ].some(x => x.props.has(key));
   }
   // null for any
@@ -3131,7 +3135,7 @@ export class Analysis {
         if (x.realm && x !== this.global) this.nameAny(x, v, k);
         if (x.realm && x.kind === 'native') { this.escape(k); this.setNative(x, v, k); continue; }
         this.loosen(x); this.escape(k); this.escape(v);
-        if (!x.realm) this.strew(k, v);
+        if (!x.realm && x.kind !== 'object') this.strew(k, v); // that is only asked for other kinds
         continue;
       }
       for (const s of names) this.setProp(c, i, objOf(x), s, v);
@@ -3437,7 +3441,7 @@ export class Analysis {
       case 'superset': for (const x of v) this.escape(x); this.unknown(); return;
       case 'protoget': {
         let r = v[0].f ? OBJECT : BOT;
-        for (const x of v[0].o) { this.asking(x); r = join(r, x.moved ? OBJECT : x.protoSlot ? this.read(x.protoSlot) : x.proto ? objOf(x.proto, x.proto.single) : NULL); }
+        for (const x of v[0].o) { this.asking(x); r = join(r, this.mayMove(x) ? OBJECT : x.protoSlot ? this.read(x.protoSlot) : x.proto ? objOf(x.proto, x.proto.single) : NULL); }
         return r;
       }
       case 'thisonce': if (!(v[0].f & TDZ)) this.throws('ReferenceError'); return;

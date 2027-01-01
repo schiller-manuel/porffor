@@ -277,7 +277,7 @@ natives['Reflect.ownKeys'] = (it, _, a) => {
 natives['Object.hasOwn'] = (it, _, a) => natives['Object.prototype.hasOwnProperty'](it, a[0], a.slice(1));
 natives['Object.getPrototypeOf'] = (it, _, a) => {
   if (!(a[0] instanceof HObj) || a[0].fn?.generator || a[0].fn?.async || a[0].under) throw new Stop('Object.getPrototypeOf');
-  return a[0].proto;
+  return it.protoOf(a[0]);
 };
 natives['Object.defineProperty'] = (it, _, [ o, key, d ]) => {
   if (!(o instanceof HObj) || !(d instanceof HObj)) throw new Stop('defineProperty');

@@ -363,6 +363,7 @@ export class Later {
     if (this.exact.get(o)?.has(key)) return true;
     return this.objects.has(o) && (this.writesAny || this.writes.has(isIndex(key) ? ELEMENT : key));
   }
+  reparents(o) { return this.writesAny && this.objects.has(o); }
   writesProp(o, key) {
     if (this.moves(o, key)) return true;
     if (o === this.it.realm.global) return this.globalHeld && (this.readsAny | this.listsAny) >= PROGRAM || this.globals.has(String(key)) || this.globals.has('*') || this.reads.has(isIndex(key) ? ELEMENT : key);
