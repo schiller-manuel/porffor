@@ -1652,7 +1652,8 @@ export class Body {
   }
   wideCode(code) { return /^(?:porf_pack|pk_obj|pk_num)\((\w+)\)$/.exec(code)?.[1] ?? null; }
   named() { if (!this.em.names) { this.em.names = true; this.link.include('__ecma262_ToString'); } }
-  throwText(kind, text) { this.named(); return `porf_throw_new(${this.link.errorType(kind)}, ${this.link.message(text)});`; }
+  throwText(kind, text) { return this.throwCode(kind, this.link.message(text)); }
+  throwCode(kind, text) { this.named(); return `porf_throw_new(${this.link.errorType(kind)}, ${text});`; }
 
   accessor(cls, key) {
     for (let p = cls; p && isTyped(p); p = p.proto) {

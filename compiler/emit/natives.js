@@ -1,5 +1,5 @@
 import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, BOOL, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, BIGINT, LENGTH, TIME, ELEMENTS, join, constOf, onlyBig, isBot, isTyped, int, withFlags, objOf, bigint, endsOf } from '../analyze/value.js';
-import { hintOf, turns, regexOf, isDate, asked, ASKS } from '../analyze/natives.js';
+import { hintOf, turns, regexOf, isDate, isPoint, asked, ASKS } from '../analyze/natives.js';
 import { valueRep, isWord, SIZE, CTYPE } from './layout.js';
 import { hex, boxBits } from './heap.js';
 import { KIND, ARRAY_B } from './index.js';
@@ -446,6 +446,17 @@ const table = {
   'String.fromCharCode': (b, i, t, args) => {
     if (args.length === 1) return string(`${b.char(i) ? b.withChars('chr_box') : 'str_char'}((u16)${b.int32(args[0])})`);
     return string(args.reduce((r, x) => `str_cat(${r}, str_char((u16)${b.int32(x)}))`, 'EMPTY_B'));
+  },
+  'String.fromCodePoint': (b, i, t, args) => {
+    const texts = args.map(x => {
+      const n = b.num(x), pairs = n.av.hi > 0xffff, c = b.temp('const int', isPoint(n.av) ? b.int32(n) : `${n.rep[0] === 'i' ? 'chr_int' : 'chr_num'}(${n.rep[0] === 'i' ? n.code : b.f64(n)})`);
+      if (!isPoint(n.av)) extra(b, `
+static NOINLINE int chr_bad(double x) { ${b.throwCode('RangeError', `(u32)str_cat(${b.em.str('Invalid code point ')}, num_str(x))`)} return 0; }
+static inline __attribute__((always_inline)) int chr_int(i64 x) { return LIKELY((u64)x <= 0x10ffff) ? (int)x : chr_bad((double)x); }
+static inline __attribute__((always_inline)) int chr_num(double x) { const int c = d2x(x); return LIKELY((u32)c <= 0x10ffff && (double)c == x) ? c : chr_bad(x); }`);
+      return pairs || b.char(i) ? b.withChars(`chr_${pairs ? 'text' : 'box'}(${c})`) : `str_char((u32)${c})`;
+    });
+    return string(texts.length === 1 ? texts[0] : texts.reduce((r, x) => `str_cat(${r}, ${x})`, 'EMPTY_B'));
   },
   'String': (b, i, t, args) => string(!args.length ? 'EMPTY_B' : args[0].av.f & SYM ? none() : b.str(args[0])),
   'Number': (b, i, t, args) => {

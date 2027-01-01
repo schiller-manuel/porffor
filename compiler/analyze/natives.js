@@ -98,6 +98,12 @@ for (const x of [ 'exp', 'log', 'tan', 'atan', 'atan2', 'asin', 'acos', 'sinh', 
 for (const x of [ 'charAt', 'substring', 'substr', 'slice', 'toLowerCase', 'toUpperCase', 'trim', 'trimStart', 'trimEnd', 'concat', 'repeat', 'padStart', 'padEnd', 'replace' ]) pure['String.prototype.' + x] = () => STRING;
 pure['String.prototype.at'] = () => join(UNDEF, V.CHARACTER);
 pure['String.fromCharCode'] = (a, c, i, t, args) => args.length === 1 ? V.CHARACTER : STRING;
+pure['String.fromCodePoint'] = (a, c, i, t, args) => {
+  const points = args.map(V.toNumber);
+  if (points.some(x => !isPoint(x))) a.throws('RangeError');
+  return points.length === 1 && points[0].hi < 65536 ? V.CHARACTER : STRING;
+};
+export const isPoint = x => !(x.f & (D | NAN)) && x.lo >= 0 && x.hi <= 0x10ffff;
 for (const x of [ 'Number.prototype.toString', 'Number.prototype.toFixed', 'Number.prototype.toPrecision', 'Boolean.prototype.toString', 'RegExp.prototype.toString', 'Array.prototype.toString' ]) pure[x] = () => STRING;
 pure['Error.prototype.toString'] = (a, c, i, t) => { converts(a, t); return STRING; };
 for (const x of [ 'startsWith', 'endsWith', 'includes' ]) pure['String.prototype.' + x] = () => BOOLEAN;
@@ -393,7 +399,7 @@ export const elementsOf = (a, [ x, ...more ]) => {
 const partOf = ({ least }, [ from = V.constAV(0), to = V.constAV(Infinity) ]) =>
   from.f & ~(I | NZ) || from.o.length || from.lo < 0 || to.f & ~(I | D | NZ) || to.o.length ? 0 : Math.max(Math.min(Math.floor(to.lo), least) - Math.min(from.hi, least), 0);
 
-export const hintOf = (name, k) => /^Number\.is/.test(name) ? null : k > 0 && /^(String|Array)\.prototype\.(indexOf|lastIndexOf|includes|startsWith|endsWith|fill)$/.test(name) ? 'number' : /^Math\.|^Number|charCodeAt|charAt|substr|String.prototype.(slice|at$|repeat)|isNaN|isFinite|fromCharCode|^Date\.(UTC|prototype\.set)/.test(name) ? 'number' :
+export const hintOf = (name, k) => /^Number\.is/.test(name) ? null : k > 0 && /^(String|Array)\.prototype\.(indexOf|lastIndexOf|includes|startsWith|endsWith|fill)$/.test(name) ? 'number' : /^Math\.|^Number|charCodeAt|charAt|substr|String.prototype.(slice|at$|repeat)|isNaN|isFinite|fromCharCode|fromCodePoint|^Date\.(UTC|prototype\.set)/.test(name) ? 'number' :
   /^Array\.prototype\.(slice|splice|flat|with|at)$/.test(name) && k < (/slice?$/.test(name) ? 2 : 1) || k === 0 && /^String\.prototype\.pad/.test(name) ? 'number' : name === 'Array.prototype.join' && k === 0 ||
   name === 'String' || name === 'parseFloat' || name === 'parseInt' && k === 0 || name === 'Object.hasOwn' && k === 1 || k === 0 && /^Date\.parse$|^Object\.prototype\.hasOwnProperty$|^RegExp\.prototype\.(test|exec)$|^String\.prototype\.(startsWith|endsWith|includes|lastIndexOf)$/.test(name) || /indexOf|String.prototype.concat/.test(name) && !name.startsWith('Array') ? 'string' : null;
 
@@ -493,7 +499,7 @@ export const generalCall = (a, c, i, name, thisv, args, isNew) => {
 export const turns = (name, k, thisv, args) => !early(name, k, thisv, args) ? null : k === (name === 'Object.hasOwn' ? 1 : 0) && KEYS.test(name) ? 'string' : heap[name] || pure[name] ? hintOf(name, k) : null;
 // not when something converted earlier can throw
 const early = (name, k, thisv, args) => {
-  if (args.slice(0, k).some(x => x.f & (O | SYM | BIG)) || name.startsWith('Date.prototype.')) return false; // the time is read first
+  if (args.slice(0, k).some(x => x.f & (O | SYM | BIG)) || k && name === 'String.fromCodePoint' || name.startsWith('Date.prototype.')) return false; // the time is read first
   if (name === 'Object.hasOwn' && k > 0 && args[0].f & V.NIL) return false; // refused before that
   if (name.startsWith('String.prototype.')) return !thisv.o.length && !(thisv.f & ~S);
   if (name.startsWith('Number.prototype.')) return !thisv.o.length && !(thisv.f & ~(NUM | NZ));
@@ -721,6 +727,8 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
   if (args.length && CUSTOM[name.slice(17)] && name.startsWith('String.') && a.customizes(args[0], CUSTOM[name.slice(17)])) bail();
   if (REPLACES.test(name) && args[0]?.o.some(o => o.kind === 'regexp' && hasNames(regexOf(o).source))) { const k = constOf(args[1] ?? UNDEF); if (!k || String(k.v).includes('$')) bail(); }
   if (args.length && refuses(a, name, 0, args[0])) bail();
+  // it refuses one before it converts the next
+  if (name === 'String.fromCodePoint' && args.slice(1).some(x => x.f & ~(NUM | NZ) || x.o.length)) bail();
   if (args.some((x, k) => x.o.length && hintOf(name, k) && !early(name, k, thisv, args))) bail();
   if (name.startsWith('Array.prototype.') && (thisv.f & ~V.NIL || !thisv.o.length || thisv.o.some(x => x.kind !== 'array'))) bail();
   if (!STORES.test(name)) args = args.map((x, k) => {
