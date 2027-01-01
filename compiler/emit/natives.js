@@ -143,15 +143,15 @@ const table = {
   'Math.imul': (b, i, t, args) => i32(`(int)((u32)${b.int32(arg(b, args, 0))} * (u32)${b.int32(arg(b, args, 1))})`),
 
   'String.prototype.charCodeAt': (b, i, t, args) => {
-    const s = b.str(t), at = position(b, args[0]);
-    const c = b.temp('int', `str_code(${s}, ${at})`);
+    const first = missing(args[0]) || constOf(args[0].av)?.v === 0;
+    const c = t.char && first ? t.char : b.temp('int', `str_code(${b.str(t)}, ${position(b, args[0])})`);
     if (b.fast && b.v.checks.has(i)) {
       b.line(`if (UNLIKELY(${c} < 0)) ${b.exit(i, dbl('NAN', new AV(NAN)))}`);
       return i32(c, int(0, 65535));
     }
     return dbl(`(${c} < 0 ? NAN : (double)${c})`, new AV(I | NAN, 0, 65535));
   },
-  'String.prototype.charAt': (b, i, t, args) => string(`str_charAt(${b.str(t)}, ${position(b, args[0])})`),
+  'String.prototype.charAt': (b, i, t, args) => string(b.char(i) ? b.charAt(b.str(t), position(b, args[0]), -2) : `str_charAt(${b.str(t)}, ${position(b, args[0])})`),
   'String.prototype.slice': (b, i, t, args) => {
     const s = b.temp('u64', b.str(t));
     const at = wholes(b, args, s);
@@ -174,7 +174,7 @@ const table = {
   },
   'String.prototype.concat': (b, i, t, args) => string(args.reduce((r, x) => `str_cat(${r}, ${b.str(x)})`, b.str(t))),
   'String.fromCharCode': (b, i, t, args) => {
-    if (args.length === 1) return string(`str_char((u16)${b.int32(args[0])})`);
+    if (args.length === 1) return string(`${b.char(i) ? b.withChars('chr_box') : 'str_char'}((u16)${b.int32(args[0])})`);
     return string(args.reduce((r, x) => `str_cat(${r}, str_char((u16)${b.int32(x)}))`, 'EMPTY_B'));
   },
   'String': (b, i, t, args) => string(!args.length ? 'EMPTY_B' : args[0].av.f & SYM ? none() : b.str(args[0])),

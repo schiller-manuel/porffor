@@ -5196,6 +5196,7 @@ PORF_NOINLINE static u32 porf_dfa_step(porf_dfa* d, u32 row, u32 c) {
       case 0x0e: PORF_DFA_ADD(PORF_DFA_U32(pc + 3) << 8); break;
       case 0x1f: PORF_DFA_ADD((pc + 7) << 8); PORF_DFA_ADD(PORF_DFA_U32(pc + 3) << 8); break;
       case 0x12: PORF_DFA_ADD((pc + 4) << 8); break;
+      case 0x21: PORF_DFA_ADD((pc + 1) << 8); break;
       case 0x13: PORF_DFA_ADD((pc + 5) << 8); break;
       case 0x16: if (before == 1) PORF_DFA_ADD((pc + 1) << 8); break;
       case 0x17: if (c == 256) PORF_DFA_ADD((pc + 1) << 8); break;
@@ -6358,26 +6359,37 @@ static inline int porf_cmp_numish(jsval v) {
   return t == ${TYPES.number} || t == ${TYPES.boolean} || t == ${TYPES.undefined} || (t == ${TYPES.object} && (u32)v.val == 0);
 }
 
+// two texts by their characters: -1/0/1
+${st}PORF_NOINLINE __attribute__((pure)) i32 porf_str_cmp(u32 a, i32 wideA, u32 b, i32 wideB) {
+  const u32 n = *(u32*)(MEM + a), m = *(u32*)(MEM + b), both = n < m ? n : m;
+  const u8* s = MEM + a + 4;
+  const u8* t = MEM + b + 4;
+  if (wideA == wideB) {
+    const u32 size = both << wideA, unit = wideA ? 16 : 8;
+    // eight bytes at once, strings can be read past their end
+    for (u32 i = 0; i < size; i += 8) {
+      u64 x, y;
+      memcpy(&x, s + i, 8);
+      memcpy(&y, t + i, 8);
+      if (x == y) continue;
+      const u32 at = (u32)__builtin_ctzll(x ^ y) & ~(unit - 1u);
+      if (i + (at >> 3) >= size) break;
+      return x << (64 - unit - at) < y << (64 - unit - at) ? -1 : 1;
+    }
+  } else {
+    for (u32 i = 0; i < both; i++) {
+      const u32 x = wideA ? ((const u16*)s)[i] : s[i], y = wideB ? ((const u16*)t)[i] : t[i];
+      if (x != y) return x < y ? -1 : 1;
+    }
+  }
+  return n == m ? 0 : n < m ? -1 : 1;
+}
+
 ${st}PORF_NOINLINE i32 porf_cmp_call(jsval a, jsval b) {
   const i32 ta = porf_jv_type(a), tb = porf_jv_type(b);
 ${bigints ? `  if (ta == ${TYPES.bigint} && tb == ${TYPES.bigint}) return porf_bigint_cmp(a, b);
 ` : ''}  if ((ta == ${TYPES.bytestring} || ta == ${TYPES.string}) && (tb == ${TYPES.bytestring} || tb == ${TYPES.string})) {
-    const u32 pa = (u32)a.val, pb = (u32)b.val;
-    const u32 la = *(u32*)(MEM + pa), lb = *(u32*)(MEM + pb);
-    const u32 n = la < lb ? la : lb;
-    if (ta == ${TYPES.bytestring} && tb == ${TYPES.bytestring}) {
-      const u8 ca = n ? MEM[pa + 4] : 0, cb = n ? MEM[pb + 4] : 0;
-      if (ca != cb) return ca < cb ? -1 : 1;
-      const int c = n > 1 ? memcmp(MEM + pa + 4, MEM + pb + 4, n) : 0;
-      if (c != 0) return c < 0 ? -1 : 1;
-    } else {
-      for (u32 i = 0; i < n; i++) {
-        const u32 ca = ta == ${TYPES.string} ? (u32)MEM[pa + 4 + i * 2] | (u32)MEM[pa + 5 + i * 2] << 8 : MEM[pa + 4 + i];
-        const u32 cb = tb == ${TYPES.string} ? (u32)MEM[pb + 4 + i * 2] | (u32)MEM[pb + 5 + i * 2] << 8 : MEM[pb + 4 + i];
-        if (ca != cb) return ca < cb ? -1 : 1;
-      }
-    }
-    return la == lb ? 0 : la < lb ? -1 : 1;
+    return porf_str_cmp((u32)a.val, ta == ${TYPES.string}, (u32)b.val, tb == ${TYPES.string});
   }
   if (!porf_cmp_numish(a) || !porf_cmp_numish(b)) return 3;
   const f64 x = porf_to_num(a), y = porf_to_num(b);

@@ -127,6 +127,17 @@ const upTo = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join('');
   eq([ ...steps(2) ].join(), 'ab,ab,ab0ab,ab0ab', 'in a generator');
 }
 
+// a larger sum reads its parts when it is made, none of them can have grown until then
+{
+  const size = s => s.length + ',';
+  const first = n => { let s = none + ''; for (let i = 0; i < n; i++) s = (s + 'x') + size(s + 'zz'); return s; };
+  eq(first(9), 'x2,x5,x8,x11,x15,x19,x23,x27,x31,', 'given to a function');
+  const set = n => { let s = none + ''; for (let i = 0; i < n; i++) s = (s + 'x') + (s = s + 'zz', i) + s; return s; };
+  eq(set(4), 'x0zzx1x0zzzzx2x0zzx1x0zzzzzzx3x0zzx1x0zzzzx2x0zzx1x0zzzzzzzz', 'written');
+  const two = n => { let s = none + '', t = ''; for (let i = 0; i < n; i++) t = (s + '<') + (s += i) + t.length + (s + '>') + (s += '.'); return t; };
+  eq(two(5), '0.1.2.3.<0.1.2.3.4320.1.2.3.4>0.1.2.3.4.', 'another one');
+}
+
 // a function that has to leave its fast version while a text grows
 {
   const leave = list => { const all = []; let s = none + ''; for (let i = 0; i < list.length; i++) { s += list[i] * 2; s += ';'; all.push(s); s += list[i + 1] & 1; } return all.join() + s; };
