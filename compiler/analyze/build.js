@@ -3,7 +3,8 @@ import { HOLE, keyOf } from './interp.js';
 import { nameOf, MAX_INT } from './value.js';
 import { tests } from './tests.js';
 import { rereads } from './rereads.js';
-import { makesFunctions, isIntrinsic, isRaw, TRANSPARENT } from '../syntax/scope.js';
+import { isFunc, makesFunctions, isIntrinsic, isRaw, TRANSPARENT } from '../syntax/scope.js';
+import { children } from '../syntax/walk.js';
 // run nothing of the program
 const QUIET = new Set([ 'const', 'object', 'array', 'closure', 'env', 'envof', 'param', 'this', 'phi', 'refine', 'typeof', 'getvar', 'setvar', 'getmem', 'setmem', 'makeenv' ]);
 // statements with a value even when nothing in them has one
@@ -84,6 +85,20 @@ export const itself = v => {
   return same ?? v;
 };
 
+// What the top level of a program has in variables is in memory, as the part of it that ran already left it there. The
+// ones its loops use are like the variables of a function though, and only read when it starts
+const inLoops = (body, scope) => {
+  const found = new Set();
+  const visit = (x, inside) => {
+    if (isFunc(x)) return; // what they use is captured
+    if (x.type === 'Identifier') { if (inside && x._b?.scope === scope && !x._b.kept && !x._b.inTry) found.add(x._b); return; }
+    inside ||= /^(For|While|DoWhile)/.test(x.type);
+    children(x, y => visit(y, inside));
+  };
+  for (const x of body) if (x.type !== 'Left') visit(x, false);
+  return found.size ? found : null;
+};
+
 // g: the ssa of the function that becomes part of this one
 export default (fn, body, rootScope, g = null) => {
   let blocks = [], cur, passed; // all its arguments
@@ -160,6 +175,9 @@ export default (fn, body, rootScope, g = null) => {
       if (lib && v.type) val.t = declared(v.type);
       b.phis.push(val);
       (b.incomplete ??= []).push([ v, val ]);
+    } else if (b === entry && looped?.has(v)) {
+      val = new Instr('getvar', [ b.vars.get('env') ], v, b);
+      b.ins.splice(b.ins.indexOf(val.a[0]) + 1, 0, val);
     } else if (b.preds.length === 0) {
       val = new Instr('const', NONE, undefined, b);
       b.ins.unshift(val);
@@ -211,8 +229,9 @@ export default (fn, body, rootScope, g = null) => {
     i.t = b.type ? declared(b.type) : null;
     return i;
   };
-  const inEnv = b => b.captured || b.kept || top(b.scope);
-  const steady = b => !top(b.scope) && isSteady(b, fn);
+  const looped = fn.program && !lib ? inLoops(body, rootScope) : null;
+  const inEnv = b => b.captured || b.kept || top(b.scope) && !looped?.has(b);
+  const steady = b => (!top(b.scope) || !!looped?.has(b)) && isSteady(b, fn);
   // what a captured variable was just given, while nothing else could change it
   const given = b => {
     for (let n = cur.ins.length - 1; n >= 0; n--) {
