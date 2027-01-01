@@ -289,7 +289,7 @@ export default (Body, Emitter) => {
   };
   B.findRows = function (ins) {
     const { ops } = this.c.ssa, order = this.c.fn.cls?._fieldKeys;
-    if (!Prefs.ic || this.em.main || this.c.fn.program || this.c.steps || ![ 'setprop', 'defprop', 'defmethod' ].some(x => ops.has(x))) return null;
+    if (!Prefs.ic || this.em.main || this.once() || this.c.steps || ![ 'setprop', 'defprop', 'defmethod' ].some(x => ops.has(x))) return null;
     const rows = new Map();
     let row = [], kind = 0;
     const end = () => { if (row.length > 1) for (const i of row) rows.set(i, row); row = []; };
@@ -360,7 +360,7 @@ export default (Body, Emitter) => {
   // reads of objects nobody knows that nothing comes between which could change one: those of the same look at its shape once.
   // stale: what has to look again when one runs code
   B.findSights = function (ins) {
-    if (!Prefs.ic || this.em.main || this.c.fn.program || this.c.steps || this.once() || ins.at(-1).op === 'throw') return null;
+    if (!Prefs.ic || this.em.main || this.inPieces() || this.c.steps || this.once() || ins.at(-1).op === 'throw') return null;
     const sights = new Map(), loads = new Map();
     let reads = [];
     // a variable again, where only reads that make the look stale could have changed it

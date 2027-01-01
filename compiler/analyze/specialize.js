@@ -184,14 +184,15 @@ export const narrow = (a, c, args) => {
 };
 const repeated = c => { for (const n of c.callers) if (n.c !== c && inLoop(n.c.ssa).has(n.i.b)) return true; return false; };
 const specialize = (a, c, early) => {
-  if (c.fn.program || c.fn.async || c.fn.generator) return null;
+  // the top level of a program runs once outside of loops
+  if (c.fn.async || c.fn.generator || c.fn.program && !inLoop(c.ssa).size) return null;
   // compiled for size, and as fast without
   if (c.fn.unit === 'temporal') return null;
   if (c.ssa.instrs.length > (repeated(c) ? 3 * LARGE : LARGE) && !inLoop(c.ssa).size) return null;
   const f = copyOf(c);
   for (const n of c.nodes) if (n?.general) f.nodes[n.i.id] = { c: f, i: n.i, queued: false, general: true, last: null };
   f.general = c;
-  f.large = c.ssa.instrs.length > (inLoop(c.ssa).size || !repeated(c) ? LARGE : 3 * LARGE);
+  f.large = c.fn.program || c.ssa.instrs.length > (inLoop(c.ssa).size || !repeated(c) ? LARGE : 3 * LARGE);
   a.assume = assume(a);
   if (!evaluated(a, f, c)) return null;
   f.checks = new Set();

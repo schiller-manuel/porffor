@@ -213,6 +213,7 @@ export class Emitter {
     this.regexps = main?.regexps ?? new RegexCompiler();
     this.extra = main?.extra ?? [];
     this.cuts = null; // see parts.js
+    this.heads = new Set(); // inline C that is outside of all functions
     this.makers = main?.makers ?? new Map();
     this.allocs = new Map();
     this.moments = [];
@@ -597,7 +598,7 @@ export class Emitter {
     }
     const slow = new Body(this, c, c, null), { f } = c.sig;
     if (bindsFirst(c.fn)) f.coroInit = true;
-    const made = this.main || isWrapper(c) ? null : specialize(this.a, c, slow.early), fast = made ? new Body(this, c, made, slow) : null;
+    const made = this.main || isWrapper(c) || slow.inPieces() ? null : specialize(this.a, c, slow.early), fast = made ? new Body(this, c, made, slow) : null;
     if (!fast) return slow.write(f);
     this.a.only = made;
     try { fast.write(f); } catch (e) {
@@ -609,7 +610,7 @@ export class Emitter {
   }
   slowOf(c) {
     if (!c.slowFunc && c.sig.generic && c.ssa.ops.has('this')) new Body(this, c, c, null).settleThis(c.sig.f);
-    return c.slowFunc ??= this.link.newFunc({ name: `${c.sig.f.name}_slow`, cold: true, params: [ { name: '#at', type: C.i32 }, { name: '#L', type: C.u64 } ], retType: c.sig.f.retType, unit: c.sig.f.unit, strict: c.fn.strict, method: true, keepsThis: true });
+    return c.slowFunc ??= this.link.newFunc({ name: `${c.fn.program ? '#main' : c.sig.f.name}_slow`, cold: true, part: c.fn.program, params: [ { name: '#at', type: C.i32 }, { name: '#L', type: C.u64 } ], retType: c.sig.f.retType, unit: c.sig.f.unit, strict: c.fn.strict, method: true, keepsThis: true });
   }
 
   header(library = null) {
@@ -3620,6 +3621,7 @@ export class Body {
       if (inside.length) for (const [ name, rep ] of this.inMemory()) s += ` ${name} = ${unbits(rep, `L[${at++}]`)};`;
       s += `${this.arriveWith(e, at)} ${this.retry(inside)} goto Le${e.n};\n`;
     }
+    if (this.c.fn.program) this.finishProgram();
     this.end(s + '}\n__builtin_unreachable();');
   }
 }

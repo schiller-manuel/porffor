@@ -815,7 +815,8 @@ export default B => {
 
   // inline C sees copies of variables, written ones are copied back
   B.rawC = function (i) {
-    const { quasis, expressions } = i.x.quasi, names = [];
+    const { quasis, expressions } = i.x.quasi, names = [], { heads } = this.em;
+    if (heads.has(i)) return; // the other version of the program has put it there
     for (const x of expressions) {
       const n = names.length, v = this.val(i.a[n]), type = this.cType(x._b), same = expressions.findIndex(y => y._b && y._b === x._b);
       if (same < n && x._b) { names.push(this.rawName(i, same, type)); continue; }
@@ -826,7 +827,7 @@ export default B => {
       names.push(name);
     }
     const text = this.link.rawC(this.f, i.x.tag.property.name, quasis.map((q, n) => q.value.raw + (names[n] ?? '')).join(''), names.length === 0);
-    if (text !== null) { this.count++; this.lines.push(text); }
+    if (text !== null) { this.count++; this.lines.push(text); } else heads.add(i);
   };
   B.rawName = function (i, n, type) { return this.variableOf(type, `raw${i.id}_${n}`); };
   B.rawNumber = function (v) {
