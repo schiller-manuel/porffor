@@ -1,13 +1,13 @@
 // whole-program type analysis: runs all reachable code on abstract values until nothing changes
 // loose: any code may do anything with it, so it keeps the general format
-import { HObj, HOLE, FLAGS } from './interp.js';
+import { HObj, HOLE, FLAGS, Moment } from './interp.js';
 import build, { TDZ as UNSET, reaching, tries } from './build.js';
 import * as V from './value.js';
 import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, NIL, ANY, OBJECT, PRIMITIVE, UNDEF, NULL, STRING, BOOLEAN, LENGTH, join, objOf, constAV, constOf, isBot, isPrivate, isSymbolName, symbolName } from './value.js';
 import { nativeCall, generalCall, SPREADS, PRINTS } from './natives.js';
 import { COLLECTIONS, covers, instance } from './inline.js';
 import { methodOfAny, fails, pairs, quiet, converts, taken } from './effects.js';
-import { ERRORS } from './realm.js';
+import { ERRORS } from '../library/names.js';
 import { canMatch } from '../emit/regex.js';
 import { SHARED, strings } from '../syntax/scope.js';
 import { MEMBERS } from '../library/names.js';
@@ -68,6 +68,7 @@ export class Cls {
     this.insts = []; // static objects in it
     this.met = 0; // see gather
     this.single = null; // the only object, for singletons
+    this.least = 0; // elements each of its arrays starts with
     this.elem = null;
     this.at = null; // what each element can be, for small arrays never changed
     this.changed = false;
@@ -175,12 +176,72 @@ export class Clone {
 
 const LIBRARY = new Set([ 'cast', 'rawbin', 'rawlen', 'setrawlen', 'rawelem', 'anyelem', 'setrawelem', 'rawdyn', 'libget', 'libset', 'libcall', 'intrinsic', 'flag' ]);
 export const isTyped = V.isTyped;
-const LANGUAGE = new Set(Object.values(MEMBERS).flat().flatMap(x => x.split(' ')).concat([ 'toString', 'valueOf', 'toJSON', 'then', 'constructor', 'next', 'return', 'throw', 'get', 'set', 'message', 'name', 'stack' ]));
+// what the language asks of any object, and of the kinds it has itself
+const PROTOCOL = new Set([ 'toString', 'valueOf', 'toJSON', 'then', 'constructor', 'next', 'return', 'throw', 'get', 'set', 'message', 'name', 'stack' ]);
+const LANGUAGE = new Set([ ...Object.values(MEMBERS).flat().flatMap(x => x.split(' ')), ...PROTOCOL ]);
 export const known = x => !x.leaked && !x.realm && (x.kind === 'object' || x.kind === 'array' || x.kind === 'func' || x.kind === 'regexp' || x.kind === 'error');
 const general = o => (o.f & O) !== 0 || o.o.some(x => !isTyped(x) && !x.realm);
 
 // what kind of thing arrays hold, roughly
 const sortOf = av => av.o.length ? av.o.reduce((r, x) => { const k = x.ctor ? x.name : x.kind; return r === '' || k < r ? k : r; }, '') : av.f & S ? 'text' : av.f & NUM ? 'number' : '';
+// the same for static objects of one shape that are in one place, like a list: they get one class
+const MEETING = 4, TABLE = 16;
+const poolsOf = (it, protos, made) => {
+  const pools = new Map(), chains = new Map(), shapes = new Map(), work = new Set(), live = it.later?.objects;
+  const kind = v => v instanceof HObj ? v.made ? `new ${v.proto?.id}` : v.kind : typeof v === 'string' ? '~text' : typeof v === 'number' || v instanceof Moment ? '~~number' : '~~~';
+  const shape = v => {
+    if (!(v instanceof HObj) || v.made || v.protoOf || !live.has(v) || protos.has(v)) return null;
+    let k = shapes.get(v);
+    if (k !== undefined) return k;
+    k = null;
+    if (v.kind === 'array') { if (!v.props.size && v.proto === it.realm.ArrayPrototype && !v.elems.includes(HOLE)) k = '[' + v.elems.reduce((r, x) => { const k = kind(x); return k < r ? k : r; }, '~~~'); }
+      else if (v.kind === 'host' && v.data && !v.props.size) k = `<${v.type}`;
+      else if (v.kind === 'object' && [ ...v.props.values() ].every(p => p.e && !p.ro && !p.fixed && !p.get && !p.set)) k = `${v.proto?.id}\0${[ ...v.props.keys() ].join('\0')}`;
+    shapes.set(v, k);
+    return k;
+  };
+  const unite = (into, l) => {
+    let to = null;
+    for (const o of l) { const p = into.get(o); if (p && !(to?.length > p.length)) to = p; }
+    to ??= [];
+    const n = to.length;
+    for (const o of l) {
+      const p = into.get(o);
+      if (p === to) continue;
+      work.delete(p);
+      for (const x of p ?? [ o ]) { to.push(x); into.set(x, to); }
+    }
+    if (into === pools && to.length > n) work.add(to);
+  };
+  const place = l => {
+    if (l.length < MEETING) return;
+    const by = new Map();
+    for (const o of new Set(l)) { const k = shape(o); if (k !== null) { const m = by.get(k); if (m) m.push(o); else by.set(k, [ o ]); } }
+    // empty arrays can hold anything
+    const none = by.get('[~~~'), some = none && [ ...by ].find(([ k ]) => k[0] === '[' && k !== '[~~~');
+    if (some) { some[1].push(...none); by.delete('[~~~'); }
+    for (const m of by.values()) if (m.length >= MEETING) unite(pools, m);
+  };
+  const inside = l => {
+    if (l[0].kind === 'array') return place(l.flatMap(o => o.elems));
+    if (l[0].kind === 'host') for (const n of [ 0, 1 ]) place(l.flatMap(o => [ ...o.data ].map(x => x[n])));
+    for (const k of new Set(l.flatMap(o => [ ...o.props.keys() ]))) place(l.map(o => o.props.get(k)?.v));
+  };
+  if (!live) return pools;
+  for (const o of it.allocated) if (live.has(o)) {
+    if (o.kind === 'array' || o.data) inside([ o ]);
+    const k = o.kind === 'object' ? shape(o) : null;
+    if (k === null) continue;
+    const l = [ ...o.props.values() ].map(p => p.v);
+    if (l.length > TABLE) place(l);
+    const next = l.flatMap(v => v instanceof HObj && v.kind === 'array' ? v.elems : [ v ]).filter(v => v !== o && shape(v) === k);
+    if (next.length) unite(chains, [ o, ...next ]);
+  }
+  for (const l of new Set(chains.values())) if (l.length >= MEETING) unite(pools, l);
+  for (const l of made) inside(l);
+  for (const l of work) { work.delete(l); inside(l); }
+  return pools;
+};
 // the parameters a function calls, or a function in it can
 const callsOf = ssa => {
   const out = [];
@@ -268,11 +329,14 @@ export class Analysis {
       if (o.proto) this.protos.add(o.proto);
       if (o.kind === 'function') { const p = o.props.get('prototype')?.v; if (p instanceof HObj) this.protos.add(p); }
     }
+    // what was only used while evaluating is in nothing's way
+    this.live = it.later?.objects;
     for (const o of it.allocated) {
-      if (!o.made || this.protos.has(o)) continue;
+      if (!o.made || o.closed || this.protos.has(o) || !this.live?.has(o)) continue;
       const l = this.made.get(o.proto);
       if (l) l.push(o); else this.made.set(o.proto, [ o ]);
     }
+    this.pools = poolsOf(it, this.protos, [ ...this.made ].filter(([ proto ]) => !this.apart(proto)).map(x => x[1]));
 
     this.versions = new Map(); // constant arguments functions have versions for
     this.given_ = new Map(); // and the functions given to them
@@ -303,7 +367,7 @@ export class Analysis {
     this.asked = new Map();
     this.holding = new Set([ ...this.given.values() ].flat().map(x => x.o));
     this.elsewhere = new Set([ ...this.holding ].filter(x => x !== this.realm.global));
-    for (const k of [ ...this.given.keys() ]) if (LANGUAGE.has(k) || isSymbolName(k)) this.giveOut(k);
+    for (const k of [ ...this.given.keys() ]) if (LANGUAGE.has(k) || isSymbolName(k)) this.giveOut(k, null, PROTOCOL.has(k) || isSymbolName(k) ? null : this.realm.global);
     if (this.given.size) for (const k of strings(root.node)) if (this.given.has(k)) this.ask(k);
     this.enter(this.main);
   }
@@ -317,17 +381,45 @@ export class Analysis {
   clsOf(o) {
     let c = this.byObj.get(o);
     if (c) return c;
+    if (o.list && o.type !== 'Promise') {
+      this.byObj.set(o, c = this.host(o.type));
+      return c;
+    }
+    if (o.list) {
+      this.byObj.set(o, c = this.newCls('host', this.clsOf(this.realm.PromisePrototype), 'Promise'));
+      c.type = 'Promise';
+      c.alloc = true;
+      c.value = new Slot('promised');
+      this.write(c.value, this.avOf(o.list.value));
+      return c;
+    }
+    const pool = this.pools.get(o);
     if (o.kind === 'host') {
-      this.byObj.set(o, c = this.collection(o, o.type));
-      c.single = o;
-      c.insts.push(o);
-      for (const [ k, v ] of o.data) { this.write(c.held, this.avOf(k)); this.write(c.kept, this.avOf(v)); }
+      c = this.collection(o, o.type);
+      if (pool) c.insts = pool; else { c.single = o; c.insts.push(o); }
+      for (const x of c.insts) this.byObj.set(x, c);
+      for (const x of c.insts) for (const [ k, v ] of x.data) { this.write(c.held, this.avOf(k)); this.write(c.kept, this.avOf(v)); }
       if (o.props.size) this.loosen(c);
       return c;
     }
-    if (o.made && o.proto && !this.protos.has(o)) {
+    if (o.made && !o.closed && o.proto && !this.protos.has(o)) {
       c = this.apart(o.proto) ? this.madeAs(o) : this.instanceOf(o.proto);
       this.byObj.set(o, c);
+      if (!this.live?.has(o) && !c.insts.includes(o)) {
+        c.insts.push(o);
+        for (const k of o.props.keys()) if (c.fields.has(k)) this.begin(c.fields.get(k), o);
+        this.loosen(c);
+      }
+      return c;
+    }
+    if (pool) {
+      c = this.keyed('pool ' + pool[0].id, () => this.newCls(o.kind, o.proto && this.clsOf(o.proto), o.kind));
+      c.insts = pool;
+      for (const x of pool) this.byObj.set(x, c);
+      if (c.elem) {
+        c.least = pool.reduce((n, x) => Math.min(n, x.elems.length), Infinity);
+        for (const x of pool) for (const y of x.elems) this.start(c.elem, this.avOf(y));
+      }
       return c;
     }
     const kind = o.kind === 'function' ? o.native ? 'native' : 'func' : String(o.kind);
@@ -337,6 +429,7 @@ export class Analysis {
     c.realm = !this.own.has(o);
     c.insts.push(o);
     c.proto = o.proto ? this.clsOf(o.proto) : null;
+    if (o.elems) c.least = o.elems.length;
     if (kind === 'regexp' && !canMatch(o.source, o.flags)) this.expose(c);
     if (kind === 'func') {
       c.fn = o.fn;
@@ -346,6 +439,7 @@ export class Analysis {
       else if (kind === 'array' && o.elems.includes(HOLE) && (o.holed || o.elems.includes(undefined))) { this.expose(c); for (const x of o.elems) this.write(c.elem, x === HOLE ? UNDEF : this.avOf(x)); }
       else if (kind === 'array') for (const x of o.elems) this.start(c.elem, x === HOLE ? UNDEF : this.avOf(x));
     if (this.ownLibrary && !c.realm && kind !== 'func') this.loosen(c);
+    if (o.closed) { this.expose(c); this.throws('TypeError'); } // the general form knows what can't be written
     return c;
   }
   instanceOf(proto) {
@@ -465,7 +559,7 @@ export class Analysis {
     this.loosening = true;
     while (this.loosened.length) {
       const c = this.loosened.pop();
-      if (c.kind === 'func' && c.fn.constructs) this.field(c, 'prototype');
+      if (c.kind === 'func' && c.fn.prototyped) this.field(c, 'prototype');
       if (!c.realm) for (const o of c.insts) for (const k of o.props.keys()) this.field(c, k);
       if (!c.realm) for (const f of c.fields.values()) if (f.exists) this.defines(f.name);
       if (!c.realm) for (const f of c.fields.values()) this.looseSlot(f, c.fn?.cls && f.name === 'prototype');
@@ -512,7 +606,7 @@ export class Analysis {
     while (this.exposed.length) {
       const c = this.exposed.pop();
       if (c.leaked) continue;
-      if (c.kind === 'func' && c.fn.constructs) this.field(c, 'prototype');
+      if (c.kind === 'func' && c.fn.prototyped) this.field(c, 'prototype');
       for (const o of c.insts) for (const k of o.props.keys()) this.field(c, k);
       for (const f of c.fields.values()) { this.exposeSlot(f, f.name === 'prototype' && c.kind === 'func'); for (const s of [ f.getter, f.setter ]) if (s) this.exposeSlot(s, true); }
       for (const s of [ c.elem, c.extra ]) if (s) this.exposeSlot(s);
@@ -581,6 +675,7 @@ export class Analysis {
       if (o.realm && !o.leaked && !this.frozen) {
         o.leaked = true;
         this.loosenings++;
+        if (o === this.global) for (const f of o.fields.values()) if (f.runtime) this.escape(f.av);
         if (o.askers) for (const n of o.askers) this.push(n);
         this.seeWild();
       }
@@ -671,8 +766,8 @@ export class Analysis {
   giveOut(key = null, from = null, but = null) {
     if (this.frozen) return;
     for (const k of key === null ? [ ...this.given.keys() ] : this.given.has(key) ? [ key ] : []) {
-      const l = this.given.get(k), rest = l.filter(x => from ? x.o !== from : x.o === but);
-      if (rest.length === l.length) continue;
+      const l = this.given.get(k), rest = l?.filter(x => from ? x.o !== from : x.o === but);
+      if (rest?.length === l?.length) continue; // giving one out can do the same for others
       if (rest.length) this.given.set(k, rest); else this.given.delete(k);
       for (const x of l) if (!rest.includes(x)) this.escape(this.avOf(x.v));
     }
@@ -701,7 +796,7 @@ export class Analysis {
     this.write(this.nameSlot('*'), v);
   }
 
-  avOf(v) { return v instanceof HObj ? objOf(this.clsOf(v), v) : constAV(v); }
+  avOf(v) { return v instanceof HObj ? objOf(this.clsOf(v), v) : v instanceof Moment ? V.int(-V.MAX_INT, V.MAX_INT) : constAV(v); }
 
   field(c, key) {
     let f = c.fields.get(key);
@@ -719,26 +814,11 @@ export class Analysis {
     if (c.kind === 'func' && key === 'prototype' && c.fn?.generator) this.loosen(c);
     if (typeof key === 'string' && isDigit(key.charCodeAt(0))) (c.digits ??= []).push(f);
     let has = 0;
-    for (const o of c.insts) {
-      const p = o.props.get(key);
-      if (!p) continue;
-      has++;
-      if (p.get || p.set) {
-        this.accessor(f);
-        if (p.get) f.getter.av = join(f.getter.av, this.avOf(p.get));
-        if (p.set) f.setter.av = join(f.setter.av, this.avOf(p.set));
-        for (const x of [ f.getter, f.setter ]) if (x.loose || c.realm) this.escape(x.av);
-        continue;
-      }
-      this.start(f, this.avOf(p.v));
-      f.e = p.e;
-      if (p.ro) f.ro = true;
-      if (p.fixed) f.fixed = true;
-    }
+    for (const o of c.insts) if (this.begin(f, o)) has++;
     if (has) if (c.realm) { f.exists = true; this.indexed(f); } else this.there(f);
     if (this.wild(c, key)) { f.absent = true; f.av = join(f.av, c.extra.av); }
     if (has < c.insts.length || this.absent.has(c.key + '.' + key)) f.absent = true;
-    if (c.kind === 'func' && key === 'prototype' && !c.single && c.fn.constructs) {
+    if (c.kind === 'func' && key === 'prototype' && !c.single && c.fn.prototyped) {
       this.there(f);
       f.e = false;
       f.av = objOf(this.protoOf(c));
@@ -746,6 +826,23 @@ export class Analysis {
     if (f.exists && (key === this.TO_PRIMITIVE || key === this.HAS_INSTANCE || key === this.TAG || key === this.ITERATOR)) for (const r of this.implicit.readers) this.push(r);
     if (!c.realm) if (c.leaked) this.looseSlot(f, c.fn?.cls && key === 'prototype'); else if (c.loose) { this.exposeSlot(f, key === 'prototype' && c.kind === 'func'); if (c.opened) this.openSlot(f); }
     return f;
+  }
+  // with what a static object has there
+  begin(f, o) {
+    const p = o.props.get(f.name);
+    if (!p) return false;
+    if (p.get || p.set) {
+      this.accessor(f);
+      if (p.get) f.getter.av = join(f.getter.av, this.avOf(p.get));
+      if (p.set) f.setter.av = join(f.setter.av, this.avOf(p.set));
+      for (const x of [ f.getter, f.setter ]) if (x.loose || f.cls.realm) this.escape(x.av);
+      return true;
+    }
+    this.start(f, this.avOf(p.v));
+    f.e = p.e;
+    if (p.ro) f.ro = true;
+    if (p.fixed) f.fixed = true;
+    return true;
   }
   ownFields(c) {
     if (c.fieldsOf === c.insts.length) return;
@@ -1184,7 +1281,10 @@ export class Analysis {
       if (!slot.keep) return;
     }
     if (this.now) {
-      slot.written = true;
+      if (!slot.written) {
+        slot.written = true;
+        if (slot.cls?.insts.length > 1) for (const r of slot.readers) this.push(r);
+      }
       (slot.writers ??= new Set()).add(this.now);
     }
     let n = join(slot.av, av);
@@ -1435,7 +1535,7 @@ export class Analysis {
         if (v.f & TDZ && i.x !== null) this.throws('ReferenceError');
         return V.without(v, TDZ);
       }
-      case 'env': return c.env;
+      case 'env': return i.x ? this.envOf(i.x) : c.env;
       case 'newenv': {
         const p = this.rootEnv(val(0)), key = `${i.x.id} ${p?.id} ${c.id}`;
         const own = c.general?.vals[i.id] ?? c.vals[i.id];
@@ -1896,7 +1996,7 @@ export class Analysis {
 
   constructed(x, at, i) {
     const f = this.field(x, 'prototype'), p = this.read(f);
-    const none = p.f && !(p.f & O) && !p.o.length;
+    const none = !!x.fn.bound || p.f && !(p.f & O) && !p.o.length;
     if ((none || p.f === 0 && p.o.length === 1) && !(f.loose && !f.keep)) {
       const q = none ? this.ObjectPrototype : p.o[0];
       const own = this.split?.has(maker(x)) ? this.placed(x, q, at, i) : null;
@@ -2155,6 +2255,14 @@ export class Analysis {
     if (p.protoSlot && p.protoSlot.av.f & N) up = join(up, UNDEF);
     return join(r, up);
   }
+  // what one of several static objects has, as long as nothing sets it
+  heldBy(x, o, key) {
+    const p = o instanceof HObj && x.insts.length > 1 && known(x) ? o.props.get(key) : undefined;
+    if (!p || p.get || p.set) return null;
+    const f = this.field(x, key);
+    this.read(f);
+    return f.written || f.absent || f.accessor ? null : this.avOf(p.v);
+  }
   // key: null for any
   wildAt(key) {
     let r = this.read(this.wildNames);
@@ -2172,7 +2280,7 @@ export class Analysis {
     this.write(this.wildSlot(''), v);
   }
   anything(key = null) { return join(ANY, this.inRuntime() ? this.read(this.wildSeen) : this.wildAt(key)); }
-  inRuntime() { return this.it.runtime.has(this.now?.c.fn.unit); }
+  inRuntime() { return this.it.root.ours.has(this.now?.c.fn.unit); }
   // runtime modules only see objects passed to them
   seeWild(x) {
     if (x) this.wildOn.add(x);
@@ -2197,7 +2305,7 @@ export class Analysis {
       for (const x of o.o) if (this.owns(x, key)) r = join(r, this.lookup(x, key, c, i)); else this.throws('TypeError');
       return r;
     }
-    for (const x of o.o) r = join(r, this.lookup(x, key, c, i));
+    for (const x of o.o) r = join(r, this.heldBy(x, o.inst, key) ?? this.lookup(x, key, c, i));
     return r;
   }
   owns(x, key) {
@@ -2245,7 +2353,7 @@ export class Analysis {
           if (!own.exists && !set.maybe) continue;
         }
       }
-      if (x.realm) this.escape(v);
+      this.putOn(x, key, v);
       this.writeField(own, v);
       if (x.kind === 'array') {
         x.anyName = true;
@@ -2254,6 +2362,8 @@ export class Analysis {
       }
     }
   }
+  // only code holding the global object finds what is on it, all else can come from any value's prototypes
+  putOn(x, key, v) { if (x.realm && (x !== this.global || x.leaked || PROTOCOL.has(key) || isSymbolName(key))) this.escape(v); }
   readOnly(x) {
     this.throws('TypeError');
     if (!x.realm) this.expose(x);
@@ -2323,7 +2433,7 @@ export class Analysis {
     if (o.f & SYM) out.push([ V.SYMBOL, this.lookup(this.clsOf(this.realm.SymbolPrototype), key) ]);
     let recv = BOT, f = BOT;
     for (const x of o.o) {
-      let m = x.gives && key === 'next' ? ANY : this.lookup(x, key, i && c, i);
+      let m = x.gives && key === 'next' ? ANY : this.heldBy(x, o.inst, key) ?? this.lookup(x, key, i && c, i);
       if (x.loose && known(x) && !(m.f & O) && this.gotten(x, key)) m = join(m, OBJECT);
       if (x.loose && known(x)) { recv = join(recv, objOf(x, o.inst)); f = join(f, m); } else out.push([ objOf(x, o.inst), m ]);
     }
@@ -2612,7 +2722,7 @@ export class Analysis {
         if (k.f & ~(I | NZ) || k.lo < 0 || k.hi >= 2 ** 32 - 1) this.write(x.extra, v);
         if (!(k.f & NUM)) continue;
         this.write(x.elem, v);
-        if (i.x !== 'sure' && (!x.single || x.resized || !(k.hi < x.single.elems.length))) this.write(x.elem, UNDEF);
+        if (i.x !== 'sure' && (x.resized || !(k.hi < x.least))) this.write(x.elem, UNDEF);
         x.stored = true;
         continue;
       }

@@ -136,6 +136,33 @@ export const covers = (a, name, thisv, args) => {
   return name !== 'Object.assign' || args.slice(1).every(x => !(x.f & ~(NIL | NUM)) && plain(x));
 };
 
+export const binder = (fn, n, unit) => {
+  const own = fn.usesArguments || fn.rest !== null ? [ '...y' ] : list(Math.max(fn.node.params.length - n, 0), 'y');
+  const given = list(n, 'x'), all = [ ...given, ...own ].join(', '), call = `Porffor.callThis(${[ 'f', 't', ...given, ...own ].join(', ')})`;
+  const ast = parse(`(function bind(${[ 't', ...given ].join(', ')}) { const f = this; return ${!fn.constructs ? `(${own.join(', ')}) => ${call}` :
+    `function b(${own.join(', ')}) { return new.target === undefined ? ${call} : new.target === b ? new f(${all}) : Reflect.construct(f, [ ${all} ], new.target); }`}; });`);
+  resolve(ast, { module: true });
+  const f = ast.body[0].expression._f, b = f.node.body.body[1].argument._f;
+  f.unit = unit;
+  b.name = 'bound ' + fn.jsName;
+  b.length = Math.max(fn.length - n, 0);
+  b.bound = (fn.bound ?? 0) + 1;
+  return f;
+};
+
+// the same for f.call.bind(g), which takes what g uses and its this
+export const caller = (takes, unit) => {
+  const own = takes === Infinity ? '...y' : list(takes, 'y').join(', '), all = `u${own && ', ' + own}`;
+  const ast = parse(`(function bind(t) { return (${all}) => Porffor.callThis(t, ${all}); });`);
+  resolve(ast, { module: true });
+  const f = ast.body[0].expression._f, b = f.node.body.body[0].argument._f;
+  f.unit = unit;
+  b.name = 'bound call';
+  b.length = 0;
+  b.bound = 1;
+  return f;
+};
+
 const texts = new Map();
 export const instance = (name, argc, unit) => {
   const key = `${name} ${argc}`;

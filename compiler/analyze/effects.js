@@ -1,7 +1,7 @@
 // what builtins done by the runtime give and do with general objects, others can do anything
 import { hasNames } from '../emit/regex.js';
 import { Slot, known } from './index.js';
-import { ERRORS } from './realm.js';
+import { ERRORS } from '../library/names.js';
 import { CALLING } from '../library/names.js';
 import * as V from './value.js';
 import { OBJECT, symbolName, constAV, SYMBOL, AV, BOT, U, S, I, NAN, O, TDZ, NIL, N, ANY, UNDEF, NULL, STRING, NUMBER, BOOLEAN, LENGTH, join, objOf, constOf, int, withFlags } from './value.js';
@@ -306,7 +306,7 @@ const OTHERS = {
       if (x.realm) {
         if (f.accessor) { a.setProp(c, i, objOf(x), key, v); continue; }
         fixed();
-        a.escape(v);
+        a.putOn(x, key, v);
         a.writeField(f, v);
         continue;
       }

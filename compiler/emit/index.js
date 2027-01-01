@@ -1,6 +1,6 @@
 // writes analyzed functions as C, one per version
 import { litOf, NoClone, WRAPPED, SOME } from '../analyze/index.js';
-import { HObj, HOLE } from '../analyze/interp.js';
+import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst } from './ops.js';
 import { ELEMENTS, C_TYPES, buffers, AV, ANY, BOT, U, N, S, I, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolName, toNumber, withFlags, objOf, LENGTH, NUMBER, isStatic, mayTrue, mayFalse } from '../analyze/value.js';
 import { valueRep, slotRep, SIZE, CTYPE } from './layout.js';
@@ -54,6 +54,7 @@ class Image {
   put(at, v, rep) {
     if (v === HOLE) v = undefined;
     if (v === undefined && /^(b|i32|i64)$/.test(rep)) v = 0; // never read
+    if (v instanceof Moment) { this.em.moments.push([ at, v, rep ]); v = 0; }
     switch (rep) {
       case 'b': this.set(at, v ? 1 : 0); return;
       case 'i32': this.set(at, v); return;
@@ -81,7 +82,7 @@ class Image {
       if (seg === null) this.set8(at, boxBits(type)); else this.relocs.push([ at, type, seg ]);
       return;
     }
-    if (typeof v === 'symbol') { this.em.later(v, `M(Raw8, IMG + ${at}, 0)`); this.set8(at, boxBits(TYPES.undefined)); return; }
+    if (typeof v === 'symbol' || typeof v === 'bigint') { this.em.later(v, `M(Raw8, IMG + ${at}, 0)`); this.set8(at, boxBits(TYPES.undefined)); return; }
     if (!(v instanceof HObj)) return this.set8(at, v === undefined ? boxBits(TYPES.undefined) : v === null ? boxBits(TYPES.object) : boxBits(TYPES.boolean, v ? 1 : 0));
     const c = this.em.a.clsOf(v);
     if (isTyped(c)) return this.relocs.push([ at, TYPES.__porffor_typed, this.seg, false, this.obj(v) ]);
@@ -173,6 +174,7 @@ export class Emitter {
     this.makers = main?.makers ?? new Map();
     this.allocs = new Map();
     this.lateWides = [];
+    this.moments = [];
     this.statics = new Map();
     this.helpers = main?.helpers ?? new Map();
     this.queue = [];
@@ -194,7 +196,7 @@ export class Emitter {
       this.staticSlots.set(o, at = this.image.alloc(8));
       this.image.put(at, o, 'box');
       // a function finds its prototype by itself
-      const f = typeof o === 'symbol' ? null : o.props.get('constructor')?.v;
+      const f = o instanceof HObj ? o.props.get('constructor')?.v : null;
       if (f instanceof HObj && f.fn && f.props.get('prototype')?.v === o) this.static(f);
     }
     return `M(Raw8, IMG + ${at}, 0)`;
@@ -218,7 +220,7 @@ export class Emitter {
       if (c.kind === 'func') {
         const f = this.genericOf(c);
         const p = o.props.get('prototype')?.v, own = k => k !== 'prototype';
-        if (o.proto !== this.a.realm.FunctionPrototype || [ ...o.props.keys() ].some(own) || o.props.has('prototype') && !(p instanceof HObj) || p instanceof HObj && (p.protoOf !== o || p.props.size > 1 || p.proto !== this.a.realm.ObjectPrototype) || c.env && this.layout.dynamic(c.env)) this.static(o);
+        if (o.closed || o.proto !== this.a.realm.FunctionPrototype || [ ...o.props.keys() ].some(own) || o.props.has('prototype') && !(p instanceof HObj) || p instanceof HObj && (p.protoOf !== o || p.props.size > 1 || p.proto !== this.a.realm.ObjectPrototype) || c.env && this.layout.dynamic(c.env)) this.static(o);
         // the first closure uses the record its code comes with
         return this.recorded(f, o) ? `(${FUNC_B} | \x01R${f.index}\x01)` : this.static(o);
       }
@@ -384,7 +386,7 @@ export class Emitter {
     const f = sig.f = link.newFunc({
       name: fn.program ? null : `${name}${c.id}`, params: p.map(x => ({ name: x.name, type: x.type })), retType: sig.generic || sig.wide ? C.jsval : sig.ret ? IRT[sig.ret] : C.none,
       jsName: fn.jsName, jsLength: fn.length, strict: fn.strict, internal: !!this.main, async: !!fn.async, generator: !!fn.generator, arrow: !!fn.arrow || fn.kind === 'method',
-      constr: !!sig.constructs, method: !!sig.method, program: !!fn.program, unit: fn.unit ?? null, onlyConstr: !!fn.cls && sig.constructs
+      constr: !!sig.constructs, method: !!sig.method, program: !!fn.program, unit: fn.unit ?? null, onlyConstr: !!fn.cls && sig.constructs, bound: !!fn.bound
     });
     sig.call = `\x01F${f.index}\x01`;
     this.queue.push(c);
@@ -942,7 +944,7 @@ export class Body {
     return !(set.has(base.a[0].b) && this.layout.dynamic(this.a.rootEnv(this.av(base.a[0])))) && ![ ...set ].some(b => b.ins.some(i => i.op === 'setvar' && i.x === base.x));
   }
   baseVal(base) {
-    if (base.op !== 'getvar') return this.val(base);
+    if (base.op !== 'getvar' || this.isConst(base)) return this.val(base);
     const { obj, slot } = this.variable(base.a[0], base.x);
     return { av: slot.av, rep: this.em.rep(slot), code: `M(${this.em.struct(slot)}, ${obj}, ${slot.off})` };
   }
@@ -1426,7 +1428,7 @@ export class Body {
     if ((rep === 'ref' || rep === 'box' || rep === 'jv') && this.heapValue(v) && !obj.startsWith('(IMG + ') && !(made && !(v.av.f & BIG) && /^(\w+\()?v\d+\)?$/.test(v.code))) this.line(`WB(${obj}, ${off}, 0);`);
   }
   unlessNumber(v, rep, code) { return rep === 'box' && v.av.f & NUM ? `if (!ISNUM(${code})) ` : ''; }
-  heapValue(v) { return v.av.o.some(x => x.alloc || x.ctor || !x.single) || (v.av.f & S && !v.av.s) || (v.av.f & (O | BIG | SYM)) !== 0; }
+  heapValue(v) { return v.av.o.some(x => x.alloc || x.ctor || !x.insts.length) || (v.av.f & S && !v.av.s) || (v.av.f & (O | BIG | SYM)) !== 0; }
   setprop(i, key = i.x, v = this.val(i.a[1]), o = this.receiver(i)) {
     if (isBot(o.av)) return;
     if (isPrivate(key)) { o = this.ownPrivate(o, key); if (isBot(o.av)) return; }
@@ -1441,7 +1443,7 @@ export class Body {
       return { text: 'g' + this.layout.group(f).id, v: f };
     }, (f, classes) => {
       if (!f) return;
-      if (f === 'ro') { if (this.c.fn.strict) this.line(this.throwText('TypeError', `Cannot assign to read only property '${key}'`)); return; }
+      if (f === 'ro') { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot assign to read only property '${key}'`)); return; }
       if (f.sets) {
         if (isBot(f.sets)) return this.line(this.throwText('TypeError', `Cannot set property ${key} which has only a getter`));
         return this.callValue(i, this.constSource(f.sets).v, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, [ v ], () => {});
@@ -1792,7 +1794,7 @@ export class Body {
   envCode(i) {
     const d = this.av(i);
     if (d && !this.layout.dynamic(d)) return '0';
-    if (i.op === 'env' && this.c.fn.program) return `(IMG + ${this.em.image.env(d)})`;
+    if (i.op === 'env' && this.c.fn.program) return `(IMG + ${this.em.image.env(i.x ? this.a.envOf(i.x) : d)})`;
     return i.op === 'env' ? this.c.sig.generic ? 'tenv' : 'te' : 'v' + i.id;
   }
 
@@ -1938,14 +1940,14 @@ export class Body {
   }
   callMethod(i, o, key, args, done) {
     this.dispatch(o.av.o, o.code, c => {
-      const src = this.source(c, key, o.code), f = src.v.av;
+      const src = this.source(c, key, o.code), held = this.a.heldBy(c, o.av.inst, key), f = held ?? src.v.av;
       if (src.v.getter) return { text: src.text, v: { get: src.v, thisAv: objOf(c, o.av.inst) } };
       const thisAv = objOf(c, o.av.inst);
       const fixed = this.layout.isConst(f) && f.o.length === 1 && f.o[0].kind === 'func' && !(f.o[0].fn.cls && f.o[0].fn.constructs);
       const t = fixed ? this.a.cloneFor(f.o[0], thisAv, args.length, args.map(y => y.lit ?? null), false, args.map(y => y.av)) : null;
       // one version can be of several closures
       const own = t && this.em.signature(t).params.some(p => p.kind === 'env' || p.kind === 'self');
-      return { text: !t ? `${src.text} ${c.id}` : own ? `c${t.id} ${f.o[0].id}` : `c${t.id}`, v: { f: src.v, thisAv } };
+      return { text: !t ? `${src.text} ${c.id}` : own ? `c${t.id} ${f.o[0].id}` : `c${t.id}`, v: { f: held ? this.constSource(held).v : src.v, thisAv } };
     }, (v, classes) => {
       const av = classes.length === 1 ? v.thisAv : withFlags(o.av, 0, classes);
       if (v.get) return this.found(i, v.get, classes, o, f => this.callValue(i, f, { av, rep: 'ref', code: o.code }, args, done));
@@ -2047,7 +2049,7 @@ export class Body {
       const layout = x => { const p = isTyped(x) && this.a.lookup(x, 'prototype'); return p && !p.f && p.o.every(isTyped); };
       if (!f.f && f.o.every(layout) || !(o.av.f & O) && o.av.o.every(x => this.a.isInstance(x, f) === false)) return this.assign(i, this.em.constV(false));
       const right = this.val(i.a[1]);
-      this.split(right, r => this.dispatch(r.av.o, r.code, c => c.kind !== 'func' ? { text: 'no', v: null } : c.fn.constructs || !isBot(this.a.field(c, 'prototype').av) ? this.source(c, 'prototype', r.code) : { text: 'none', v: { none: true } }, p => {
+      this.split(right, r => this.dispatch(r.av.o, r.code, c => c.kind !== 'func' ? { text: 'no', v: null } : c.fn.prototyped || !isBot(this.a.field(c, 'prototype').av) ? this.source(c, 'prototype', r.code) : { text: 'none', v: { none: true } }, p => {
         // arrow functions and methods have no prototype unless given one
         if (p?.none) {
           this.line(`if (ISOBJECT(${this.em.conv(o, 'box')})) ${this.throwText('TypeError', "Function has non-object prototype in instanceof check")}`);
@@ -2261,15 +2263,17 @@ export class Body {
   closure(i) {
     const c = this.av(i).o[0], d = this.a.rootEnv(c.env), env = d && this.layout.dynamic(d) ? this.envCode(i.a[0]) : '0';
     if (!isTyped(c)) return this.assign(i, { av: this.av(i), rep: 'box', code: `(${FUNC_B} | porf_fn_new(\x01I${this.em.genericOf(c).index}\x01, ${env}))` });
+    const own = this.layout.fieldsOf(c), made = c.fn.prototyped ? own.find(f => f.name === 'prototype' && f !== c.more) : null;
+    // first, the collector reads what is in the function's slots as soon as something else is allocated
+    const p = made ? this.a.protoOf(c) : null, t = made && this.temp('u32', `${this.em.allocator(p)}()`);
     this.line(`v${i.id} = ALLOC(${c.size}); CID(v${i.id}) = ${c.cid}; M(Env, v${i.id}, 4) = ${env};`);
-    for (const f of this.layout.fieldsOf(c)) {
+    for (const f of own) {
       const g = this.layout.group(f), rep = this.layout.repOf(g);
-      if (f.name === 'prototype' && f !== c.more && c.fn.constructs) {
-        const p = this.a.protoOf(c);
-        const t = this.temp('u32', `${this.em.allocator(p)}()`), k = this.a.field(p, 'constructor');
+      if (f === made) {
+        const k = this.a.field(p, 'constructor');
         for (const x of this.layout.fieldsOf(p)) if (x.absent && x.def.o.some(o => o.realm)) this.store(x, t, this.layout.group(x).off, this.constSource(x.def).v);
         if (k.stored && !this.layout.isConst(k.av)) this.store(k, t, this.layout.group(k).off, { av: objOf(c), rep: 'ref', code: 'v' + i.id });
-        this.store(f, 'v' + i.id, g.off, { av: objOf(p), rep: 'ref', code: t });
+        this.store(f, 'v' + i.id, g.off, { av: objOf(p), rep: 'ref', code: t }, 'only');
       } else this.line(`M(G${g.id}, v${i.id}, ${g.off}) = ${f.absent ? this.em.conv(this.constSource(f.def).v, rep, g.av) : this.em.literal(UNDEF, rep)};`);
     }
   }
@@ -2349,8 +2353,10 @@ export class Body {
     if (this.passes(b)) return;
     this.f.loops = this.depths === NO_LOOPS ? 0 : this.depths[b.id];
     this.label(b);
+    const { strict } = b.left?.fn ?? this.c.fn;
+    this.f.strict = strict;
     for (const i of b.ins) {
-      if (this.cuts?.has(i)) this.cut(i, this.cuts.get(i));
+      if (this.cuts?.has(i)) { this.cut(i, this.cuts.get(i)); this.f.strict = strict; }
       switch (i.op) {
         case 'jmp': this.line(this.jump(b, b.succs[0])); break;
         case 'br': {

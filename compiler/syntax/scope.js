@@ -18,11 +18,13 @@ export class Binding {
     this.kind = kind; // var, let, const, param, function, catch, class
     this.scope = scope;
     this.captured = false;
+    this.kept = false; // used by statements of the function that run later, see interp.js
     this.inTry = false; // assigned in a try block, kept in memory so a handler sees the last value
     this.writes = 0;
     this.sets = null; // null for something not known
     this.at = -1; // where a lexical one is declared
     this.early = false; // may be used before that
+    this.before = false; // the same for a var, which is undefined there
     this.init = this.set = this.type = this.from = undefined;
   }
 }
@@ -57,7 +59,7 @@ export class Scope {
     this.home.bindings.push(b);
     return b;
   }
-  get env() { return this._env ??= this.bindings.filter(b => b.captured); }
+  get env() { return this._env ??= this.bindings.filter(b => b.captured || b.kept); }
 }
 
 export class FuncInfo {
@@ -85,10 +87,11 @@ export class FuncInfo {
     this.selfBinding = null;
     this.cls = null; // the class a constructor or its fields belong to
     // all are set here so objects have one shape
-    this.module = this.bigints = this.hasTry = this.texts = this.argsObject = this.made = this.unit = this.isStatic = this.inParams = this.loops = this.home = this.thisBinding = this.label = this._writes = undefined;
+    this.module = this.bigints = this.hasTry = this.texts = this.argsObject = this.made = this.unit = this.ours = this.isStatic = this.inParams = this.loops = this.home = this.thisBinding = this.label = this._writes = this.setsUp = undefined;
     this.outer = null; // variables of functions around it used in it
-    this.inner = this.copies = this.library = this.thisType = this.shared = this.constructed = this.method = undefined;
+    this.inner = this.copies = this.library = this.thisType = this.shared = this.constructed = this.method = this.bound = undefined;
   }
+  get prototyped() { return this.constructs && !this.bound; }
   get constructs() { return !this.node._builtinShadow && !this.arrow && !this.async && !this.generator && (this.kind === '' || this.kind === 'constructor' || this.kind === 'derived'); }
 }
 
@@ -781,6 +784,7 @@ export default (program, { module = false, outside = null, shared = null } = {})
   root.module = module;
   root.scope = new Scope(root, null, program);
   root.properties = new Set();
+  root.ours = new Set((program._units ?? []).filter(x => x.ours).map(x => x.id)); // the runtime's modules
   // functions keep their scope, their variables are top level
   const wrapped = w => {
     if (!w) return root.scope;
@@ -849,7 +853,7 @@ export default (program, { module = false, outside = null, shared = null } = {})
       b.captured = true;
       if (b.kind === 'var') for (let g = f; g && g !== b.scope.func; g = g.parent) (g.outer ??= new Set()).add(b);
     }
-    if (b.at >= 0) {
+    if (b.at >= 0 || b.kind === 'var' && !declared.has(b)) {
       if (binds) b.set ??= order; else lexicals.push([ node, b, f, order ]);
     } else if (b.kind === 'function' || declared.has(b)) {
       if (!binds) uses.push([ b, f, order ]);
@@ -868,7 +872,8 @@ export default (program, { module = false, outside = null, shared = null } = {})
   for (const [ node, b, f, n ] of lexicals) {
     const outer = b.scope.func, k = f === outer ? null : direct(f, outer);
     const early = b.scope.cases || (b === b.scope.node._inner ? !k || k.cls !== b.scope.node : !((k ? k.made : n) >= b.set));
-    if (early) { b.early = true; node._early = true; }
+    if (early && b.at < 0) b.before = true;
+      else if (early) { b.early = true; node._early = true; }
   }
   return root;
 };

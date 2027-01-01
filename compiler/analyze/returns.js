@@ -1,7 +1,7 @@
 // return annotations of builtins (../library/results.js) as values of the analysis
 import * as V from './value.js';
 import { known } from './index.js';
-import { ERRORS } from './realm.js';
+import { ERRORS } from '../library/names.js';
 import { list, arr } from './effects.js';
 import { libraryName } from '../library/names.js';
 import { TYPES } from '../types.js';
