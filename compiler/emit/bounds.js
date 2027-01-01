@@ -111,7 +111,7 @@ export default B => {
     };
     const length = (v, b, w = false) => {
       let r = views.get(b);
-      while (!r.own.has(v.base)) r = r.around;
+      while (!r.own.has(v.key ?? v.base)) r = r.around;
       return name(w ? v.w : v.n, { b: r.header, lo: v.hope || this.av(v.base).f ? 0 : this.av(v.base).least, hi: 2 ** 32, grows: v.grows });
     };
     // what holds before the loop does so later too, when lengths get larger
@@ -325,7 +325,7 @@ export default B => {
       if (!this.v.vals[i.id]) continue;
       if (this.asksCount(i)) { const v = this.countedBy(i); if (v && !v.bytes && (v.kind || this.av(i.a[0]).f)) v.some = true; }
       if (this.countedOver(i)) { const v = this.viewOf(i); if (v?.kind) v.some = true; }
-      if (i.op === 'getelem' || i.op === 'setelem' || i.op === 'callm' && this.bytesOf(i)) {
+      if (i.op === 'getelem' || i.op === 'setelem' || i.op === 'callm' && (this.bytesOf(i) ?? this.bytesMaybe(i))) {
         const v = this.viewOf(i), at = v && sum(i.a[1]);
         if (!at || v.shrinks || i.op === 'getelem' && !this.used.has(i) || this.inRange(i)) continue;
         const n = length(v, b, v.bytes && i.x.key[0] === 's'), size = v.bytes ? parseInt(i.x.key.match(/\d+/)[0]) / 8 : 1;

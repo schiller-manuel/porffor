@@ -2,6 +2,8 @@
 const __Porffor_dataview_reinterpretTemp: any = Porffor.malloc(8) as bytestring;
 
 // dataview layout: byteLength (i32, -1 if length-tracking), ptr (i32, buffer + 4 + byteOffset), byteOffset (i32)
+// and how many bytes can be read and written without another look as long as no buffer gets shorter (i32): none when nothing can be
+// written there or when the view has an object that can have other methods. see porf_view_bytes
 export const DataView = function (arg: any, byteOffset: any, length: any): DataView {
   if (!new.target) throw new TypeError("Constructor DataView requires 'new'");
 
@@ -31,10 +33,11 @@ export const DataView = function (arg: any, byteOffset: any, length: any): DataV
   if (offset > bufferLen) throw new RangeError('Invalid DataView byte offset');
   if (Porffor.fastAnd(!lengthUndefined, offset + len > bufferLen)) throw new RangeError('Invalid DataView length');
 
-  const out: DataView = Porffor.malloc(12);
+  const out: DataView = Porffor.malloc(16);
   Porffor.IR.storeI32(out, 4, bufferPtr + 4 + offset);
   Porffor.IR.storeI32(out, 8, offset);
   Porffor.IR.storeI32(out, 0, len);
+  Porffor.IR.storeI32(out, 12, __Porffor_arraybuffer_isImmutable(bufferPtr) ? 0 : (len < 0 ? bufferLen - offset : len));
   return out;
 };
 

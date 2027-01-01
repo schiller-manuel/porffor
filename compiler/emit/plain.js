@@ -127,7 +127,7 @@ export default B => {
       case 'un': if (i.x !== '!' && isOdd(this, i.a[0])) return 1; break;
       case 'bin': if (sums(this, i)) return 1; break;
       case 'call': if (this.computes(i) !== 'yes') return 0; break;
-      case 'callm': if (maths(this, i)) return 1; break;
+      case 'callm': if (maths(this, i)) return 1; if (this.bytesMaybe(i)) return 0; break;
       case 'rt': if (walk(this, i)) return i.x.name === 'itervalue' ? 2 : 1; break;
     }
     return quiet(i, set) ? 1 : 0;

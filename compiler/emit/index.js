@@ -3,7 +3,7 @@ import { litOf, NoClone, callsNothing, suspends, WRAPPED, SOME, slicesArgs, isOw
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst, isIter, onlyLooks } from './ops.js';
 import { tries } from '../analyze/build.js';
-import { ELEMENTS, C_TYPES, holdsBigs, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, onlyBig, isBot, isTyped, isPrivate, isSymbolName, symbolName, keyText, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, mayTrue, mayFalse, UINT32 } from '../analyze/value.js';
+import { ELEMENTS, C_TYPES, holdsBigs, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, BIGINT, join, constAV, constOf, onlyBig, isBot, isTyped, isPrivate, isSymbolName, symbolName, keyText, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, mayTrue, mayFalse, UINT32 } from '../analyze/value.js';
 import { valueRep, slotRep, argRep, fromList, EACH, CTYPE, isWord } from './layout.js';
 import specialize, { intish } from '../analyze/specialize.js';
 import { TYPES } from '../types.js';
@@ -57,6 +57,9 @@ const below = v => {
   bits64[0]--;
   return f64[0];
 };
+// methods of DataView written in place, and what their views are kept under
+const BYTES_KEYS = new WeakMap(), bytesKey = base => { let key = BYTES_KEYS.get(base); if (!key) BYTES_KEYS.set(base, key = { base }); return key; };
+const BYTES = /^[gs]et((?:Ui|I)nt(?:8|16|32)|Big(?:Ui|I)nt64|Float(?:32|64))$/;
 const isInt32 = v => typeof v === 'number' && (v | 0) === v && !Object.is(v, -0);
 const TI = 0xFFF9n << 48n;
 
@@ -1006,7 +1009,7 @@ export class Body {
   findEntering() {
     if (!this.c.fn.generator && !this.c.fn.async && !this.inPieces()) return;
     const all = this.entering = new Map(this.tested);
-    for (const { header, own } of new Set(this.views.values())) all.set(header, [ ...all.get(header) ?? [], ...[ ...own.keys() ].flatMap(x => x.variable ? x.a : [ x ]) ]);
+    for (const { header, own } of new Set(this.views.values())) all.set(header, [ ...all.get(header) ?? [], ...[ ...own.values() ].flatMap(({ base: x }) => x.variable ? x.a : [ x ]) ]);
     this.out = null;
   }
   // in a try block, what its handler uses
@@ -1219,7 +1222,7 @@ export class Body {
         case 'setprop': return typed(this.av(i.a[0])) && !this.accessible(this.av(i.a[0]), i.x) && !this.arrays(this.av(i.a[0])).length;
         case 'getelem': case 'setelem': { if (hopes(i, set)) return true; const v = this.av(i.a[0]); if (buffers(v)) return !((k => k.f & ~(NUM | NZ | U) || k.o.length)(this.av(i.a[1]))) && (i.op === 'getelem' || (buffers(v).some(holdsBigs) ? onlyBig : primitive)(this.av(i.a[2]))); return !(v.f & S) && typed(v) && v.o.every(x => x.kind === 'array' && (isBot(x.extra.av) || (k => !(k.f & ~(NUM | NZ)) && !k.o.length)(this.av(i.a[1])))) && simple(this.av(i.a[1])); }
         case 'in': { const { f, o } = this.av(i.a[1]); return !f && o.length > 0 && o.every(x => x.kind === 'array' && isTyped(x)) && this.a.numbers(this.av(i.a[0])); }
-        case 'callm': return this.computes(i) === 'yes' || i.x.key === 'isArray' && this.onlyNative(i, 'isArray', 'Array.isArray');
+        case 'callm': return this.computes(i) === 'yes' || i.x.key === 'isArray' && this.onlyNative(i, 'isArray', 'Array.isArray') || this.bytesMaybe(i) !== null && this.bytesBase(i, set, true) !== null;
       }
       return false;
     };
@@ -1239,12 +1242,14 @@ export class Body {
     for (const [ h, set ] of loops) {
       const around = views.get(h) ?? null, list = new Map(), had = base => around?.list.has(base), id = hopes ? h.id : h.id + 'p';
       for (const b of set) for (const i of b.ins) {
-        if (i.op === 'callm' && this.bytesOf(i)) {
-          const base = this.viewBase(i.a[0], i), name = `${id}_${nameOf(base)}`;
-          if (had(base) || !this.steady(base, set) || !this.isConst(base) && !base.variable && !this.used.has(base)) continue;
-          let x = list.get(base);
-          if (!x) list.set(base, x = { n: 'n' + name, p: 'q' + name, m: null, base, kind: 'DataView', bytes: true, w: null });
-          if (i.x.key[0] === 's') x.w = 'm' + name;
+        const sure = i.op === 'callm' && this.bytesOf(i) !== null;
+        if (sure || hopes && i.op === 'callm' && this.bytesMaybe(i)) {
+          const base = this.bytesBase(i, set, !sure), key = base && bytesKey(base);
+          if (!base || had(key)) continue;
+          let x = list.get(key);
+          if (!x) { const name = `${id}_${nameOf(base)}b`; list.set(key, x = { n: 'n' + name, p: 'q' + name, m: null, key, base, kind: 'DataView', bytes: true, w: null, hope: false }); }
+          if (!sure) x.hope = true;
+          if (i.x.key[0] === 's') x.w ??= 'm' + x.n.slice(1);
           continue;
         }
         const any = hopes ? null : this.plainBase(i, h, set);
@@ -1262,6 +1267,7 @@ export class Body {
         if (!this.isConst(base) && !base.variable && (!this.used.has(base) || this.hit(base)) || (kinds ? kinds.length > 1 : this.rep(base) !== 'ref')) continue;
         if (!list.has(base)) list.set(base, { n: `n${id}_${nameOf(base)}`, p: `q${id}_${nameOf(base)}`, m: null, base, kind: kinds?.[0] ?? null, hope, code: this.isConst(base) && !kinds ? this.em.literal(av, 'ref') : null });
       }
+      for (const x of list.values()) if (x.bytes && x.hope) x.w = x.n;
       if (!list.size && hopes) continue;
       const ints = new Map();
       for (const b of set) for (const i of b.ins) {
@@ -1341,7 +1347,7 @@ export class Body {
   // while a loop runs, C may only have an address in a list's elements: the collector finds the list by it, but not when it's the one behind the last
   alive(from, to) {
     let s = '';
-    for (let r = this.views.get(from); r && !r.set.has(to); r = r.around) if (r.keeps) for (const x of r.own.keys()) {
+    for (let r = this.views.get(from); r && !r.set.has(to); r = r.around) if (r.keeps) for (const x of new Set([ ...r.own.values() ].map(x => x.base))) {
       const v = this.baseVal(x);
       if (this.layout.isConst(v.av)) continue;
       this.em.needs(KEEP);
@@ -1412,13 +1418,18 @@ export class Body {
     const { obj, slot } = this.variable(base.a[0], base.x);
     return { av: slot.av, rep: this.em.rep(slot), code: `M(${this.em.struct(slot)}, ${obj}, ${slot.off})` };
   }
-  viewOf(i) { return this.views?.get(i.b)?.list.get(this.viewBase(i.op === 'rt' ? this.goesOver(i.a[0]).base : i.a[0], i)); }
+  viewOf(i) {
+    const list = this.views?.get(i.b)?.list;
+    if (!list) return undefined;
+    const base = this.viewBase(i.op === 'rt' ? this.goesOver(i.a[0]).base : i.a[0], i);
+    return list.get(i.op === 'callm' && BYTES.test(i.x.key) ? bytesKey(base) : base);
+  }
   // the one that has the length i asks for
   countedBy(i) { const v = this.viewOf(i); return v && (!v.kind || this.getsOwn(this.av(i.a[0]), i.x)) ? v : null; }
   // whether it asks how many elements there are
   asksCount(i) { return i.op === 'getprop' && (i.x === 'length' || i.x === 'byteLength' && buffers(this.av(i.a[0]))?.every(x => ELEMENTS[x].size === 1)) && this.used.has(i) && !this.known(i); }
   setViews(region, list = region.list) {
-    return [ ...list.values() ].map(({ n, p, m, c, code, base, kind, hope, bytes, w, any, after, open }) => any ? after ? '' : this.plainView({ base, n, p, open }) : bytes ? this.bytesAt(base, n, p, w) : (code ??= kind ? null : this.baseVal(base).code, kind) ? `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0; if ((b >> 43) == (${hex(boxBits(this.em.hostType(kind)))} >> 43)) { const i32 l = BUFLEN(b); if (l > 0 && !PORF_VIEW_GONE(b)) { ${n} = (u32)l; ${p} = P(BUFELS(b), 0); } } }` : `if (${code} > 1) { ${n} = LEN(${code}); ${p} = P(ELS(${code}), 8);${m ? ` ${m} = arr_ints(ELS(${code}), ${n});` : ''}${c ? ` ${c} = CAP_ALONE(${code});` : ''} } else { ${n} = 0; ${p} = 0;${m ? ` ${m} = 0;` : ''}${c ? ` ${c} = 0;` : ''} }`).join(' ');
+    return [ ...list.values() ].map(({ n, p, m, c, code, base, kind, hope, bytes, w, any, after, open }) => any ? after ? '' : this.plainView({ base, n, p, open }) : bytes ? this.bytesAt(base, n, p, w, hope) : (code ??= kind ? null : this.baseVal(base).code, kind) ? `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0; if ((b >> 43) == (${hex(boxBits(this.em.hostType(kind)))} >> 43)) { const i32 l = BUFLEN(b); if (l > 0 && !PORF_VIEW_GONE(b)) { ${n} = (u32)l; ${p} = P(BUFELS(b), 0); } } }` : `if (${code} > 1) { ${n} = LEN(${code}); ${p} = P(ELS(${code}), 8);${m ? ` ${m} = arr_ints(ELS(${code}), ${n});` : ''}${c ? ` ${c} = CAP_ALONE(${code});` : ''} } else { ${n} = 0; ${p} = 0;${m ? ` ${m} = 0;` : ''}${c ? ` ${c} = 0;` : ''} }`).join(' ');
   }
 
   refresh(i) { const r = i && this.views?.get(i.b); if (r) this.line(this.setViews(r) + this.forget(i.b)); }
@@ -1445,16 +1456,30 @@ export class Body {
   }
 
   bytesOf(i) {
-    const o = this.av(i.a[0]), m = /^[gs]et((?:Ui|I)nt(?:8|16|32)|Big(?:Ui|I)nt64|Float(?:32|64))$/.exec(i.x.key), num = x => x && !(this.av(x).f & ~(NUM | NZ)) && this.av(x).f !== 0 && !this.av(x).o.length;
+    const o = this.av(i.a[0]), m = BYTES.exec(i.x.key), num = x => x && !(this.av(x).f & ~(NUM | NZ)) && this.av(x).f !== 0 && !this.av(x).o.length;
     if (!m || i.x.general || o.f & ~NIL || !o.o.length || !o.o.every(x => x.kind === 'host' && x.type === 'DataView')) return null;
     if (o.o.some(x => this.a.lookup(x, i.x.key).o[0]?.native !== 'DataView.prototype.' + i.x.key)) return null;
     const set = i.x.key[0] === 's', le = i.a[set ? 3 : 2];
     if (holdsBigs(m[1] + 'Array') && (!(m[1] + 'Array' in ELEMENTS) || set && !(i.a[2] && onlyBig(this.av(i.a[2]))))) return null;
     return num(i.a[1]) && (!set || m[1][0] === 'B' || num(i.a[2])) && i.a.length <= (set ? 4 : 3) && (!le || !(this.av(le).f & (O | ARGS)) && !this.av(le).o.length) ? m[1] : null;
   }
+  // the same where the object, the index or the value is only known to fit when it runs: the kind of what is asked for when it can
+  bytesMaybe(i) {
+    const { key } = i.x, type = BYTES.exec(key)?.[1];
+    if (!type || this.em.main || i.a.length < (key[0] === 's' ? 3 : 2) || this.bytesOf(i) || this.awaited(i) || this.replaced('__DataView_prototype_' + key)) return null;
+    const { f, o } = this.av(i.a[0]), [ x, v ] = i.a.slice(1).map(x => this.av(x)), big = type[0] === 'B';
+    const has = x => { const m = x.kind === 'host' && x.type === 'DataView' && this.a.lookup(x, key); return m && ((m.f & O) !== 0 || m.o.some(y => y.native === 'DataView.prototype.' + key)); };
+    return (f & O || o.some(has)) && !i.a.some(x => this.av(x).f & ARGS) && x.f & NUM && (!big || type + 'Array' in ELEMENTS) && (key[0] === 'g' || v.f & (big ? BIG : NUM)) ? type : null;
+  }
+  // what stands for the object of such a call in all rounds of a loop
+  bytesBase(i, set, maybe) {
+    const base = this.viewBase(i.a[0], i);
+    return this.steady(base, set) && (this.isConst(base) || base.variable || this.used.has(base)) && !(maybe && this.hit(base)) ? base : null;
+  }
   // none when the builtin has to look
-  bytesAt(base, n, p, w) {
-    return `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0;${w ? ` ${w} = 0;` : ''} if ((b >> 43) == (${hex(boxBits(TYPES.dataview))} >> 43)) { const i32* v = (const i32*)P(b, 0); const i32* f = (const i32*)P(v[1] - v[2] - 4, 0); if (v[0] > 0 && (i64)v[2] + v[0] <= f[0]) { ${n} = (u32)v[0]; ${p} = P(v[1], 0);${w ? ` if ((f[1] & 0x7fffffff) != 0x7ffffffe) ${w} = ${n};` : ''} } } }`;
+  bytesAt(base, n, p, w, hope) {
+    if (hope) return `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = porf_view_bytes(b); ${p} = ${n} ? P(BUFELS(b), 0) : 0; }`;
+    return `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0;${w ? ` ${w} = 0;` : ''} if ((b >> 43) == (${hex(boxBits(TYPES.dataview))} >> 43)) { const i32* v = (const i32*)P(b, 0); const i32* f = (const i32*)P(v[1] - v[2] - 4, 0); if (v[0] > 0 && (i64)v[2] + v[0] <= f[0]) { ${n} = (u32)v[0]; ${p} = P(v[1], 4);${w ? ` if ((f[1] & 0x7fffffff) != 0x7ffffffe) ${w} = ${n};` : ''} } } }`;
   }
   bytesCall(i, o, type) {
     const set = i.x.key[0] === 's', size = parseInt(type.match(/\d+/)[0]) / 8, args = this.args(i, 1), little = args[set ? 2 : 1], used = this.used.has(i) && !this.known(i);
@@ -1466,13 +1491,8 @@ export class Body {
       x = { n: 'n' + k, p: 'p' + k, w: set ? 'w' + k : null };
       this.line(this.bytesAt(i.a[0], x.n, x.p, x.w));
     }
-    const at = this.temp('i64', this.index(args[0])), le = little ? `(${this.truth(little)})` : '0', where = `(u32)(${x.p} - (char*)MEM) + (u32)${at}`;
-    const fits = `(u64)${at} < ${set ? x.w : x.n} && (u64)${at} + ${size} <= ${set ? x.w : x.n}`, put = set && (type[0] === 'B' ? this.em.lowOf(args[1], 'bu') : this.f64(args[1]));
-    const go = () => {
-      if (set) return this.line(`porf_view_set${type}(${where}, ${put}, ${le});`);
-      const { av, rep } = type.startsWith('Float') ? { av: NUMBER, rep: 'f64' } : ELEMENTS[type + 'Array'];
-      this.assign(i, { av, rep, code: `(${CTYPE[rep]})porf_view_get${type}(${where}, ${le})` });
-    };
+    const at = this.temp('i64', this.index(args[0])), fits = `(u64)${at} < ${set ? x.w : x.n} && (u64)${at} + ${size} <= ${set ? x.w : x.n}`;
+    const go = () => this.bytesMove(i, type, `${x.p} + ${at}`, args);
     if (this.clean && x.base) { if (!this.safe.has(i)) this.line(`if (UNLIKELY(!(${fits}))) ${this.fall(i)}`); return go(); }
     this.line(`if (LIKELY(${fits})) {`);
     go();
@@ -1480,6 +1500,36 @@ export class Body {
     this.genericMethod(i, o, i.x.key, args, v => this.assign(i, v));
     this.line('}');
     if (set && used) this.assign(i, this.em.constV(undefined));
+  }
+  // what a method of DataView does with the bytes at p
+  bytesMove(i, type, p, args) {
+    const set = i.x.key[0] === 's', little = args[set ? 2 : 1], le = little ? `(${this.truth(little)})` : '0';
+    if (set) return this.line(`porf_view_set${type}(${p}, ${type[0] === 'B' ? this.em.lowOf(args[1], 'bu') : type[0] === 'F' ? this.f64(args[1]) : `(u32)${this.int32(args[1])}`}, ${le});`);
+    const { av, rep } = type[0] === 'F' ? { av: NUMBER, rep: 'f64' } : ELEMENTS[type + 'Array'];
+    this.assign(i, { av, rep, code: `(${CTYPE[rep]})porf_view_get${type}(${p}, ${le})` });
+  }
+  // rest does what doesn't fit
+  bytesTry(i, o, type, args, rest) {
+    const { key } = i.x, set = key[0] === 's', big = type[0] === 'B', size = parseInt(type.match(/\d+/)[0]) / 8, used = this.used.has(i) && !this.known(i), [ x, v ] = args, view = this.viewOf(i);
+    const b = view ? null : this.temp('u64', this.em.conv(o, 'box')), only = !(x.av.f & ~(NUM | NZ)) && !x.av.o.length, n = only && this.num(x), wide = n?.rep === 'i64';
+    const at = this.temp(wide ? 'i64' : 'u32', wide || n?.rep === 'i32' ? n.code : `d2at(${n ? n.code : `UD(${this.em.conv(x, 'box')})`})`);
+    // what has to be one of several kinds is looked at
+    const to = set && !(big ? onlyBig(v.av) : !(v.av.f & (O | BIG | SYM)) && !v.av.o.length) ? this.temp('u64', this.em.conv(v, 'box')) : null;
+    const fits = [ ...view && this.clean && this.safe.has(i) ? [] : [ ...wide ? [ `(u64)${at} < 1ull << 32` ] : [], `(u64)${at} + ${size} <= ${view ? view.n : `porf_view_bytes(${b})`}` ], ...to ? [ big ? `(${to} >> 43) == (${hex(boxBits(TYPES.bigint))} >> 43)` : `ISNUM(${to})` ] : [] ].join(' && ');
+    const go = () => {
+      this.bytesMove(i, type, `${view ? view.p : `P(BUFELS(${b}), 0)`} + ${at}`, to ? [ x, { av: big ? BIGINT : NUMBER, rep: 'box', code: to }, ...args.slice(2) ] : args);
+      if (set && used) this.assign(i, this.em.constV(undefined));
+    };
+    if (this.clean) { if (fits) this.line(`if (UNLIKELY(!(${fits}))) ${this.fall(i)}`); return go(); }
+    if (!set && !used) this.line(`if (UNLIKELY(!(${fits}))) {`);
+    else {
+      this.line(`if (LIKELY(${fits})) {`);
+      go();
+      this.line('} else {');
+    }
+    rest(b ? { ...o, rep: 'box', code: b } : o);
+    this.refresh(i);
+    this.line('}');
   }
 
   // also in functions called from there
@@ -2706,7 +2756,9 @@ export class Body {
     if (isBot(o.av) || this.readBefore(i) && isBot(this.av(i.x.first))) return;
     const bytes = i.op === 'callm' && this.bytesOf(i);
     if (bytes) return this.bytesCall(i, o, bytes);
-    this.split(o, o => this.callMethod(i, o, key, args, done, opts), o => this.callRest(i, o, key, args, done, opts));
+    const all = o => this.split(o, o => this.callMethod(i, o, key, args, done, opts), o => this.callRest(i, o, key, args, done, opts));
+    const maybe = i.op === 'callm' && !this.once() && this.bytesMaybe(i);
+    if (maybe) this.bytesTry(i, o, maybe, args, all); else all(o);
   }
   // the others throw
   callable(o, key) {
@@ -2757,7 +2809,7 @@ export class Body {
       return this.genericMethod(i, o, key, args, v => {
         const av = this.full(i), { f } = av, b = this.temp('u64', this.em.conv(v, 'box')), end = n => this.em.conv(this.em.constV(n), 'f64');
         const number = `ISNUM(${b})${f & (D | NAN) ? '' : ` && UD(${b}) >= ${end(av.lo)} && UD(${b}) <= ${end(av.hi)} && UD(${b}) == (double)(i64)UD(${b})`}${f & NZ ? '' : ` && ${b} != 1ull << 63`}`;
-        const is = [ f & S && `ISSTR(${b})`, f & NUM && number, f & BOOL && `ISBOOL(${b})`, f & NIL && `ISNIL(${b})`, (f & O || av.o.length) && `ISOBJECT(${b})` ].filter(Boolean);
+        const is = [ f & S && `ISSTR(${b})`, f & NUM && number, f & BOOL && `ISBOOL(${b})`, f & NIL && `ISNIL(${b})`, f & BIG && `ISTAG(${b}, ${TYPES.bigint})`, (f & O || av.o.length) && `ISOBJECT(${b})` ].filter(Boolean);
         this.line(`if (UNLIKELY(!(${is.join(' || ')}))) ${this.throwText('TypeError', `The method ${key} was given to an object by a name made at runtime`)}`);
         done({ av, rep: 'box', code: b });
       }, ANY);
@@ -3497,7 +3549,7 @@ export class Body {
     for (const [ type, names ] of vars) out.push(`${type} ${names.join(', ')};`);
     for (const h of new Set(this.homes?.values())) if (!h.given) out.push(`u64 ${h.code}[${h.size / 8}];`);
     for (const r of new Set(this.plain?.values())) if (!r.around) out.push((n => `static u8 pw${n}, pl${n}; int pt${n} = pl${n} ? pl${n}-- : 0;${this.roundsOf(r) ? ` ${this.roundsOf(r).first};` : ''}`)(r.header.id));
-    for (const { n, p, m, c, w } of new Set([ ...new Set([ ...this.views.values(), ...this.plain?.values() ?? [] ]) ].flatMap(x => [ ...x.list.values() ]))) out.push(`u32 ${n}; char *${p};${m ?? w ? ` u32 ${m ?? w};` : ''}${c ? ` u32 ${c};` : ''}`);
+    for (const { n, p, m, c, w } of new Set([ ...new Set([ ...this.views.values(), ...this.plain?.values() ?? [] ]) ].flatMap(x => [ ...x.list.values() ]))) out.push(`u32 ${n}; char *${p};${m ? ` u32 ${m};` : ''}${w && w !== n ? ` u32 ${w};` : ''}${c ? ` u32 ${c};` : ''}`);
     for (const { sizes } of new Set(this.fresh?.values())) out.push(`u32 ${[ ...sizes.values() ].map(x => `${x} = 0`).join(', ')};`);
     for (const h of this.keeps) out.push(`int k${h.id} = 0;`);
     for (const [ b, s ] of this.c.mem) if (!isBot(s.av)) {

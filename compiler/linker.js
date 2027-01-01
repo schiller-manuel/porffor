@@ -413,6 +413,8 @@ export class Linker {
     if (kind === 'walksLists') return this.emitter.asking;
     // whether something can be in front of the getters for the sizes of typed arrays, or in their place
     if (kind === 'sizes') return [ 'length', 'byteLength', 'byteOffset', 'buffer' ].some(x => this.emitter.a.fronted(x) > (name === 'hidden' ? 0 : 1));
+    // whether an object can have something in front of a method of DataView, see builtins/dataview.ts
+    if (kind === 'hidesViews') return [ ...this.functions ].some(x => x.startsWith('__DataView_prototype_') && this.hidesMethod(x.slice(21)));
     return kind === 'hasObject' ? this.hasObject(name) : this.has(name);
   }
   whenFlag(text, write) { this.waiting.push([ text, write ]); }

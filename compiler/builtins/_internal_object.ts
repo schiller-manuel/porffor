@@ -1340,6 +1340,9 @@ export const __Porffor_object_underlying = (_obj: any): any => {
     }
 
     const objPtr: i32 = Porffor.IR.ptr(_obj);
+    if (Porffor.comptime.flag`hasType.dataview`) if (Porffor.comptime.flag`hidesViews`) {
+      if (objType == Porffor.TYPES.dataview) Porffor.IR.storeI32(objPtr, 12, 0);
+    }
     Porffor.c`porf_own_props[${objType}] = 1; if (${objType} != 6) porf_underlying_seen[((u32)${objPtr} >> 4 ^ (u32)${objPtr} >> 17) & 8191u] = 1;`;
     // grow the weak store before allocating the underlying object: this malloc
     // could otherwise collect the not-yet-registered object
