@@ -36,7 +36,7 @@ const moreFlags = {
   'compiler=cmd': 'C compiler (default: $CC, or clang or cc)',
   'cxx=cmd': 'C++ compiler (default: $CXX, or clang++ or c++)',
   'march=cpu': 'Passed to the C compiler',
-  'flto[=thin]': 'Link time optimization',
+  'flto[=thin]': 'Link time optimization (default, thin for module builds)',
   musl: 'Static x86_64 linux binary, built with zig',
   s: 'Strip the binary',
   'no-lld': 'Do not link with lld on linux',

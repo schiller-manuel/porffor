@@ -265,7 +265,8 @@ export default (code, module = Prefs.module, opts = {}) => {
 
   if (target === 'native') {
     outFile ??= file.split('/').at(-1).split('.')[0];
-    const buildDir = buildDirOf(globalThis.file[0] === '/' ? globalThis.file : process.cwd() + '/' + globalThis.file);
+    // objects for lto are others than those porf run links
+    const buildDir = buildDirOf((globalThis.file[0] === '/' ? globalThis.file : process.cwd() + '/' + globalThis.file) + (split && !Prefs.run ? '#native' : ''));
     const lock = split || Prefs.run ? lockBuild(buildDir) : null;
     const native = () => {
       // clang where installed unless given: gcc builds are much slower
@@ -285,8 +286,17 @@ export default (code, module = Prefs.module, opts = {}) => {
       const ccVersion = versionOf(compiler), cxxVersion = linkLibs.includes('uws') || usesAda ? versionOf(cxx) : '';
       const isClang = !isTinyCC && /clang|porfcc/.test(ccVersion);
       const realClang = isClang && !/porfcc/.test(compiler[0] + ccVersion);
-      // split builds skip lto by default: it costs seconds at every link for ~1% throughput
-      if (!Prefs.d && Prefs.flto == null) Prefs.flto = !Prefs.musl && !isTinyCC && !split;
+      const toDarwin = process.platform === 'darwin' && !Prefs.musl;
+      const findsLld = command => {
+        // asking compilers for paths takes longer than linking a small program
+        const own = inPath(command);
+        return isClang && own && fs.existsSync(path.join(path.dirname(fs.realpathSync(own)), 'ld.lld')) || inPath('ld.lld') ||
+          spawnSync(command, [ '-fuse-ld=lld', '-Wl,--version', '-o', '/dev/null' ], { stdio: 'ignore' }).status === 0;
+      };
+      // thin lto makes the code of all units in the linker, in the time the units would take, and modules run 3 to 10% faster.
+      // programs that only run now start sooner without, and so do builds with other compilers, which make everything again
+      if (!Prefs.d && Prefs.flto == null) Prefs.flto = !Prefs.musl && !isTinyCC && (!split ||
+        !Prefs.run && realClang && (toDarwin || process.platform === 'linux' && Prefs.lld !== false && findsLld(compiler[0])) && 'thin');
 
       const compilerArgPrefs = [ 'march', 'flto' ];
       const compilerArgs = isTinyCC && process.platform === 'darwin' ?
@@ -320,7 +330,6 @@ export default (code, module = Prefs.module, opts = {}) => {
         for (const [ , name, first, rest ] of counts.matchAll(/^  (\w+):\n.*\n.*\n    Function count: (\d+)\n    Block counts: \[(.*)\]/gm))
           if (first < least && rest.split(', ').every(x => x < least)) cold.add(name);
       }
-      const toDarwin = process.platform === 'darwin' && !Prefs.musl;
       const linkStripArgs = toDarwin ?
         [ '-Wl,-stack_size,0x4000000', ...(Prefs.d ? [] : [ '-Wl,-dead_strip', '-Wl,-dead_strip_dylibs', '-Wl,-x', '-Wl,-exported_symbol,_main', '-Wl,-no_compact_unwind' ]) ] :
         [ '-Wl,--gc-sections' ];
@@ -378,6 +387,7 @@ export default (code, module = Prefs.module, opts = {}) => {
         const stampFile = `${buildDir}/flags`, stamp = [ job, ccVersion, cxxVersion, profileHash ].join('\n');
         if (!fs.existsSync(stampFile) || fs.readFileSync(stampFile, 'utf8') !== stamp) {
           if (pch) fs.rmSync(pch, { force: true });
+          fs.rmSync(ltoCache, { recursive: true, force: true });
           update(stampFile, stamp);
         }
         const add = ({ name, c }) => {
@@ -497,12 +507,14 @@ export default (code, module = Prefs.module, opts = {}) => {
         return [ `@${buildDir}/objects` ];
       };
       const ccUnits = [ ...compiler, '-c', ...compileOnlyArgs ].join(' ');
+      // the linker only makes the code of changed units again
+      const ltoCache = `${buildDir}/lto`, cachesLto = split && Prefs.flto === 'thin' && realClang;
 
       // uws shim is c++: compiled with the units, linked with c++
       const uws = linkLibs.includes('uws') ? uwebsockets.uwsBuild(compiler.join(' '), cxx.join(' '), libs.cflags, linkLibs.includes('uws-ssl'), ccVersion + cxxVersion) : null;
       const linker = uws || adaLib ? cxx : compiler;
       // apple clang's outliner overwrites an argument with the return address in it
-      const cxxUnits = uws ? [ ...cxx, '-c', ...uws.cxxflags, ...compileOnlyArgs, ...(isClang && process.arch === 'arm64' ? [ '-mno-outline' ] : []) ].join(' ') : ccUnits;
+      const cxxUnits = uws ? [ ...cxx, '-c', ...uws.cxxflags, ...compileOnlyArgs, ...(isClang && process.arch === 'arm64' ? [ '-mno-outline' ] : []), ...(split && Prefs.flto ? [ '-fno-lto' ] : []) ].join(' ') : ccUnits;
       // the shim is the same for every program, cached per compiler and flags
       const shimObj = uws ? path.join(path.dirname(uws.archive), `porf_uws-${hashId([ cxxUnits, cxxVersion, uws.unit.c ].join('\n'))}.o`) : null;
       const shimCached = !!shimObj && fs.existsSync(shimObj);
@@ -542,20 +554,20 @@ export default (code, module = Prefs.module, opts = {}) => {
         ...(objects ? [ ...compilerArgs, `-O${Prefs.O ?? 3}` ] : []),
         // the linker makes the code then
         ...(Prefs.flto && !Prefs.musl ? codeArgs.map(x => `-Wl,${toDarwin ? '-mllvm,' : '-plugin-opt='}${x}`) : []),
+        ...(cachesLto ? [ toDarwin ? `-Wl,-cache_path_lto,${ltoCache}` : `-Wl,--thinlto-cache-dir=${ltoCache}` ] : []),
+        ...(cachesLto && Prefs.j ? [ toDarwin ? `-Wl,-mllvm,-threads=${Prefs.j}` : `-Wl,--thinlto-jobs=${Prefs.j}` ] : []),
         ...(isTinyCC ? [] : linkStripArgs)
       ];
 
       if (Prefs.s) args.push('-s');
       // bfd takes seconds on big apps, lld cannot read gcc's lto objects
       if (Prefs.lld !== false && (isClang || !Prefs.flto) && process.platform === 'linux' && !Prefs.musl && !isTinyCC && !args.some(x => x.startsWith('-fuse-ld'))) {
-        // asking compilers for paths takes longer than linking a small program
-        const own = inPath(linker[0]);
-        if (isClang && own && fs.existsSync(path.join(path.dirname(fs.realpathSync(own)), 'ld.lld')) || inPath('ld.lld') ||
-          spawnSync(linker[0], [ '-fuse-ld=lld', '-Wl,--version', '-o', '/dev/null' ], { stdio: 'ignore' }).status === 0) args.push('-fuse-ld=lld');
+        if (findsLld(linker[0])) args.push('-fuse-ld=lld');
       }
 
       if (logProgress) progressStart(`${objects ? 'linking' : 'compiling C to'} native (using ${linker[0]})...`);
       const t5 = performance.now();
+      if (cachesLto) fs.mkdirSync(ltoCache, { recursive: true });
 
       const link = spawnSync(args[0], args.slice(1), {
         stdio: [ 'ignore', 'inherit', 'inherit' ]
