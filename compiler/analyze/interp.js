@@ -974,8 +974,8 @@ export class Interp {
 
   global(name) {
     const g = this.realm.globals;
+    if (this.later?.globals.has(name) || !g.has(name) && this.later?.readsProp(this.realm.global, name)) stop('changed later: ' + name);
     if (g.has(name)) return g.get(name);
-    if (this.later?.readsProp(this.realm.global, name)) stop('changed later: ' + name);
     if (this.root.properties.has(name)) stop('global ' + name);
     const p = this.realm.global.props.get(name);
     if (p) return p.get ? this.call(p.get, this.realm.global, []) : p.v;

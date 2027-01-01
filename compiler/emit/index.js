@@ -864,7 +864,7 @@ export class Body {
     if (i.op === 'instanceof') { const f = this.av(i.a[1]); if (f.f || f.o.some(x => x.kind !== 'func' && x.kind !== 'native')) return true; }
     if (i.op === 'instanceof' || i.op === 'in' || i.op === 'forinkeys') return i.a.some(loose);
     if (i.op === 'tdz') return !passed && i.x !== null && (this.av(i.a[0]).f & TDZ) !== 0;
-    if (i.op === 'global') return !i.x.typeof && !this.a.realm.globals.has(i.x.name ?? i.x) && !this.a.lasting(i.x.name ?? i.x);
+    if (i.op === 'global') return !i.x.typeof && !this.a.keepsGlobal(i.x.name ?? i.x) && !this.a.lasting(i.x.name ?? i.x);
     if (i.op === 'br') return !this.isConst(i.a[0]) && !isBot(this.av(i.a[0]));
     return false;
   }
@@ -1183,7 +1183,7 @@ export class Body {
         }
         case 'tdz': case 'const': case 'phi': case 'env': case 'param': case 'this': case 'jmp': case 'br': case 'refine': case 'getvar': case 'setvar': case 'getmem': case 'setmem': case 'ret': case 'throw': return true;
         case 'toprim': return true;
-        case 'global': return this.isConst(i) && this.a.realm.globals.has(i.x.name ?? i.x);
+        case 'global': return this.isConst(i) && this.a.keepsGlobal(i.x.name ?? i.x);
         case 'un': return i.x === '!' || primitive(this.av(i.a[0]));
         case 'bin': return /^[!=]==$/.test(i.x) || i.a.every(x => primitive(this.av(x)));
         case 'getprop': if (i.x === 'length' && buffers(this.av(i.a[0]))) return true; return typed(this.av(i.a[0])) && !this.accessible(this.av(i.a[0]), i.x);

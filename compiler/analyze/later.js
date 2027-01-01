@@ -192,7 +192,7 @@ export class Later {
       }
       return this.set(node, env, both);
     }
-    for (const id of patternIds(node)) { const c = this.cell(id, env); if (c) this.cellWritten(c); else if (!id._b) for (const s of both ? [ this.reads, this.writes ] : [ this.writes ]) s.add(id.name); }
+    for (const id of patternIds(node)) { const c = this.cell(id, env); if (c) this.cellWritten(c); else if (!id._b) { this.globals.add(id.name); for (const s of both ? [ this.reads, this.writes ] : [ this.writes ]) s.add(id.name); } }
     if (node.type !== 'Identifier') children(node, x => this.scan(x, env));
   }
   set(node, env, both) {
@@ -347,6 +347,7 @@ export class Later {
           this.target(node.argument, env);
           return;
         }
+        if (node.operator === 'delete') for (const id of patternIds(node.argument)) if (!id._b) this.globals.add(id.name);
         break;
       case 'ForInStatement': case 'ForOfStatement':
         if (node.type === 'ForInStatement') this.readsAny |= this.by; else this.iterates();

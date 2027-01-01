@@ -138,7 +138,7 @@ export default functions => {
 
   const shown = [ 'atob', 'btoa', 'performance', 'navigator' ], globals = { globalThis: { flags: METHOD } };
   for (const x of [ 'Infinity', 'NaN', 'undefined' ]) globals[x] = { ...constants.get(x), flags: 0 };
-  for (const x of [ ...functions.filter(x => !x.startsWith('__') && !x.startsWith('#') && x !== 'TypedArray' && !shown.includes(x)), 'Atomics', 'JSON', 'Math', 'Reflect' ]) globals[x] = { flags: METHOD };
+  for (const x of [ ...functions.filter(x => !x.startsWith('__') && !x.startsWith('#') && x !== 'TypedArray' && !shown.includes(x)), 'Atomics', 'JSON', 'Math', 'Reflect', 'console' ]) globals[x] = { flags: METHOD };
   for (const x of shown) globals[x] = { flags: ALL };
   object('globalThis', globals);
 

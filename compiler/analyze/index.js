@@ -1160,6 +1160,7 @@ export class Analysis {
     const f = this.field(c, key);
     if (f.exists) { this.maybeGone(f); this.write(f, UNDEF); } else for (const n of f.readers) this.push(n);
   }
+  keepsGlobal(name) { return this.realm.globals.has(name) && !this.clsOf(this.realm.global).deleted?.has(name); }
   // a runtime name can be any of them
   removes(c, key) {
     if (!c.realm) return;
@@ -2041,7 +2042,12 @@ export class Analysis {
         const g = this.realm.globals, gc = this.clsOf(this.realm.global);
         const f = this.field(gc, name), v = this.read(f);
         if (f.accessor) { this.unknown(); return ANY; }
-        if (g.has(name)) return join(this.avOf(g.get(name)), f.exists ? v : BOT);
+        if (g.has(name)) {
+          const own = join(this.avOf(g.get(name)), f.exists ? v : BOT);
+          if (this.keepsGlobal(name)) return own;
+          this.throws('ReferenceError');
+          return i.x.typeof ? join(own, UNDEF) : own;
+        }
         const named = this.read(this.nameSlot(name));
         if (f.exists && !gc.leaked && isBot(named)) { this.asking(gc); this.throws('ReferenceError'); return i.x.typeof ? join(v, UNDEF) : v; }
         if (this.realm.lacks(name)) return ANY;
@@ -3937,7 +3943,7 @@ export class Analysis {
         if (i.x.strict) this.throws('ReferenceError');
         return;
       }
-      case 'delglobal': this.loosen(this.clsOf(this.realm.global)); return BOOLEAN;
+      case 'delglobal': this.loosen(this.clsOf(this.realm.global)); this.removes(this.clsOf(this.realm.global), i.x.key); return BOOLEAN;
       case 'superget': {
         const [ home, self, k ] = v, s = constOf(k);
         let r = BOT;

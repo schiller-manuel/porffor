@@ -454,6 +454,7 @@ export class Linker {
   definesKey(key) { return this.mentions.keys.has(key); }
   replaced(name) { return this.mentions.replaced.has(name); }
   replace(name) { this.mentions.replace(name); }
+  replaceGlobal(name) { if (this.objects.get('globalThis').props.some(p => p.key === name)) { this.replace(name); this.demandedGlobals.add(name); } }
   cTypeOf(binding) { return binding?.type ? declared(binding.type)?.ir ?? C.jsval : C.jsval; }
   // alone: without any of its values
   rawC(f, kind, text, alone) {

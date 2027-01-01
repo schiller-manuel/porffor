@@ -337,6 +337,8 @@ export default (Body, Emitter) => {
         this.link.replace(`${path}_${f.name}`);
       }
     };
+    const all = this.a.byObj.get(realm.global);
+    for (const f of all?.fields.values() ?? []) if ((f.exists || all.deleted?.has(f.name)) && realm.globals.has(f.name)) this.link.replaceGlobal(f.name);
     for (const [ name, o ] of realm.globals) if (o instanceof HObj) {
       look(o, '__' + name);
       const p = name === 'Function' ? realm.FunctionPrototype : realm[name + 'Prototype'];
