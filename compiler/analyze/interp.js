@@ -114,6 +114,10 @@ const MISSING = { missing: true }; // leaves an optional chain
 export const ofBytes = k => typeof k === 'number' || String(Number(k)) === k || /^(length|byteLength|byteOffset|buffer)$/.test(k);
 // what an object has besides its props
 const besides = (o, key) => o.kind === 'array' ? key === 'length' || /^\d/.test(key) : o.kind === 'function' ? key === 'length' || key === 'name' : o.list && ofBytes(key);
+// holes of an array show what its prototypes have there
+export const seenThrough = v => {
+  if (v.elems.includes(HOLE)) for (let p = v.proto; p; p = p.proto) for (const k of p.props.keys()) if (/^\d+$/.test(k)) stop('numbers on the prototype of an array');
+};
 export const keyOf = p => p.key.type === 'Identifier' ? p.key.name : p.key.type === 'PrivateIdentifier' ? p._priv.key : String(p.key.value);
 
 export class Interp {
@@ -245,10 +249,7 @@ export class Interp {
       if (this.later?.readsProp(o, key)) stop('changed later: ' + key);
       if (key === 'length') return o.elems.length;
       const i = typeof key === 'number' ? key : /^(0|[1-9]\d*)$/.test(key) ? +key : -1;
-      if (i >= 0 && Number.isInteger(i)) {
-        const v = o.elems[i];
-        return v === HOLE || i >= o.elems.length ? undefined : v;
-      }
+      if (i >= 0 && i < o.elems.length && Number.isInteger(i) && o.elems[i] !== HOLE) return o.elems[i];
     } else if (o.kind === 'function' && key === 'length' && !o.props.has(key)) {
       if (!o.fn && o.arity === undefined) stop('length of a builtin');
       return o.fn ? o.fn.length : o.arity;
@@ -544,7 +545,7 @@ export class Interp {
     if (v.kind !== 'array' || v.isArguments) stop('iterator');
     for (const o of [ v, this.realm.ArrayPrototype ]) if (o.props.has(this.known('iterator')) || this.later?.readsProp(o, this.known('iterator'))) stop('iterator');
     if (this.later?.objects.has(v)) stop('array seen later');
-    if (v.elems.includes(HOLE) && [ ...this.realm.ArrayPrototype.props.keys() ].some(k => /^\d+$/.test(k))) stop('numbers on the prototype of an array');
+    seenThrough(v);
     return v.elems.map(x => x === HOLE ? undefined : x);
   }
   place(x, get, env, frame, init) {
