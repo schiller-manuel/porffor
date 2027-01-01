@@ -138,6 +138,8 @@ export default Body => {
         if (/^__Porffor_(object_get|regex_getData)$/.test(i.x.name)) {
           const k = this.av(i.a[1]), name = k.sym ? [ ...this.a.realm.globals.get('Symbol').props ].find(x => x[1].v === k.sym)?.[0] : constOf(k)?.v;
           if (typeof name === 'string' && name !== 'constructor') this.link.demand((k.sym ? 'Symbol_' : '') + name);
+          // as in programs, with a place that remembers where it was
+          if (typeof name === 'string' && i.x.name === '__Porffor_object_get' && this.used.has(i)) return this.assign(i, this.getNamed(this.val(i.a[0]), k.sym ? this.val(i.a[1]) : name));
         }
         if (i.a.length === 2 && i.x.name.endsWith('_charCodeAt')) {
           const r = this.charCodeOf(i.x.name, this.val(i.a[0]), this.val(i.a[1]));
