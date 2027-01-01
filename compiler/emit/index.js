@@ -2224,7 +2224,7 @@ export class Body {
 
   instanceOf(i) {
     const v = this.val(i.a[0]), f = this.av(i.a[1]), av = this.av(i);
-    if (f.o.some(x => this.a.has(x, this.a.HAS_INSTANCE)) || f.f & O && this.a.customizes(f, 'hasInstance') || !(f.f & O) && !f.o.some(x => x.kind === 'func' || x.kind === 'native')) return this.genericBinaryOp(i, 'instanceof', v, this.val(i.a[1]));
+    if (this.a.decides(f) || f.f & O && this.a.customizes(f, 'hasInstance') || !(f.f & O) && !f.o.some(x => x.kind === 'func' || x.kind === 'native')) return this.genericBinaryOp(i, 'instanceof', v, this.val(i.a[1]));
     this.split(v, o => {
       const is = o.av.o.map(x => this.a.isInstance(x, f));
       if (is.includes(SOME)) return this.dispatch(o.av.o, o.code, c => { const r = is[o.av.o.indexOf(c)]; return { text: r === SOME ? r + c.id : String(r), v: r === SOME ? c : r }; }, c => {

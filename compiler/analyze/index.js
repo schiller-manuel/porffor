@@ -1137,11 +1137,10 @@ export class Analysis {
     return f.exists || c.anything && (key === this.ITERATOR || key === this.HAS_INSTANCE || key === this.TO_PRIMITIVE) || c.extra !== null && !isBot(c.extra.av) && c.anySymbol === true || list !== null && list.some(p => !p.realm && this.has(p, key));
   }
   spreads(v) { return v.o.some(x => { const r = this.lookup(x, this.SPREADABLE); return (r.f & ~U) !== 0 || r.o.length > 0; }); }
-  decides(f) {
-    let any = false;
-    for (const x of f.o) if (this.has(x, this.HAS_INSTANCE)) { any = true; if (isTyped(x)) this.loosen(x); }
-    return any;
-  }
+  // whether a method says what is an instance
+  // whether instanceof calls something: a method that says what is an instance, or a getter for the prototype
+  decides(f) { return f.o.some(x => this.has(x, this.HAS_INSTANCE) || this.gets(x, 'prototype')); }
+  gets(x, key) { const f = this.field(x, key); this.read(f); return !!f.accessor; }
   // used with an unknown key, or gone through
   anyKey(x) {
     for (let p = x; p && !p.realm; p = p.proto) {
@@ -1630,8 +1629,7 @@ export class Analysis {
             const f = c.vals[i.a[1].id];
             for (const x of v.o) if (isTyped(x)) {
               const r = this.isInstance(x, f);
-              if (r === null && this.decides(f)) this.loosen(x);
-                else if (r === null || r === SOME && !f.o.every(y => this.link(x, this.read(this.field(y, 'prototype')).o[0]))) this.expose(x);
+              if (r === null || r === SOME && !f.o.every(y => this.link(x, this.read(this.field(y, 'prototype')).o[0]))) this.expose(x);
             }
             break;
           }
@@ -1847,9 +1845,16 @@ export class Analysis {
       case 'instanceof': {
         const v = val(0), f = val(1);
         if (isBot(v) || isBot(f)) return BOT;
-        if (this.decides(f)) { this.escape(f); this.escape(v); this.unknown(); return BOOLEAN; }
+        if (this.decides(f) || f.f & O && this.customizes(f, 'hasInstance')) {
+          this.sees();
+          for (const x of [ ...v.o, ...f.o ]) if (!x.realm) this.expose(x);
+          if (f.f & O) this.callUnknown([ v ]);
+          for (const x of f.o) if (this.has(x, this.HAS_INSTANCE)) this.callBack(this.lookup(x, this.HAS_INSTANCE), objOf(x, x.single), [ v ]); else this.lookup(x, 'prototype', c, i);
+          this.throws('TypeError');
+          return BOOLEAN;
+        }
         if (f.f || f.o.some(x => x.kind !== 'func' && x.kind !== 'native' || x.kind === 'func' && (this.read(this.field(x, 'prototype')).f & ~O || this.field(x, 'prototype').absent || isBot(this.field(x, 'prototype').av)))) this.throws('TypeError');
-        let t = (v.f & O) !== 0 || (f.f & O) !== 0 && this.customizes(f, 'hasInstance'), no = v.f !== 0;
+        let t = (v.f & O) !== 0, no = v.f !== 0;
         for (const o of v.o) {
           const r = this.isInstance(o, f);
           if (r !== false) t = true;

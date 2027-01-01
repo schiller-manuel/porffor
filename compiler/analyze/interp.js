@@ -1152,7 +1152,8 @@ export class Interp {
     const { FunctionPrototype } = this.realm, k = this.known('hasInstance');
     for (let o = f; o; o = o.proto) {
       if (this.later?.readsProp(o, k)) stop('changed later: ' + k);
-      if (o.props.has(k)) return false;
+      const own = o.props.get(k);
+      if (own) return own.v?.native === 'Function.prototype.Symbol.hasInstance';
       if (o === FunctionPrototype) return true;
     }
     return false;
