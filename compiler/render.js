@@ -4767,8 +4767,8 @@ static inline PORF_ALWAYS_INLINE jsval porf_box_ptr(u32 p, u32 type) { return (j
 #if defined(__clang__) && defined(__has_attribute) && (defined(__x86_64__) || defined(__aarch64__)) && !defined(__TINYC__)
 #if __has_attribute(preserve_all)
 #define PORF_RARE __attribute__((preserve_all, noinline, cold))
-// and that call nothing themselves
-#define PORF_LEAF __attribute__((preserve_all, noinline))
+// and that call nothing themselves. flatten: one call left in them would make them save all registers whenever they run
+#define PORF_LEAF __attribute__((preserve_all, noinline, flatten))
 // what is in place unless the compiler doesn't want it there
 #define PORF_KEEPS __attribute__((preserve_all))
 #endif
@@ -7551,7 +7551,7 @@ ${sti}jsval porf_ic_at(const u8* o, u32 i) {
   return (jsval){ ((const jsbits*)(MEM + *(const u32*)(o + 12)))[i] };
 }
 // own data always has its first place, and what was there goes to its second when that is free
-${sti}void porf_ic_put(u32 slot, u32 shape, u32 word) {
+${sti}PORF_ALWAYS_INLINE void porf_ic_put(u32 slot, u32 shape, u32 word) {
   u32* const s = (u32*)(MEM + slot);
   const u32 old = s[shape & 15u], was = (old >> 20u ^ 4095u) << 4u | (shape & 15u);
   u32* const second = s + PORF_IC_REST / 4u + 12u + (was >> 4u & 3u);
@@ -7665,7 +7665,7 @@ ${st}PORF_SELDOM void porf_ic_init(jsval o, u32 slot, u32 n, u32 hidden, const u
 PORF_CC jsval ${getIcOther}(jsval, i32, i32);
 ${proxyGet ? `PORF_CC jsval ${proxyGet}(jsval, jsval, jsval);
 ` : ''}// what the site or the table for all sites knows of an object: own data, that nothing has it, or what the prototype has
-${sti}i32 porf_ic_knows(u32 o, i32 key, i32 slot, jsval* v) {
+${sti}PORF_ALWAYS_INLINE i32 porf_ic_knows(u32 o, i32 key, i32 slot, jsval* v) {
   const u8* const p = MEM + o;
   const u32 w = *(const u32*)(p + 4), shape = w >> 16u, more = porf_ic_more((const u32*)(MEM + (u32)slot), shape);
   if (more < PORF_IC_MORE_ABSENT) { *v = porf_ic_at(p, more); return 1; }
@@ -7689,7 +7689,7 @@ ${sti}i32 porf_ic_knows(u32 o, i32 key, i32 slot, jsval* v) {
   return 0;
 }
 // and of what is no object: own data of functions and arrays, or that nothing of its type has it
-${sti}i32 porf_ic_knows_type(jsval o, i32 slot, jsval* v) {
+${sti}PORF_ALWAYS_INLINE i32 porf_ic_knows_type(jsval o, i32 slot, jsval* v) {
   const u32 type = (u32)porf_jv_type(o);
   const u32 own = type == ${TYPES.function} ? *(const u32*)(MEM + porf_jv_ptr(o) + 8u) : type == ${TYPES.array} ? *(const u32*)(MEM + porf_jv_ptr(o) + 12u) : 0;
   u32 at;
