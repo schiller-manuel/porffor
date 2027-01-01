@@ -2235,8 +2235,8 @@ export const __Porffor_object_get_icKeep = (_obj: any, found: i32, slot: i32): a
   }
   Porffor.c`const u32 shape = *(const u16*)(MEM + (u32)${obj} + 6);
   porf_ic_link((u32)${slot}, (u32)${proto});
-  if (${found} == 0) porf_ic_keep((u32)${slot}, shape, PORF_IC_ABSENT, 0xffff0000u | PORF_IC_MORE_ABSENT);
-    else porf_ic_keep((u32)${slot}, shape, porf_ic_word(0, (u32)${found} - 1u) - PORF_IC_OWN + PORF_IC_PROTO, 0xffff0000u | PORF_IC_MORE_PROTO | ((u32)${found} - 1u));`;
+  if (${found} == 0) porf_ic_keep((u32)${slot}, shape, porf_ic_word(0, 0) ^ PORF_IC_ABSENT, 0xffff0000u | PORF_IC_MORE_ABSENT);
+    else porf_ic_keep((u32)${slot}, shape, porf_ic_word(0, (u32)${found} - 1u) ^ PORF_IC_PROTO, 0xffff0000u | PORF_IC_MORE_PROTO | ((u32)${found} - 1u));`;
   if (found == 0) return undefined;
   return __Porffor_object_slotValue(Porffor.as(proto, Porffor.TYPES.object), found - 1);
 };
@@ -3009,12 +3009,12 @@ export const __Porffor_object_set_ic = (_obj: any, key: i32, value: any, slot: i
     jsbits* const v = (jsbits*)(MEM + *(const u32*)(m + 12));
     u32 at;
     const u32 known = porf_ic_ask(o, (u32)${slot}, &at);
-    if (known >= PORF_IC_OWN) {
+    if (PORF_IC_OWNS(known)) {
       v[porf_ic_index(at)] = porf_pack(${value});
       if (porf_gc_type_can_reference(porf_jv_type(${value}))) porf_gc_card_inline(o);
       return ${value};
     }
-    if (known >= PORF_IC_ABSENT) {
+    if (PORF_IC_LACKS(known)) {
       const u32 n = *(const u16*)m;
       if (n < *(const u16*)(m + 2) && m[4] == 0) {
         v[n] = porf_pack(${value});
@@ -3082,7 +3082,7 @@ export const __Porffor_object_set_icOver = (slot: i32, shape: i32, i: i32): void
 };
 // or what it becomes with it
 export const __Porffor_object_set_icNext = (slot: i32, shape: i32, next: i32, proto: i32): void => {
-  Porffor.c`((u32*)(MEM + (u32)${slot}))[${shape} & 15] = (PORF_IC_ABSENT | (u32)${next}) ^ (u32)${shape} >> 2u << 18u;
+  Porffor.c`((u32*)(MEM + (u32)${slot}))[${shape} & 15] = porf_ic_word((u32)${shape}, (u32)${next}) ^ PORF_IC_ABSENT;
     porf_ic_link((u32)${slot}, (u32)${proto});`;
 };
 

@@ -38,7 +38,7 @@ static inline __attribute__((always_inline)) double plain_entry(double d) { if (
 const ROWS = `// finds out where n properties of an object whose word is this are: they are own data at each of these sites. the rest of the
 // sites only has to say that too. e: the shape, then the places
 static PORF_NOINLINE int plain_learn(u16* e, u32 word, const u32* sites, u32 n, u32 all) {
-  for (u32 i = 0; i < all; i++) { const u32 at = ((const u32*)(MEM + sites[i]))[word >> 16 & 15]; if ((word ^ at) < PORF_IC_OWN || porf_ic_index(at) > 65535) return 0; }
+  for (u32 i = 0; i < all; i++) { const u32 at = ((const u32*)(MEM + sites[i]))[word >> 16 & 15]; if (!PORF_IC_OWNS(porf_ic_known(word, at)) || porf_ic_index(at) > 65535) return 0; }
   for (u32 i = 0; i < n; i++) e[i + 1] = (u16)((const u32*)(MEM + sites[i]))[word >> 16 & 15];
   e[0] = (u16)(word >> 16);
   return 1;
@@ -582,11 +582,11 @@ export default B => {
       const known = rowAt(b, i, to, base, object);
       if (known) return { at: known, barrier: barrier(object.of) };
       const at = b.temp('u32', `((const u32*)(MEM + ${siteOf(b, i)}))[${object.word} >> 16u & 15u]`);
-      b.line(`if (UNLIKELY((${object.word} ^ ${at}) < PORF_IC_OWN)) ${b.fall(to)}`);
+      b.line(`if (UNLIKELY(!PORF_IC_OWNS(porf_ic_known(${object.word}, ${at})))) ${b.fall(to)}`);
       return { at: `((u64*)${object.values})[porf_ic_index(${at})]`, barrier: barrier(object.of) };
     }
     const { of, isObject } = b.asObject(b.baseVal(base)), at = b.temp('u32', '0u');
-    b.line(`if (UNLIKELY(!(${had ? '' : isObject + ' && '}porf_ic_ask(${of}, ${siteOf(b, i)}, &${at}) >= PORF_IC_OWN))) ${b.fall(to)}`);
+    b.line(`if (UNLIKELY(!(${had ? '' : isObject + ' && '}porf_ic_has(${of}, ${siteOf(b, i)}, &${at})))) ${b.fall(to)}`);
     return { at: `((u64*)(MEM + *(const u32*)(MEM + ${of} + 12u)))[porf_ic_index(${at})]`, barrier: barrier(of) };
   };
   // where the property i asks for is, when the same object is asked for others near it: a table has the places of all of them, by

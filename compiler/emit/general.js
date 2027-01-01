@@ -259,12 +259,12 @@ export default (Body, Emitter, typeOfAV) => {
     const { of, stale } = this.sight, { name, from } = of, [ miss, ptr, isObject ] = this.inPlace(o, hidden);
     if (!of.asked) this.line(`${name} = porf_ic_see(${isObject} ? ${ptr} : 0u, ${from});`);
     of.asked = true;
-    const at = this.temp('u32', `*(const u32*)(${name}.sites + (i32)(${site} - ${from}))`), known = this.temp('u32', `${at} ^ ${name}.word`);
-    return this.lookedUp(`LIKELY(${known} >= PORF_IC_OWN)`, `${name}.values[porf_ic_index(${at})]`, known, `(${stale ? stale + ', ' : ''}${miss}, ${key}, (i32)${site}))`, av, hidden);
+    const at = this.temp('u32', `*(const u32*)(${name}.sites + (i32)(${site} - ${from}))`), known = this.temp('u32', `porf_ic_known(${name}.word, ${at})`);
+    return this.lookedUp(`LIKELY(PORF_IC_OWNS(${known}))`, `${name}.values[porf_ic_index(${at})]`, known, `(${stale ? stale + ', ' : ''}${miss}, ${key}, (i32)${site}))`, av, hidden);
   };
   // what a read gives: the value that is there, undefined, or what the runtime finds. as a double where only numbers go on
   B.lookedUp = function (own, bits, known, miss, av, hidden) {
-    const none = x => hidden ? '' : `${known} >= PORF_IC_ABSENT ? ${x} : `;
+    const none = x => hidden ? '' : `PORF_IC_LACKS(${known}) ? ${x} : `;
     if (!this.real) return this.result(piece(C.jsval, `${own} ? (jsval){ ${bits} } : ${none('JV_UNDEFINED')}${miss}`), av);
     const real = this.temp('double', `${own} ? DB(${bits}) : ${none('DB(JV_UNDEFINED_BITS)')}JUD(${miss})`);
     return { av, rep: 'box', code: `BD(${real})`, real, done: true };
@@ -273,8 +273,8 @@ export default (Body, Emitter, typeOfAV) => {
   B.unsee = function () { if (this.sight?.stale) this.line(this.sight.stale + ';'); };
   // the site asked in place
   B.getNear = function (o, key, site, av, hidden) {
-    const [ miss, of, isObject ] = this.inPlace(o, hidden), at = this.temp('u32', '0u'), known = this.temp('u32', '0u');
-    return this.lookedUp(`LIKELY(${isObject} && (${known} = porf_ic_ask(${of}, ${site}, &${at})) >= PORF_IC_OWN)`, `porf_ic_own(${of}, ${at}).b`, known, `${miss}, ${key}, (i32)${site})`, av, hidden);
+    const [ miss, of, isObject ] = this.inPlace(o, hidden), at = this.temp('u32', '0u'), known = this.temp('u32', '~0u');
+    return this.lookedUp(`LIKELY(${isObject} && PORF_IC_OWNS(${known} = porf_ic_ask(${of}, ${site}, &${at})))`, `porf_ic_own(${of}, ${at}).b`, known, `${miss}, ${key}, (i32)${site})`, av, hidden);
   };
   B.setNear = function (o, key, v, site, strict, hidden) {
     if (hidden) this.asksPrivate(); else this.link.include('__Porffor_object_set_ic');
