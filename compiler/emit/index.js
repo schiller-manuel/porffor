@@ -40,6 +40,7 @@ import narrow from './narrow.js';
 import words from './words.js';
 import numbers from './numbers.js';
 import unread from './unread.js';
+import choices from './choices.js';
 
 export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL4', i64: 'EL8', f64: 'EL8', ti: 'EL8', bi: 'EL8', bu: 'EL8' };
 const IRT = { __proto__: null, b: C.i32, i32: C.i32, ref: C.u32, i64: C.i64, f64: C.f64, ti: C.u64, big: C.u64, bi: C.i64, bu: C.u64, box: C.u64, slice: 'slice' };
@@ -714,6 +715,7 @@ export class Body {
     this.carries = new Map(); // see carry.js
     this.callees = new Map(); // see callees.js
     this.changes = new Map(); // see changes.js
+    this.choices = new Map(); // see choices.js
     this.idles = new Map();
     this.carried = new Map();
     this.walked = new Map(); // see ops.js
@@ -738,7 +740,7 @@ export class Body {
     b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
     b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on; b.handed = this.handed; b.starts = this.starts;
     b.safe = this.safe; b.small = this.small; b.tests = this.tests; b.keeps = this.keeps; b.places = this.places; b.early = this.early;
-    b.callees = this.callees; b.changes = this.changes; b.entering = this.entering; b.shown = null;
+    b.callees = this.callees; b.changes = this.changes; b.entering = this.entering; b.choices = this.choices; b.shown = null;
     return b;
   }
 
@@ -901,7 +903,7 @@ export class Body {
   // whether the general version may do it once more after the fast one did it
   again(i) {
     if (i.op === 'makeenv' || this.c.ssa.none.has(i)) return true;
-    if (i.op === 'br' || i.op === 'jmp' || i.op === 'toprim' && this.v.checks.has(i)) return true;
+    if (i.op === 'br' || i.op === 'jmp' || i.op === 'toprim' && this.v.checks?.has(i)) return true;
     if (i.op === 'getelem' && buffers(this.av(i.a[0]))) { const k = this.av(i.a[1]); if (!(k.f & ~(NUM | NZ)) && !k.o.length) return true; }
     if (i.op === 'bin' && this.av(i).f & S && !this.unmade(i) || this.c.appends?.has(i)) return false;
     if (isIter(i)) return this.iterAgain(i);
@@ -1633,6 +1635,8 @@ export class Body {
       const v = this.val(type.x);
       return { av: this.av(i), rep: 'b', code: `${i.x[0] === '!' ? '!' : ''}${isBot(v.av) ? '0' : this.hasType(v, type.name)}` };
     }
+    const one = this.choose(i);
+    if (one) return one;
     const op = i.x, a = this.val(i.a[0]), b = this.val(i.a[1]);
     const av = this.av(i), rep = this.rep(i);
     const text = op === '+' && av.f === S && [ a, b ].some(v => v.av.f === S && !v.av.o.length) && ![ a, b ].some(v => v.av.o.length || v.av.f & (O | ARGS));
@@ -3361,6 +3365,7 @@ export class Body {
     this.findCallees();
     this.findBounds();
     this.findEntering();
+    this.findChoices();
     if (this.c.fn.program || isWrapper(this.c)) { this.range = [ 0, Infinity ]; this.findCuts(); }
     this.findSpots();
     this.findPairs();
@@ -3423,6 +3428,7 @@ export class Body {
       if (i.op === 'rawc' || i.op === 'rt' && i.x.name === 'rawout') touch('raw' + (i.op === 'rawc' ? i.id : i.a[0].id), i);
       for (const x of [ i, i.a[0], this.folded.has(i.a[0]) && i.a[0].a[0]?.a[0] ]) if (x?.op === 'rt' && /^(get|async)iter$/.test(x.x.name)) touch('iter' + x.id, i);
       for (const x of [ i, ...i.a ]) if (this.placed(x)) touch('place' + x.id, i);
+      if (this.choices.has(i)) touch(this.choices.get(i).g, i);
     }
     for (const r of range.values()) if (r[1] > r[0]) busy.push(r);
     busy.sort((x, y) => x[0] - y[0]);
@@ -3608,6 +3614,7 @@ bounds(Body.prototype);
 spots(Body.prototype);
 pairs(Body.prototype);
 callees(Body.prototype);
+choices(Body.prototype, Emitter.prototype);
 changes(Body.prototype);
 carry(Body.prototype);
 early(Body.prototype);
