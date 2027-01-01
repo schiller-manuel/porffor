@@ -1287,8 +1287,8 @@ export const __Object_prototype_toString = function (this: any): string | bytest
   if (!Porffor.comptime.flag`hasObject.__Porffor_AsyncFunction_prototype`) if (Porffor.fastAnd(tag === undefined, t == Porffor.TYPES.function)) if (__Porffor_funcLut_coroKind(this) == 1) builtinTag = 'AsyncFunction';
   if (Porffor.type(tag) == Porffor.TYPES.bytestring) builtinTag = tag;
     else if (Porffor.type(tag) == Porffor.TYPES.string) builtinTag = tag;
-    else if (Porffor.fastAnd(tag === undefined, __Porffor_object_getPrototypeWithHidden(this, t) === __Porffor_object_getHiddenPrototype(Porffor.TYPES.object))) {
-      // builtin prototypes are built lazily: use their own toStringTag
+    else if (Porffor.fastAnd(tag === undefined, Porffor.type(__Porffor_object_getPrototype(this)) == Porffor.TYPES.undefined, __Porffor_object_getHiddenPrototype(t) === __Object_prototype)) {
+      // builtin prototypes are built lazily: use their own toStringTag, unless it was given another one
       if (t == Porffor.TYPES.map) builtinTag = 'Map';
         else if (t == Porffor.TYPES.set) builtinTag = 'Set';
         else if (t == Porffor.TYPES.weakmap) builtinTag = 'WeakMap';
