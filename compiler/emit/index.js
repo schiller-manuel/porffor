@@ -713,7 +713,7 @@ export class Body {
     // all are set here so objects have one shape
     this.f = this.first = this.used = this.at = this.out = this.liveIn = this.catches = this.tracked = this.folded = this.unpaired = this.loops = this.depths = this.views = this.fresh = this.extended = this.growing = this.heldIn = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
     this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.spots = this.pairs = this.keyed = this.unsure = this.passed = this.small = this.tests = this.places = this.laters = this.part = this.handlers = this.tested = this.entering = undefined;
-    this.plain = this.plainly = this.sites = this.steadies = this.same = undefined;
+    this.plain = this.plainly = this.sites = this.steadies = this.same = this.travels = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
     this.carries = new Map(); // see carry.js
@@ -744,7 +744,7 @@ export class Body {
     b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
     b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on; b.handed = this.handed; b.starts = this.starts;
     b.safe = this.safe; b.small = this.small; b.tests = this.tests; b.keeps = this.keeps; b.places = this.places; b.early = this.early;
-    b.callees = this.callees; b.changes = this.changes; b.entering = this.entering; b.choices = this.choices; b.shown = null; b.plain = this.plain; b.plainly = this.plainly; b.steadies = this.steadies; b.same = this.same; b.sites = this.sites;
+    b.callees = this.callees; b.changes = this.changes; b.entering = this.entering; b.choices = this.choices; b.shown = null; b.plain = this.plain; b.plainly = this.plainly; b.steadies = this.steadies; b.same = this.same; b.travels = this.travels; b.sites = this.sites;
     return b;
   }
 
@@ -3265,6 +3265,14 @@ export class Body {
       this.at = null;
       const hit = this.hit(p);
       if (hit) { moves.push([ hit.type, 'v' + p.id, this.hitOf(src, hit.type) ]); continue; }
+      if (this.plainly?.travels.has(p)) {
+        const { v, tests } = this.plainMove(from, to, p, src), code = this.f64(v);
+        first += tests;
+        if (code !== 'nd' + p.id) moves.push([ 'double', 'nd' + p.id, code ]);
+        if (this.spares.has(p)) moves.push([ 'u64', 'spare' + p.id, '0' ]);
+        if (!this.plainly.travels.get(p)) moves.push([ this.ctype(p), 'v' + p.id, this.em.conv(v, this.wide(p) ? 'jv' : 'box') ]);
+        continue;
+      }
       let code = this.as(src, this.rep(p), this.told(p));
       if (this.char(p)) code = this.charIn(src, code);
       if (this.sliced(p)) code = this.sliced(src) ? 'v' + src.id : this.sliceOf(code);

@@ -73,11 +73,12 @@ export default B => {
   };
   // whether what i gives has to be a number for what comes after. where the program asks for the type itself it expects others too
   const wants = (b, i, depth = 4) => isNumber(b.av(i)) || depth > 0 && i.uses.some(u => b.used.has(u) && (isCopy(u) ? (u.op !== 'refine' || u.x !== 'string' && !isNumber(b.av(u))) && wants(b, u, depth - 1) :
-    sums(b, u) || u.op === 'un' && u.x !== '!' || maths(b, u) || element(b, u) && u.a[1] === i && isKey(b.av(u.a[0]), b.av(i))));
+    b.travels.has(u) || sums(b, u) || u.op === 'un' && u.x !== '!' || maths(b, u) || element(b, u) && u.a[1] === i && isKey(b.av(u.a[0]), b.av(i))));
   // whether i is one in the plain copy
   const numeric = (b, i) => {
     while (isCopy(i) && !isNumber(b.av(i))) i = i.a[0];
-    return isNumber(b.av(i)) || sums(b, i) && !/[<>]=?$/.test(i.x) || i.op === 'un' && i.x !== '!' || maths(b, i) || (element(b, i) || property(b, i)) && wants(b, i);
+    return isNumber(b.av(i)) || b.travels.has(i) || sums(b, i) && !/[<>]=?$/.test(i.x) || i.op === 'un' && i.x !== '!' || maths(b, i) ||
+      (element(b, i) || property(b, i) || i.op === 'rt' && i.x.name === 'itervalue' && !!walk(b, i)) && wants(b, i);
   };
   // what i needs as numbers
   const numbersOf = (b, i) => sums(b, i) ? i.a : i.op === 'un' && i.x !== '!' || i.op === 'toprim' && isLoose(b, i.a[0]) && wants(b, i) ? [ i.a[0] ] : maths(b, i) ? i.a.slice(1) :
@@ -127,6 +128,7 @@ export default B => {
   B.plainMakes = function (i) { return !sums(this, i) && i.op !== 'un' && !maths(this, i) && !element(this, i) && !walk(this, i) && this.allocates(i); };
   B.plainLoops = function (quiet) {
     const { ssa, fn } = this.c;
+    this.travels = new Set();
     if (!this.loops.size || this.em.main || this.c.steps || ssa.ops.has('trypush') || fn.async || fn.generator || this.inPieces() || ![ 'getelem', 'getprop', 'setelem', 'rt' ].some(x => ssa.ops.has(x))) return [];
     const out = [], taken = [];
     for (const [ h, set ] of [ ...this.loops ].sort((x, y) => y[1].size - x[1].size)) {
@@ -145,24 +147,67 @@ export default B => {
       }
       out.push([ h, set ]);
     }
-    if (out.length) this.findSteady(out);
+    if (out.length) { this.findTravels(out); this.findSteady(out); }
     return out;
+  };
+
+  // whether a round of the loop of h always comes by b, as long as the loops in it have rounds
+  const always = (body, loops, b, h, set) => {
+    for (let last = null;;) {
+      let to = h, of = set;
+      for (const [ x, s ] of loops) if (x !== last && s.has(b) && s.size < of.size && set.has(x)) { to = x; of = s; }
+      if (to.preds.some(p => of.has(p) && !body.dominates(b, p))) return false;
+      if (to === h) return true;
+      last = b = to;
+    }
+  };
+  // Variables that only get numbers in the plain copy of a loop, and are asked for as one, stay numbers from round to round. What
+  // they were before the loop is looked at once, when it starts
+  B.findTravels = function (loops) {
+    const starts = new Map(loops), around = b => loops.find(([ , set ]) => set.has(b))?.[0], bare = x => { while (isCopy(x)) x = x.a[0]; return x; };
+    const ways = p => p.a.map((x, k) => ({ x, from: p.b.preds[k], k })).filter(({ k }) => this.v.edges[p.b.first + k]);
+    const all = new Set(this.c.ssa.blocks.flatMap(b => around(b) ? b.phis : []).filter(p => this.used.has(p) && this.rep(p) === 'box' && !this.isConst(p) && !this.homes?.has(p) && !this.hit(p) && !this.char(p) && !this.sliced(p) && !this.c.appends?.has(p)));
+    const asked = [ ...all ].filter(p => wants(this, p));
+    // whether every round of the loop that starts with h comes by one of blocks, as long as the loops in it have rounds
+    const passes = (h, blocks) => {
+      for (const [ x, set ] of loops.toReversed()) if (x === h || starts.get(h).has(x)) {
+        const seen = new Set(), past = b => blocks.has(b) || seen.has(b) || (seen.add(b), b.succs.every(y => !set.has(y) || y !== x && past(y)));
+        if (past(x)) blocks.add(x);
+      }
+      return blocks.has(h);
+    };
+    // whether every round of the loop that starts with p asks for it as a number
+    const surely = (p, seen) => {
+      const blocks = new Set(), asks = (x, depth) => {
+        for (const u of x.uses) if (this.used.has(u)) {
+          if (isCopy(u)) { if (depth) asks(u, depth - 1); } else if (u.op !== 'phi') { if (numbersOf(this, u).includes(x)) blocks.add(u.b); } else if (this.travels.has(u) && starts.has(u.b) && !seen.includes(u)) {
+            const from = ways(u).filter(w => w.x === x).map(w => w.from);
+            if (from.length && surely(u, [ ...seen, u ])) for (const b of from) blocks.add(b);
+          }
+        }
+      };
+      asks(p, 4);
+      return passes(p.b, blocks);
+    };
+    const fits = p => ways(p).every(({ x, from }) => {
+      const av = this.av(x), y = bare(x);
+      if (isNumber(av)) return true;
+      if (!(av instanceof AV) || this.isConst(x) || !(av.f & (NUM | O))) return false;
+      return around(y.b) === around(p.b) && (this.travels.has(y) || numeric(this, x)) || starts.has(p.b) && !starts.get(p.b).has(from) && surely(p, [ p ]);
+    });
+    while (asked.length) {
+      this.travels = new Set(asked.filter(p => all.has(p)));
+      for (const p of this.travels) for (const { x } of ways(p)) if (all.has(bare(x))) this.travels.add(bare(x));
+      const not = [ ...this.travels ].filter(p => !fits(p));
+      if (!not.length) return;
+      for (const p of not) all.delete(p);
+    }
   };
 
   // what gives the same in all rounds of a loop. x: something from outside it that i needs as a number
   B.findSteady = function (loops) {
     const { blocks } = this.c.ssa, steady = this.steadies = new Map();
     this.same = new Map();
-    // whether a round of the loop of h always comes by b, as long as the loops in it have rounds
-    const always = (b, h, set) => {
-      for (let last = null;;) {
-        let to = h, of = set;
-        for (const [ x, s ] of loops) if (x !== last && s.has(b) && s.size < of.size && set.has(x)) { to = x; of = s; }
-        if (to.preds.some(p => of.has(p) && !this.dominates(b, p))) return false;
-        if (to === h) return true;
-        last = b = to;
-      }
-    };
     for (const [ h, set ] of loops) {
       const around = loops.findLast(([ x, s ]) => x !== h && s.has(h) && steady.has(x)), all = new Set(around && steady.get(around[0]).all), own = [];
       const names = new Map(), before = x => this.isConst(x) || !set.has(x.b) || all.has(x), places = new Map(around && steady.get(around[0]).places);
@@ -188,7 +233,7 @@ export default B => {
         }
         return false;
       };
-      const list = { all, own, lists, places, asks: new Map() }, passed = blocks.filter(b => set.has(b) && always(b, h, set)).flatMap(b => b.ins.filter(i => this.v.vals[i.id]));
+      const list = { all, own, lists, places, asks: new Map() }, passed = blocks.filter(b => set.has(b) && always(this, loops, b, h, set)).flatMap(b => b.ins.filter(i => this.v.vals[i.id]));
       for (const i of passed) if (!all.has(i)) {
         if (stays(i)) {
           all.add(i); own.push({ i });
@@ -246,10 +291,18 @@ export default B => {
     this.liveOut(); this.slow?.liveOut();
     const headers = blocks.filter(b => this.plain.get(b).header === b), rounds = this.roundsOf(region);
     this.views = this.plain; this.clean = region; this.tests = null; this.safe = new Set(); this.proofs = [ ...proofs ];
-    this.plainly = { region, views, tests, zones, outs, headers, block: null, leave: null, numbers: new Map(), places: new Map(), lists: new Map(), objects: new Map(), rooms: new Map(), rows: new Map(), sures: new Map(), made: new Set(), taken: new Map(), retaken: new Map(), lives: new Map(), ways: new Map() };
+    // those that are needed at the start of another loop are there as what they are as well
+    const travels = new Map(blocks.flatMap(b => b.phis.filter(p => this.travels.has(p)).map(p => [ p, !headers.some(h => h !== b && (this.liveIn[h.id].has(p) || this.handed.has(p) && this.slow.liveIn[h.id].has(p))) ])));
+    for (const p of travels.keys()) this.variableOf('double', travelling(p).code);
+    this.plainly = { region, views, tests, zones, outs, headers, travels, block: null, leave: null, numbers: new Map(), places: new Map(), lists: new Map(), objects: new Map(), rooms: new Map(), rows: new Map(), sures: new Map(), made: new Set(), taken: new Map(), retaken: new Map(), lives: new Map(), ways: new Map() };
     for (const b of headers) {
       this.line(`Lr${b.id}:;`);
       let s = `{ ${rounds ? `if (${rounds.since} > pw${name} + ${HELPED}) pw${name} = 0; pv${name} = ${rounds.at}; ` : ''}pt${name} = pl${name} = pw${name}; pw${name} = pt${name} < 16 ? pt${name} * 2 + 1 : 31; `;
+      for (const p of b.phis) if (travels.has(p)) {
+        this.em.needs(NUMBERS);
+        outs.add(b);
+        s += `nd${p.id} = DB(${this.em.conv(this.val(p), 'box')}); PLAIN_NUMBER(nd${p.id}, goto Lo${b.id};) `;
+      }
       const chain = [];
       for (let r = this.plain.get(b); r; r = r.around) chain.unshift(r);
       for (const r of chain) s += `${this.setViews(r, r.own)} ${this.before(r, b)} `;
@@ -257,6 +310,7 @@ export default B => {
     }
     for (const b of blocks) {
       this.plainly.block = b;
+      for (const p of b.phis) if (travels.has(p)) keep(this, 'numbers', p, { v: travelling(p), late: travels.get(p) });
       this.block(b);
     }
     for (const [ text, label ] of this.plainly.ways) { this.line(`${label}:;`); this.line(`{ ${text} }`); }
@@ -273,7 +327,8 @@ export default B => {
     const { plainly, lines } = this, { block, leave } = plainly, out = this.lines = [];
     for (const facts of [ plainly.numbers, plainly.places, plainly.lists, plainly.objects, plainly.rooms, plainly.rows, plainly.sures ]) for (const [ key, all ] of facts) facts.set(key, all.filter(x => x.set !== region.set));
     plainly.block = region.header;
-    plainly.leave = { set: region.set, text: `goto Lo${b.id};`, all: region.steady.all, asks: region.steady.asks };
+    const late = b.phis.filter(p => plainly.travels.get(p)).map(p => `v${p.id} = ${this.em.conv(travelling(p), this.wide(p) ? 'jv' : 'box')}; `).join('');
+    plainly.leave = { set: region.set, to: b, text: late ? `{ ${late}goto Lo${b.id}; }` : `goto Lo${b.id};`, all: region.steady.all, asks: region.steady.asks };
     for (const { i, x, base, most, row, sure } of region.steady.own) {
       this.line('{');
       const from = out.length;
@@ -293,12 +348,25 @@ export default B => {
   };
   // from the plain copy to what comes after the loop
   B.leavePlain = function (from, to) {
-    const { views, clean, tests, plainly } = this, k = to.preds.findIndex((p, n) => p === from && this.v.edges[to.first + n]), kept = this.alive(from, to) + lateOnes(this, new Set([ ...this.liveIn[to.id], ...to.phis.map(p => p.a[k]) ]));
-    this.views = plainly.views; this.tests = plainly.tests; this.clean = this.plainly = null;
-    const text = this.jump(from, to);
-    this.views = views; this.clean = clean; this.tests = tests; this.plainly = plainly;
-    const { region, headers } = plainly, name = region.header.id, rounds = this.roundsOf(region);
+    const { kept, text } = usual(this, from, to), { region, headers } = this.plainly, name = region.header.id, rounds = this.roundsOf(region);
     return `{ ${kept}${rounds ? `if (${rounds.since} >= ${headers.length > 1 ? 2 : HELPED}) ` : ''}pw${name} = pl${name} = pt${name} = 0; ${text} }`;
+  };
+  // the jump of the general copy, and what has to be there for it
+  const usual = (b, from, to) => {
+    const { views, clean, tests, plainly } = b, k = to.preds.findIndex((p, n) => p === from && b.v.edges[to.first + n]), kept = b.alive(from, to) + lateOnes(b, new Set([ ...b.liveIn[to.id], ...to.phis.map(p => p.a[k]) ]));
+    b.views = plainly.views; b.tests = plainly.tests; b.clean = b.plainly = null;
+    const text = b.jump(from, to);
+    b.views = views; b.clean = clean; b.tests = tests; b.plainly = plainly;
+    return { kept, text };
+  };
+  const travelling = p => ({ av: NUMBER, rep: 'f64', i: p, code: 'nd' + p.id });
+  // what the variable p of block to gets there, which may have been read before another loop. tests: what has to be done first
+  B.plainMove = function (from, to, p, x) {
+    const v = this.val(x);
+    if (isNumber(v.av)) return { v, tests: '' };
+    const t = this.variableOf('double', 'nt' + p.id);
+    this.em.needs(NUMBERS);
+    return { v: { av: NUMBER, rep: 'f64', i: x, code: t }, tests: `${t} = DB(${this.em.conv(v, 'box')}); PLAIN_NUMBER(${t}, goto ${wayOut(this, Object.values(usual(this, from, to)).join(''), from)};) ` };
   };
   // What tells how many rounds a loop did since the last try: a number that changes by the same in each of them
   B.roundsOf = function (region) {
@@ -328,7 +396,7 @@ export default B => {
     // what an iterator gives is looked up in the step before
     if (i.op === 'rt' && i.x.name === 'itervalue') i = i.a[0].uses.find(u => u.x.name === 'iterstep');
     const { leave, lives } = this.plainly;
-    if (leave) { this.plainly.outs.add(this.c.ssa.blocks.find(b => leave.text === `goto Lo${b.id};`)); return leave.text; }
+    if (leave) { this.plainly.outs.add(leave.to); return leave.text; }
     this.falls.add(i);
     if (!lives.has(i)) {
       const live = new Set(this.liveAt(i, false));
@@ -336,10 +404,14 @@ export default B => {
       for (const x of live) if (this.ropeCopy(x)) live.add(this.ropeOf(x));
       lives.set(i, live);
     }
-    const go = `goto Lf${i.id};`, text = lateOnes(this, lives.get(i)) + takenOnes(this) + go, { ways } = this.plainly;
-    if (text === go) return go;
-    if (!ways.has(text)) ways.set(text, `Ly${i.id}_${ways.size}`);
-    return `goto ${ways.get(text)};`;
+    const go = `goto Lf${i.id};`, text = lateOnes(this, lives.get(i)) + takenOnes(this) + go;
+    return text === go ? go : `goto ${wayOut(this, text, i)};`;
+  };
+  // the label of text, which is written behind the plain copy
+  const wayOut = (b, text, { id }) => {
+    const { ways } = b.plainly;
+    if (!ways.has(text)) ways.set(text, `Ly${id}_${ways.size}`);
+    return ways.get(text);
   };
 
   // What is known in the plain copy holds where every round comes by the block it was found in, or in a whole loop. What is
