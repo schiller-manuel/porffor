@@ -398,7 +398,7 @@ export default (Body, Emitter) => {
   };
   // see porf_key_own: 1 when an object nobody knows has k itself, -1 when only the built-in can say it
   B.askOwn = function (o, k, when = null, sure = null) {
-    const own = `porf_key_own(${this.em.conv(o, 'box')}, ${this.em.conv(k, 'box')})`, known = sure ? `(${sure}) ? 1 : ${own}` : own;
+    const own = `porf_key_own${this.paired('in')}(${this.em.conv(o, 'box')}, ${this.em.conv(this.keyOnce(k), 'box')})`, known = sure ? `(${sure}) ? 1 : ${own}` : own;
     return this.temp('i32', when ? `${when} ? ${sure ? `(${known})` : known} : -1` : known);
   };
   B.finishCall = function (i, node, done, av = this.full(i)) {

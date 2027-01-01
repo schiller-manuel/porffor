@@ -3437,6 +3437,7 @@ export const __Porffor_object_removeEntry = (obj: any, entryPtr: i32): void => {
   const last: i32 = Porffor.IR.loadI32(obj, 0) - 1;
   if (Porffor.fastAnd((Porffor.IR.loadU8(obj, 4) & 0b1000) == 0, entryPtr == __Porffor_object_entriesPtr(obj) + last * 20)) {
     // keeps the capacity in the padding
+    Porffor.c`porf_key_forget();`;
     Porffor.IR.fill(entryPtr, 0, 19);
     Porffor.IR.storeI32(obj, 0, last);
     return;

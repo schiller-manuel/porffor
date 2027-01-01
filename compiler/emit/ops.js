@@ -1035,7 +1035,7 @@ export default B => {
   B.coroutine = function () {
     const { points } = this, vars = new Map();
     for (const p of points) for (const [ n, t ] of p.keep) vars.set(n, t);
-    for (const [ n, t ] of this.moreVars ?? []) if (!/^(got|aw|as|mi\d+)$/.test(n) && !t.startsWith('struct')) vars.set(n, t);
+    for (const [ n, t ] of this.moreVars ?? []) if (!/^(got|aw|as|(mi|kn)\d+)$/.test(n) && !t.startsWith('struct')) vars.set(n, t);
     const outer = this.unionOf(false), inner = new Map(points.flatMap(p => p.inner).filter(p => !p.whole).map(p => [ p.name, p.type ]));
     if (outer) this.variableOf(outer, 'go');
     for (const [ n, rep ] of this.inMemory()) vars.set(n, CTYPE[rep]);
