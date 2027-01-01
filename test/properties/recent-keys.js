@@ -14,9 +14,9 @@ const random = n => (seed = seed * 48271 % 2147483647) % n;
 
 // the first change of a prototype that only such keys have passed, nothing else happens in between
 {
-  const k = fresh('value'), twice = (x, want, what) => {
+  const k = fresh('value'), often = (x, want, what) => {
     check(get(x, k), want, what);
-    check(get(x, k), want, what + ' again');
+    for (let i = 0; i < 3; i++) check(get(x, k), want, what + ' again');
   };
   // 0: the first prototype, 1: the one behind it
   const changes = {
@@ -26,13 +26,13 @@ const random = n => (seed = seed * 48271 % 2147483647) % n;
   };
   for (const what in changes) for (let at = 0; at < 2; at++) {
     const last = { a: 1 }, first = child(last), x = child(first);
-    twice(x, undefined, `before ${what} at ${at}`);
-    twice(x, changes[what](at ? last : first), `${what} at ${at}`);
+    often(x, undefined, `before ${what} at ${at}`);
+    often(x, changes[what](at ? last : first), `${what} at ${at}`);
   }
   for (let at = 0; at < 2; at++) for (const what of [ 'delete', 'grow', 'accessor', 'many' ]) {
     const last = { a: 1 }, first = child(last), x = child(first), p = at ? last : first;
     p.value = 1;
-    twice(x, 1, `before ${what} at ${at}`);
+    often(x, 1, `before ${what} at ${at}`);
     let want = 1;
     if (what === 'delete') {
       delete p.value;
@@ -46,22 +46,22 @@ const random = n => (seed = seed * 48271 % 2147483647) % n;
       for (let i = 0; i < 50; i++) reuse.push({ a: i, b: i, c: i, d: i });
       p.value = want = 2;
     }
-    twice(x, want, `${what} at ${at}`);
+    often(x, want, `${what} at ${at}`);
   }
   // prototypes by type
   const values = [ [ 5, Number ], [ 'text', String ], [ true, Boolean ], [ 5n, BigInt ], [ Symbol(), Symbol ], [ new Date(0), Date ], [ new Map(), Map ], [ /a/, RegExp ], [ [ 1 ], Array ], [ () => 1, Function ], [ new Set(), Set ] ];
   for (const [ x, { prototype } ] of values) {
-    twice(x, undefined, 'before by type');
+    often(x, undefined, 'before by type');
     prototype.value = 'its';
-    twice(x, 'its', 'by type');
+    often(x, 'its', 'by type');
     delete prototype.value;
-    twice(x, undefined, 'after by type');
+    often(x, undefined, 'after by type');
   }
-  for (const [ x ] of values) twice(x, undefined, 'before of all');
+  for (const [ x ] of values) often(x, undefined, 'before of all');
   Object.prototype.value = 'every';
-  for (const [ x ] of values) twice(x, 'every', 'of all');
+  for (const [ x ] of values) often(x, 'every', 'of all');
   delete Object.prototype.value;
-  for (const [ x ] of values) twice(x, undefined, 'after of all');
+  for (const [ x ] of values) often(x, undefined, 'after of all');
 }
 
 // a text of a prototype with many keys grows
@@ -103,6 +103,20 @@ const random = n => (seed = seed * 48271 % 2147483647) % n;
   }
   delete Object.prototype.k60;
   for (const x of kinds) check(get(x, fresh('k60')), undefined, 'k60 again');
+}
+
+// each is asked for a few times, then it's gone and another one is where it was
+{
+  const o = {};
+  for (let i = 0; i < 12; i++) o['n' + i] = i;
+  let litter = [];
+  for (let i = 0; i < 40000; i++) {
+    const n = random(24), k = 'n' + n;
+    for (let j = 0; j < 4; j++) check(get(o, k), n < 12 ? n : undefined, `${k} at ${i}`);
+    check(has(o, k), n < 12, `${k} in it at ${i}`);
+    litter.push(new Array(random(200)).fill(i));
+    if (litter.length > 100) litter = [];
+  }
 }
 
 // symbols that are gone

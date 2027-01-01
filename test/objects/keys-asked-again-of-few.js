@@ -5,7 +5,10 @@ const seed0 = +(process.argv[2] ?? 1);
 let s = seed0 * 2654435761 >>> 0;
 const rnd = n => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s % n; };
 const same = (got, want, what) => { if (!Object.is(got, want)) throw new Error(`${what}: ${String(got)} instead of ${String(want)} (seed ${seed0})`); };
-const names = [ 'a', 'b', 'city', 'name-of-it', 'x1', 'é', 'twelve chars', 'thirteen char' ], cut = k => k.slice(0, 1) + k.slice(1);
+const names = [ 'a', 'b', 'city', 'name-of-it', 'x1', 'é', 'twelve chars', 'thirteen char' ];
+// the same texts again and again, or new ones each time
+let kept = false;
+const cut = k => kept ? k : k.slice(0, 1) + k.slice(1);
 const values = [ 0, -0, NaN, 1.5, 'text', '', null, undefined, true, false, 3n, [ 1 ], { a: 1 } ];
 let junk = [], read = 0;
 const fails = (f, want, what) => { let name = 'nothing'; try { f(); } catch (e) { name = e.name; } same(name, want ? 'TypeError' : 'nothing', what); };
@@ -42,7 +45,8 @@ const step = (o, m, p, q) => {
   }
 };
 const made = [ () => ({}), () => Object.create(null), () => ({ a: 1 }), () => ({ b: 'b', a: -0 }), () => Object.create({ inherits: 1 }) ];
-for (let r = 0; r < 60; r++) {
+for (let r = 0; r < 120; r++) {
+  kept = r % 2 === 1;
   const a = made[rnd(made.length)](), b = made[rnd(made.length)](), model = o => new Map(Object.keys(o).map(k => [ k, { v: o[k] } ])), m = model(a), n = model(b);
   for (let i = 0; i < 60; i++) { if (rnd(3)) step(a, m, b, n); else step(b, n, a, m); }
   same(Object.getOwnPropertyNames(a).join(), [ ...m.keys() ].join(), 'keys');

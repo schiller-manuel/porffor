@@ -3605,6 +3605,7 @@ static void porf_gc_clean_keys(void) {
     porf_key_slot* const s = &porf_key_slots[i];
     if ((s->a & 65535u) == PORF_KEY_ADDRESS && s->a >> 32 >= porf_heap_base) s->a = s->b = 0u;
   }
+  for (u32 i = 0; i < 1024u; i++) if ((u32)porf_key_spots[i].who >= porf_heap_base) porf_key_spots[i].who = 0u;
 }
 
 // shapes live forever, minor collections skip the first *old
@@ -4870,9 +4871,13 @@ static u32 porf_unlisted[16][2];
 static u8 porf_index_keys;
 // computed keys with a shape: where it has the key, or what it becomes with it. short texts are known by what they are, others
 // by their address, see porf_key_words
-typedef struct { u64 a, b; u32 found, at, epoch; u16 next; } porf_key_slot;
+typedef struct { u64 a, b; u32 found, at, epoch; u16 next, last; } porf_key_slot;
 static porf_key_slot porf_key_slots[2048];
 #define PORF_KEY_ADDRESS 65535u
+// the same once more by where a text is, for those that are asked for again. who: its bits with the shape in the upper half,
+// at: which value it is, or ~0 when nobody has it for good, next: the shape the object has when it is written, 0 if it can't be
+typedef struct { jsbits who; u32 at, next; } porf_key_spot;
+static porf_key_spot porf_key_spots[1024];
 static u8 porf_keys_young;
 ${getIc || setIc ? `#define PORF_IC_SITES 1
 #define PORF_IC_REST ${SITES * SITE}u
@@ -4978,7 +4983,10 @@ static void porf_root_add(u32 h) {
   porf_root_free[h >> 5 & 63u] &= ~(1u << (h & 31u));
   if (porf_root_count < 32u) porf_root_hashes[porf_root_count] = h;
   porf_root_count++;
-  if (porf_keys_none) for (u32 i = 0; i < 2048u; i++) if (porf_key_slots[i].found == PORF_KEY_NONE) porf_key_slots[i].a = porf_key_slots[i].b = 0u;
+  if (porf_keys_none) {
+    for (u32 i = 0; i < 2048u; i++) if (porf_key_slots[i].found == PORF_KEY_NONE) porf_key_slots[i].a = porf_key_slots[i].b = 0u;
+    for (u32 i = 0; i < 1024u; i++) if (porf_key_spots[i].at == ~0u) porf_key_spots[i].who = 0u;
+  }
   porf_keys_none = 0;
   porf_key_forget();
 }
@@ -7886,9 +7894,31 @@ ${st}porf_key_slot* porf_key_learn(jsbits k, u32 shape, u32 found) {
   // index + 1 of its value, whether it is writable
   const u32 at = (found & 0x1ffffu) - 1u >= 32767u ? 0u : (found & 0x80000u) >> 4u | (found & 65535u);
   s[1] = s[0];
-  s[0] = (porf_key_slot){ x.a, x.b, found, at, 0u, 0u };
+  s[0] = (porf_key_slot){ x.a, x.b, found, at, 0u, 0u, 0u };
   if (!PORF_IS_SHORT(k)) porf_keys_young = 1;
   return s;
+}
+${sti}jsbits porf_spot_who(jsbits k, u32 shape) { return k ^ (jsbits)shape << 32; }
+${sti}u32 porf_spot_at(jsbits k, u32 shape) { return ((u32)k >> 2 ^ shape << 4) & 1023u; }
+// the place next to it is for the one of two that came first
+${sti}const porf_key_spot* porf_spot_known(jsbits k, u32 shape) {
+  const jsbits who = porf_spot_who(k, shape);
+  const u32 i = porf_spot_at(k, shape);
+  const porf_key_spot* s = &porf_key_spots[i];
+  if (__builtin_expect(s->who == who, 1)) return s;
+  s = &porf_key_spots[i ^ 1u];
+  return s->who == who ? s : NULL;
+}
+// texts that are only asked for once don't get one
+${sti}void porf_spot_learn(jsbits k, u32 shape, porf_key_slot* s) {
+  const u32 own = s->at & 32767u;
+  if (s->last != (u16)((u32)k >> 2)) { s->last = (u16)((u32)k >> 2); return; }
+  if (!PORF_IS_BYTES(k) || (own == 0u && s->found != PORF_KEY_NONE)) return;
+  porf_key_spot* const to = porf_key_spots, spot = { porf_spot_who(k, shape), own - 1u, own == 0u ? s->next : s->at & 32768u ? shape : 0u };
+  const u32 i = porf_spot_at(k, shape);
+  if (to[i].who != spot.who) to[i ^ 1u] = to[i];
+  to[i] = spot;
+  if ((u32)k >= porf_heap_base) porf_keys_young = 1;
 }
 // for a key the shape itself doesn't have
 ${st}porf_key_slot* porf_key_absent(jsbits k, u32 shape, u32 epoch) {
@@ -8383,15 +8413,18 @@ ${st}PORF_NOINLINE i32 porf_key_own_far(jsbits o, jsbits k) {
 }
 // 1: has it, 0: neither it nor its prototypes, 2: not itself, -1: not known here
 ${sti}PORF_ALWAYS_INLINE i32 porf_key_own_near(jsbits o, jsbits k) {
-  if (PORF_IS_OBJECT(o) && PORF_IS_SHORT(k)) {
-    const u32 shape = *(const u16*)(MEM + (u32)o + 6u);
-    if (shape == 0u) { if (porf_text_entry((u32)o, k) != NULL) return 1; }
-    else {
-      const porf_key_slot* const s = porf_slot_known(porf_words_of(MEM + (u32)k, *(const u32*)(MEM + (u32)k)), shape);
-      if (s != NULL) return s->found == PORF_KEY_NONE ? 0 : (s->found & 65535u) != 0u ? 1 : 2;
-    }
+  if (!PORF_IS_OBJECT(o)) return -1;
+  const u32 shape = *(const u16*)(porf_at((u32)o) + 6);
+  if (shape != 0u) {
+    const porf_key_spot* const s = porf_spot_known(k, shape);
+    if (s != NULL) return s->at != ~0u;
   }
-  return -1;
+  if (!PORF_IS_SHORT(k)) return -1;
+  if (shape == 0u) return porf_text_entry((u32)o, k) != NULL ? 1 : -1;
+  porf_key_slot* const s = porf_slot_known(porf_key_words(k), shape);
+  if (s == NULL) return -1;
+  porf_spot_learn(k, shape, s);
+  return s->found == PORF_KEY_NONE ? 0 : (s->found & 65535u) != 0u ? 1 : 2;
 }
 ${st}PORF_NOINLINE i32 porf_key_own(jsbits o, jsbits k) {
   const i32 own = porf_key_own_near(o, k);
@@ -8708,12 +8741,23 @@ ${sti}PORF_ALWAYS_INLINE i32 porf_key_read(jsbits o, jsbits k, i32 quick, jsval*
     const u8* const e = quick ? porf_text_entry((u32)o, k) : porf_address_entry((u32)o, k);
     return e != NULL && porf_entry_read(e, to);
   }
-  const porf_key_slot* const s = porf_slot_known(quick ? porf_key_words(k) : porf_address_words(k), shape);
+  porf_key_slot* const s = porf_slot_known(quick ? porf_key_words(k) : porf_address_words(k), shape);
   if (s == NULL) return 0;
   const u32 at = s->at;
   if (at != 0u) *to = (jsval){ ((const jsbits*)(values - 8))[at & 32767u] };
     else if (s->found == PORF_KEY_NONE) *to = JV_UNDEFINED;
     else return 0;
+  porf_spot_learn(k, shape, s);
+  return 1;
+}
+// the same for a key that was asked for before
+${sti}PORF_ALWAYS_INLINE i32 porf_spot_read(jsbits o, jsbits k, jsval* to) {
+  const u8* const p = porf_at((u32)o);
+  const u32 shape = *(const u16*)(p + 6);
+  if (shape == 0u) return 0;
+  const porf_key_spot* const s = porf_spot_known(k, shape);
+  if (s == NULL) return 0;
+  *to = s->at == ~0u ? JV_UNDEFINED : (jsval){ ((const jsbits*)(MEM + *(const u32*)(p + 12)))[s->at] };
   return 1;
 }
 // of a dictionary, k begins with a digit
@@ -8746,8 +8790,9 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_key_get_far(jsbits o, jsbits k) {
 }
 ${st}PORF_NOINLINE PORF_CC jsval porf_key_get(jsbits o, jsbits k) {
   if (!PORF_IS_OBJECT(o)) PORF_TAIL(porf_key_get, porf_key_find(o, k));
-  if (!PORF_IS_SHORT(k)) PORF_TAIL(porf_key_get, porf_key_get_far(o, k));
   jsval x;
+  if (porf_spot_read(o, k, &x)) return x;
+  if (!PORF_IS_SHORT(k)) PORF_TAIL(porf_key_get, porf_key_get_far(o, k));
   if (porf_key_read(o, k, 1, &x)) return x;
   PORF_TAIL(porf_key_get, porf_key_get_new(o, k));
 }
@@ -8762,17 +8807,19 @@ ${kind ? '' : `  if (PORF_KEY_DIGIT((u32)k)) PORF_TAIL(porf_dict_get_keep${kind}
 }
 `).join('')}${st}PORF_NOINLINE PORF_CC jsval porf_key_get_keep(jsbits o, jsbits k) {
   if (!PORF_IS_OBJECT(o)) PORF_TAIL(porf_key_get_keep, porf_key_find(o, k));
+  jsval x;
+  if (porf_spot_read(o, k, &x)) return x;
   if (!PORF_IS_SHORT(k)) PORF_TAIL(porf_key_get_keep, porf_key_get_far(o, k));
   const u8* const p = MEM + (u32)o;
   const u32 shape = *(const u16*)(p + 6), n = *(const u32*)(MEM + (u32)k);
   if (shape == 0u) {
     const u8* const e = porf_key_keep_hinted(o, k);
-    jsval x;
     if (e != NULL && porf_entry_read(e, &x)) return x;
     PORF_TAIL(porf_key_get_keep, porf_dict_get_keep(o, k));
   }
-  const porf_key_slot* const s = porf_slot_known(porf_words_of(MEM + (u32)k, n), shape);
+  porf_key_slot* const s = porf_slot_known(porf_words_of(MEM + (u32)k, n), shape);
   if (s == NULL || s->at == 0u) PORF_TAIL(porf_key_get_keep, porf_key_get(o, k));
+  porf_spot_learn(k, shape, s);
   u8* const e = MEM + *(const u32*)(p + 12) + (s->at & 32767u) * 8ull - 16u;
   porf_kept_entry(porf_kept_at(), o, k, n, e, (u8*)&porf_kept_flags[s->at >> 15]);
   return porf_entry_value(e);
@@ -8797,7 +8844,7 @@ ${sti}PORF_ALWAYS_INLINE i32 porf_key_put(jsbits o, jsbits k, jsval v, i32 quick
     if (e == NULL || !PORF_ENTRY_OWN(*(const u32*)(e + 16))) return 0;
     porf_store_un_u64(e + 8, porf_pack(v));
   } else {
-    const porf_key_slot* const s = porf_slot_known(quick ? porf_key_words(k) : porf_address_words(k), shape);
+    porf_key_slot* const s = porf_slot_known(quick ? porf_key_words(k) : porf_address_words(k), shape);
     if (s == NULL) return 0;
     u32 at = s->at;
     if (!(at & 32768u)) {
@@ -8807,9 +8854,29 @@ ${sti}PORF_ALWAYS_INLINE i32 porf_key_put(jsbits o, jsbits k, jsval v, i32 quick
       *(u16*)(p + 6) = (u16)s->next;
       at = i + 1u;
     }
+    porf_spot_learn(k, shape, s);
     ((jsbits*)(values - 8))[at & 32767u] = porf_pack(v);
   }
   if (porf_gc_type_can_reference(porf_jv_type(v))) porf_gc_barrier((u32)o, ${TYPES.object});
+  return 1;
+}
+${sti}PORF_ALWAYS_INLINE i32 porf_spot_put(jsbits o, jsbits k, jsval v) {
+  u8* const p = porf_at((u32)o);
+  const u32 shape = *(const u16*)(p + 6);
+  if (shape == 0u) return 0;
+  const porf_key_spot* const s = porf_spot_known(k, shape);
+  const u32 next = s != NULL ? s->next : 0u;
+  if (next == 0u) return 0;
+  u32 at = s->at;
+  if (at == ~0u) {
+    const u32 n = *(const u32*)p;
+    at = n & 65535u;
+    if (p[4] != 0u || at >= n >> 16u) return 0;
+    *(u16*)p = (u16)(at + 1u);
+    *(u16*)(p + 6) = (u16)next;
+  }
+  ((jsbits*)(MEM + *(const u32*)(p + 12)))[at] = porf_pack(v);
+  if (porf_jv_refers(v)) porf_gc_card_inline((u32)o);
   return 1;
 }
 // the same for an index. k is its text or the number: a new one gets its text when somebody asks for it then
@@ -8918,6 +8985,7 @@ ${st}PORF_NOINLINE PORF_CC void porf_digits_set${mode}(jsbits o, jsbits k, jsval
   if (i < 0 || !porf_index_put(o, i, v, (u32)k, ${TYPES.bytestring})) PORF_TAIL(porf_digits_set${mode}, porf_key_set${mode}_other(o, k, v));
 }
 ${st}PORF_NOINLINE PORF_CC void porf_key_set${mode}(jsbits o, jsbits k, jsval v) {
+  if (PORF_IS_OBJECT(o) && porf_spot_put(o, k, v)) return;
   if (!PORF_IS_OBJECT(o) || !PORF_IS_SHORT(k)) PORF_TAIL(porf_key_set${mode}, porf_key_set${mode}_far(o, k, v));
   if (porf_key_put(o, k, v, 1)) return;
   if (*(const u16*)(MEM + (u32)o + 6u) == 0u && PORF_KEY_DIGIT((u32)k)) PORF_TAIL(porf_key_set${mode}, porf_digits_set${mode}(o, k, v));
