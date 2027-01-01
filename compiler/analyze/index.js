@@ -2079,9 +2079,9 @@ export class Analysis {
     checkPairs(this);
     this.now = null;
   }
-  // finds the prototype at runtime, false when it can't
+  // finds the prototype at runtime, false when it can't. what a general object inherits from isn't kept in a field
   link(x, to) {
-    for (let p = x; p !== to; p = p.proto) if (!p.proto.single && !p.ctor && !p.late && !p.heir && !p.single) return false;
+    for (let p = x; p !== to; p = p.proto) if (!p.proto || !isTyped(p) && (p.protoSlot || !p.proto.single) || !p.proto.single && !p.ctor && !p.late && !p.heir && !p.single) return false;
     for (let p = x; p !== to; p = p.proto) if (!p.proto.single) p.linked = true;
     return true;
   }
