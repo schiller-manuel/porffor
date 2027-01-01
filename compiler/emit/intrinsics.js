@@ -106,6 +106,7 @@ export default Body => {
       case 'rawdyn': {
         const [ l, r ] = i.a.map(x => this.val(x)), op = i.x, n = v => v.rep !== 'box' && v.rep !== 'jv' && v.rep !== 'ref' && v.rep !== 'x' && !(v.av.f & ~(NUM | NZ));
         if (n(l) && n(r)) return this.assign(i, op === '+' ? { av: NUMBER, rep: 'f64', code: `(${this.payload(l)} + ${this.payload(r)})` } : { av: BOOLEAN, rep: 'b', code: `(${this.payload(l)} ${op} ${this.payload(r)})` });
+        if ((op === '==' || op === '!=') && l.rep === 'b' && r.rep === 'b') return this.assign(i, { av: BOOLEAN, rep: 'b', code: `(${l.code} ${op} ${r.code})` });
         const [ a, b ] = [ l, r ].map(v => `porf_unpack(${this.em.conv(v, 'box')})`);
         if (op === '+') {
           const big = this.link.bigints() && `porf_jv_is(${a}, ${TYPES.bigint}) && porf_jv_is(${b}, ${TYPES.bigint}) ? porf_big_box(porf_big_add(porf_big_of(${a}), porf_big_of(${b}))) : `;
