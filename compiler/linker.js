@@ -49,6 +49,8 @@ const describe = () => {
 };
 
 const FLAGS = new Map();
+// what of these happens mostly is in render.js
+const QUICK = { __proto__: null, __Porffor_object_get_ic: 'porf_ic_get', __Porffor_object_newFrom: 'porf_new_from' };
 export class Linker {
   constructor(mentions, { entryName, modular }) {
     Object.assign(this, describe());
@@ -285,7 +287,7 @@ export class Linker {
     }
     const texts = args.map((x, i) => convert(f.params[i].type, x));
     if (f.async) { const at = n => { const i = f.params.findIndex(p => p.name === n); return i === -1 ? null : args[i]; }; return this.start(f, { self: at('#this'), args: args.filter((x, i) => f.params[i].name[0] !== '#') }); }
-    return piece(f.retType, name === '__Porffor_object_get_ic' ? `porf_ic_get(${texts.join(', ')})` : `\x01F${f.index}\x01(${texts.join(', ')})`);
+    return piece(f.retType, QUICK[name] ? `${QUICK[name]}(${texts.join(', ')})` : `\x01F${f.index}\x01(${texts.join(', ')})`);
   }
   // list: an array with all arguments
   start(f, { callee = null, env = null, self = null, target = null, args = [], list = null, direct = '0' }) {
