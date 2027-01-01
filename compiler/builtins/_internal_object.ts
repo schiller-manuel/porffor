@@ -659,6 +659,11 @@ export const __Porffor_object_setAppend = (obj: any, key: any, hash: i32, value:
     }
   }
   value = __Porffor_rope_flat(value);
+  if (Porffor.type(obj) != Porffor.TYPES.object) {
+    // the key can be an index
+    if (strict) return __Porffor_object_setStrict(obj, key, value);
+    return __Porffor_object_set(obj, key, value);
+  }
   if (strict) return __Porffor_object_setStrict_withHash(obj, key, value, hash);
   return __Porffor_object_set_withHash(obj, key, value, hash);
 };
