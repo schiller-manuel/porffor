@@ -379,6 +379,8 @@ const unsets = (ssa, fn) => {
   if (sets.size) for (const x of ssa.instrs) if (x.op === 'getprop' && own.has(x.a[0]) && sets.get(x.x)?.every(y => y.id > x.id) && !ssa.blocks.some(b => b.id <= x.b.id && b.preds.some(p => p.id >= x.b.id))) out.set(x, sets.get(x.x));
   return out;
 };
+// the calls that give a function an object without fields
+const CONSTRUCTS = /^(new|super)/;
 const SMALL_CALLER = 150, CALLBACKS = 60;
 // functions with a rest parameter up to COUNTED instructions get a version for each of COUNTS numbers of arguments
 const COUNTED = 200, COUNTS = 4;
@@ -3149,14 +3151,14 @@ export class Analysis {
     if (!c.custom || !unsets(c.ssa, c.fn).has(i) || i.x === 'length' && c.custom.kind === 'array') return false;
     let l = this.unsets.get(i);
     if (!l) this.unsets.set(i, l = { fn: c.fn, by: new Map() });
-    if (!l.by.has(c.custom)) { if (this.frozen) return false; l.by.set(c.custom, true); }
+    if (!l.by.has(c.custom)) { if (this.frozen) return false; l.by.set(c.custom, c.fn.kind === 'fields' || [ ...c.callers ].every(n => CONSTRUCTS.test(n.i.op))); }
     return l.by.get(c.custom);
   }
   checkUnsets() {
     for (const [ i, { fn, by } ] of this.unsets) for (const [ cls, unset ] of by) if (unset) {
       const all = this.perFn.get(fn).list.filter(t => t.custom === cls), sets = unsets(this.ssaOf(fn), fn).get(i);
       if (isTyped(cls) && !this.wild(cls, i.x) && !this.gotten(cls, i.x) && V.isStatic(this.inherited(cls, i.x)) &&
-        all.every(t => !t.adopts && !t.rooted && (fn.kind === 'fields' || [ ...t.callers ].every(n => /^(new|super)/.test(n.i.op)))) &&
+        all.every(t => !t.adopts && !t.rooted && (fn.kind === 'fields' || [ ...t.callers ].every(n => CONSTRUCTS.test(n.i.op)))) &&
         [ ...this.field(cls, i.x).writers ?? [] ].every(n => n.c.fn === fn && n.c.custom === cls && sets.includes(n.i))) continue;
       by.set(cls, false);
       for (const t of all) this.push(this.node(t, i));
