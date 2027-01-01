@@ -33,6 +33,8 @@ export const NUMBER = new AV(I | D | NAN | NZ, -Infinity, Infinity);
 export const int = (lo, hi) => new AV(I, lo, hi);
 export const INT32 = int(-(2 ** 31), 2 ** 31 - 1), UINT32 = int(0, 2 ** 32 - 1), LENGTH = int(0, 2 ** 30);
 export const strings = list => new AV(S, 0, 0, list.length > 32 ? null : [ ...new Set(list) ].sort());
+// made with >>> 0
+export const unsigned = av => av.hi > 2 ** 31 - 1 && av.hi <= 2 ** 32 - 1 && av.lo >= -(2 ** 31);
 export const NUMBERED = new AV(S, 0, 0, null, NO_OBJS, null, true);
 const NUMBER_END = /(\d|NaN|Infinity)$/;
 export const endInNumber = a => a.s ? a.s.every(x => NUMBER_END.test(x)) : a.numbered;

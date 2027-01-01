@@ -136,7 +136,8 @@ static inline __attribute__((always_inline)) int ISIM(u64 x) { u32 h = x >> 32; 
 #endif
 static inline __attribute__((always_inline)) u64 BN(double d) { int i = d >= -2147483648.0 && d <= 2147483647.0 ? (int)d : 0; return (double)i == d && !(i == 0 && (BD(d) >> 63)) ? BI(i) : BDC(d); }
 static inline __attribute__((always_inline)) u64 BNU(double d) { return BD(d) == UNDEF_N ? UNDEF_N : BN(d); }
-static inline __attribute__((always_inline)) u64 BL(i64 x) { return LIKELY(x == (int)x) ? BI((int)x) : BD((double)x); }
+// a branch here too, or a sum would wait for its conversion to a double each time
+static inline __attribute__((always_inline)) u64 BL(i64 x) { if (LIKELY(x == (int)x)) return BI((int)x); __asm__ volatile(""); return BD((double)x); }
 static inline __attribute__((always_inline)) double TD(u64 x) { return ISI(x) ? (double)(int)x : DB(x); }
 static inline __attribute__((always_inline)) i64 TL(u64 x) { return LIKELY(ISI(x)) ? (int)x : (i64)DB(x); }
 
@@ -373,6 +374,8 @@ static double str_num(u64 s) {
   u32 a = 0, b = SLEN(s);
   while (a < b && is_space(str_unit(s, a))) a++;
   while (b > a && is_space(str_unit(s, b - 1))) b--;
+  double d;
+  if (!SWIDE(s) && porf_dec(SCHARS(s) + a, SCHARS(s) + b, 1, &d)) return d;
   return a == b ? 0 : porf_str_to_num(porf_unpack(str_sub(s, a, b)), 1);
 }
 static NOINLINE double key_num(u64 x) { return ISNUM(x) ? UD(x) : ISSTR(x) ? str_num(x) : porf_to_num(porf_unpack(x)); }

@@ -2,7 +2,7 @@
 import { litOf, NoClone, WRAPPED, SOME } from '../analyze/index.js';
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst } from './ops.js';
-import { ELEMENTS, C_TYPES, buffers, AV, ANY, BOT, U, N, S, I, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolName, toNumber, withFlags, objOf, LENGTH, NUMBER, isStatic, mayTrue, mayFalse } from '../analyze/value.js';
+import { ELEMENTS, C_TYPES, buffers, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolName, toNumber, withFlags, objOf, LENGTH, NUMBER, isStatic, mayTrue, mayFalse } from '../analyze/value.js';
 import { valueRep, slotRep, SIZE, CTYPE } from './layout.js';
 import specialize, { intish } from '../analyze/specialize.js';
 import { TYPES } from '../types.js';
@@ -512,6 +512,9 @@ const EFFECTS = new Set([ 'setprop', 'setelem', 'setvar', 'setmem', 'call', 'cal
   'delete', 'defprop', 'defmethod', 'await', 'yield', 'yieldstar', 'genstart', 'rawc', 'class', 'libset', 'libcall', 'setrawlen', 'setrawelem', 'anyelem' ]);
 const QUIET = new Set([ 'setname', 'restargs', 'privatein', 'rawout', 'protoget', 'ctorret', 'toobject', 'itervalue', 'template', 'importmeta' ]);
 
+// done once more they give the same, unless something they use can run code
+const AGAIN = new Set([ 'param', 'this', 'self', 'env', 'const', 'global', 'getvar', 'getmem', 'getprop', 'getelem', 'bin', 'un', 'refine', 'toprim', 'typeof', 'tdz', 'intrinsic' ]);
+
 const NO_LOOPS = new Uint16Array(0);
 // a whole library in a function
 const isWrapper = c => c.ssa.instrs.length > 4000 && !c.fn.cls && !c.fn.generator && !c.fn.async && !c.ssa.blocks.some(b => b.preds.some(p => p.id >= b.id));
@@ -534,7 +537,8 @@ export class Body {
     this.fast = slow !== null;
     // all are set here so objects have one shape
     this.f = this.first = this.used = this.at = this.out = this.liveIn = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = undefined;
-    this.entries = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = undefined;
+    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = undefined;
+    if (this.fast) this.findStarts();
     this.mark();
     this.findFolds();
   }
@@ -546,8 +550,8 @@ export class Body {
     b.f = this.f; b.first = this.first; b.used = this.used; b.at = this.at; b.out = this.out; b.liveIn = this.liveIn;
     b.tracked = this.tracked; b.folded = this.folded; b.loops = this.loops; b.depths = this.depths; b.views = this.views; b.extended = this.extended;
     b.growing = this.growing; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
-    b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
-    b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on;
+    b.tries = this.tries; b.tryStacks; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
+    b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on; b.handed = this.handed; b.starts = this.starts;
     b.shown = null;
     return b;
   }
@@ -577,16 +581,20 @@ export class Body {
     }
     return r;
   }
-  truncated(i) {
+  // `any`: in whatever form this version has them
+  truncated(i, any = false) {
+    if (this.handed.has(i) && !this.slow.truncated(i, true)) return false;
     return i.uses.every(u => {
       if (!this.used.has(u)) return true;
-      if (u.op === 'toprim' || u.op === 'refine') return this.truncated(u);
+      if (u.op === 'toprim' || u.op === 'refine') return this.truncated(u, any);
       if (u.op === 'un') return u.x === '~';
       if (u.op !== 'bin') return false;
       const other = (this.slow ?? this).av(u.a[u.a[0] === i ? 1 : 0]);
       if (!(other instanceof AV) || other.f & (O | BIG | SYM) || other.o.length) return false;
       if (/^([&|^]|<<|>>>?)$/.test(u.x)) return true;
-      return (u.x === '+' || u.x === '-') && !((this.slow ?? this).av(u).f & (S | ARGS)) && (this.fullRep(u) === 'i32' && !this.v.checks?.has(u) && u.a.every(x => /^i/.test(this.fullRep(x))) || this.low(u));
+      if (u.x !== '+' && u.x !== '-' || (this.slow ?? this).av(u).f & (S | ARGS)) return false;
+      if (any) return !(other.f & D) && other.lo >= -(2 ** 40) && other.hi <= 2 ** 40 && this.truncated(u, true);
+      return this.fullRep(u) === 'i32' && !this.v.checks?.has(u) && u.a.every(x => /^i/.test(this.fullRep(x))) || this.low(u);
     });
   }
   wide(i) {
@@ -613,23 +621,25 @@ export class Body {
   args(i, from) { return i.a.slice(from).map(x => ({ ...this.val(x), lit: litOf(x) })); }
   as(i, rep, toAv) { return this.em.conv(this.val(i), rep, toAv); }
 
-  effect(i) {
-    if (i.op === 'rt' && i.x.name === 'coercible') return (this.av(i.a[0]).f & NIL) !== 0;
+  effect(i) { return this.checked(i) || this.acts(i); }
+  // passed: it didn't throw the first time
+  acts(i, passed = false) {
+    if (i.op === 'rt' && i.x.name === 'coercible') return !passed && (this.av(i.a[0]).f & NIL) !== 0;
     if (i.op === 'rt' && i.x.name === 'ctorret') return (this.av(i.a[1]).f & TDZ) !== 0 || (this.av(i.a[0]).f & ~(U | O)) !== 0;
     if (i.op === 'intrinsic') return !/^(IR\.(load|ptr|f32|bits)|argc$|type$|fast|as$|array\.has$)/.test(i.x.path);
-    if (EFFECTS.has(i.op) || i.op === 'rt' && !QUIET.has(i.x.name) || this.checked(i)) return true;
+    if (EFFECTS.has(i.op) || i.op === 'rt' && !QUIET.has(i.x.name)) return true;
     const loose = x => { const v = this.av(x); return !(v instanceof AV) || (v.f & (O | BIG | SYM)) !== 0 || v.o.some(o => !isTyped(o)); };
     if (i.op === 'getprop' && this.accessible(this.av(i.a[0]), i.x)) return true;
     if (i.op === 'getprop' && isPrivate(i.x)) { const v = this.av(i.a[0]); return v.f !== 0 || v.o.some(x => !this.a.owns(x, i.x)); }
     if (i.op === 'getelem') { const k = this.av(i.a[1]), n = k.sym ? symbolName(k.sym) : constOf(k)?.v; if (n !== undefined && this.accessible(this.av(i.a[0]), String(n))) return true; }
     if ((i.op === 'getelem' || i.op === 'getprop') && this.legacy(this.av(i.a[0]))) return true;
-    if (i.op === 'getprop' || i.op === 'getelem') return i.a.some(loose) || (this.av(i.a[0]).f & NIL) !== 0;
+    if (i.op === 'getprop' || i.op === 'getelem') return i.a.some(loose) || !passed && (this.av(i.a[0]).f & NIL) !== 0;
     if (i.op === 'toprim') return this.av(i.a[0]).o.length > 0 || (this.av(i.a[0]).f & O) !== 0;
     if (i.op === 'bin' || i.op === 'un') return i.x !== '!' && i.x !== '===' && i.x !== '!==' && i.a.some(loose);
     if (i.op === 'in' && (this.av(i.a[1]).f & ~O) !== 0) return true;
     if (i.op === 'instanceof') { const f = this.av(i.a[1]); if (f.f || f.o.some(x => x.kind !== 'func' && x.kind !== 'native')) return true; }
     if (i.op === 'instanceof' || i.op === 'in' || i.op === 'forinkeys') return i.a.some(loose);
-    if (i.op === 'tdz') return i.x !== null && (this.av(i.a[0]).f & TDZ) !== 0;
+    if (i.op === 'tdz') return !passed && i.x !== null && (this.av(i.a[0]).f & TDZ) !== 0;
     if (i.op === 'global') return !i.x.typeof && !this.a.realm.globals.has(i.x.name ?? i.x) && !this.a.lasting(i.x.name ?? i.x);
     if (i.op === 'br') return !this.isConst(i.a[0]) && !isBot(this.av(i.a[0]));
     return false;
@@ -637,8 +647,31 @@ export class Body {
   // other code relies on the check even when the value is unused
   checked(i) { return this.fast && this.v.checks.has(i) && i.uses.length > 0; }
   known(i) { return this.isConst(i) && !this.checked(i); }
+  // whether the general version may do it once more after the fast one did it
+  again(i) {
+    if (i.op === 'br' || i.op === 'jmp' || i.op === 'toprim' && this.v.checks.has(i)) return true;
+    if (i.op === 'getelem' && buffers(this.av(i.a[0]))) { const k = this.av(i.a[1]); if (!(k.f & ~(NUM | NZ)) && !k.o.length) return true; }
+    if (i.op === 'bin' && this.av(i).f & S || this.c.appends?.has(i)) return false;
+    return (AGAIN.has(i.op) || i.op === 'rt' && i.x.name === 'coercible') && !this.acts(i, true);
+  }
+  // checks share a way out when everything between them may be done again: back to where that starts
+  findStarts() {
+    const ends = [];
+    this.findLoops();
+    this.starts = new Map();
+    for (const b of this.c.ssa.blocks) if (this.v.reach[b.id]) {
+      const from = b.preds.filter((p, k) => this.v.edges[b.first + k]).map(p => this.depths[p.id] > this.depths[b.id] ? undefined : ends[p.id]);
+      let start = from.every(x => x === from[0]) ? from[0] : undefined;
+      for (const i of b.ins) {
+        if (i.op !== 'jmp') start ??= i;
+        if (this.v.checks.has(i)) this.starts.set(i, start);
+        if (!this.again(i)) start = undefined;
+      }
+      ends[b.id] = start;
+    }
+  }
   mark() {
-    const used = new Set();
+    const used = new Set(), handed = this.handed = new Set();
     const need = i => {
       const stack = [ i ];
       while (stack.length) {
@@ -648,7 +681,7 @@ export class Body {
         const operand = x => { if (!(this.av(x) instanceof AV) || !(this.isConst(x) || isBot(this.av(x)))) stack.push(x); };
         if (i.op === 'phi') i.a.forEach((x, n) => { if (this.v.edges[i.b.first + n]) operand(x); });
           else if (!this.isConst(i) || this.effect(i)) this.operandsOf(i).forEach(operand);
-        if (this.fast && this.v.checks.has(i)) for (const x of this.slow.liveAt(i, false)) operand(x);
+        if (this.fast && this.v.checks.has(i)) for (const at of this.again(i) ? [ this.starts.get(i) ] : [ this.starts.get(i), i ]) for (const x of this.slow.liveAt(at, false)) { handed.add(x); operand(x); }
       }
     };
     for (const i of this.c.ssa.instrs) if (this.v.reach[i.b.id] && this.effect(i)) need(i);
@@ -722,6 +755,7 @@ export class Body {
 
   exit(i, raw = null) {
     const after = raw !== null;
+    if (!after) i = this.starts.get(i);
     let n = this.exits.findIndex(e => e.i === i && e.after === after);
     if (n === -1) n = this.exits.push({ i, after, live: this.slow.liveAt(i, after), raw }) - 1;
     return `goto Lx${n};`;
@@ -735,7 +769,7 @@ export class Body {
     if (this.known(i) || rep === 'x') { if (raw.effect) this.line(raw.code + ';'); return; }
     const check = this.fast && this.v.checks.has(i) && join(av, raw.av) !== av;
     if (check) {
-      const after = this.after(i) || !!raw.done;
+      const after = (this.after(i) || !!raw.done) && !this.again(i);
       const t = this.temp(CTYPE[raw.rep], raw.code);
       const to = this.slow.rep(i), toAv = this.slow.av(i);
       const out = after ? this.exit(i, { av: toAv, rep: to, code: 'r' + i.id }) : this.exit(i);
@@ -743,8 +777,8 @@ export class Body {
       const set = s => { if (!this.isConst(i)) this.set(i, s); };
       const leave = after && to !== 'x' ? `{ r${i.id} = ${this.em.conv({ ...raw, code: t }, to, toAv)}; ${out} }` : out;
       if (intish(av)) {
-        const wide = av.hi >= 2 ** 31 || av.lo < -(2 ** 31);
-        const whole = d => `${wide ? `!(${d} >= ${av.lo}.0 && ${d} <= ${av.hi}.0) || (double)(i64)${d} != ${d}` : `!(${d} >= -2147483648.0 && ${d} <= 2147483647.0) || (double)(int)${d} != ${d}`}${this.c.nz?.[i.id] ? ` || BD(${d}) == 1ull << 63` : ''}`;
+        const wide = av.hi >= 2 ** 31 || av.lo < -(2 ** 31), known = !(raw.av.f & D) && raw.av.lo >= av.lo && raw.av.hi <= av.hi;
+        const whole = d => `${known ? `${d} != ${d}` : wide ? `!(${d} >= ${av.lo}.0 && ${d} <= ${av.hi}.0) || (double)(i64)${d} != ${d}` : `!(${d} >= -2147483648.0 && ${d} <= 2147483647.0) || (double)(int)${d} != ${d}`}${this.c.nz?.[i.id] ? ` || BD(${d}) == 1ull << 63` : ''}`;
         if (raw.rep === 'ti') this.line(`if (UNLIKELY(!${/^(M|\(\(struct)/.test(raw.code) ? 'ISIM' : 'ISI'}(${t}))) ${leave}`);
           else if (raw.rep === 'f64') this.line(`if (UNLIKELY(${whole(t)})) ${leave}`);
           else if (raw.rep === 'box') { const d = this.temp('double', `UD(${t})`); this.line(`if (UNLIKELY(${whole(d)})) ${leave}`); set(this.em.conv({ av, rep: wide ? 'i64' : 'i32', code: `(${wide ? 'i64' : 'int'})${d}` }, rep, av)); return; }
@@ -2080,11 +2114,12 @@ export class Body {
     });
   }
 
+  enter(i, after) { if (this.slow === null && this.entries) for (const e of this.entries) if (e.i === i && e.after === after) this.line(`Le${e.n}:;`); }
   instr(i) {
-    if (this.slow === null && this.entries) for (const e of this.entries) if (e.i === i && !e.after) this.line(`Le${e.n}:;`);
+    this.enter(i, false);
     if (!this.clean && this.falls.has(i)) this.line(`Lf${i.id}:;`);
     if (this.used.has(i)) this.op(i);
-    if (this.slow === null && this.entries) for (const e of this.entries) if (e.i === i && e.after) this.line(`Le${e.n}:;`);
+    this.enter(i, true);
   }
   initEnv(i, d) {
     for (const s of d.slots) {
@@ -2369,6 +2404,7 @@ export class Body {
         case 'jmp': this.line(this.jump(b, b.succs[0])); break;
         case 'br': {
           this.at = i;
+          this.enter(i, false);
           if (i.a[0].op === 'flag') { this.flagged(b, i.a[0].x); break; }
           const v = this.val(i.a[0]);
           if (isBot(v.av)) { this.line('__builtin_unreachable();'); break; }
@@ -2424,7 +2460,7 @@ export class Body {
     let n = 0;
     if (this.c.ssa.ops.has('trypush')) for (const i of this.c.ssa.instrs) if (i.op === 'trypush') i.x.n = n++;
     this.tries = n;
-    this.findLoops();
+    if (!this.loops) this.findLoops();
     this.findViews();
     this.findSums();
     this.proofs = [];
