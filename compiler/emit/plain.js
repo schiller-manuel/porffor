@@ -48,6 +48,8 @@ static PORF_NOINLINE int plain_learn(u16* e, u32 word, const u32* sites, u32 n, 
 
 const isNumber = av => av instanceof AV && (av.f & NUM) !== 0 && !(av.f & ~(NUM | NZ)) && !av.o.length;
 const isIndex = av => av instanceof AV && (av.f & NUM) !== 0 && !(av.f & (O | S)) && !av.o.length;
+// unknown keys of what certainly is a list are most likely indexes
+const isKey = (av, k) => isIndex(k) || !av.f && av.o.length > 0 && av.o.every(x => x.kind === 'array') && k instanceof AV && (k.f & (NUM | O)) !== 0 && !k.o.length;
 // what has a layout is among others as something else by its tag
 const isOpen = (av, kind) => av instanceof AV && !(av.f & ARGS) && ((av.f & O) !== 0 || av.o.some(x => x.kind === kind && !isTyped(x)));
 const isMath = i => i.op === 'callm' && typeof i.x.key === 'string' && /^(abs|acos|asin|atan2?|cbrt|ceil|clz32|cosh?|exp|floor|fround|hypot|imul|log(2|10)?|max|min|pow|round|sign|sinh?|sqrt|tanh?|trunc)$/.test(i.x.key);
@@ -70,8 +72,8 @@ export default B => {
       !b.link.ownArrayIterator() && !b.a.opens(b.v, g, b.av(from)) && g.uses.some(u => u.x.name === 'iterstep') ? g : null;
   };
   // whether what i gives has to be a number for what comes after
-  const wants = (b, i, depth = 4) => isNumber(b.av(i)) || depth > 0 && i.uses.some(u => b.used.has(u) && (isCopy(u) ? u.x !== 'string' && wants(b, u, depth - 1) :
-    sums(b, u) || u.op === 'un' && u.x !== '!' || maths(b, u) || element(b, u) && u.a[1] === i && isIndex(b.av(i))));
+  const wants = (b, i, depth = 4) => isNumber(b.av(i)) || depth > 0 && i.uses.some(u => b.used.has(u) && (isCopy(u) ? (u.op === 'toprim' || u.x !== 'string') && wants(b, u, depth - 1) :
+    sums(b, u) || u.op === 'un' && u.x !== '!' || maths(b, u) || element(b, u) && u.a[1] === i && isKey(b.av(u.a[0]), b.av(i))));
   // whether i is one in the plain copy
   const numeric = (b, i) => {
     while (isCopy(i) && !isNumber(b.av(i))) i = i.a[0];
@@ -88,7 +90,8 @@ export default B => {
 
   // what x stands for, one for all reads that give the same
   const baseOf = (b, x, i) => { const v = b.viewBase(x, i); return b.same.get(v) ?? v; };
-  const idOf = (b, x, i) => { if (b.isConst(x)) return `#${String(constOf(b.av(x))?.v)}`; const v = baseOf(b, x, i); return v.variable ? `${v.x.id}v${v.a[0].id}` : String(v.id); };
+  const isFixed = (b, x) => b.isConst(x) && !b.av(x).o.length;
+  const idOf = (b, x, i) => { if (isFixed(b, x)) return `#${String(constOf(b.av(x))?.v)}`; const v = baseOf(b, x, i); return v.variable ? `${v.x.id}v${v.a[0].id}` : String(v.id); };
   const placeOf = (b, i) => element(b, i) || i.op === 'rt' ? `${idOf(b, i.a[0], i)}[${idOf(b, i.a[1], i)}]` : property(b, i) && i.x !== 'length' ? `${idOf(b, i.a[0], i)}.${i.x}` : null;
 
   // what is known about the place i reads or writes. key starts with # when it's the same index each time
@@ -105,14 +108,14 @@ export default B => {
     const grows = this.c.appends?.get(i);
     if (this.folded.has(i) || grows && !grows.general || this.homes?.has(i)) return 0;
     const av = i.a.length ? this.av(i.a[0]) : null, likely = () => !this.fast || this.a.likely(av, i, element(this, i) ? this.av(i.a[1]) : undefined) === av;
-    const other = () => this.isConst(i.a[0]) || this.hit(i.a[0]) || this.hit(i) || this.char(i) || this.sliced(i) || this.homes?.has(i.a[0]) || !likely();
+    const other = () => this.hit(i.a[0]) || this.hit(i) || this.char(i) || this.sliced(i) || this.homes?.has(i.a[0]) || !likely();
     switch (i.op) {
-      case 'getelem': case 'setelem': if (!isOdd(this, i.a[0])) break; return isOpen(av, 'array') && isIndex(this.av(i.a[1])) && !other() ? 2 : 0;
+      case 'getelem': case 'setelem': if (!isOdd(this, i.a[0])) break; return isOpen(av, 'array') && isKey(av, this.av(i.a[1])) && !other() ? 2 : 0;
       case 'getprop': case 'setprop':
         if (!isOdd(this, i.a[0])) break;
         if (i.x === 'length') return i.op === 'getprop' && isOpen(av, 'array') && !other() ? 2 : 0;
         return typeof i.x === 'string' && !isPrivate(i.x) && !isSymbolName(i.x) && !/^(\d|__proto__$|lastIndex$)/.test(i.x) && hashOf(i.x) !== null && Prefs.ic && isOpen(av, 'object') && !other() ? 2 : 0;
-      case 'toprim': if (isOdd(this, i.a[0])) return i.x === 'string' ? 0 : 1; break;
+      case 'toprim': if (isOdd(this, i.a[0])) return i.x === 'string' && !wants(this, i) ? 0 : 1; break;
       case 'un': if (i.x !== '!' && isOdd(this, i.a[0])) return 1; break;
       case 'bin': if (sums(this, i)) return 1; break;
       case 'call': if (this.computes(i) !== 'yes') return 0; break;
@@ -178,7 +181,7 @@ export default B => {
           case 'getprop': return property(this, i) && !names.has(i.x);
           case 'refine': return true;
           case 'tdz': return !(this.av(i.a[0]).f & TDZ);
-          case 'toprim': return !isOdd(this, i.a[0]) || i.x !== 'string' && wants(this, i);
+          case 'toprim': return !isOdd(this, i.a[0]) || wants(this, i);
           case 'un': return i.x !== '!' && numeric(this, i);
           case 'bin': return sums(this, i);
           case 'callm': return maths(this, i);
@@ -205,7 +208,7 @@ export default B => {
           if (base && !(most.get(base)?.most >= at)) most.set(base, { i, base, most: at });
         } else if (field(this, i)) {
           const base = baseOf(this, i.a[0], i);
-          if (!this.isConst(base) && (all.has(base) || this.steady(base, set))) list.asks.set(base, [ ...list.asks.get(base) ?? [], i ]);
+          if (all.has(base) || this.steady(base, set)) list.asks.set(base, [ ...list.asks.get(base) ?? [], i ]);
         }
       }
       own.push(...most.values());
@@ -218,7 +221,7 @@ export default B => {
     if (g) return set.has(g.b) ? null : g;
     if (!element(this, i) && !(i.op === 'getprop' && i.x === 'length' && isOdd(this, i.a[0])) || i.op !== 'setelem' && !this.used.has(i)) return null;
     const base = baseOf(this, i.a[0], i);
-    return (this.steady(base, set) || this.steadies.get(h).all.has(base)) && !this.isConst(base) && (base.variable || this.used.has(base) && !this.hit(base)) ? base : null;
+    return (this.steady(base, set) || this.steadies.get(h).all.has(base)) && (this.isConst(base) || base.variable || this.used.has(base) && !this.hit(base)) ? base : null;
   };
   B.plainView = function ({ base, n, p, open }) {
     this.em.needs(LISTS);
@@ -424,10 +427,10 @@ export default B => {
   // what several instructions look into is looked at once, when nothing is made in the loop: then it can't go away meanwhile
   const shared = (b, i) => {
     const { region, leave } = b.plainly, base = baseOf(b, i.a[0], i);
-    if (region.keeps || b.isConst(base) || base.variable && !b.steady(base, region.set)) return null;
+    if (region.keeps || base.variable && !b.steady(base, region.set)) return null;
     let counts = b.plainly.counts;
     if (!counts) {
-      const names = new Map(), nameOf = (x, i) => { const v = b.viewBase(x, i); return names.get(v) ?? (b.isConst(v) ? `#${String(constOf(b.av(v))?.v)}` : v.variable ? `${v.x.id}v${v.a[0].id}` : String(v.id)); };
+      const names = new Map(), nameOf = (x, i) => { const v = b.viewBase(x, i); return names.get(v) ?? (isFixed(b, v) ? `#${String(constOf(b.av(v))?.v)}` : v.variable ? `${v.x.id}v${v.a[0].id}` : String(v.id)); };
       counts = b.plainly.counts = new Map();
       for (const x of b.c.ssa.blocks) if (region.set.has(x)) for (const i of x.ins) if (b.v.vals[i.id] && (element(b, i) || property(b, i)) && (/^set/.test(i.op) || b.used.has(i))) {
         const of = nameOf(i.a[0], i), list = element(b, i) || i.x === 'length', place = list ? i.op === 'getprop' ? 'length' : `${of}[${nameOf(i.a[1], i)}]` : `${of}.${i.x}`;
