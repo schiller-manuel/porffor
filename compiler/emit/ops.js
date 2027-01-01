@@ -155,7 +155,7 @@ export default B => {
     // a loop counts itself
     const at = it.n ?? it.at, step = (over, first = '') => {
       const then = [ first, it.n ? '' : `${it.at}++;` ].filter(Boolean).join(' ');
-      this.line(`${t} = ${at} >= ${over};${then && ` if (!${t}) ${first ? `{ ${then} }` : then}`}`);
+      this.line(`${t} = ${at} >= ${over};${then && ` if (!${t}) ${first ? `{ ${then} }` : then}`}${loop ? '' : ` else ${it.at} = ~0u;`}`);
     };
     if (it.place) { this.line(`const int ${t} = ${it.place.finds ? this.findNext(it.place.finds) : it.place.step};`); return t; }
     if (it.av.f === ARGS) { this.line(`int ${t} = ${at} >= ${this.countOf(it)};${it.n ? '' : ` if (!${t}) ${it.at}++;`}`); return t; }
@@ -173,7 +173,7 @@ export default B => {
         if (it.view) return step(it.view.n, how === 'entries' ? `${this.variableOf(CTYPE[ELEMENTS[type].rep], `${it.elem}_${n}`)} = ${this.elemIn(it, type, at).code};` : '');
         this.line(`{ i32 n = BUFLEN(${p}); if (UNLIKELY(n < 0 || M(BufLen, M(BufAt, ${p}, 4) - M(BufAt, ${p}, 8) - 4, 0) < 0)) n = ${this.em.viewLength()}(${it.of});`);
         step('(u32)n', how === 'entries' ? `${this.variableOf(CTYPE[ELEMENTS[type].rep], `${it.elem}_${n}`)} = ${this.elemIn(it, type, at).code};` : '');
-        return this.line(loop ? '}' : `if (${t}) ${it.at} = ~0u; }`);
+        return this.line('}');
       }
       const key = `k[${it.at}]`, value = type === 'Map' ? `((const u64*)(MEM + PORF_ARR_ENT(*(u32*)(MEM + ${p} + 4))))[${it.at}]` : key;
       this.line(`{ const u32 l = *(u32*)(MEM + ${p}); if (UNLIKELY(l != ${this.variableOf('u32', it.list)})) { ${it.at} = ${this.em.tableForward()}(${p}, ${it.list}, ${it.at}); ${it.list} = l; }`);
