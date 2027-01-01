@@ -2444,6 +2444,7 @@ export class Analysis {
   }
   // recv: what getters are called on
   lookup(o, key, c = null, i = null, recv = o) {
+    if (key === 'length' && o.kind === 'host' && o.type in V.ELEMENTS) return LENGTH;
     if (o.moved) { this.unknown(); return ANY; }
     if (key === 'length') {
       if (o.kind === 'array') return o.leaked ? this.read(this.lengths) : LENGTH;
@@ -2480,7 +2481,6 @@ export class Analysis {
       if (o.maker) return join(this.find(o, o.proto, key, c, i, recv), this.lookup(this.clsOf(o.maker), key, c, i));
       if (STATICS.has(key)) { this.unknown(); return ANY; }
     }
-    if (key === 'length' && p === o && p.kind === 'host' && p.type in V.ELEMENTS) return LENGTH;
     if (key === 'size' && p === o && p.kind === 'host' && (p.type === 'Map' || p.type === 'Set')) return LENGTH;
     const f = this.field(p, key);
     let r = this.read(f);

@@ -25,7 +25,7 @@ const wantsInt = (c, i, av, depth = 0, seen = new Set()) => depth < 12 && seen.s
   return !(av.f & D) && whole && (COMPARE.has(u.x) || u.x === '-' || u.x === '*');
 });
 
-const asked = (i, depth = 0) => i.uses.some(u => u.op === 'refine' && depth < 3 ? asked(u, depth + 1) : u.op === 'typeof' || u.op === 'bin' && u.x[1] === '=' && /^[=!]/.test(u.x) && (y => y.op === 'const' && y.x == null)(u.a[u.a[0] === i ? 1 : 0]));
+const asked = (i, depth = 0) => i.uses.some(u => u.op === 'refine' && depth < 3 ? asked(u, depth + 1) : u.op === 'typeof' || i.op !== 'getelem' && (u.op === 'br' || u.op === 'un' && u.x === '!') || u.op === 'bin' && u.x[1] === '=' && /^[=!]/.test(u.x) && (y => y.op === 'const' && y.x == null)(u.a[u.a[0] === i ? 1 : 0]));
 
 const TEXT = new Set([ 'charCodeAt', 'codePointAt', 'charAt', 'substring', 'substr', 'startsWith', 'endsWith', 'toLowerCase', 'toUpperCase', 'trim', 'trimStart', 'trimEnd', 'padStart', 'padEnd', 'split', 'replace', 'replaceAll', 'localeCompare', 'repeat' ]);
 const wantsString = (c, i, av) => (av.f & (S | O)) === (S | O) && i.uses.some(u => u.op === 'callm' && u.a[0] === i && TEXT.has(u.x.key) && inLoop(c.ssa).has(u.b));
@@ -43,7 +43,16 @@ const nearLoop = (ssa, i, seen = new Set()) => {
   return loops.has(i.b) || seen.size < 40 && !seen.has(i) && !!seen.add(i) && i.uses.some(u => loops.has(u.b) || /^(toprim|refine|bin|un|phi|tdz)$/.test(u.op) && nearLoop(ssa, u, seen));
 };
 
-const assume = (c, i, av) => {
+// cutting a double to its low bits costs less than a look whether it is an integer
+const ROUNDS = /^Math\.(floor|ceil|round|trunc)$/, BITS = new Set([ '&', '|', '^', '<<', '>>', '>>>' ]);
+const cut = i => i.uses.every(u => u.op === 'toprim' || u.op === 'refine' ? cut(u) : u.op === 'un' ? u.x === '~' : u.op === 'bin' && BITS.has(u.x));
+const rounds = (a, c, i) => {
+  if (i.op !== 'call' && (i.op !== 'callm' || !ROUNDS.test('Math.' + i.x.key)) || !cut(i)) return false;
+  const v = c.vals[i.a[0].id], all = f => !f.f && f.o.length > 0 && f.o.every(x => ROUNDS.test(x.native));
+  return i.op === 'call' ? all(v) : a.methods(c, v, i.x.key).every(([ , f ]) => all(f));
+};
+
+const assume = a => (c, i, av) => {
   // each assumption is a way out that keeps values alive
   if (c.large && !nearLoop(c.ssa, i)) return av;
   if (LOADS.has(i.op)) {
@@ -51,6 +60,7 @@ const assume = (c, i, av) => {
     if (constOf(av) || av.lo > MAX32 || av.hi < MIN32 || av.hi === TIME.hi) return av;
     // hashes and the like use all of the range
     if (i.op === 'getelem' && av.f === (I | U) && av.lo >= 0 && av.hi === 2 ** 32 - 1 && !av.o.length && !asked(i) && (l => l.length > 0 && l.every(x => x.type === 'Uint32Array'))(c.vals[i.a[0].id].o)) return without(av, U);
+    if (intish(av) && !clean(av) && rounds(a, c, i)) return av;
     if (intish(av) && !clean(av) && !(av.f & U && asked(i))) return new AV(I, Math.max(av.lo, MIN32), unsigned(av) ? av.hi : Math.min(av.hi, MAX32));
     if (av.f & I && (av.f & ~I || av.o.length) && !(av.f & (T | F)) && !(av.f & U && asked(i)) && c.general && wantsInt(c.general, i, av)) return new AV(I, Math.max(av.lo, MIN32), Math.min(av.hi, MAX32));
     if (c.general && wantsNumber(c.general, i, av)) {
@@ -114,7 +124,7 @@ const specialize = (a, c) => {
   f.general = c;
   f.large = c.ssa.instrs.length > (inLoop(c.ssa).size || !repeated(c) ? LARGE : 3 * LARGE);
   a.frozen = true;
-  a.assume = assume;
+  a.assume = assume(a);
   a.only = f;
   a.work = [];
   a.at = f;

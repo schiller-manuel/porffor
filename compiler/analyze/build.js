@@ -275,10 +275,10 @@ export default (fn, body, rootScope) => {
 
   const toPrim = (node, v, hint) => primitive(node) || lib && v.op === 'const' || lib && v.t && (v.t.text || v.t.ir !== 'jsval' || v.t.type <= 5 || v.t.type === TYPES.string || v.t.type === TYPES.bytestring) ? v : emit('toprim', [ v ], hint);
 
-  // the left operand has to be a number before the right one is converted
-  const operands = ({ left, right }, l, r, hint) => {
+  // to calculate the left operand has to be a number before the right one is converted, to compare only primitive
+  const operands = ({ left, right, operator }, l, r, hint) => {
     const x = toPrim(left, l, hint), y = toPrim(right, r, hint);
-    if (hint === 'number' && y !== r) x.numeric = true;
+    if (hint === 'number' && y !== r && !/^[<>]=?$/.test(operator)) x.numeric = true;
     return [ x, y ];
   };
 

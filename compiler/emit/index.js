@@ -27,6 +27,12 @@ export const FUNC_B = hex(boxBits(TYPES.function)), ARRAY_B = hex(boxBits(TYPES.
 const STR_B = [ hex(boxBits(TYPES.string)), hex(boxBits(TYPES.bytestring)) ];
 
 const numBits = v => { f64[0] = v; return v !== v ? 0x7ff8000000000000n : bits64[0]; };
+// the next smaller double of a positive one
+const below = v => {
+  f64[0] = v;
+  bits64[0]--;
+  return f64[0];
+};
 const isInt32 = v => typeof v === 'number' && (v | 0) === v && !Object.is(v, -0);
 const TI = 0xFFF9n << 48n;
 
@@ -538,6 +544,7 @@ const headOf = ({ seg, types, slots, roots, used, shifts, tables, matchers, extr
 
 const EFFECTS = new Set([ 'setprop', 'setelem', 'setvar', 'setmem', 'call', 'callm', 'callspread', 'new', 'newspread', 'super', 'superspread', 'ret', 'throw', 'trypush', 'trypop', 'catch',
   'delete', 'defprop', 'defmethod', 'await', 'yield', 'yieldstar', 'genstart', 'rawc', 'class', 'libset', 'libcall', 'setrawlen', 'setrawelem', 'anyelem' ]);
+const COPIES = new Set([ 'toprim', 'refine' ]);
 const QUIET = new Set([ 'setname', 'restargs', 'privatein', 'rawout', 'protoget', 'ctorret', 'toobject', 'itervalue', 'template', 'importmeta' ]);
 
 // done once more they give the same, unless something they use can run code
@@ -589,7 +596,7 @@ export class Body {
     this.temps = 0;
     this.fast = slow !== null;
     // all are set here so objects have one shape
-    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = undefined;
+    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
     this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.tests = undefined;
     this.keeps = [];
     this.near = false; // reads check the shape in place
@@ -878,10 +885,23 @@ export class Body {
       const leave = after && to !== 'x' ? `{ r${i.id} = ${this.em.conv({ ...raw, code: t }, to, toAv)}; ${out} }` : out;
       if (intish(av)) {
         const wide = av.hi >= 2 ** 31 || av.lo < -(2 ** 31), known = !(raw.av.f & D) && raw.av.lo >= av.lo && raw.av.hi <= av.hi;
-        const whole = d => `${known ? `${d} != ${d}` : wide ? `!(${d} >= ${av.lo}.0 && ${d} <= ${av.hi}.0) || (double)(i64)${d} != ${d}` : `!(${d} >= -2147483648.0 && ${d} <= 2147483647.0) || (double)(int)${d} != ${d}`}${this.c.nz?.[i.id] ? ` || BD(${d}) == 1ull << 63` : ''}`;
+        const minus = d => this.c.nz?.[i.id] ? ` || BD(${d}) == 1ull << 63` : '';
+        // the integer in a double, or a way out
+        const whole = d => {
+          if (known || wide) {
+            this.line(`if (UNLIKELY(${known ? `${d} != ${d}` : `!(${d} >= ${cnum(Math.max(av.lo, -(2 ** 53)))} && ${d} <= ${cnum(Math.min(av.hi, 2 ** 53))}) || (double)(i64)${d} != ${d}`}${minus(d)})) ${leave}`);
+            return { av, rep: wide ? 'i64' : 'i32', code: `(${wide ? 'i64' : 'int'})${d}` };
+          }
+          const n = this.temp('int', `d2x(${d})`);
+          this.line(`if (UNLIKELY((double)${n} != ${d}${minus(d)})) ${leave}`);
+          return { av, rep: 'i32', code: n };
+        };
         if (raw.rep === 'ti') this.line(`if (UNLIKELY(!${/^(M\((?!\w+, LOCAL)|\(\(struct)/.test(raw.code) ? 'ISIM' : 'ISI'}(${t}))) ${leave}`);
-          else if (raw.rep === 'f64') this.line(`if (UNLIKELY(${whole(t)})) ${leave}`);
-          else if (raw.rep === 'box') { const d = this.temp('double', `UD(${t})`); this.line(`if (UNLIKELY(${whole(d)})) ${leave}`); set(this.em.conv({ av, rep: wide ? 'i64' : 'i32', code: `(${wide ? 'i64' : 'int'})${d}` }, rep, av)); return; }
+          else if (raw.rep === 'f64' || raw.rep === 'box') {
+            const d = raw.rep === 'box' ? this.temp('double', `UD(${t})`) : t, n = whole(d);
+            set(rep === 'f64' ? d : this.em.conv(n, rep, av));
+            return;
+          }
           else if (raw.rep === 'i64') { if (rep === 'i32' || rep === 'ti') this.line(`if (UNLIKELY(${t} != (int)${t})) ${leave}`); }
           else if (raw.rep !== 'i32') { this.line(leave); return; }
         set(raw.rep === 'ti' ? this.em.conv({ av, rep: 'i32', code: `(int)${t}` }, rep, av) : this.em.conv({ av: raw.av, rep: raw.rep, code: t }, rep, av));
@@ -1157,12 +1177,12 @@ export class Body {
   }
   f64(v) { const n = this.num(v); return n.rep === 'f64' ? n.code : n.rep === 'x' ? '0.0' : constOf(n.av) ? cnum(constOf(n.av).v) : `(double)${n.code}`; }
   int32(v) {
-    const n = this.num(v);
+    const n = this.num(v), k = v.av.f & (BIG | SYM) ? null : constOf(n.av);
+    // first: where an integer equals 0.5, the constant isn't one
+    if (k) return String(k.v | 0) === '-2147483648' ? '(-2147483647-1)' : String(k.v | 0);
     if (n.rep === 'i32') return n.code;
     if (n.rep === 'i64') return `(int)${n.code}`;
     if (n.rep === 'x') return '0';
-    const k = v.av.f & (BIG | SYM) ? null : constOf(n.av);
-    if (k) return String(k.v | 0) === '-2147483648' ? '(-2147483647-1)' : String(k.v | 0);
     if (!(n.av.f & NAN) && n.av.lo >= -(2 ** 31) && n.av.hi <= 2 ** 31 - 1) return `(int)${n.code}`;
     return `d2i(${n.code})`;
   }
@@ -1349,7 +1369,7 @@ export class Body {
     }
     const p = this.f64(a), q = this.f64(b);
     const by = op === '%' && constOf(b.av)?.v;
-    if (Number.isInteger(by) && by >= 1 && by <= 2 ** 31 && Number.isInteger(Math.log2(by))) return this.within(i, av, `porf_mod_two(${p}, ${by}.0, ${1 / by})`);
+    if (Number.isInteger(by) && by >= 1 && by <= 2 ** 31) return this.within(i, av, Number.isInteger(Math.log2(by)) ? `porf_mod_two(${p}, ${by}.0, ${1 / by})` : `porf_mod_by(${p}, ${by}.0, ${below(below(1 / by))})`);
     if (op === '%') return this.within(i, av, `js_mod(${p}, ${q})`);
     if (op === '**') return { av, rep: 'f64', code: `js_pow(${p}, ${q})` };
     return this.within(i, av, `(${p} ${op} ${q})`);
@@ -2562,13 +2582,37 @@ export class Body {
     this.line(`${this.clean ? 'La' : 'Lb'}${b.id}:;`);
     this.line('{');
   }
+  // the next value of a loop's double comes after the last read of this one: both fit one register, a copy would delay every round
+  ordered(b) {
+    let { ins } = b;
+    if (this.cuts || !this.loops.size) return ins;
+    if (!this.nexts) {
+      this.nexts = [];
+      for (const [ h, set ] of this.loops) for (const p of h.phis) if (this.used.has(p) && this.rep(p) === 'f64') {
+        const seen = new Set([ p ]);
+        const find = x => {
+          if (seen.has(x) || seen.size > 30 || !set.has(x.b)) return;
+          seen.add(x);
+          if (x.op === 'phi') x.a.forEach(find); else if (COPIES.has(x.op)) find(x.a[0]); else this.nexts.push([ x, p ]);
+        };
+        h.preds.forEach((q, n) => { if (set.has(q) && this.v.edges[h.first + n]) find(p.a[n]); });
+      }
+    }
+    const last = x => Math.max(-1, ...x.uses.map(u => this.used.has(u) ? Math.max(ins.indexOf(u), COPIES.has(u.op) ? last(u) : -1) : -1));
+    const free = x => !this.effect(x) && (!this.used.has(x) || COPIES.has(x.op) || x.op === 'bin' || x.op === 'un');
+    for (const [ next, p ] of this.nexts) if (next.b === b) {
+      const from = ins.indexOf(next), to = last(p);
+      if (to > from && ins.slice(from, to + 1).every(x => free(x) && !x.a.includes(next))) ins = [ ...ins.slice(0, from), ...ins.slice(from + 1, to + 1), next, ...ins.slice(to + 1) ];
+    }
+    return ins;
+  }
   block(b) {
     if (this.passes(b)) return;
     this.f.loops = this.depths === NO_LOOPS ? 0 : this.depths[b.id];
     this.label(b);
     const { strict } = b.left?.fn ?? this.c.fn;
     this.f.strict = strict;
-    for (const i of b.ins) {
+    for (const i of this.ordered(b)) {
       if (this.cuts?.has(i)) { this.cut(i, this.cuts.get(i)); this.f.strict = strict; }
       switch (i.op) {
         case 'jmp': this.line(this.jump(b, b.succs[0])); break;

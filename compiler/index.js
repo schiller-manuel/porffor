@@ -327,11 +327,15 @@ export default (code, module = Prefs.module, opts = {}) => {
       if (adaLib) libs.cflags.push(...adaLib.cflags);
       // tcc cannot read static archives, link their dylibs
       if (isTinyCC) libs.ldflags = libs.ldflags.map(x => x.endsWith('.a') ? `-l${x.split('/').at(-1).slice(3, -2)}` : x);
+      // fields written one by one and read as a pair stall, and the first waits for the second
+      const codeArgs = realClang ? [ '-slp-threshold=5', '-misched-cluster=false' ] : [];
       const compileOnlyArgs = [
         ...libs.cflags,
         '-fno-exceptions',
         '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
         '-fno-ident', '-ffunction-sections', '-fdata-sections',
+        // some compilers guard every function with an array, one that only leaves its fast version among them
+        '-fno-stack-protector',
         // c99 inline copies in split units inline as they would in one unit, gcc warns about each
         ...(isClang ? [ '-mllvm', '-inlinehint-threshold=225' ] : [ '-w' ]),
         // js arithmetic rounds every op, no fused multiply-add
@@ -341,8 +345,10 @@ export default (code, module = Prefs.module, opts = {}) => {
         // linux has no continuous mode without it, and only compiles take it
         ...(Prefs.pgoGen && process.platform !== 'darwin' ? [ '-mllvm', '-runtime-counter-relocation' ] : []),
         `-O${Prefs.O ?? 3}`,
-        // fields written one by one and read as a pair stall
-        ...(realClang ? [ '-mllvm', '-slp-threshold=5' ] : [])
+        ...codeArgs.flatMap(x => [ '-mllvm', x ]),
+        // apple's splits cold code off by default, and without a profile takes all of a function for cold (so for size)
+        // when an unlikely branch leads right to what every way passes: x = i < LEN(a) ? a[i] : undefined
+        ...(/^Apple clang/.test(ccVersion) && !Prefs.pgoUse ? [ '-Xclang', '-fno-split-cold-code' ] : [])
       ];
 
       // only changed units recompile, all when porf.h, flags, compiler or profile change
@@ -525,6 +531,8 @@ export default (code, module = Prefs.module, opts = {}) => {
         '-lm', // link math.h
         ...libs.ldflags,
         ...(objects ? [ ...compilerArgs, `-O${Prefs.O ?? 3}` ] : []),
+        // the linker makes the code then
+        ...(Prefs.flto && !Prefs.musl ? codeArgs.map(x => `-Wl,${toDarwin ? '-mllvm,' : '-plugin-opt='}${x}`) : []),
         ...(isTinyCC ? [] : linkStripArgs)
       ];
 
