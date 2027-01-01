@@ -21,10 +21,11 @@ const maybeSum = (vals, i) => i.op === 'bin' && i.x === '+' && !isSum(vals, i) &
 // this, or a variable that is only given a value once
 const sameAs = (x, y) => x === y || x.op === y.op && (x.op === 'this' || x.op === 'getvar' && x.x === y.x && x.x.kind === 'const' && x.a[0] === y.a[0] || x.op === 'tdz' && sameAs(x.a[0], y.a[0]));
 const folds = (vals, x, i) => x.op === 'bin' && isSum(vals, x) && x.uses.length === 1 && x.b === i.b && vals[x.id].s?.length !== 1;
+// templates start with an empty text, which adds nothing to one
+const opens = (vals, i) => constOf(vals[i.a[0].id])?.v === '' && strOnly(vals[i.a[1].id]);
 const leftmost = (vals, i) => {
-  let l = i;
-  while (folds(vals, l.a[0], l)) l = l.a[0];
-  return l.a[0];
+  const x = i.a[+opens(vals, i)];
+  return folds(vals, x, i) ? leftmost(vals, x) : x;
 };
 const namesOf = x => {
   const all = [ x ];
@@ -288,9 +289,9 @@ export default (B, E) => {
     const out = this.liveOut(), chain = new Map();
     for (const i of sums) {
       if (this.folded.has(i) || this.checked(i)) continue;
-      let l = i;
-      while (this.folded.has(l.a[0])) l = l.a[0];
-      const a = l.a[0], info = this.c.appends?.get(i);
+      let l = i, at = +opens(vals, l);
+      for (; this.folded.has(l.a[at]); at = +opens(vals, l)) l = l.a[at];
+      const a = l.a[at], info = this.c.appends?.get(i);
       if (info && !info.general) { this.extended.add(i); continue; }
       if (this.isConst(a) || !(vals[a.id] instanceof AV) || !(vals[a.id].f & (S | O))) continue;
       let base = a;
@@ -301,7 +302,7 @@ export default (B, E) => {
       const read = u => this.folded.has(u) && (u.op === 'bin' || u.op === 'callm') ? read(u.uses[0]) : u;
       const held = this.caught(i), later = x => out[i.b.id].has(x) || held.has(x) || x.uses.some(u => this.used.has(u) && u.b === i.b && read(u) !== i && read(u).id > i.id);
       // parts are read as they are added
-      const others = [], parts = x => x.a.forEach((y, n) => { if (this.folded.has(y)) parts(y); else if (x !== l || n) others.push(y); });
+      const others = [], parts = x => x.a.forEach((y, n) => { if (this.folded.has(y)) parts(y); else if (x !== l || n !== at) others.push(y); });
       parts(i);
       if (others.some(x => names.includes(x))) continue;
       if (names.some(later)) continue;
@@ -498,6 +499,7 @@ export default (B, E) => {
   B.sumOf = function (i) {
     const list = [], from = [], visit = x => { for (const y of x.a) if (this.folded.has(y)) visit(y); else { from.push(y); list.push(this.val(y)); } };
     visit(i);
+    if (list.length > 1 && constOf(list[0].av)?.v === '' && strOnly(list[1].av)) { list.shift(); from.shift(); }
     const info = this.c.appends?.get(i), extra = text => { if (!this.em.extra.some(x => x.text === text)) this.em.extra.push({ text }); };
     // what nothing is added to later is as long as it has to be, otherwise it's made with room for that
     const grows = this.spares.has(i), added = this.extended.has(i) && (info || this.tabled.has(i) || this.isMaybe(i) || this.spareOf(from[0]) !== null);
