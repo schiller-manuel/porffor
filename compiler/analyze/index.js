@@ -2176,12 +2176,13 @@ export class Analysis {
         const v = val(0);
         if (v.f & O) this.unknown();
         if (v.o.length === 0) return v.f & O ? PRIMITIVE : v;
+        for (const u of c.ssa.wakes?.get(i) ?? EMPTY) this.push(this.node(c, u));
         let r = v.f & O ? PRIMITIVE : V.withFlags(v, -1, []);
         if (this.assume && v.f) return r;
         for (const o of v.o) r = join(r, this.toPrim(c, i, o, i.x));
         return r;
       }
-      case 'bin': return i.steps && val(0).f & BIG ? join(V.bigArith(i.x, val(0), constAV(val(1).lo < 0 ? -1n : 1n)), this.binary(i.x, V.without(val(0), BIG), val(1))) : this.binary(i.x, val(0), val(1));
+      case 'bin': return i.x === '/' && c.ssa.exact?.has(i) && this.quotient(c, i, val(0), val(1)) || (i.steps && val(0).f & BIG ? join(V.bigArith(i.x, val(0), constAV(val(1).lo < 0 ? -1n : 1n)), this.binary(i.x, V.without(val(0), BIG), val(1))) : this.binary(i.x, val(0), val(1)));
       case 'instanceof': {
         const v = val(0), f = val(1);
         if (isBot(v) || isBot(f)) return BOT;
@@ -4223,6 +4224,11 @@ export class Analysis {
     const all = as.flatMap(x => bs.map(y => x + y));
     if (all.length > 1) for (const x of all) this.built.add(x);
     return V.strings(all);
+  }
+  quotient(c, i, a, b) {
+    const { from, made } = c.ssa.exact.get(i);
+    if (isBot(a) || isBot(b) || (a.f | b.f) & (BIG | SYM) || made.some(x => c.vals[x.a[0].id].o.length)) return null;
+    return V.quotient(V.toNumber(a), V.toNumber(b), from);
   }
   binary(op, a, b) {
     if (isBot(a) || isBot(b)) return BOT;

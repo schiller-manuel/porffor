@@ -1,6 +1,6 @@
 // functions as SSA graphs (Braun et al.)
 import { HOLE, keyOf } from './interp.js';
-import { nameOf } from './value.js';
+import { nameOf, MAX_INT } from './value.js';
 import { tests } from './tests.js';
 import { makesFunctions, isIntrinsic, isRaw, TRANSPARENT } from '../syntax/scope.js';
 // run nothing of the program
@@ -58,6 +58,25 @@ const isNum = t => t?.type === TYPES.number, isText = t => !!t && (t.text || t.t
 const SAME = { __proto__: null, __ecma262_ToNumber: isNum, __ecma262_ToNumeric: t => isNum(t) || t?.type === TYPES.bigint, __ecma262_ToString: isText, __ecma262_ToPropertyKey: t => isText(t) || t?.type === TYPES.symbol, __ecma262_ToObject: t => t?.ir === 'jsval' && t.type === TYPES.array };
 // captured, but only changed in the function it belongs to: known there as well as if it weren't
 export const isSteady = (b, fn) => !fn.library && b.captured && !b.kept && !b.inTry && !b.early && !b.before && !b.far && b.scope.func === fn && !fn.async && !fn.generator;
+
+const under = v => { while (v.op === 'refine' || v.op === 'tdz') v = v.a[0]; return v; };
+// the value itself, also where branches that leave it alone meet
+const itself = v => {
+  v = under(v);
+  if (v.op !== 'phi') return v;
+  const seen = new Set([ v ]);
+  let same = null;
+  for (const phi of seen) {
+    if (!phi.a.length || seen.size > 16) return v;
+    for (let x of phi.a) {
+      x = under(x);
+      if (x.op === 'phi') seen.add(x);
+        else if (same && x !== same) return v;
+        else same = x;
+    }
+  }
+  return same ?? v;
+};
 
 export default (fn, body, rootScope) => {
   let blocks = [], cur, passed; // all its arguments
@@ -1022,23 +1041,7 @@ export default (fn, body, rootScope) => {
     branch(v, t, f);
     for (const side of [ t, f ]) { start(side); learn(node, v, side === t); jump(side === t ? T : F); }
   };
-  // the value itself, also where branches that leave it alone meet
-  const bare = v => {
-    while (v.op === 'refine' || v.op === 'tdz') v = v.a[0];
-    if (v.op !== 'phi' || lib) return v;
-    const seen = new Set([ v ]);
-    let same = null;
-    for (const phi of seen) {
-      if (!phi.a.length || seen.size > 16) return v;
-      for (let x of phi.a) {
-        while (x.op === 'refine' || x.op === 'tdz') x = x.a[0];
-        if (x.op === 'phi') seen.add(x);
-          else if (same && x !== same) return v;
-          else same = x;
-      }
-    }
-    return same ?? v;
-  };
+  const bare = v => lib ? under(v) : itself(v);
   const read1 = (node, v) => {
     const b = node._b;
     return b && (!inEnv(b) || steady(b)) && (read(b) === v || !lib && bare(read(b)) === bare(v));
@@ -1512,6 +1515,7 @@ export default (fn, body, rootScope) => {
   if (!cur.last() || !isTerm(cur.last().op)) ret(undef());
 
   const ssa = finish(blocks, guards, read, unset);
+  if (!lib && ssa.ops.has('bin')) exactly(ssa);
   // inline c looks at what its variables are given
   if (!lib && !ssa.ops.has('rawc')) {
     tests(fn);
@@ -1689,7 +1693,70 @@ const finish = (blocks, guards, read, unset) => {
     const { a } = x;
     for (let n = 0; n < a.length; n++) if (n === 0 || a.indexOf(a[n]) === n) { const y = a[n]; if (y.uses === NONE) y.uses = [ x ]; else y.uses.push(x); }
   }
-  return { blocks: order, instrs, ops, edges, none, maybe, unset, makes: undefined, scopes: undefined, looped: undefined, checked: undefined, sees: undefined, calls: undefined, tries: undefined, own: undefined, unsets: undefined };
+  return { blocks: order, instrs, ops, edges, none, maybe, unset, makes: undefined, scopes: undefined, looped: undefined, checked: undefined, sees: undefined, calls: undefined, tries: undefined, own: undefined, unsets: undefined, exact: null, wakes: null };
+};
+
+const number = v => v.op === 'const' && typeof v.x === 'number' ? v.x : null;
+// v being true, or false, says that dividing x by that leaves nothing, for whole numbers from there on or, without from, for any x
+const divides = (v, yes) => {
+  v = under(v);
+  if (v.op === 'un' && v.x === '!') return divides(v.a[0], !yes);
+  if (v.op !== 'bin') return null;
+  // NaN is no 0, but it's false as well
+  let left = v, zero = !yes, to = 0, from = -MAX_INT;
+  if (/^[=!]==?$/.test(v.x)) {
+    const k = v.a.findIndex(x => number(x) !== null), same = (v.x[0] === '=') === yes;
+    if (k < 0) return null;
+    left = itself(v.a[1 - k]);
+    to = number(v.a[k]);
+    if (to === 0) { zero = same; from = null; } else zero = to === 1 && !same;
+  }
+  if (!zero || left.op !== 'bin') return null;
+  if (left.x === '%') {
+    const [ x, by ] = left.a;
+    return to === 0 ? { x, by, from } : Math.abs(number(by)) === 2 ? { x, by, from: 0 } : null;
+  }
+  const n = left.x === '&' ? left.a.findIndex(x => number(x) !== null) : -1, mask = n < 0 ? 0 : number(left.a[n]);
+  let by = 1;
+  while (mask & by && by < 2 ** 30) by *= 2;
+  return by > 1 && (to === 0 || mask === 1) ? { x: left.a[1 - n], by, from: -MAX_INT } : null;
+};
+// whether all ways to b go through s
+const through = (s, b) => {
+  const seen = new Set([ s ]), work = [ b ];
+  while (work.length) {
+    const x = work.pop();
+    if (seen.has(x)) continue;
+    if (!x.preds.length) return false;
+    seen.add(x);
+    work.push(...x.preds);
+  }
+  return true;
+};
+// divisions that leave nothing, because that was asked before, as in n % 2 === 0 ? n / 2 : 3 * n + 1
+const exactly = ssa => {
+  const all = ssa.instrs.filter(i => i.op === 'bin' && i.x === '/'), told = [];
+  if (!all.length) return;
+  for (const b of ssa.blocks) {
+    const last = b.last();
+    if (last.op === 'br') b.succs.forEach((s, n) => { const x = s.preds.length === 1 && divides(last.a[0], n === 0); if (x) told.push({ s, ...x }); });
+  }
+  for (const i of all) {
+    let made; // conversions on the way: those of objects can give something else each time
+    const plain = v => { for (;;) { v = itself(v); if (v.op !== 'toprim') return v; made.push(v); v = v.a[0]; } };
+    const same = (x, y, by) => {
+      made = [];
+      const d = number(i.a[1]), n = typeof by === 'number' ? by : number(by);
+      return plain(x) === plain(y) && (d === null ? typeof by !== 'number' && plain(i.a[1]) === plain(by) : d !== 0 && !!n && n % d === 0);
+    };
+    made = [];
+    // (n - n % d) / d
+    const less = plain(i.a[0]), rest = less.op === 'bin' && less.x === '-' ? plain(less.a[1]) : less;
+    const from = rest !== less && rest.op === 'bin' && rest.x === '%' && same(less.a[0], ...rest.a) ? -MAX_INT : told.find(t => same(i.a[0], t.x, t.by) && through(t.s, i.b))?.from;
+    if (from === undefined) continue;
+    (ssa.exact ??= new Map()).set(i, { from, made });
+    for (const x of made) { const l = (ssa.wakes ??= new Map()).get(x); if (l) l.push(i); else ssa.wakes.set(x, [ i ]); }
+  }
 };
 
 // enclosing try blocks per instruction, outermost first

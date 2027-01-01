@@ -1528,6 +1528,11 @@ export class Body {
         if (!wide && x.av.lo === -(2 ** 31) && y.av.lo < 0) return { av, rep: 'i32', code: `(int)((i64)${x.code} % ${y.code})` };
         return { av, rep: wide ? 'i64' : 'i32', code: `(${wide}${x.code} % ${y.code})` };
       }
+      if (op === '/') {
+        // nothing is left
+        const k = Math.log2(constOf(y.av)?.v), wide = [ rep, x.rep, y.rep ].includes('i64') ? '(i64)' : '';
+        return { av, rep: wide ? 'i64' : 'i32', code: Number.isInteger(k) && k >= 0 ? `(${wide}${x.code} >> ${k})` : `(${wide}${x.code} / ${wide}${y.code})` };
+      }
       if (check) {
         const t = 'x' + this.temps++;
         this.line(`i64 ${t};`);
