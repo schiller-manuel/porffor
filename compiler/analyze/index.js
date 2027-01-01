@@ -1650,6 +1650,7 @@ export class Analysis {
     return l.find(c => this.rootEnv(c.home) === home) ?? null;
   }
   argsObject(fn) {
+    if (fn.argsObject) return;
     fn.argsObject = true;
     for (const c of this.perFn.get(fn)?.list ?? []) for (const r of c.ret.readers) this.push(r);
   }
