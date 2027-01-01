@@ -1655,6 +1655,7 @@ export const __Array_prototype_reverse = function (this: any): this {
       hi -= 8;
     }
 
+    Porffor.IR.gcBarrier(O, Porffor.TYPES.array);
     return O;
   }
 

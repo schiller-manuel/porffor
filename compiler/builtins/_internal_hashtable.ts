@@ -203,7 +203,6 @@ export const __Porffor_hashtableAppend = (container: any, key: any, hash: i32): 
   return index;
 };
 
-// called directly by weakmaps so the gc never sees them as maps
 export const __Porffor_hashtableSet = (container: any, key: any, value: any): void => {
   const vals: i32 = Porffor.IR.loadI32(container, 4);
   const valsArr: any[] = vals;
@@ -230,6 +229,41 @@ export const __Porffor_hashtableSet = (container: any, key: any, value: any): vo
   // push the value first so vals stays in sync if append compacts both arrays
   if (vals != 0) Porffor.array.fastPush(valsArr, value);
   __Porffor_hashtableAppend(container, key, hash);
+};
+
+// set of weakmaps and weaksets. the gc finds their arrays only through the container and skips values past the last
+// key, so both get room before either is pushed: then it can't run in between
+export const __Porffor_hashtableSetWeak = (container: any, key: any, value: any): void => {
+  const vals: i32 = Porffor.IR.loadI32(container, 4);
+  const valsArr: any[] = vals;
+  let index: i32 = __Porffor_hashtableLookup(container, key);
+
+  if (index == -1) {
+    const keys: any[] = Porffor.IR.loadI32(container, 0);
+    const len: i32 = keys.length + 1;
+
+    // each step can collect, and a minor gc misses what the one before stored unless a barrier came after it
+    if (vals != 0) {
+      if (len > Porffor.IR.loadI32(vals, 8)) {
+        __Porffor_array_ensure(vals, len);
+        Porffor.IR.gcBarrier(container, Porffor.type(container));
+      }
+    }
+    if (len > Porffor.IR.loadI32(keys, 8)) {
+      __Porffor_array_ensure(keys, len);
+      Porffor.IR.gcBarrier(container, Porffor.type(container));
+    }
+    if (vals != 0) {
+      // storing a bigint allocates it
+      Porffor.array.fastPush(valsArr, value);
+      Porffor.IR.gcBarrier(container, Porffor.type(container));
+    }
+    index = __Porffor_hashtableAppend(container, key, __Porffor_hashSvz(key));
+  } else if (vals != 0) valsArr[index] = value;
+
+  // minor gcs rescan from the lowest written entry
+  if (index < Porffor.IR.loadI32(container, 20)) Porffor.IR.storeI32(container, 20, index);
+  Porffor.IR.gcBarrier(container, Porffor.type(container));
 };
 
 export const __Porffor_hashtableTombstone = (container: any, key: any, index: any): void => {

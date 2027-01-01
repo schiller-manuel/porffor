@@ -365,6 +365,7 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
         if (y.match) y.asked = true;
         if (y.accessors) { a.loosen(y); continue; }
         if (a.now && !a.frozen) (y.enumerated ??= new Set()).add(a.now);
+        if (y.ctor && y.proto) a.field(y.proto, 'constructor'); // its name is printed
         a.ownFields(y);
         for (const f of y.fields.values()) look(a.read(f));
         for (const s of [ y.elem, y.extra ]) if (s) look(a.read(s));

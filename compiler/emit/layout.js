@@ -74,6 +74,7 @@ export const signedZeros = a => {
     if (c.nodes[i.id]?.general) from(c, i);
     if (i.op === 'callm') for (const [ , f ] of a.methods(c, c.vals[i.a[0].id], i.x.key)) if (f.o?.some(x => SINKS.has(x.native) || PRINTS.test(x.native))) { from(c, i); if (f.o.some(x => PRINTS.test(x.native))) for (const y of i.a.slice(1)) printed(c.vals[y.id]); }
     if (i.op === 'call' && c.vals[i.a[0].id].o?.some(x => SINKS.has(x.native))) from(c, i);
+    if (i.op === 'callspread' && c.vals[i.a[0].id].o?.some(x => PRINTS.test(x.native))) printed(c.vals[i.a[2].id]);
   }
   for (let more = true; more;) {
     while (work.length) from(where.pop(), work.pop());
@@ -225,6 +226,7 @@ export class Layout {
           }
           break;
         }
+        case 'callspread': if (v(0).o.some(x => PRINTS.test(x.native))) this.printed(v(2)); break;
         case 'rt':
           if (i.x.name === 'superget' && constOf(v(2))) readField(v(0).o.flatMap(x => a.protosOf(x) ?? []), String(constOf(v(2)).v), r);
           break;

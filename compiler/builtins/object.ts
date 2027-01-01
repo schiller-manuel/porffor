@@ -1203,10 +1203,7 @@ export const __Porffor_object_rest = (dst: object, src: any, ...blocklist: any[]
     for (let n: i32 = 0; n < size; n++) {
       if ((__Porffor_object_slotFlags(src, n) & 0b0100) == 0) continue; // not enumerable
 
-      // if key is a symbol skip it, matching __Object_keys
       const key: any = __Porffor_object_slotKey(src, n);
-      if (Porffor.type(key) == Porffor.TYPES.symbol) continue;
-
       let blocked: boolean = false;
       for (let i: i32 = 0; i < blocklistLen; i++) {
         if (blocklist[i] === key) {

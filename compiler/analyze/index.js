@@ -4,7 +4,7 @@ import { HObj, HOLE, FLAGS } from './interp.js';
 import build, { TDZ as UNSET, reaching, tries } from './build.js';
 import * as V from './value.js';
 import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, NIL, ANY, OBJECT, PRIMITIVE, UNDEF, NULL, STRING, BOOLEAN, LENGTH, join, objOf, constAV, constOf, isBot, isPrivate, isSymbolName, symbolName } from './value.js';
-import { nativeCall, generalCall, SPREADS } from './natives.js';
+import { nativeCall, generalCall, SPREADS, PRINTS } from './natives.js';
 import { COLLECTIONS, covers, instance } from './inline.js';
 import { methodOfAny, fails, pairs, quiet, converts, taken } from './effects.js';
 import { ERRORS } from './realm.js';
@@ -84,7 +84,7 @@ export class Cls {
     this.protoSlot = null; // for prototypes only known at runtime
     this.owner = null; // the class or version it is only there for
     // all are set here so objects have one shape
-    this.linked = this.symbols = this.listed = this.named = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.stored = this.printed = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.going = false;
+    this.linked = this.symbols = this.listed = this.named = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.going = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = undefined;
     this.how = this.callers = this.callable = this.bound = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.pairsAt = this.more = this.maker = this.value = undefined;
@@ -550,9 +550,9 @@ export class Analysis {
     if (c.realm || c.leaked || c.opened) return;
     c.opened = true;
     this.expose(c);
-    if (!known(c)) return;
+    if (!known(c) && c.kind !== 'host') return;
     for (const f of c.fields.values()) for (const s of [ f, f.getter, f.setter ]) if (s) this.openSlot(s);
-    for (const s of [ c.elem, c.extra ]) if (s) this.openSlot(s);
+    for (const s of [ c.elem, c.extra, c.held, c.kept ]) if (s) this.openSlot(s);
   }
   openSlot(s) {
     if (s.open) return;
@@ -940,8 +940,8 @@ export class Analysis {
       if (!s) CODE.set(fn, s = build(fn, body, this.root.scope));
       this.ssas.set(fn, s);
       this.programSize += s.instrs.length;
-      fn.argsObject ??= s.ops.has('arguments') && s.instrs.some(i => i.op === 'arguments' && i.uses.some(u => !(u.op === 'getprop' && u.x === 'length' || u.op === 'getelem' && u.a[1] !== i ||
-        u.op === 'callm' && u.x.key === 'apply' && u.a[2] === i && u.a[0] !== i && u.a[1] !== i)));
+      fn.argsObject ??= s.ops.has('arguments') && (fn.rest !== null || fn.async || fn.generator || s.instrs.some(i => i.op === 'arguments' && i.uses.some(u => !(u.op === 'getprop' && u.x === 'length' || u.op === 'getelem' && u.a[1] !== i ||
+        u.op === 'callm' && u.x.key === 'apply' && u.a[2] === i && u.a[0] !== i && u.a[1] !== i))));
     }
     return s;
   }
@@ -1779,6 +1779,8 @@ export class Analysis {
           r = all.reduce((x, y) => join(x, y), r);
           list = list.filter(x => !rest.includes(x));
         }
+        // only the native apply takes arguments without an object
+        if (args[1]?.f === ARGS && !args[1].o.length && list.some(([ , f ]) => f.o.some(x => x.native !== 'Function.prototype.apply'))) { this.argsObject(c.fn); return BOT; }
         for (const [ recv, f ] of list) r = join(r, this.invoke(c, i, f, recv, args, i.a.slice(1).map(litOf)));
         return r;
       }
@@ -2019,8 +2021,10 @@ export class Analysis {
     if (o === this.watched) throw SHARED;
     const from = out.length;
     const hides = k => out.includes(k) || hidden.has(k) || isPrivate(k) || isSymbolName(k);
-    for (const x of o.insts) for (const [ k, q ] of x.props) if ((q.e || own === 'all') && !hides(k)) { if (q.at) return null; out.push(k); }
-    if (o.keys) for (const k of o.keys) if (!hides(k)) out.push(k);
+    if (!o.ranked) {
+      for (const x of o.insts) for (const [ k, q ] of x.props) if ((q.e || own === 'all') && !hides(k)) { if (q.at) return null; out.push(k); }
+      if (o.keys) for (const k of o.keys) if (!hides(k)) out.push(k);
+    }
     for (const [ k, f ] of o.fields) if (f.exists && (f.e || own === 'all') && !hides(k)) {
       if (o.realm && f.absent) { o.listed = true; (o.enumerated ??= new Set()).add(this.now); return null; }
       out.push(k);
@@ -3263,6 +3267,7 @@ export class Analysis {
       const one = objOf(x, x.single);
       if (x.kind === 'native') {
         if (SPREADS.has(x.native) && !isBot(e)) r = join(r, nativeCall(this, c, i, x.native, thisv, [ e, e ], false));
+          else if (PRINTS.test(x.native) && f.o.length === 1 && !f.f && !list.f) r = join(r, nativeCall(this, c, i, x.native, thisv, [ list ], false));
           else { this.escape(list); r = join(r, this.callUnknown([ thisv ])); }
         continue;
       }
@@ -3279,13 +3284,22 @@ export class Analysis {
   }
 }
 
+const ADDS = new Set([ 'setprop', 'setelem', 'defprop', 'defmethod', 'rt' ]);
 // finds fields and variables that can be read before they are set
 const checkInit = a => {
   const found = new Set();
   const runs = new Map();
   const all = null; // every field set
-  const meet = (x, y) => x === all ? y : y === all ? x : new Set([ ...x ].filter(k => y.has(k)));
-  const same = (x, y) => x === y || (x !== all && y !== all && x.size === y.size);
+  // fields that can be there, with whether they surely are
+  const meet = (x, y) => {
+    if (x === all || y === all) return x === all ? y : x;
+    const r = new Map();
+    for (const [ k, sure ] of x) r.set(k, sure && y.get(k) === true);
+    for (const k of y.keys()) if (!r.has(k)) r.set(k, false);
+    return r;
+  };
+  const sure = x => { let n = 0; for (const v of x.values()) n += +v; return n; };
+  const same = (x, y) => x === y || (x !== all && y !== all && x.size === y.size && sure(x) === sure(y));
 
   // how a function leaves the fields of the this it constructs
   const analyze = (c, cls, before) => {
@@ -3307,7 +3321,32 @@ const checkInit = a => {
     return run.after;
   };
   const absent = (cls, k) => found.add(cls.key + '.' + k);
-  const escape = (cls, set) => { for (const [ k, f ] of cls.fields) if (f.exists && set !== all && !set.has(k)) absent(cls, k); };
+  // for classes that get gone through: what is there before a field is added, what is there before one of another class is
+  // copied into it, and who added fields
+  const fronts = new Map(), copied = new Map(), followed = new Set();
+  const note = (map, cls, k, set) => {
+    if (!cls.enumerated || !isTyped(cls)) return;
+    let m = map.get(cls);
+    if (!m) map.set(cls, m = new Map());
+    m.set(k, meet(m.get(k) ?? all, set));
+  };
+  const add = (cls, set, k) => {
+    if (set === all || set.get(k)) return set;
+    note(fronts, cls, k, set);
+    return new Map(set).set(k, true);
+  };
+  const escape = (cls, set) => { for (const [ k, f ] of cls.fields) if (f.exists && set !== all && !set.get(k)) absent(cls, k); };
+  const spread = (cls, set, from) => {
+    const r = new Map(set);
+    for (const y of from.o) {
+      note(copied, cls, y, set);
+      for (const [ k, f ] of y.fields) if (f.exists && f.e !== false && !isPrivate(k) && !set.get(k)) {
+        note(fronts, cls, k, set);
+        r.set(k, !from.f && from.o.every(z => { const g = z.fields.get(k); return g?.exists && !g.absent && g.e !== false; }));
+      }
+    }
+    return r;
+  };
 
   // closures with the object can read it any time
   const construct = (list, cls, before) => {
@@ -3315,48 +3354,79 @@ const checkInit = a => {
     return list.map(t => t.custom === cls ? analyze(t, cls, before) : before).reduce(meet);
   };
 
-  const body = (c, cls, before) => {
-    const ssa = c.ssa, out = new Array(ssa.blocks.length).fill(undefined);
-    let after = all;
+  // a constructor returning another object, nobody gets this then
+  const replaces = (c, v) => {
+    const av = c.vals[(v.op === 'rt' && v.x.name === 'ctorret' ? v.a[0] : v).id];
+    return !(av.f & ~O) && (av.f !== 0 || av.o.length > 0);
+  };
+
+  // made: an object literal to follow instead of this
+  const body = (c, cls, before, made = null) => {
+    const ssa = c.ssa, out = new Array(ssa.blocks.length).fill(undefined), start = made ? made.b : ssa.blocks[0], ctor = !made && c.fn.cls && (c.fn.kind === 'constructor' || c.fn.kind === 'derived');
+    let after = all, parts = null;
     const isThis = new Set();
-    for (const x of ssa.instrs) if (x.op === 'this' || x.op === 'super' || x.op === 'superspread' || (x.op === 'refine' || x.op === 'tdz') && isThis.has(x.a[0])) isThis.add(x);
+    if (made) {
+      isThis.add(made);
+      parts = new Map([ [ start, new Set([ made ]) ] ]);
+      for (const x of isThis) for (const u of x.uses) {
+        if ((u.op === 'refine' || u.op === 'tdz') && u.a[0] === x) isThis.add(u);
+        if (parts.has(u.b)) parts.get(u.b).add(u); else parts.set(u.b, new Set([ u ]));
+      }
+      if (!ssa.places) {
+        ssa.places = new Int32Array(ssa.instrs.length); // 0 for phis
+        for (const b of ssa.blocks) b.ins.forEach((x, n) => { ssa.places[x.id] = n + 1; });
+      }
+      for (const [ b, l ] of parts) parts.set(b, [ ...l ].sort((x, y) => ssa.places[x.id] - ssa.places[y.id]));
+    } else for (const x of ssa.instrs) if (x.op === 'this' || x.op === 'super' || x.op === 'superspread' || (x.op === 'refine' || x.op === 'tdz') && isThis.has(x.a[0])) isThis.add(x);
     for (let changed = true, first = true; changed; first = false) {
       changed = false;
       for (const b of ssa.blocks) {
         if (!c.reach[b.id]) continue;
-        let s = b.id === 0 ? before : undefined;
+        let s = b === start ? before : undefined;
         b.preds.forEach((p, n) => {
           if (!c.edges[b.first + n] || out[p.id] === undefined) return;
           s = s === undefined ? out[p.id] : meet(s, out[p.id]);
         });
         if (s === undefined) continue;
-        for (const p of b.phis) if (p.a.some(x => isThis.has(x))) escape(cls, s);
-        for (const x of b.ins) {
+        // it can be thrown after anything in the try block
+        if (cls.enumerated && s !== all && b.preds.some(p => p.succs[1] === b && p.ins.at(-1)?.op === 'trypush')) s = new Map([ ...[ ...cls.fields.keys() ].map(k => [ k, false ]), ...s ]);
+        if (!made) for (const p of b.phis) if (p.a.some(x => isThis.has(x))) escape(cls, s);
+        for (const x of parts ? parts.get(b) ?? EMPTY : b.ins) {
+          if (x === made) { s = new Map(x.x.keys.map(k => [ k, true ])); continue; }
           const uses = x.a.some(y => isThis.has(y));
-          if (x.op === 'super' || x.op === 'superspread') {
+          if (!made && (x.op === 'super' || x.op === 'superspread')) {
             const parent = c.vals[x.a[0].id], made = c.vals[x.id], list = x.op === 'superspread' ? c.vals[x.a[2].id] : null;
             if (parent.f || made.f || made.o.length !== 1 || made.o[0] !== cls || !parent.o.every(f => f.kind === 'func' && f.fn.constructs) || list && !list.o.every(isTyped)) { escape(cls, s); continue; }
             const args = list ? a.manyArgs(parent, list.o.reduce((r, y) => join(r, a.read(y.elem)), UNDEF)) : x.a.slice(2).map(y => c.vals[y.id]);
             s = construct(parent.o.map(f => a.cloneFor(f, made, args.length, null, false, args)), cls, s);
             continue;
           }
-          if (x.op === 'ret') { after = meet(after, s); if (uses) continue; }
+          if (x.op === 'ret' && !(ctor && !isThis.has(x.a[0]) && replaces(c, x.a[0]))) { after = meet(after, s); if (uses && !made) continue; }
           if (!uses) continue;
           switch (x.op) {
             case 'refine': case 'tdz': case 'typeof': case 'instanceof': case 'br': case 'un': continue;
-            case 'rt': if (x.x.name === 'ctorret') continue; break;
-            case 'bin': if (x.x.length > 1 && x.x[1] === '=') continue; break;
-            case 'getprop': if (s !== all && !s.has(x.x)) absent(cls, x.x); continue;
-            case 'setprop':
-              if (isThis.has(x.a[1])) escape(cls, s);
-              if (isThis.has(x.a[0]) && s !== all && !s.has(x.x)) s = new Set(s).add(x.x);
+            case 'rt': case 'defmethod': {
+              const name = x.op === 'rt' ? x.x.name : '';
+              if (name === 'ctorret') continue;
+              // parts of a literal
+              if (!isThis.has(x.a[0]) || x.a.lastIndexOf(x.a[0]) || s === all) break;
+              if (name === 'objspread') { followed.add(a.node(c, x)); s = spread(cls, s, c.vals[x.a[1].id]); continue; }
+              const v = name === 'defelem' || name === 'defmethod' ? c.vals[x.a[1].id] : null, k = v ? v.sym ? symbolName(v.sym) : constOf(v)?.v : name ? undefined : x.x.key;
+              if (typeof k !== 'string' || /^\d/.test(k)) break;
+              followed.add(a.node(c, x));
+              s = add(cls, s, k);
               continue;
+            }
+            case 'bin': if (x.x.length > 1 && x.x[1] === '=') continue; break;
+            case 'getprop': if (s !== all && !s.get(x.x)) absent(cls, x.x); continue;
+            case 'setprop':
             // declared fields
             case 'defprop':
               if (isThis.has(x.a[1])) escape(cls, s);
-              if (isThis.has(x.a[0]) && s !== all && !s.has(x.x)) s = new Set(s).add(x.x);
+              if (isThis.has(x.a[0])) { followed.add(a.node(c, x)); s = add(cls, s, x.x); }
               continue;
             case 'callm': case 'call': {
+              if (made) break;
               const from = x.op === 'callm' ? 0 : 1;
               let targets = [], ok = true;
               const args = x.a.slice(from + 1).map(y => c.vals[y.id]);
@@ -3382,7 +3452,7 @@ const checkInit = a => {
               };
               const o = c.vals[x.a[0].id];
               if (x.op === 'callm') {
-                if (isThis.has(x.a[0]) && s !== all && !s.has(x.x.key) && a.field(cls, x.x.key).exists) absent(cls, x.x.key);
+                if (isThis.has(x.a[0]) && s !== all && !s.get(x.x.key) && a.field(cls, x.x.key).exists) absent(cls, x.x.key);
                 for (const [ recv, f ] of a.methods(c, o, x.x.key)) add(f, recv, isThis.has(x.a[0]), args, passed, literal);
               } else add(o, c.vals[x.a[1].id], isThis.has(x.a[1]), args, passed, literal);
               if (!ok || isThis.has(x.a[0]) && x.op === 'call') { escape(cls, s); continue; }
@@ -3391,7 +3461,11 @@ const checkInit = a => {
                 const q = analyze(t, cls, s);
                 r = r === undefined ? q : meet(r, q);
               }
-              if (targets.length && r !== undefined) s = r === all ? s : new Set([ ...(s ?? []), ...r ]);
+              if (targets.length && r !== undefined && r !== all) {
+                const t = new Map(s ?? []);
+                for (const [ k, v ] of r) t.set(k, v || t.get(k) === true);
+                s = t;
+              }
               continue;
             }
           }
@@ -3414,19 +3488,73 @@ const checkInit = a => {
         const cls = a.constructed(f, c, x);
         if (cls.leaked) continue;
         const t = a.cloneFor(f, objOf(cls), x.a.length - 1, x.a.slice(1).map(litOf), false, x.a.slice(1).map(y => c.vals[y.id]));
-        const after = construct([ t ], cls, new Set());
+        const after = construct([ t ], cls, new Map());
         if (after !== all) escape(cls, after);
       }
     } else if (x.op === 'object') {
-      const cls = a.siteCls('object', x.x.node, a.realm.ObjectPrototype), keys = new Set(x.x.keys);
-      for (const u of x.uses) {
-        const from = u.op === 'rt' && u.x.name === 'objspread' && u.a[0] === x && u.b === x.b ? c.vals[u.a[1].id] : null;
-        if (from && !from.f && from.o.length) for (const f of from.o[0].fields.values()) if (from.o.every(y => { const g = y.fields.get(f.name); return g?.exists && !g.absent && g.e !== false; })) keys.add(f.name);
-      }
-      if (!cls.leaked) escape(cls, keys);
+      const cls = a.siteCls('object', x.x.node, a.realm.ObjectPrototype);
+      if (cls.leaked) continue;
+      if (x.uses.some(u => u.a[0] === x && (u.op === 'rt' || u.op === 'defprop' || u.op === 'defmethod' || u.op === 'setprop' && !x.x.keys.includes(u.x)))) body(c, cls, all, x);
+        else escape(cls, new Map(x.x.keys.map(k => [ k, true ])));
     }
   }
-  for (const c of a.classes) if (c.kind === 'object' && !c.leaked && c.key?.startsWith('object ') && !c.ctor && !c.keys) escape(c, new Set());
+  for (const c of a.classes) if (c.kind === 'object' && !c.leaked && c.key?.startsWith('object ') && !c.ctor && !c.keys) escape(c, new Map());
+
+  // objects list their keys in the order they got them, all of one class have to agree on it
+  const follows = n => followed.has(n) || n.c.cls?.how !== undefined && [ ...n.c.cls.callers ].every(x => x.c.dropped || follows(x));
+  const listed = c => c.enumerated && isTyped(c);
+  // list: one class, or several that are copied into each other
+  const order = list => {
+    const before = new Map(), all = new Map(), l = [], placed = new Map();
+    let needed = false;
+    const row = names => { let p; for (const k of names) if (before.has(k)) { if (p !== undefined) before.get(k).add(p); p = k; } };
+    for (const c of list) {
+      a.ownFields(c);
+      all.set(c, [ ...c.fields.values() ].filter(f => f.exists && !isPrivate(f.name) && !isSymbolName(f.name) && !/^(0|[1-9]\d*)$/.test(f.name)));
+      for (const f of all.get(c)) before.set(f.name, new Set());
+    }
+    const added = (f, by = () => true) => f.writers && [ ...f.writers ].some(n => !n.c.dropped && ADDS.has(n.i.op) && by(n));
+    for (const [ c, fields ] of all) {
+      const later = fields.filter(f => (f.absent || found.has(c.key + '.' + f.name)) && added(f, n => !follows(n))), m = fronts.get(c);
+      if (m || later.length || c.deleted || c.insts.length > 1) needed = true;
+      for (const o of c.insts) row(o.props.keys());
+      if (c.keys) row(c.keys);
+      for (const [ y, set ] of copied.get(c) ?? EMPTY) if (!all.has(y)) row((a.keysOf(y, [], true) ?? EMPTY).filter(k => !set.get(k)));
+      if (m) for (const [ k, set ] of m) if (before.has(k)) for (const [ p, sure ] of set) if (p !== k && before.has(p) && (sure || !m.get(p)?.get(k))) before.get(k).add(p);
+      for (const f of later) for (const { name } of fields) if (name !== f.name) before.get(f.name).add(name);
+    }
+    if (!needed) return;
+    const place = k => {
+      if (placed.has(k)) return placed.get(k);
+      placed.set(k, false);
+      for (const p of before.get(k)) if (!place(p)) return false;
+      placed.set(k, true);
+      l.push(k);
+      return true;
+    };
+    // set again after it was deleted
+    const moves = (c, fields) => c.deleted && fields.length > 1 && fields.some(f => (c.deleted.has(null) || c.deleted.has(f.name)) && added(f));
+    const right = [ ...before.keys() ].every(place);
+    for (const [ c, fields ] of all) {
+      c.ranked = right && !moves(c, fields);
+      if (!c.ranked) { a.expose(c); continue; }
+      for (const k of l) { const f = c.fields.get(k); if (f?.exists) { c.fields.delete(k); c.fields.set(k, f); } }
+    }
+  };
+  const seen = new Map(), stack = [];
+  const visit = c => {
+    const at = seen.size;
+    let low = at;
+    seen.set(c, at);
+    stack.push(c);
+    for (const y of copied.get(c)?.keys() ?? EMPTY) if (listed(y)) low = Math.min(low, seen.get(y) ?? visit(y));
+    if (low !== at) return low;
+    const list = stack.splice(stack.indexOf(c));
+    for (const x of list) seen.set(x, Infinity);
+    order(list);
+    return Infinity;
+  };
+  for (const c of a.classes) if (listed(c) && !seen.has(c)) visit(c);
 
   return found;
 };
@@ -3594,10 +3722,10 @@ const understand = (a, it, root) => {
     while (a.alike()) { a.settleAll(); a.sweep(); }
   }
   for (;;) {
-    const found = checkInit(a);
+    const exposed = a.loosenings, found = checkInit(a);
     checkVars(a, found);
     const fresh = [ ...found ].filter(k => !absent.has(k));
-    if (!fresh.length) return a;
+    if (!fresh.length && a.loosenings === exposed) return a;
     for (const k of fresh) absent.add(k);
     a.addAbsent(new Set(fresh));
     a.settleAll();

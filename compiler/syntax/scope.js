@@ -524,6 +524,14 @@ export default (program, { module = false, outside = null, shared = null } = {})
     } catch (e) { return failed(node, e); }
   };
 
+  // nothing can call the functions of a literal before the variable has it
+  const held = node => {
+    if (isFunc(node)) { if (node._f) node._f.made = refs.length; }
+      else if (node?.type === 'ObjectExpression') for (const x of node.properties) held(x.value);
+      else if (node?.type === 'ArrayExpression') node.elements.forEach(held);
+      else if (node?.type === 'ConditionalExpression') { held(node.consequent); held(node.alternate); }
+  };
+
   // tries: how many try blocks of this function are around the node
   const visit = (node, scope, f, tries) => {
     // without any of these there are no BigInts
@@ -618,8 +626,10 @@ export default (program, { module = false, outside = null, shared = null } = {})
         for (const d of node.declarations) {
           if (d.init) visit(d.init, node._init === undefined ? scope : wrapped(node._init), f, tries);
           d.id._set = d.init ?? (node._loopLeft ? null : UNSET);
-          if (d.id.type === 'Identifier') refs.push([ d.id, scope, f, d.init != null || node._loopLeft || node.kind !== 'var', tries, true ]);
-            else pattern(d.id, scope, f, tries, true);
+          if (d.id.type === 'Identifier') {
+            refs.push([ d.id, scope, f, d.init != null || node._loopLeft || node.kind !== 'var', tries, true ]);
+            if (d.init) held(d.init);
+          } else pattern(d.id, scope, f, tries, true);
         }
         return;
 
@@ -857,7 +867,7 @@ export default (program, { module = false, outside = null, shared = null } = {})
   // used before their declaration, by functions running before it, or in another case
   for (const [ node, b, f, n ] of lexicals) {
     const outer = b.scope.func, k = f === outer ? null : direct(f, outer);
-    const early = b.scope.cases || (b === b.scope.node._inner ? !k || k.cls !== b.scope.node : !((k ? k.made : n) > b.set));
+    const early = b.scope.cases || (b === b.scope.node._inner ? !k || k.cls !== b.scope.node : !((k ? k.made : n) >= b.set));
     if (early) { b.early = true; node._early = true; }
   }
   return root;
