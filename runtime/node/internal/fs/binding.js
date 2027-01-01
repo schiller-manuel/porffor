@@ -3,7 +3,7 @@ import '../../c-helpers.js';
 import { Buffer } from '../../buffer.js';
 import { nextTick } from '../loop.js';
 import { register, release } from '../uv.js';
-import { adoptBytes, adoptString, errnoError } from '../bytes.js';
+import { adoptBytes, adoptString, errnoError, byteSize, bytesOf } from '../bytes.js';
 import { errInvalidArgType, errOutOfRange, systemError } from '../errors.js';
 import { parseFileMode, validateBuffer, validateInteger } from '../validators.js';
 import { StatFs, constants, getValidatedFd, getValidatedPath, statsFrom, stringToFlags, toUnixTimestamp } from './utils.js';
@@ -271,7 +271,7 @@ const newOp = (kind, path, path2, fd = -1, flags = 0, mode = 0) => {
 };
 
 const setBuffer = (op, view, pos) => {
-  const len = view.byteLength;
+  const len = byteSize(view);
   Porffor.c`{
   porf_fs_op *o = (porf_fs_op*)(u64)porf_jv_val(${op});
   o->buf.base = porf_node_u8(${view});
@@ -283,7 +283,7 @@ const setBuffer = (op, view, pos) => {
 };
 
 const addBuffer = (op, view) => {
-  const len = view.byteLength;
+  const len = byteSize(view);
   Porffor.c`{
   porf_fs_op *o = (porf_fs_op*)(u64)porf_jv_val(${op});
   uv_buf_t *buf = &o->bufs[o->nbufs++];
@@ -502,7 +502,7 @@ const none = () => {};
 // the op only points into view, so the callback keeps it alive
 const holding = (cb, view) => cb && ((err, value) => cb(err, value, view));
 
-const toBytes = view => view instanceof Uint8Array ? view : new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+const toBytes = view => view instanceof Uint8Array ? view : bytesOf(view);
 
 // length bytes of buffer from offset, by default the rest of it
 const bufferRange = (buffer, offset, length) => {

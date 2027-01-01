@@ -505,7 +505,7 @@ export const generalCall = (a, c, i, name, thisv, args, isNew) => {
   a.callUnknown(!isNew && (sets || LOOKS.test(name)) ? given.map((v, k) => sets && !k ? v : a.lend(v, sets || name === 'Object.create')) : given);
   if (/^Proxy(\.revocable)?$/.test(name)) a.answersAll();
   if (/^(Object\.(defineProperty|fromEntries)|Reflect\.(defineProperty|set)|Proxy)$/.test(name)) a.renamed(args.length > 1 && name !== 'Proxy' ? args[1] : STRING, args[2] ?? ANY);
-  if (name === 'Reflect.deleteProperty' && args.length > 1) { const k = args[1].sym ? V.symbolName(args[1].sym) : constOf(args[1])?.v; for (const x of args[0].o) a.removes(x, k == null ? null : String(k)); }
+  if (name === 'Reflect.deleteProperty' && args.length > 1) { const k = args[1].sym ? V.symbolName(args[1].sym) : constOf(args[1])?.v; for (const x of args[0].o) a.removes(x, k == null ? null : String(k)); if (args[0].f & O && k != null) a.overlay(String(k), UNDEF); }
   if (/^(Object\.definePropert(y|ies)|Reflect\.(define|delete)Property)$/.test(name) && args.length) a.renamesFn(args[0], name.endsWith('ies') ? null : args[1]);
   const half = /^Object\.prototype\.__define[GS]etter__$/.test(name);
   if (half) a.strew(args[0] ?? V.STRING, V.ANY);
@@ -513,7 +513,10 @@ export const generalCall = (a, c, i, name, thisv, args, isNew) => {
     const [ to, at ] = half ? [ thisv, args[0] ] : [ name === 'Reflect.set' && args[3] || args[0], args[1] ], own = to.o.filter(x => x.realm), k = /ies$|assign$/.test(name) ? null : at.sym ? { v: V.symbolName(at.sym) } : constOf(at);
     const unknown = to.f & O || to.o.some(x => x.kind !== 'object' && !x.realm);
     if (at.sym) a.defines(V.symbolName(at.sym));
-    if (unknown) if (typeof k?.v === 'string') a.writeName(k.v, V.ANY); else a.strew(k ? at : V.ANY, V.ANY);
+    if (unknown) {
+      if (typeof k?.v === 'string') a.writeName(k.v, V.ANY); else a.strew(k ? at : V.ANY, V.ANY);
+      if (!/assign$|set$/.test(name) || args.length > 3) a.overlay(typeof k?.v === 'string' ? k.v : null, V.ANY);
+    }
     if (typeof k?.v === 'string' || typeof k?.v === 'number') {
       const d = args[2], live = half || d && (d.f & O || d.o.some(c => c.fields.has('get') || c.fields.has('set')));
       for (const x of own) {

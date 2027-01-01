@@ -33,7 +33,7 @@ import bounds from './bounds.js';
 import spots from './spots.js';
 import pairs from './pairs.js';
 import callees from './callees.js';
-import changes from './changes.js';
+import changes, { sized } from './changes.js';
 import carry from './carry.js';
 import early from './early.js';
 import narrow from './narrow.js';
@@ -1178,7 +1178,7 @@ export class Body {
         case 'global': return this.isConst(i) && this.a.keepsGlobal(i.x.name ?? i.x);
         case 'un': return i.x === '!' || primitive(this.av(i.a[0]));
         case 'bin': return /^[!=]==$/.test(i.x) || i.a.every(x => primitive(this.av(x)));
-        case 'getprop': if (i.x === 'length' && buffers(this.av(i.a[0]))) return true; return typed(this.av(i.a[0])) && !this.accessible(this.av(i.a[0]), i.x);
+        case 'getprop': if (buffers(this.av(i.a[0])) && sized(this.a, this.av(i.a[0]), i.x)) return true; return typed(this.av(i.a[0])) && !this.accessible(this.av(i.a[0]), i.x);
         case 'setprop': return typed(this.av(i.a[0])) && !this.accessible(this.av(i.a[0]), i.x) && !this.arrays(this.av(i.a[0])).length;
         case 'getelem': case 'setelem': { if (hopes(i, set)) return true; const v = this.av(i.a[0]); if (buffers(v)) return !((k => k.f & ~(NUM | NZ | U) || k.o.length)(this.av(i.a[1]))) && (i.op === 'getelem' || (buffers(v).some(holdsBigs) ? onlyBig : primitive)(this.av(i.a[2]))); return !(v.f & S) && typed(v) && v.o.every(x => x.kind === 'array' && (isBot(x.extra.av) || (k => !(k.f & ~(NUM | NZ)) && !k.o.length)(this.av(i.a[1])))) && simple(this.av(i.a[1])); }
         case 'in': { const { f, o } = this.av(i.a[1]); return !f && o.length > 0 && o.every(x => x.kind === 'array' && isTyped(x)) && this.a.numbers(this.av(i.a[0])); }
@@ -1353,6 +1353,8 @@ export class Body {
     return { av: slot.av, rep: this.em.rep(slot), code: `M(${this.em.struct(slot)}, ${obj}, ${slot.off})` };
   }
   viewOf(i) { return this.views?.get(i.b)?.list.get(this.viewBase(i.op === 'rt' ? this.goesOver(i.a[0]).base : i.a[0], i)); }
+  // the one that has the length i asks for
+  countedBy(i) { const v = this.viewOf(i); return v && (!v.kind || this.getsOwn(this.av(i.a[0]), 'length')) ? v : null; }
   setViews(region, list = region.list) {
     return [ ...list.values() ].map(({ n, p, m, c, code, base, kind, hope, bytes, w }) => bytes ? this.bytesAt(base, n, p, w) : (code ??= kind ? null : this.baseVal(base).code, kind) ? `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0; if ((b >> 43) == (${hex(boxBits(this.em.hostType(kind)))} >> 43)) { const i32 l = BUFLEN(b); if (l > 0) { ${n} = (u32)l; ${p} = P(BUFELS(b), 0); } } }` : `if (${code} > 1) { ${n} = LEN(${code}); ${p} = P(ELS(${code}), 8);${m ? ` ${m} = arr_ints(ELS(${code}), ${n});` : ''}${c ? ` ${c} = CAP_ALONE(${code});` : ''} } else { ${n} = 0; ${p} = 0;${m ? ` ${m} = 0;` : ''}${c ? ` ${c} = 0;` : ''} }`).join(' ');
   }
@@ -1901,12 +1903,12 @@ export class Body {
     if (!this.isConst(i.a[0]) && this.hit(i.a[0])) return this.ofHit(i);
     let o = this.receiver(i, !isPrivate(key));
     if (isBot(o.av)) return;
-    const view = key === 'length' && this.used.has(i) && !this.known(i) ? this.viewOf(i) : null;
+    const view = key === 'length' && this.used.has(i) && !this.known(i) ? this.countedBy(i) : null;
     if (view && !view.bytes && (this.clean || !view.kind && !o.av.f)) {
       if (this.clean && !this.clean.steady && (view.kind || o.av.f)) this.line(`if (UNLIKELY(!${view.n})) ${this.fall(i)}`);
       return this.assign(i, { av: LENGTH, rep: 'i32', code: `(int)${view.n}` });
     }
-    if (key === 'length' && buffers(o.av)) {
+    if (key === 'length' && buffers(o.av) && this.getsOwn(o.av, key)) {
       if (!this.used.has(i) || this.known(i)) return;
       const n = this.temp('i32', `BUFLEN((u32)${this.em.conv(o, 'box')})`);
       this.line(`if (LIKELY(${n} >= 0)) {`);

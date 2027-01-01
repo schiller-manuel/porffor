@@ -45,6 +45,43 @@ export const __Porffor_typedArray_length = (ta: any): i32 => {
   return len < 0 ? 0 : len;
 };
 
+// whether looking up one of its sizes finds something of the program, which can have the same names or more. Node's Buffers
+// have an object of their own for their prototype. porf_plain_view: [epoch + 1, shape of such an object, its prototype]
+export const __Porffor_typedArray_hides = (ta: any): boolean => {
+  if (Porffor.comptime.flag\`sizes.replaced\`) return true;
+  const own: i32 = Porffor.IR.loadI32(ta, 12);
+  if (own == 0) return false;
+  let epoch: i32 = __Porffor_object_icEpoch() + 1;
+  let plain: i32 = 0;
+  Porffor.c\`{
+    const u8* const m = MEM + (u32)\${own};
+    \${plain} = porf_plain_view[0] == (u32)\${epoch} && porf_plain_view[1] == ((u32)m[5] << 16 | *(const u16*)(m + 6)) && porf_plain_view[2] == *(const u32*)(m + 8);
+  }\`;
+  if (plain != 0) return false;
+
+  const end: any = __Porffor_object_getHiddenPrototype(Porffor.type(ta));
+  let at: any = Porffor.as(own, Porffor.TYPES.object);
+  while (true) {
+    if (__Porffor_object_find(at, 'length', __Porffor_object_hash('length')) != 0) return true;
+    if (__Porffor_object_find(at, 'byteLength', __Porffor_object_hash('byteLength')) != 0) return true;
+    if (__Porffor_object_find(at, 'byteOffset', __Porffor_object_hash('byteOffset')) != 0) return true;
+    if (__Porffor_object_find(at, 'buffer', __Porffor_object_hash('buffer')) != 0) return true;
+    const next: any = __Porffor_object_getPrototype(at);
+    if (Porffor.fastOr(Porffor.type(next) == Porffor.TYPES.undefined, Porffor.IR.ptr(next) == Porffor.IR.ptr(end))) break;
+    if (Porffor.fastOr(Porffor.type(next) != Porffor.TYPES.object, Porffor.IR.ptr(next) == 0)) return true;
+    __Porffor_object_icFlagProto(next);
+    at = next;
+  }
+  if (Porffor.IR.loadU16(own, 6) == 0) return false;
+
+  epoch = __Porffor_object_icEpoch() + 1;
+  Porffor.c\`{
+    const u8* const m = MEM + (u32)\${own};
+    porf_plain_view[0] = (u32)\${epoch}; porf_plain_view[1] = (u32)m[5] << 16 | *(const u16*)(m + 6); porf_plain_view[2] = *(const u32*)(m + 8);
+  }\`;
+  return false;
+};
+
 export const __Porffor_typedArray_check = (ta: any): void => {
   const t: i32 = Porffor.type(ta);
   if (Porffor.fastOr(t < Porffor.TYPES.uint8clampedarray, t > Porffor.TYPES.float64array))

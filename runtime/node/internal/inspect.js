@@ -210,7 +210,7 @@ const formatArray = (ctx, value, recurseTimes) => {
 };
 
 const formatTypedArray = (ctx, value) => {
-  const length = value.length, max = Math.min(Math.max(0, ctx.maxArrayLength), length);
+  const length = __Porffor_typedArray_length(value), max = Math.min(Math.max(0, ctx.maxArrayLength), length);
   const output = [];
   for (let i = 0; i < max; i++) output.push(formatPrimitive(ctx.stylize, value[i], ctx));
   if (length > max) output.push(remainingText(length - max));
@@ -437,15 +437,18 @@ const formatRaw = (ctx, value, recurseTimes) => {
     extrasType = kArrayExtrasType;
     formatter = formatArray;
   } else if (types.isSet(value) || types.isMap(value)) {
-    const prefix = getPrefix(constructor, tag, types.isSet(value) ? 'Set' : 'Map', `(${value.size})`);
+    // like node, which only asks for a `size` of the program's own where it lists them
+    const set = types.isSet(value), size = set ? Porffor.callThis(__Set_prototype_size$get, value) : Porffor.callThis(__Map_prototype_size$get, value);
+    const prefix = getPrefix(constructor, tag, set ? 'Set' : 'Map', `(${size})`);
     keys = getKeys(value, ctx.showHidden);
-    formatter = types.isSet(value) ? formatSet : formatMap;
-    if (value.size === 0 && keys.length === 0) return `${prefix}{}`;
+    formatter = set ? formatSet : formatMap;
+    if (size === 0 && keys.length === 0) return `${prefix}{}`;
     braces = [ `${prefix}{`, '}' ];
   } else if (types.isTypedArray(value)) {
+    const length = __Porffor_typedArray_length(value);
     keys = getOwnNonIndexProperties(value, ctx.showHidden);
-    braces = [ `${getPrefix(constructor, tag, constructor === null ? value[Symbol.toStringTag] : '', `(${value.length})`)}[`, ']' ];
-    if (value.length === 0 && keys.length === 0) return `${braces[0]}]`;
+    braces = [ `${getPrefix(constructor, tag, constructor === null ? value[Symbol.toStringTag] : '', `(${length})`)}[`, ']' ];
+    if (length === 0 && keys.length === 0) return `${braces[0]}]`;
     formatter = formatTypedArray;
     extrasType = kArrayExtrasType;
   } else {

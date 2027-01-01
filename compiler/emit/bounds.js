@@ -94,7 +94,7 @@ export default B => {
       if (!whole(this.av(i))) return null;
       if (i.op === 'phi') { const x = origin(i); return x && sum(x); }
       if (bare(i) !== i || i.op === 'un' && i.x === '+') return sum(i.a[0]);
-      if (i.op === 'getprop' && i.x === 'length') { const v = clean && this.viewOf(i); return v && !v.bytes && !v.grows ? length(v, i.b) : null; }
+      if (i.op === 'getprop' && i.x === 'length') { const v = clean && this.countedBy(i); return v && !v.bytes && !v.grows ? length(v, i.b) : null; }
       if (i.op !== 'bin') return null;
       const x = sum(i.a[0]), y = sum(i.a[1]), by = constant(i.a[1]);
       if (!x || !y) return null;
@@ -323,7 +323,7 @@ export default B => {
     const work = [];
     for (const [ b, r ] of views) if (r.steady) for (const i of b.ins) {
       if (!this.v.vals[i.id]) continue;
-      if (i.op === 'getprop' && i.x === 'length' && this.used.has(i) && !this.known(i)) { const v = this.viewOf(i); if (v && !v.bytes && (v.kind || this.av(i.a[0]).f)) v.some = true; }
+      if (i.op === 'getprop' && i.x === 'length' && this.used.has(i) && !this.known(i)) { const v = this.countedBy(i); if (v && !v.bytes && (v.kind || this.av(i.a[0]).f)) v.some = true; }
       if (this.countedOver(i)) { const v = this.viewOf(i); if (v?.kind) v.some = true; }
       if (i.op === 'getelem' || i.op === 'setelem' || i.op === 'callm' && this.bytesOf(i)) {
         const v = this.viewOf(i), at = v && sum(i.a[1]);

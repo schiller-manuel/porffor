@@ -179,7 +179,9 @@ export default (Body, Emitter, typeOfAV) => {
       return this.result(piece(C.jsval, `porf_${kind}_get${kind === 'key' ? this.paired('get') : ''}(${from}, ${key})`), av);
     }
     if (k === 'length') return this.lengthAny(o, t, av);
-    if (k === 'size' && (t === TYPES.map || t === TYPES.set) && this.countsEntries(o, t)) {
+    const gets = GOTTEN.has(k) ? this.link.prototypeGetters(k) : [], of = t === null ? null : gets.find(x => typesOf(ownerOf(x)).some(y => TYPES[y] === t));
+    if (of && !this.getsOwn(o.av, k)) { this.asked(k, o, t); return this.getNamed(o, k, t, av); }
+    if (k === 'size' && (t === TYPES.map || t === TYPES.set)) {
       const p = this.temp('u32', `(u32)${this.em.conv(o, 'box')}`);
       return { av: LENGTH, rep: 'i32', code: `(*(i32*)(MEM + *(u32*)(MEM + ${p})) - *(i32*)(MEM + ${p} + 16))` };
     }
@@ -194,17 +196,15 @@ export default (Body, Emitter, typeOfAV) => {
       return { ...jv(out, av), done: true };
     }
     if (GOTTEN.has(k)) {
-      const gets = this.link.prototypeGetters(k);
-      const own = t == null ? null : gets.find(x => typesOf(ownerOf(x)).some(y => TYPES[y] === t));
-      if (own) { this.unsee(); return k === 'size' ? this.lib(this.getter(k, gets), [ o ], av) : this.callBuiltin(own, o, [], av); }
-      if (t == null && gets.length) {
+      if (of) { this.unsee(); return this.callBuiltin(of, o, [], av); }
+      if (t == null && gets.length && this.fronted(k) < 2) {
         const r = this.hold(o), out = this.temp('jsval', 'JV_UNDEFINED');
         this.line(`if (porf_jv_type(${r.code}) == ${TYPES.object}) {`);
         this.line(`${out} = ${this.jv(this.getNamed(r, k, TYPES.object))};`);
         this.line('} else {');
         this.unsee();
         const n = k === 'byteLength' ? this.temp('i32', `porf_typed_bytes(${r.code})`) : null;
-        if (n) this.line(`if (${n} >= 0) ${out} = porf_box_num((double)${n}); else {`);
+        if (n) this.line(`if (${n} >= 0${this.fronted(k) ? ` && *(u32*)(MEM + porf_jv_low(${r.code}) + 12) == 0` : ''}) ${out} = porf_box_num((double)${n}); else {`);
         this.line(`${out} = ${this.jv(this.lib(this.getter(k, gets), [ r ]))};`);
         this.line(n ? '} }' : '}');
         return { ...jv(out, av), done: true };
@@ -212,6 +212,9 @@ export default (Body, Emitter, typeOfAV) => {
     }
     return this.getNamed(o, k, t, av);
   };
+  // whether nothing of the program is in the place of the getter the language has for k
+  B.getsOwn = function (av, k) { return !!this.em.main || (av.o.length > 0 && !(av.f & O) || !this.fronted(k)) && av.o.every(x => x.kind !== 'host' && x.kind !== 'regexp' || this.a.getterOf(x, k)?.sure); };
+  B.fronted = function (k) { return (this.em.main ?? this.em).a.fronted(k); };
   // what the program asks for by name has to be included
   B.asked = function (k, o, t) {
     if (k === '__proto__') return;
@@ -351,17 +354,17 @@ export default (Body, Emitter, typeOfAV) => {
   };
   E.written = function (name, source) { this.link.write(name, source); return name; };
   const T = x => `Porffor.TYPES.${x}`;
-  // whether the size of a map or set is that of the language
-  B.countsEntries = function (o, t) {
-    if (this.em.main) return true;
-    return !this.link.replaced(`__${t === TYPES.map ? 'Map' : 'Set'}_prototype_size`) && !o.av.o.some(x => this.a.ownSize(x)) && !(o.av.f & O && this.a.givenTo('size'));
-  };
+  // tests whether an object has nothing of its own, so that all it has is the language's
+  const bare = (owner, type, o) => owner === 'Array' || TYPED_ARRAYS.includes(type) ? `Porffor.IR.loadI32(${o}, 12) == 0` : `__Porffor_object_hasUnderlying(${o}) == 0`;
   B.getter = function (k, gets) {
-    const own = k === 'size' ? 'if (__Porffor_object_hasUnderlying(o) == 0) ' : '';
-    const cases = gets.map(x => [ typesOf(ownerOf(x)), x ]).filter(x => x[0].length && !(own && this.link.replaced(x[1].slice(0, -4))));
-    return this.em.written(`__Porffor_get_${k}`, `(o: any): any => {
+    const cases = gets.map(x => [ typesOf(ownerOf(x)), x ]).filter(x => x[0].length), fronted = this.fronted(k);
+    return this.em.written(`__Porffor_get_${k}${fronted ? '_bare' : ''}`, `(o: any): any => {
   switch (Porffor.type(o)) {
-${cases.map(([ types, f ]) => `    ${types.map(x => `case ${T(x)}:`).join(' ')} ${own}return Porffor.callThis(${f}, o);${own && ' break;'}`).join('\n')}
+${cases.map(([ types, f ]) => {
+    const own = fronted && !PRIMITIVES.has(ownerOf(f)), call = `return Porffor.callThis(${f}, o);`;
+    const test = own && (ownerOf(f) === 'TypedArray' ? '!__Porffor_typedArray_hides(o)' : bare(ownerOf(f), types[0], 'o'));
+    return `    ${types.map(x => `case ${T(x)}:`).join(' ')} ${own ? `if (${test}) ${call} break;` : call}`;
+  }).join('\n')}
   }
   return Porffor.get(o, '${k}');
 }`);
@@ -380,7 +383,7 @@ ${cases.map(([ types, f ]) => `    ${types.map(x => `case ${T(x)}:`).join(' ')} 
       fresh.forEach(t => taken.add(t));
       if (!fresh.length) continue;
       const call = x === '__Function_prototype_call' ? `Porffor.invoke(r${args.map(a => ', ' + a).join('') || ', undefined'})` : `Porffor.callThis(${[ x, 'r', ...args ].join(', ')})`;
-      const own = !hides ? '' : owner === 'Array' || TYPED_ARRAYS.includes(types[0]) ? 'Porffor.IR.loadI32(r, 12) == 0' : !PRIMITIVES.has(owner) || other ? '__Porffor_object_hasUnderlying(r) == 0' : '';
+      const own = !hides || PRIMITIVES.has(owner) && !other ? '' : bare(owner, types[0], 'r');
       // functions with properties find it by name
       if (own && x === '__Function_prototype_call') direct = `  if (f === ${x}) return ${call};\n`;
       const plain = fresh.filter(t => t !== other), boxed = hides ? fresh.filter(t => t === other) : [];

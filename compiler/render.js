@@ -4769,6 +4769,7 @@ static inline i32 porf_typed_bytes(jsval v) {
   return n * size[t];
 }
 static u32 porf_species[256][3];
+static u32 porf_plain_view[3];
 ${promises ? `// ic epoch + 1 at which values of a type were last known not to inherit a then
 static u32 porf_thenless[256];
 ` : ''}static u32 porf_instances[64][4];

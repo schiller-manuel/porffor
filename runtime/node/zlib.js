@@ -1,6 +1,7 @@
 import './c-helpers.js';
 import { Buffer } from './buffer.js';
 import { Transform, finished } from './stream.js';
+import { bytesOf } from './internal/bytes.js';
 import { nextTick } from './internal/loop.js';
 import { queueWork } from './internal/uv.js';
 import { errBufferTooLarge, errInvalidArgType, errOutOfRange, errTrailingJunkAfterStreamEnd, errZlibInitializationFailed } from './internal/errors.js';
@@ -311,7 +312,11 @@ const {
 } = constants;
 
 // strings, views and array buffers as a Buffer
-const toBuffer = data => typeof data === 'string' ? Buffer.from(data) : ArrayBuffer.isView(data) ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : Buffer.from(data);
+const toBuffer = data => {
+  if (!ArrayBuffer.isView(data)) return Buffer.from(data);
+  const bytes = bytesOf(data);
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
+};
 
 const setParam = (ctx, key, value) => {
   let ok = 0;

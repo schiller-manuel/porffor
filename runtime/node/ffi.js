@@ -1,5 +1,6 @@
 import './c-helpers.js';
 import { Buffer } from './buffer.js';
+import { byteSize } from './internal/bytes.js';
 import { codedError } from './internal/errors.js';
 import { platform } from './internal/host.js';
 
@@ -597,8 +598,8 @@ export const exportString = (string, pointer, length, encoding = 'utf8') => {
   exportBytes(bytes, bytes.length, pointer, length, wide ? 2 : 1);
 };
 export const exportBuffer = (buffer, pointer, length) => exportBytes(buffer, buffer.length, pointer, length, 0);
-export const exportArrayBuffer = (arrayBuffer, pointer, length) => exportBytes(arrayBuffer, arrayBuffer.byteLength, pointer, length, 0);
-export const exportArrayBufferView = (view, pointer, length) => exportBytes(view, view.byteLength, pointer, length, 0);
+export const exportArrayBuffer = (arrayBuffer, pointer, length) => exportBytes(arrayBuffer, byteSize(arrayBuffer), pointer, length, 0);
+export const exportArrayBufferView = (view, pointer, length) => exportBytes(view, byteSize(view), pointer, length, 0);
 
 export const getCurrentEventLoop = () => {
   throw codedError(Error, 'ERR_METHOD_NOT_IMPLEMENTED', 'The getCurrentEventLoop method is not implemented');

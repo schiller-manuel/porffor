@@ -406,6 +406,8 @@ export class Linker {
     if (kind === 'hasKey') return this.definesKey(name);
     if (kind === 'plainDates') return this.emitter.a.plainDates();
     if (kind === 'blandTexts') return this.emitter.a.bland;
+    // whether something can be in front of the getters for the sizes of typed arrays, or in their place
+    if (kind === 'sizes') return [ 'length', 'byteLength', 'byteOffset', 'buffer' ].some(x => this.emitter.a.fronted(x) > (name === 'hidden' ? 0 : 1));
     return kind === 'hasObject' ? this.hasObject(name) : this.has(name);
   }
   whenFlag(text, write) { this.waiting.push([ text, write ]); }

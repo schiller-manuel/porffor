@@ -1,4 +1,4 @@
-import { sizeOf, roomOf, base64ByteLength, writeBase64, writeUtf8, writeLatin1, writeUtf16le, writeHex, utf8Length, utf8DecodedLength, decodeUtf8, decodeLatin1, decodeAscii, decodeUtf16le, decodeHex, decodeBase64, latin1ToBase64, base64ToLatin1, normalizeEncoding, isUtf8Bytes, findBytes, findByte, fillBytes, repeatBytes, swapBytes, compareAt, moveBytes, readIntAt, writeIntAt, readFloatAt, writeFloatAt } from './internal/bytes.js';
+import { sizeOf, roomOf, bytesOf as viewBytes, base64ByteLength, writeBase64, writeUtf8, writeLatin1, writeUtf16le, writeHex, utf8Length, utf8DecodedLength, decodeUtf8, decodeLatin1, decodeAscii, decodeUtf16le, decodeHex, decodeBase64, latin1ToBase64, base64ToLatin1, normalizeEncoding, isUtf8Bytes, findBytes, findByte, fillBytes, repeatBytes, swapBytes, compareAt, moveBytes, readIntAt, writeIntAt, readFloatAt, writeFloatAt } from './internal/bytes.js';
 import { codedError, errBufferOutOfBounds, errInvalidArgType, errInvalidBufferSize, errInvalidArgValue, errMissingArgs, errOutOfRange, errStringTooLong, errUnknownEncoding } from './internal/errors.js';
 import { validateInteger, validateNumber, validateString } from './internal/validators.js';
 import { Blob, File } from './internal/blob.js';
@@ -30,11 +30,11 @@ const make = (size, written = false) => {
   return out;
 };
 
-// the bytes of any view
+// any view as a Uint8Array
 const bytesOf = view => {
   if (sizeOf(view) >= 0) return view;
   if (!ArrayBuffer.isView(view)) throw codedError(TypeError, 'ERR_INVALID_ARG_TYPE', 'argument must be a buffer');
-  return view.byteLength > 0 ? new Uint8Array(view.buffer, view.byteOffset, view.byteLength) : make(0);
+  return viewBytes(view);
 };
 
 // how many bytes a view has, whatever a program makes of its `length`
