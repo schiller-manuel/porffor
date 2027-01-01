@@ -608,8 +608,15 @@ export const __Porffor_array_setLengthOf = (O: any, len: number): void => {
 
     const u: any = __Porffor_object_underlyingIfAny(O);
     if (u != null) {
-      const entryPtr: i32 = __Porffor_object_lookup(u, 'length', __Porffor_object_hash('length'));
-      if (entryPtr != 0) if ((Porffor.IR.loadU8(entryPtr, 16) & 0b1000) == 0) __Porffor_object_refuseWrite(O, 'length', O);
+      const slot: i32 = __Porffor_object_find(u, 'length', __Porffor_object_hash('length'));
+      if (slot != 0) if ((__Porffor_object_slotFlags(u, slot - 1) & 0b1000) == 0) __Porffor_object_refuseWrite(O, 'length', O);
+
+      // it ends after the last element that can't be deleted
+      if (len < (O as any[]).length) {
+        const left: number = __Porffor_array_truncate(O as any[], len);
+        if (left != len) __Porffor_object_refuseDelete(O, left - 1);
+        return;
+      }
     }
 
     __Porffor_array_setLength(O as any[], len);
