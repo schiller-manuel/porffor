@@ -1,7 +1,7 @@
 // what a program is put together from: functions, static data and variables
 import { C, piece, num32, convert, packedList, undef } from './emit/c.js';
 import { addFunction, definition, names } from './library/index.js';
-import describeObjects, { TYPED_ARRAY_NAMES, WRITABLE } from './library/objects.js';
+import describeObjects, { TYPED_ARRAY_NAMES, WRITABLE, SAME } from './library/objects.js';
 import { kindOf } from './library/names.js';
 import { library } from './compile.js';
 import { TYPES, TYPE_NAMES, TYPED_ARRAY_TYPES, ITERATOR_TYPES } from './types.js';
@@ -242,7 +242,7 @@ export class Linker {
     return piece(C.jsval, `\x01S${f.index}\x01${direct}, ${of}, ${env ? convert(C.ptr, env) : '0'}, ${self ? convert(C.jsval, self) : 'JV_UNDEFINED'}, ${target ? convert(C.jsval, target) : 'JV_UNDEFINED'}, ${given})`);
   }
   functionValue(f) {
-    if (typeof f === 'string') f = this.include(f);
+    if (typeof f === 'string') f = this.include(SAME[f] ?? f);
     this.useFunction(f);
     this.starts(f);
     return piece(C.jsval, `porf_box((f64)\x01R${f.index}\x01, ${TYPES.function})`);

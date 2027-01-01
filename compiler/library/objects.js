@@ -29,11 +29,13 @@ const GIVEN = {
   GeneratorFunction: '__Porffor_Generator_prototype',
   AsyncGeneratorFunction: '__Porffor_AsyncGenerator_prototype'
 };
-// methods that are one function under several names
-const SAME = {
+// other names of functions
+export const SAME = {
   __proto__: null,
-  __Array_prototype: { Symbol_iterator: 'values' }, __TypedArray_prototype: { Symbol_iterator: 'values' },
-  __Map_prototype: { Symbol_iterator: 'entries' }, __Set_prototype: { Symbol_iterator: 'values', keys: 'values' }
+  __Array_prototype_Symbol_iterator: '__Array_prototype_values', __TypedArray_prototype_Symbol_iterator: '__TypedArray_prototype_values', __TypedArray_prototype_toString: '__Array_prototype_toString',
+  __Map_prototype_Symbol_iterator: '__Map_prototype_entries', __Set_prototype_Symbol_iterator: '__Set_prototype_values', __Set_prototype_keys: '__Set_prototype_values',
+  __String_prototype_trimLeft: '__String_prototype_trimStart', __String_prototype_trimRight: '__String_prototype_trimEnd', __Date_prototype_toGMTString: '__Date_prototype_toUTCString',
+  __Number_parseFloat: 'parseFloat', __Number_parseInt: 'parseInt'
 };
 const CONSTRUCTORS = [ 'Array', 'ArrayBuffer', 'Atomics', 'Date', 'Error', 'JSON', 'Object', 'Promise', 'Reflect', 'String', 'Symbol', 'TypedArray', ...TYPED_ARRAY_NAMES, 'SharedArrayBuffer', 'BigInt', 'Boolean', 'DataView', ...ERROR_NAMES.filter(x => x !== 'Error'),
   'DisposableStack', 'AsyncDisposableStack', 'FinalizationRegistry', 'Proxy', 'Function', 'Iterator', 'Map', 'RegExp', 'Set', 'WeakMap', 'WeakRef', 'WeakSet', '__Porffor_AsyncLocalStorage',
@@ -64,7 +66,7 @@ export default functions => {
     if (TAGS[name]) props.Symbol_toStringTag = { value: TAGS[name], flags: CONFIGURABLE };
     const prefix = prefixOf(name), list = [];
     for (const x in props) {
-      const d = props[x], full = prefix + (d.func ?? x);
+      const d = props[x], full = SAME[prefix + x] ?? prefix + (d.func ?? x);
       if ('value' in d || d.wellKnown || d.made || d.object) if (!all.has(prefix + x) && !constants.has(prefix + x)) constants.set(prefix + x, d);
       const symbol = x.startsWith('Symbol_'), accessor = /\$(get|set)$/.exec(x)?.[1], key = (accessor ? x.slice(0, -4) : x).slice(symbol ? 7 : 0);
       if (x === 'lastIndex$get' || accessor === 'set' && Object.hasOwn(props, `${x.slice(0, -4)}$get`)) continue;
@@ -98,7 +100,7 @@ export default functions => {
       props.BYTES_PER_ELEMENT = { value: BYTES[type], flags: 0 };
       proto = '__TypedArray_prototype';
     }
-    for (const key in SAME[x]) props[key] = { flags: METHOD, func: SAME[x][key] };
+    for (const y in SAME) if (y.startsWith(x + '_')) props[y.slice(x.length + 1)] ??= { flags: METHOD };
     if (props.Symbol_hasInstance) props.Symbol_hasInstance.flags = 0;
     if (props.Symbol_toPrimitive) props.Symbol_toPrimitive.flags = CONFIGURABLE;
     if (x === '__Object_prototype') proto = null;

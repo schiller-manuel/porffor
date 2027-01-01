@@ -2,6 +2,7 @@
 import { MEMBERS, LENGTHS, GLOBALS, ERRORS, WAITING, libraryName } from '../library/names.js';
 import { HObj, HOLE, prop, ofBytes, seenThrough, Stop } from './interp.js';
 import { symbolName, symbolOf, isSymbolName, isPrivate, ELEMENTS, TYPED } from './value.js';
+import { SAME } from '../library/objects.js';
 import { binder, caller } from './inline.js';
 
 const MATH_PURE = [ 'abs', 'acos', 'acosh', 'asin', 'asinh', 'atan', 'atan2', 'atanh', 'cbrt', 'ceil', 'clz32', 'cos', 'cosh', 'exp', 'expm1', 'floor', 'fround', 'hypot', 'imul', 'log', 'log10', 'log1p', 'log2', 'max', 'min', 'pow', 'round', 'sign', 'sin', 'sinh', 'sqrt', 'tan', 'tanh', 'trunc' ];
@@ -642,8 +643,11 @@ export const createRealm = (knows = null, builtins = []) => {
     for (const x of functions.concat(others)) {
       if (path === 'Function.prototype.' && x === 'toString') continue;
       if (target.props.has(x) || target.unknown?.has(x) || x === 'length' && target.kind === 'function' || x === 'name' || x === 'prototype' || x === '__proto__' || x === 'constructor') continue;
-      if (path + x === 'Set.prototype.keys') target.props.set(x, { ...target.props.get('values') });
-        else if (functions.includes(x) && exists(path + x)) target.props.set(x, prop(fn(path + x), false));
+      const same = exists(path + x) && SAME[libraryName(path.replace(/^\w+Array\b/, 'TypedArray') + x)];
+      if (same) {
+        const at = same.lastIndexOf('_prototype_');
+        target.props.set(x, at < 0 ? prop(owners[same], false) : { ...r[same.slice(2, at) + 'Prototype'].props.get(same.slice(at + 11)) });
+      } else if (functions.includes(x) && exists(path + x)) target.props.set(x, prop(fn(path + x), false));
         else {
           (target.unknown ??= new Set()).add(x);
           if (functions.includes(x)) (target.methods ??= new Set()).add(x);

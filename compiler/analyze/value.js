@@ -485,12 +485,15 @@ const neverSame = (a, b) => !((a.f | b.f) & (I | D)) && (under(a.hi, b.lo) || un
 
 // null for either
 // functions of the language that were found under a name only known at runtime
-const mayBe = (x, v) => x.kind === 'native' && v.o.some(y => y.kind === 'native' && (x.some || y.some));
+const mayBe = (x, v) => x.kind === 'native' && v.o.some(y => y.kind === 'native' && (x.some || y.some || oneFunction(x.native, y.native)));
+// typed arrays have their methods from one place
+const shared = name => name?.replace(/^\w+Array\./, '');
+export const oneFunction = (x, y) => x !== y && shared(x) !== x && shared(y) !== y && shared(x) === shared(y);
 // the objects that can be in a and in b. An unknown one can only be one that others know as well
 const common = (a, b) => {
   if (b.f & O) return a.o;
   if (a.f & O) return b.o.filter(x => x.realm || x.leaked || a.o.includes(x));
-  const some = v => v.o.some(x => x.some), r = a.o.filter(x => b.o.includes(x) || x.kind === 'native' && some(b));
+  const some = v => v.o.some(x => x.some), r = a.o.filter(x => b.o.includes(x) || x.kind === 'native' && (some(b) || mayBe(x, b)));
   return joinObjs(r.length === a.o.length ? a.o : r, some(a) ? b.o.filter(x => x.kind === 'native' && !x.some) : NO_OBJS);
 };
 export const compare = (op, a, b) => {

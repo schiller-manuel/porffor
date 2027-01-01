@@ -3,7 +3,7 @@
 import { SHARED, makesFunctions, isFunc, isClass, isRaw } from '../syntax/scope.js';
 import { children } from '../syntax/walk.js';
 import { Later } from './later.js';
-import { symbolName, isSymbolName, isPrivate, nameOf, keyText, fold, foldBig, holdsBigs } from './value.js';
+import { symbolName, isSymbolName, isPrivate, nameOf, keyText, fold, foldBig, holdsBigs, oneFunction } from './value.js';
 import { kindOf } from '../library/names.js';
 
 const NO_CONSTRUCTOR = /\.prototype\b|^(Math|JSON|Reflect|Object|Array|Number|String|Symbol|Date|Promise)\.|^(Symbol|BigInt|parseInt|parseFloat|isNaN|isFinite)$/;
@@ -24,6 +24,7 @@ export class HObj {
     this.ownSymbols = this.native = this.unknown = this.methods = this.arity = this.under = this.fn = this.env = this.protoOf = this.type = this.data = this.list = this._site = this.holed = this.source = this.flags = this.made = this.closed = undefined;
   }
 }
+const same = (x, y) => x === y || x instanceof HObj && y instanceof HObj && oneFunction(x.native, y.native);
 // e: enumerable, ro: can't be written, fixed: can't be deleted or defined again
 export const prop = (v, e = true) => ({ v, e });
 
@@ -1256,11 +1257,11 @@ export class Interp {
   binary(op, l, r) {
     if ((l instanceof Moment || r instanceof Moment) && op !== 'in' && op !== 'instanceof') return this.timed(op, l, r);
     switch (op) {
-      case '===': return l === r;
-      case '!==': return l !== r;
+      case '===': return same(l, r);
+      case '!==': return !same(l, r);
       case '==': case '!=': {
         let eq;
-        if (l instanceof HObj && r instanceof HObj) eq = l === r;
+        if (l instanceof HObj && r instanceof HObj) eq = same(l, r);
           else if (l instanceof HObj) eq = r === null || r === undefined ? false : this.toPrim(l, 'default') == r;
           else if (r instanceof HObj) eq = l === null || l === undefined ? false : this.toPrim(r, 'default') == l;
           else eq = l == r;

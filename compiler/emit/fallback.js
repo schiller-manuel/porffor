@@ -117,14 +117,18 @@ export default (Body, Emitter) => {
   E.realmNode = function (o) {
     if (!this.realmPaths) {
       const paths = this.realmPaths = new Map([ [ this.a.realm.global, ident('globalThis') ] ]);
-      const visit = (o, node, depth) => {
+      // the shortest first: others could be replaced
+      const found = [], visit = (o, node, depth) => {
         if (!(o instanceof HObj) || paths.has(o)) return;
         paths.set(o, node);
-        const given = this.a.it.touched.get(o);
-        if (depth < 3) for (const [ k, p ] of o.props) if (typeof k === 'string' && k !== 'constructor' && !this.a.own.has(p.v) && !given?.has(k)) visit(p.v, member(node, k), depth + 1);
+        if (depth < 3) found.push([ o, node, depth + 1 ]);
       };
       for (const [ name, v ] of this.a.realm.globals) visit(v, ident(name), 0);
       visit(this.a.realm.FunctionPrototype, member(ident('Function'), 'prototype'), 1);
+      for (const [ o, node, depth ] of found) {
+        const given = this.a.it.touched.get(o);
+        for (const [ k, p ] of o.props) if (typeof k === 'string' && k !== 'constructor' && !this.a.own.has(p.v) && !given?.has(k)) visit(p.v, member(node, k), depth);
+      }
       for (const x of WAITING) paths.set(this.a.realm[x + 'Prototype'], ident(`__Porffor_${x}_prototype`));
     }
     const own = o.native && this.ownName(o.native);
