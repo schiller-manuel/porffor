@@ -409,6 +409,8 @@ export class Linker {
     if (kind === 'steered') return this.emitter.a.steered || this.emitter.a.reached;
     if (kind === 'reached') return this.emitter.a.reached;
     if (kind === 'blandTexts') return this.emitter.a.bland;
+    // whether lists are gone over like maps and sets for what their keys(), values() or entries() would give
+    if (kind === 'walksLists') return this.emitter.asking;
     // whether something can be in front of the getters for the sizes of typed arrays, or in their place
     if (kind === 'sizes') return [ 'length', 'byteLength', 'byteOffset', 'buffer' ].some(x => this.emitter.a.fronted(x) > (name === 'hidden' ? 0 : 1));
     return kind === 'hasObject' ? this.hasObject(name) : this.has(name);
