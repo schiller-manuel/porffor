@@ -252,7 +252,7 @@ export default (Body, Emitter, typeOfAV) => {
   B.inPlace = function (o, hidden = false) {
     if (hidden) this.asksPrivate(); else this.link.include('__Porffor_object_get_ic');
     const { v, b, of, isObject } = this.asObject(o);
-    return [ hidden ? `porf_ic_private(${b ?? `porf_pack(${v})`}` : v ? `porf_ic_miss(${v}` : `porf_ic_miss_packed(${b}`, of, isObject ];
+    return [ hidden ? `porf_ic_private(${b ?? `porf_pack(${v})`}` : `porf_ic_miss(${v ?? `(jsval){ ${b} }`}`, of, isObject ];
   };
   // the same where its shape is known from another read, see findSights
   B.getSeen = function (o, key, site, av, hidden) {

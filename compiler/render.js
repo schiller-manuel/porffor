@@ -7740,22 +7740,16 @@ ${sti}PORF_ALWAYS_INLINE i32 porf_ic_knows_type(jsval o, i32 slot, jsval* v) {
   *v = own != 0 ? porf_ic_own(own, at) : JV_UNDEFINED;
   return 1;
 }
-// where code repeats the site is asked in place, and these are for the rest
+// where code repeats the site is asked in place, and these are for the rest. o: also as a list holds it
 ${st}PORF_NOINLINE PORF_CC jsval porf_ic_miss(jsval o, i32 key, i32 slot) {
   jsval v;
   if (!porf_jv_is(o, ${TYPES.object})) {
     ${proxyGet ? `if (porf_jv_is(o, ${TYPES.proxy})) return ${proxyGet}(o, PORF_IC_KEY(key), o);
     ` : ''}if (porf_ic_knows_type(o, slot, &v)) return v;
-    PORF_TAIL(porf_ic_miss, ${getIcOther}(o, key, slot));
+    PORF_TAIL(porf_ic_miss, ${getIcOther}(porf_unpack(o.b), key, slot));
   }
   if (porf_ic_knows(porf_jv_ptr(o), key, slot, &v)) return v;
   PORF_TAIL(porf_ic_miss, ${getIc}(o, key, slot));
-}
-// numbers, bigints and ropes, out of line as unpacking them calls
-${st}PORF_NOINLINE PORF_CC jsval porf_ic_miss_number(jsbits b, i32 key, i32 slot) { return porf_ic_miss(porf_unpack(b), key, slot); }
-${st}PORF_NOINLINE PORF_CC jsval porf_ic_miss_packed(jsbits b, i32 key, i32 slot) {
-  if ((b & JV_PATTERN) != JV_PATTERN || b & 1ull << 42) PORF_TAIL(porf_ic_miss_packed, porf_ic_miss_number(b, key, slot));
-  return porf_ic_miss(porf_box((f64)(u32)b, (i32)(b >> 43 & 0xFF)), key, slot);
 }
 ${st}PORF_NOINLINE PORF_CC jsval porf_ic_get(jsval o, i32 key, i32 slot) {
   if (__builtin_expect(porf_jv_is(o, ${TYPES.object}), 1)) {
@@ -7769,14 +7763,9 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_ic_get(jsval o, i32 key, i32 slot) {
 }
 // the same for who keeps its registers, see rare.js
 ${st}PORF_RARE jsval porf_ic_rest(jsval o, i32 key, i32 slot) { return porf_ic_miss(o, key, slot); }
-${st}PORF_RARE jsval porf_ic_rest_packed(jsbits b, i32 key, i32 slot) { return porf_ic_miss_packed(b, key, slot); }
 ${st}PORF_LEAF jsval rare_porf_ic_miss(jsval o, i32 key, i32 slot) {
   jsval v;
   return (porf_jv_is(o, ${TYPES.object}) ? porf_ic_knows(porf_jv_ptr(o), key, slot, &v) : porf_ic_knows_type(o, slot, &v)) ? v : porf_ic_rest(o, key, slot);
-}
-${st}PORF_LEAF jsval rare_porf_ic_miss_packed(jsbits b, i32 key, i32 slot) {
-  jsval v;
-  return PORF_IS(b, ${TYPES.object}) && porf_ic_knows((u32)b, key, slot, &v) ? v : porf_ic_rest_packed(b, key, slot);
 }
 ${st}PORF_LEAF jsval rare_porf_ic_get(jsval o, i32 key, i32 slot) {
   jsval v;
