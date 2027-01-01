@@ -42,6 +42,26 @@ const cloneProperties = (value, out, inner) => {
   return out;
 };
 
+// all three make the language's own classes, whatever the first ones were, and nobody asks getters these have themselves
+const cloneBuffer = value => {
+  const size = Porffor.callThis(__ArrayBuffer_prototype_byteLength$get, value);
+  if (Porffor.callThis(__ArrayBuffer_prototype_detached$get, value)) throw new DOMException('An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');
+  const out = Porffor.callThis(__ArrayBuffer_prototype_resizable$get, value) ? new ArrayBuffer(size, { maxByteLength: Porffor.callThis(__ArrayBuffer_prototype_maxByteLength$get, value) }) : new ArrayBuffer(size);
+  new Uint8Array(out).set(new Uint8Array(value));
+  return out;
+};
+const cloneView = (value, inner) => {
+  // made without a length it follows the buffer's
+  let follows = 0;
+  Porffor.c`${follows} = *(const i32*)(MEM + porf_jv_ptr(${value})) == -1;`;
+  if (Porffor.type(value) == Porffor.TYPES.dataview) {
+    const buffer = inner(Porffor.callThis(__DataView_prototype_buffer$get, value));
+    return new DataView(buffer, Porffor.callThis(__DataView_prototype_byteOffset$get, value), follows ? undefined : Porffor.callThis(__DataView_prototype_byteLength$get, value));
+  }
+  const buffer = inner(Porffor.callThis(__TypedArray_prototype_buffer$get, value));
+  return __Porffor_typedArray_construct(Porffor.type(value), buffer, Porffor.callThis(__TypedArray_prototype_byteOffset$get, value), follows ? undefined : __Porffor_typedArray_length(value));
+};
+
 const clone = (value, seen, transferred) => {
   if (Porffor.type(value) == Porffor.TYPES.proxy) {
     // without asking its traps
@@ -63,12 +83,9 @@ const clone = (value, seen, transferred) => {
 
   if (Array.isArray(value)) return cloneProperties(value, keep(new Array(value.length)), inner);
   if (Object.getPrototypeOf(value) === Object.prototype) return cloneProperties(value, keep({}), inner);
-  if (value instanceof ArrayBuffer) return keep(transferred.get(value) ?? value.slice(0));
+  if (value instanceof ArrayBuffer) return keep(transferred.get(value) ?? cloneBuffer(value));
   if (value instanceof SharedArrayBuffer) return value;
-  if (ArrayBuffer.isView(value)) {
-    const buffer = inner(value.buffer);
-    return keep(value instanceof DataView ? new DataView(buffer, value.byteOffset, value.byteLength) : new value.constructor(buffer, value.byteOffset, value.length));
-  }
+  if (ArrayBuffer.isView(value)) return keep(cloneView(value, inner));
   if (value instanceof Date) return keep(new Date(value.getTime()));
   if (value instanceof RegExp) return keep(new RegExp(value.source, value.flags));
   if (value instanceof Boolean || value instanceof Number || value instanceof String || value instanceof BigInt) return keep(Object(value.valueOf()));
@@ -101,8 +118,10 @@ const clone = (value, seen, transferred) => {
 export const structuredClone = (value, options) => {
   const transferred = new Map();
   for (const item of options?.transfer ?? []) {
-    if (!(item instanceof ArrayBuffer)) throw new DOMException('Value not transferable', 'DataCloneError');
-    transferred.set(item, item.slice(0));
+    if (!(item instanceof ArrayBuffer)) throw new DOMException('Found invalid value in transferList.', 'DataCloneError');
+    if (item.detached) throw new DOMException('Cannot transfer object of unsupported type.', 'DataCloneError');
+    if (transferred.has(item)) throw new DOMException('Transfer list contains duplicate ArrayBuffer', 'DataCloneError');
+    transferred.set(item, cloneBuffer(item));
   }
   const out = clone(value, new Map(), transferred);
   // 0 detaches without copying
