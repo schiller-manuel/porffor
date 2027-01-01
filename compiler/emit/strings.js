@@ -72,15 +72,16 @@ static NOINLINE u8 *put_num(u8 *o, double d) {
 // or how many fit in all if they are two bytes wide. 16 more bytes are free after them.
 // without room it is copied before anything is added, as what others have too must not change
 const START = 128; // bytes of a text more is added to
-const ROOM = `
-static u64 str_room;
-static inline __attribute__((always_inline)) u64 str_shared(u64 s, u64 *room) { *room = 0; return s; }
+const SHORT = `
 static inline __attribute__((always_inline)) u8 *put_short(u8 *o, u64 s) {
   const u32 n = SLEN(s);
   memcpy(o, SCHARS(s), 16);
   if (UNLIKELY(n > 16)) memcpy(o + 16, SCHARS(s) + 16, n - 16);
   return o + n;
-}
+}`;
+const ROOM = `
+static u64 str_room;
+static inline __attribute__((always_inline)) u64 str_shared(u64 s, u64 *room) { *room = 0; return s; }
 static NOINLINE u64 str_more(u64 s, u64 room, u32 n, u64 *parts, int last) {
   const u32 had = SLEN(s);
   u32 fits = (u32)room + (u32)(room >> 32);
@@ -107,6 +108,25 @@ static NOINLINE u64 str_more(u64 s, u64 room, u32 n, u64 *parts, int last) {
   for (u32 i = 0; i < n; i++) o = put_text(o, parts[i], wide);
   SLEN(s) = (u32)len;
   str_room = wide ? fits : (u64)(fits - (u32)len) << 32 | len;
+  return s;
+}`;
+// one that grows in a property or in memory has its room in the kind of its block, see PORF_STR_ROOM
+const ADDS = `
+static NOINLINE u64 str_adds(u64 s, u32 n, u64 *parts) {
+  int wide = SWIDE(s);
+  u64 len = 0;
+  for (u32 i = 0; i < n; i++) {
+    if (!ISSTR(parts[i])) {
+      if (ISCOUNT(parts[i])) { len += porf_digits((u32)UD(parts[i])); continue; }
+      parts[i] = num_str(UD(parts[i]));
+    }
+    len += SLEN(parts[i]); wide |= SWIDE(parts[i]);
+  }
+  if (!len) return s;
+  s = porf_pack(porf_str_widen(porf_unpack(s), len, wide));
+  u8 *o = (u8*)SCHARS(s) + ((size_t)SLEN(s) << wide);
+  for (u32 i = 0; i < n; i++) o = put_text(o, parts[i], wide);
+  SLEN(s) += (u32)len;
   return s;
 }`;
 // a text added to nothing is taken as it is
@@ -511,14 +531,34 @@ export default (B, E) => {
     if (added && (info || this.tabled.has(i))) {
       const g = info && `g${info.get.id}`;
       // it can have grown since it was read
-      if (g) this.line(`if (${g} >> 32) porf_str_unpin(up_obj(${s}), (i32)(${g} >> 32));`);
+      if (g) this.line(`if (${g} >> 32) porf_str_held--;`);
       if (g) this.line(`if (UNLIKELY(SLEN(${s}) != (u32)${g} && (u32)${g} != 0xffffffffu)) ${s} = str_sub(${s}, 0, (u32)${g});`);
-      // nothing is added when one of them can't be a text
-      const texts = some.map(p => some.length > 1 && (p.av.f & (SYM | O) || p.av.o.length) ? this.temp('const u64', this.str(p)) : p);
-      for (const p of texts) this.line(`${s} = str_append(${s}, ${typeof p === 'string' ? p : this.str(p)});`);
-      return { av: this.av(i), rep: 'box', code: s };
+      const parts = this.partsOf(some), own = { av: this.av(i), rep: 'box', code: s };
+      if (!parts.length) return own;
+      if (parts.length === 1 && parts[0].str && !parts[0].part) {
+        // one without characters takes it over, which then can't go on growing where it comes from
+        const rooms = new Set(from.slice(1).flatMap(x => this.roomsOf(x)));
+        if (rooms.size) this.line(`if (!SLEN(${s})) ${[ ...rooms, 0 ].join(' = ')};`);
+        this.line(`${s} = str_append(${s}, ${parts[0].str});`);
+        return own;
+      }
+      extra(PARTS);
+      extra(SHORT);
+      extra(ADDS);
+      if (!parts.some(p => LONG.test(p.text))) {
+        const size = this.temp('const u64', this.sizeOf(parts, true)), room = this.temp('const u32', `PORF_STR_ROOM((u32)${s})`), n = this.temp('const u32', `SLEN(${s})`);
+        const fits = [ `${room} < 32`, ...narrow(parts), `(${[ s, ...parts.filter(p => p.str).map(p => p.str) ].join(' & ')}) >> 50 & 1`, `${n} + ${size} + 20 <= 1ull << ${room}` ];
+        this.line(`if (LIKELY(${fits.join(' && ')})) {`);
+        this.line(`u8 *o = (u8*)SCHARS(${s}) + ${n};`);
+        this.putParts(parts, true);
+        this.line(`SLEN(${s}) = ${parts.every(p => !p.most) ? `${n} + (u32)${size}` : `(u32)(o - SCHARS(${s}))`};`);
+        this.line('} else');
+      }
+      this.line(`${s} = str_adds(${s}, ${parts.length}, ${this.boxesOf(parts)});`);
+      return own;
     }
     extra(PARTS);
+    extra(SHORT);
     extra(ROOM);
     const parts = this.partsOf(some), room = this.temp('u64', added && this.spareOf(from[0]) || '0');
     if (parts.length) {

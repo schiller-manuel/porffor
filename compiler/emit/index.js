@@ -2658,13 +2658,13 @@ export class Body {
   lengthOf(i) {
     if (!this.measured(i)) return;
     const s = this.em.conv({ av: this.av(i), rep: this.rep(i), code: 'v' + i.id }, 'box');
-    // what runs before the append can move the string
+    // what runs before the append can add to the text as well, or move it
     const { sum } = this.c.appends.get(i), from = i.b.ins.indexOf(i), to = sum.b === i.b ? i.b.ins.indexOf(sum) : -1;
     const between = to < from ? null : i.b.ins.slice(from + 1, to), runs = between?.filter(x => !/^(br|tdz|global)$/.test(x.op) && this.effect(x));
     const known = runs?.every(x => x.op === 'toprim' && !between.includes(x.a[0])) ? runs.map(x => this.val(x.a[0])) : null;
-    const pins = known === null ? '1' : known.map(v => v.rep === 'jv' ? `JMAYOBJECT(${v.code})` : v.rep === 'box' ? `!ISSTR(${v.code}) && !ISNUM(${v.code})` : '1').join(' || ');
-    const pin = `(u64)porf_str_pin(up_obj(${s})) << 32`;
-    this.line(`g${i.id} = ISSTR(${s}) ? SLEN(${s})${pins === '' ? '' : ` | ${pins === '1' ? pin : `(UNLIKELY(${pins}) ? ${pin} : 0)`}`} : 0xffffffffull;`); // what it is made into has nothing added yet
+    const held = known === null ? '1' : known.map(v => v.rep === 'jv' ? `JMAYOBJECT(${v.code})` : v.rep === 'box' ? `!ISSTR(${v.code}) && !ISNUM(${v.code})` : '1').join(' || ');
+    this.line(`g${i.id} = ISSTR(${s}) ? SLEN(${s}) : 0xffffffffull;`); // what it is made into has nothing added yet
+    if (held) this.line(`${held === '1' ? '' : `if (UNLIKELY(${held})) `}{ porf_str_held++; g${i.id} |= 1ull << 32; }`);
   }
   appendOf(i) {
     const x = this.c.appends?.get(i);
