@@ -5,7 +5,7 @@ import build, { TDZ as UNSET, fits, reaching, tries } from './build.js';
 import * as V from './value.js';
 import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, NIL, ANY, OBJECT, PRIMITIVE, UNDEF, NULL, STRING, BOOLEAN, LENGTH, TIME, join, objOf, constAV, constOf, isBot, isPrivate, isSymbolName, symbolName } from './value.js';
 import { nativeCall, generalCall, takesPart, SPREADS, PRINTS } from './natives.js';
-import { constructs, covers, looks, instance, binds, binder } from './inline.js';
+import { constructs, covers, lasts, looks, instance, binds, binder } from './inline.js';
 import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, given, taken } from './effects.js';
 import { gives, resultOf } from './returns.js';
 import { settled, later, startOf, checkPairs } from './proxies.js';
@@ -112,7 +112,7 @@ export class Cls {
     this.protoSlot = null; // for prototypes only known at runtime
     this.owner = null; // the class or version it is only there for
     // all are set here so objects have one shape
-    this.linked = this.symbols = this.listed = this.named = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.strayed = this.going = this.calling = this.nameRead = this.rewrites = this.unleashed = false;
+    this.linked = this.symbols = this.listed = this.named = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.shorter = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.strayed = this.going = this.calling = this.nameRead = this.rewrites = this.unleashed = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = this.marks = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = this.some = this.wraps = undefined;
     this.how = this.direct = this.callers = this.callable = this.bound = this.heir = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = this.turned = undefined;
@@ -3131,7 +3131,7 @@ export class Analysis {
       if (x.kind === 'array' && key === 'length' && (v.f & ~(NUM | NZ) || v.o.length)) this.loosen(x);
       if (x.kind === 'array' && key === 'length') {
         this.stretch(x, v);
-        x.resized = true; this.write(x.elem, UNDEF); this.escape(v); continue; }
+        x.resized = true; this.shortens(x); this.write(x.elem, UNDEF); this.escape(v); continue; }
       if (key === '__proto__') { this.loosen(x); this.moved(x); }
       if (this.now && x.enumerated && !this.field(x, key).exists) for (const n of x.enumerated) this.push(n);
       if (x.loose && !x.realm && !known(x)) {
@@ -3530,6 +3530,12 @@ export class Analysis {
     this.loosen(x);
     this.long(k);
   }
+  // one of these arrays can lose elements at its end
+  shortens(x) {
+    if (x.shorter || this.frozen) return;
+    x.shorter = true;
+    for (const n of x.askers ?? []) this.push(n);
+  }
   long(k) { if (k.f & NUM && k.lo > V.MAX_LENGTH && k.hi < 2 ** 32) this.write(this.lengths, V.int(0, 2 ** 32 - 1)); }
   inExtra(x, key) {
     return x.kind === 'array' && known(x) && !this.field(x, key).exists && !isBot(this.read(x.extra)) && (x.anyText || /^(true|false|null|undefined|NaN|-|Infinity)/.test(key)) &&
@@ -3577,6 +3583,7 @@ export class Analysis {
     if (!defined && x.kind !== 'object' && (v.f & (O | N) || v.o.length) && V.canBe(V.keyFacts(k), '__proto__')) this.strayed = true;
     if (x.loose) this.throws('TypeError'); else this.asking(x);
     if (x.kind === 'array') {
+      this.shortens(x);
       const facts = x.facts & V.keyFacts(k);
       if (!x.anyText || facts !== x.facts) {
         x.anyText = true;
@@ -4451,6 +4458,7 @@ export class Analysis {
       if (x.leaked) this.loosen(y); else if (x.loose) this.expose(y);
       if (x.opened) this.open(y);
       if (x.resized) y.resized = true;
+      if (x.shorter) this.shortens(y); else x.shorter = true;
       if (x.rewritten) y.rewritten = true;
       if (x.grows) y.grows = true;
       if (x.stored) y.stored = true;
@@ -4631,19 +4639,33 @@ export class Analysis {
   // a builtin written out for one call, null when left to the runtime
   library(c, i, name, thisv, args, isNew = false) {
     if (!c.fn || !i || isNew !== constructs(name)) return null;
-    const ctx = this.context(c), key = `library ${name} ${args.length} ${c.fn.id} ${i.id}${ctx ? ' in ' + ctx.id : ''}`;
-    if (this.frozen) return c.nodes[i.id]?.general ? null : this.byKey.get(key) ?? null;
+    const ctx = this.context(c);
+    let key = `library ${name} ${args.length} ${c.fn.id} ${i.id}${ctx ? ' in ' + ctx.id : ''}`;
+    // for arrays that never get shorter it is another one
+    const own = key + ' lasting', lasting = x => isTyped(x) && !x.shorter;
+    if (this.frozen) {
+      const of = (c.general ?? c).nodes[i.id]?.lasting?.get(key);
+      return c.nodes[i.id]?.general ? null : this.byKey.get(of && thisv.o.every(x => of.has(x)) ? own : key) ?? null;
+    }
     const n = this.node(c, i);
     if (n.general) return null;
+    const how = covers(this, name, thisv, args), of = n.lasting?.get(key);
+    if (how === true && lasts(name) && thisv.o.every(lasting)) {
+      if (of) for (const x of thisv.o) of.add(x); else (n.lasting ??= new Map()).set(key, new Set(thisv.o));
+      key = own;
+    } else if (of) {
+      for (const x of thisv.o) of.delete(x);
+      const f = this.byKey.get(own);
+      if (![ ...of ].some(lasting) && f?.callers.delete(n) && !f.callers.size) f.retired = true;
+    }
     let f = this.byKey.get(key);
-    const how = covers(this, name, thisv, args);
     // what one leaves to the runtime isn't written out in it again
     if (!how || how === (i.b.left?.fn ?? c.fn).written || f && f.how !== how) {
       if (/^\w*Array\.from$/.test(name) && f?.callers?.has(n)) { n.general = true; f.callers.delete(n); if (!f.callers.size) f.retired = true; }
       return null;
     }
     if (!f) {
-      const fn = instance(how === true ? name : how, args.length, c.fn.unit);
+      const fn = instance(key === own ? name + ' lasting' : how === true ? name : how, args.length, c.fn.unit);
       if (!fn) return null;
       const g = fn.asks >= 0 && i.op === 'callm' && name.endsWith('.' + i.x.key) ? bare(i.a[fn.asks + 1]) : null;
       if (g?.op === 'closure' && fits(g.x, this.ssaOf(g.x))) fn.part = g.x;
