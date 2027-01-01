@@ -336,6 +336,7 @@ for (const [ name, op ] of [ [ 'Math.max', '>' ], [ 'Math.min', '<' ] ]) table[n
   }
   return dbl(v.slice(1).reduce((r, x) => `js_${name.slice(5)}(${r}, ${b.f64(x)})`, b.f64(v[0])));
 };
+table['JSON.stringify'] = (b, i, t, args, isNew, name) => b.json(i, name, t, args) ?? none();
 table['Object.prototype.valueOf'] = (b, i, t) => t;
 for (const [ x, f ] of [ [ 'String.prototype.toString', S ], [ 'String.prototype.valueOf', S ], [ 'Number.prototype.valueOf', I | D | NAN | NZ ], [ 'Boolean.prototype.valueOf', T | F ] ]) table[x] = (b, i, t) => t.av.o.length || t.av.f & ~f ? none() : t;
 for (const x of [ 'error', 'warn', 'info', 'debug' ]) table['console.' + x] = table['console.log'];

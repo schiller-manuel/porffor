@@ -1,6 +1,6 @@
 // how values are kept in C variables and in memory
 import { Field } from '../analyze/index.js';
-import { U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, BOT, UNDEF, OBJECT, MAX_INT, join, objOf, isStatic, isTyped, isBot, symbolName, constOf, unsigned } from '../analyze/value.js';
+import { U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, BOT, UNDEF, OBJECT, MAX_INT, join, objOf, isStatic, isTyped, isBot, isPrivate, isSymbolName, symbolName, constOf, unsigned } from '../analyze/value.js';
 import { PRINTS } from '../analyze/natives.js';
 
 const OTHER = U | N | T | F | S | ARGS | O | BIG | SYM | TDZ;
@@ -157,6 +157,21 @@ export class Layout {
       if (c.extra) this.printed(c.extra.av);
     }
   }
+  // what JSON.stringify reads
+  written(av) {
+    for (const c of av.o) {
+      if (!isTyped(c) || c.written) continue;
+      c.written = true;
+      if (c.kind === 'object') for (const f of [ ...c.fields.values() ]) if (f.exists && f.e && !isPrivate(f.name) && !isSymbolName(f.name)) {
+        const v = this.a.lookup(c, f.name);
+        this.written(v);
+        if (this.isConst(v)) continue;
+        f.stored = true;
+        if (f.absent) this.group(f);
+      }
+      if (c.elem) this.written(c.elem.av);
+    }
+  }
   holder(c, key) {
     for (let p = c; p; p = p.proto) {
       const f = this.a.field(p, key);
@@ -196,7 +211,8 @@ export class Layout {
     for (const o of a.lastIndexes) { const f = a.field(o, 'lastIndex'); f.stored = true; this.group(f); }
     for (const c of new Set(a.clones.values())) for (const i of c.ssa.instrs) {
       if (!c.reach[i.b.id]) continue;
-      const v = n => c.vals[i.a[n].id], r = c.vals[i.id];
+      const v = n => c.vals[i.a[n].id], r = c.vals[i.id], n = c.nodes[i.id];
+      if (n?.json) this.written(n.json);
       switch (i.op) {
         case 'getprop': readField(i.x === 'length' ? v(0).o : [ ...v(0).o, ...a.primitiveProto(v(0).f) ], i.x, r); break;
         case 'getelem':
