@@ -1201,6 +1201,8 @@ export class Body {
       const region = { header: h, set, own: list, list: around ? new Map([ ...around.list, ...list ]) : list, around, twice: around ? around.twice : checks && size < 400, hope };
       for (const b of set) this.views.set(b, region);
     }
+    // stores to what has no view can make them longer
+    for (const [ b, { list } ] of this.views) for (const i of b.ins) if (i.op === 'setelem' && this.v.vals[i.id] && !this.inRange(i) && !this.viewOf(i)) for (const x of this.sameAs(i, list)) { x.grows = true; x.m = null; }
   }
   dominates(x, y) {
     if (x === y) return true;
@@ -1260,6 +1262,16 @@ export class Body {
   }
 
   refresh(i) { const r = i && this.views?.get(i.b); if (r) this.line(this.setViews(r) + this.forget(i.b)); }
+  // the views of what may be the list that i changes
+  sameAs(i, list) {
+    const of = this.arrays(this.av(i.a[0]));
+    return [ ...list.values() ].filter(x => !x.kind && this.arrays(this.av(x.base)).some(c => of.includes(c)));
+  }
+  // after i made a list longer that has no view: others may be views of it
+  regrown(i) {
+    const r = this.views?.get(i.b), list = r && !this.viewOf(i) ? this.sameAs(i, r.list) : [];
+    return list.length ? ' ' + this.setViews(r, list) : '';
+  }
 
   bytesOf(i) {
     const o = this.av(i.a[0]), m = /^[gs]et((?:Ui|I)nt(?:8|16|32)|Float(?:32|64))$/.exec(i.x.key), num = x => x && !(this.av(x).f & ~(NUM | NZ)) && this.av(x).f !== 0 && !this.av(x).o.length;
@@ -2229,7 +2241,10 @@ export class Body {
     const s = this.temp(CTYPE[rep], this.em.conv(v, rep, told(this.layout.group(slot))));
     const grow = `arr_grow(${obj}, ${KIND[rep]}, ${at});`, longer = `LEN(${obj}) = (u32)${at} + 1;`;
     if (append) this.line(`if (UNLIKELY(${at} >= CAP_ALONE(${obj}))) ${grow}`);
-      else if (!i || !this.inRange(i)) this.line(`if (UNLIKELY((u64)${at} >= LEN(${obj}))) ${i && !this.entries && this.often(i) ? `{ if (LIKELY(${at} == LEN(${obj}) && ${at} < CAP_ALONE(${obj}))) ${longer} else ${grow} }` : grow}`);
+      else if (!i || !this.inRange(i)) {
+        const again = i ? this.regrown(i) : '';
+        this.line(`if (UNLIKELY((u64)${at} >= LEN(${obj}))) ${i && !this.entries && this.often(i) ? `{ if (LIKELY(${at} == LEN(${obj}) && ${at} < CAP_ALONE(${obj}))) ${longer} else ${grow}${again} }` : again ? `{ ${grow}${again} }` : grow}`);
+      }
     const e = this.temp('u32', `ELS(${obj})`);
     this.line(`M(${this.em.struct(slot)}, ${e}, 8 + ${at} * ${SIZE[rep]}) = ${s};`);
     // also after growing: the C compiler sees a counter then, and keeps it in a register
