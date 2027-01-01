@@ -1740,7 +1740,14 @@ export class Body {
     this.named();
     // out of line, there are many of these
     const isNull = !(f & U) ? 1 : !(f & N) ? 0 : v.rep === 'ref' ? `${v.code} == 0` : this.wideCode(v.code) ? `porf_jv_type(${this.wideCode(v.code)})` : `${v.code} == NULL_B`;
-    this.line(`if (UNLIKELY(${test})) throw_nil(${isNull}, ${this.propertyOf(i)}, ${+/^set/.test(i.op)});`);
+    this.line(`if (UNLIKELY(${test})) {`);
+    const from = this.count, thrown = `throw_nil(${isNull}, ${this.propertyOf(i)}, ${+/^set/.test(i.op)});`;
+    if (from === this.count) {
+      this.lines.pop();
+      return this.line(`if (UNLIKELY(${test})) ${thrown}`);
+    }
+    this.line(thrown);
+    this.line('}');
   }
   // how errors call the property that i reads or writes
   propertyOf(i) {
