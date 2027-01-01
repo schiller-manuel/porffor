@@ -489,10 +489,14 @@ const table = {
     b.line('}');
     return i32(r, int(-1, 1));
   },
-  'String.prototype.concat': (b, i, t, args) => string(args.reduce((r, x) => `str_cat(${r}, ${b.str(x)})`, b.str(t))),
+  'String.prototype.concat': (b, i, t, args) => {
+    const some = [ t, ...args ].filter(x => constOf(x.av)?.v !== '');
+    return string(some.length > 1 ? b.textFrom(i, some) : b.str(some[0] ?? t));
+  },
   'String.fromCharCode': (b, i, t, args) => {
     if (args.length === 1) return string(`${b.char(i) ? b.withChars('chr_box') : 'str_char'}((u16)${b.int32(args[0])})`);
-    return string(args.reduce((r, x) => `str_cat(${r}, str_char((u16)${b.int32(x)}))`, 'EMPTY_B'));
+    if (!args.length) return string('EMPTY_B');
+    return string(b.textOfParts(args.map(x => { const c = b.temp('const int', `(u16)${b.int32(x)}`); return { chr: c, unit: true, box: `str_char(${c})` }; })));
   },
   'String.fromCodePoint': (b, i, t, args) => {
     const texts = args.map(x => {

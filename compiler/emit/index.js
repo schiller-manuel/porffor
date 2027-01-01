@@ -1445,6 +1445,7 @@ export class Body {
     if (k && typeof k.v !== 'symbol') return this.em.str(String(k.v));
     if (onlyBig(v.av)) return `porf_pack(porf_big_text(${this.em.conv(v, 'big')}, 10))`;
     if (v.av.f & (BIG | SYM)) return `${this.em.anyStr()}(${this.em.conv(v, 'box')})`;
+    if (v.av.f & BOOL && !(v.av.f & ~BOOL) && !v.av.o.length) return `(${this.em.conv(v, 'b')} ? ${this.em.str('true')} : ${this.em.str('false')})`;
     if (v.rep === 'box') return v.av.f === S && !v.av.o.length ? v.code : `box_str(${v.code})`;
     if (v.rep === 'x') return 'EMPTY_B';
     if (v.rep === 'i32' || v.rep === 'i64') return `num_str((double)${v.code})`;

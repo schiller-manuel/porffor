@@ -1,7 +1,7 @@
 // sums are made at once, growing strings are extended in place
 // such a string is sealed before anything else can see it
 import { ARRAY_B } from './index.js';
-import { AV, STRING, S, I, O, BIG, SYM, NUM, NZ, NIL, ARGS, constOf, isTyped, lengthIn, withFlags } from '../analyze/value.js';
+import { AV, STRING, S, I, O, BIG, SYM, NUM, NZ, NIL, ARGS, BOOL, constOf, isTyped, lengthIn, withFlags } from '../analyze/value.js';
 import { addsTo, COPIES } from '../analyze/index.js';
 import { tries, isSteady } from '../analyze/build.js';
 import { regexOf } from '../analyze/natives.js';
@@ -14,6 +14,7 @@ import { TYPES } from '../types.js';
 const usesOf = i => i.uses.filter(u => u.op !== 'phi' || u.uses.some(x => x !== u));
 const strOnly = av => av instanceof AV && av.f === S && !av.o.length;
 const sized = av => strOnly(av) ? lengthIn(av) : 0;
+const boolOnly = av => (av.f & BOOL) !== 0 && !(av.f & ~BOOL) && !av.o.length;
 // it can be a number and a BigInt, which throws
 const isSum = (vals, i) => i.op === 'bin' && i.x === '+' && strOnly(vals[i.id]) && i.a.some(x => strOnly(vals[x.id]));
 // can be of something else as well, found out as it is done
@@ -96,6 +97,7 @@ static inline __attribute__((always_inline)) u8 *put_digits(u8 *o, struct digits
   return o + d.n;
 }
 static inline __attribute__((always_inline)) u8 *put_9(u8 *o, i64 v) { *o = (u8)('0' + v); return o + 1; }
+static inline __attribute__((always_inline)) u8 *put_bool(u8 *o, int x) { const u64 text = x ? 0x65757274ull : 0x65736c6166ull; memcpy(o, &text, 8); return o + 5 - x; }
 static inline __attribute__((always_inline)) u8 *put_99(u8 *o, i64 v, u32 n) { memcpy(o, &PORF_TWO_DIGITS[v * 2 + 2 - n], 2); return o + n; }
 static NOINLINE u8 *put_num(u8 *o, double d) {
   if (isfinite(d)) return porf_num_write(o, d);
@@ -582,6 +584,10 @@ export default (B, E) => {
       } else if (p.char) out.push({ chr: p.char, box: this.str(p) });
         else if (p.slice) out.push({ str: p.slice + '.s', part: p.slice, box: this.str(p) });
         else if (p.digits) out.push(this.numeralPart(p));
+        else if (boolOnly(p.av)) {
+          const x = this.temp('const int', this.em.conv(p, 'b'));
+          out.push({ size: `5 - ${x}`, least: 4, most: 5, box: this.str({ ...p, rep: 'b', code: x }), put: () => `put_bool(o, ${x})` });
+        }
         else if (p.av.f & ~(NUM | NZ) || p.av.o.length) out.push({ str: this.temp('const u64', this.str(p)), n: sized(p.av) });
         else if (valueRep(p.av, false) === 'f64') out.push({ num: this.temp('const double', this.f64(p)), most: 25 });
         else {
@@ -623,6 +629,48 @@ export default (B, E) => {
       }
     return (most && parts.filter(p => p.str && !p.n).length > 1 ? '(u64)' : '') + [ ...known ? [ known ] : [], ...parts.filter(p => !p.text && !p.chr && !p.n && !(most && p.most)).map(p => p.str ? lengthOf(p) : p.len) ].join(' + ');
   };
+  // a text of several values that nothing is added to later. shared: what is done with one that can be all of it
+  B.textFrom = function (i, some, shared = p => p) {
+    const number = p => !(p.av.f & ~(NUM | NZ)) && !p.av.o.length;
+    // what runs once or ends in an error isn't worth more code
+    const seldom = !this.repeats(i) && (this.c.fn.program || this.c.fn.library || i.b.ins.at(-1).op === 'throw');
+    if (some.length === 2 && (seldom || !some.some(p => p.char || p.slice || p.digits || number(p) || boolOnly(p.av) || constOf(p.av) || sized(p.av)))) return `str_cat(${some.map(x => this.str(shared(x))).join(', ')})`;
+    if (seldom) return `str_join(${some.length}, (u64[]){ ${some.map(p => p.av.f & I && number(p) && !constOf(p.av) ? this.em.conv(p, 'box') : this.str(p)).join(', ')} })`;
+    return this.textOfParts(this.partsOf(some));
+  };
+  B.textOfParts = function (parts) {
+    const strs = parts.filter(p => p.str), chars = narrow(parts), any = () => `str_join(${parts.length}, ${this.boxesOf(parts)})`;
+    if (parts.some(p => LONG.test(p.text))) return any();
+    this.em.needs(PARTS);
+    const t = 'x' + this.temps++;
+    this.line(`u64 ${t};`);
+    // seven of the longest texts still have a length below 2 ** 32, which str_some looks at
+    const many = strs.filter(p => !p.n).length > 7, size = this.temp(many ? 'const u64' : 'const u32', (many ? '(u64)' : '') + this.sizeOf(parts, false));
+    if (strs.length) chars.push(`(${strs.map(p => p.str).join(' & ')}) >> 50 & 1${parts.every(p => p.str && !p.n) ? ` && ${size}` : ''}`);
+    if (many) chars.push(`${size} <= PORF_STR_MOST`);
+    // it can be known how many times 16 bytes it takes
+    const block = wide => {
+      const [ least, most ] = [ [ 'least', 0 ], [ 'most', Infinity ] ].map(([ k, other ]) => Math.floor((parts.reduce((n, p) => n + (p.chr ? 1 : p.text?.length ?? (p.n || (p[k] ?? other))), 0) * (1 + wide) + 3) / 16));
+      this.line('u8 *o;');
+      this.line(`u32 p = ${least === most && most < 16 ? `str_few(${size}, ${wide}, ${most}, &o)` : `str_some(${many ? '(u32)' : ''}${size}, ${wide}, &o)`};`);
+    };
+    const made = wide => {
+      this.line(`if (UNLIKELY(!p)) p = str_kept(${many ? '(u32)' : ''}${size}, ${wide});`);
+      this.line(`${t} = STR_B(p, ${wide});`);
+    };
+    this.line(chars.length ? `if (LIKELY(${chars.join(' && ')})) {` : '{');
+    block(0);
+    this.putParts(parts, false);
+    made(0);
+    if (chars.length && parts.every(p => p.unit)) {
+      this.line('} else {');
+      block(1);
+      parts.forEach((p, k) => this.line(`((u16*)o)[${k}] = (u16)${p.chr};`));
+      made(1);
+      this.line('}');
+    } else this.line(chars.length ? `} else ${t} = ${any()};` : '}');
+    return t;
+  };
   B.sumOf = function (i) {
     const list = [], from = [], visit = x => { for (const y of x.a) if (this.folded.has(y)) visit(y); else { from.push(y); list.push(this.val(y)); } };
     visit(i);
@@ -642,33 +690,7 @@ export default (B, E) => {
         const x = shared(some[0]);
         return { ...x.av.f === S ? x : { rep: 'box' }, av: this.av(i), code: x.av.f === S ? x.code : this.str(x) };
       }
-      const number = p => !(p.av.f & ~(NUM | NZ)) && !p.av.o.length;
-      // what runs once or ends in an error isn't worth more code
-      const seldom = !this.repeats(i) && (this.c.fn.program || this.c.fn.library || i.b.ins.at(-1).op === 'throw');
-      if (some.length < 2 || some.length === 2 && (seldom || !some.some(p => p.char || p.slice || p.digits || number(p) || constOf(p.av) || sized(p.av)))) {
-        const [ x, y ] = [ some[0] ?? list[0], some[1] ?? list[1] ].map(shared);
-        return { av: this.av(i), rep: 'box', code: `str_cat(${this.str(x)}, ${this.str(y)})` };
-      }
-      if (seldom) return { av: this.av(i), rep: 'box', code: `str_join(${some.length}, (u64[]){ ${some.map(p => p.av.f & I && number(p) && !constOf(p.av) ? this.em.conv(p, 'box') : this.str(p)).join(', ')} })` };
-      const parts = this.partsOf(some), strs = parts.filter(p => p.str), chars = narrow(parts);
-      if (parts.some(p => LONG.test(p.text))) return { av: this.av(i), rep: 'box', code: `str_join(${parts.length}, ${this.boxesOf(parts)})` };
-      extra(PARTS);
-      const t = 'x' + this.temps++;
-      this.line(`u64 ${t};`);
-      // seven of the longest texts still have a length below 2 ** 32, which str_some looks at
-      const many = strs.filter(p => !p.n).length > 7, size = this.temp(many ? 'const u64' : 'const u32', (many ? '(u64)' : '') + this.sizeOf(parts, false));
-      if (strs.length) chars.push(`(${strs.map(p => p.str).join(' & ')}) >> 50 & 1${parts.every(p => p.str && !p.n) ? ` && ${size}` : ''}`);
-      if (many) chars.push(`${size} <= PORF_STR_MOST`);
-      this.line(chars.length ? `if (LIKELY(${chars.join(' && ')})) {` : '{');
-      // it can be known how many times 16 bytes it takes
-      const [ least, most ] = [ [ 'least', 0 ], [ 'most', Infinity ] ].map(([ k, other ]) => Math.floor(parts.reduce((n, p) => n + (p.chr ? 1 : p.text?.length ?? (p.n || (p[k] ?? other))), 3) / 16));
-      this.line('u8 *o;');
-      this.line(`u32 p = ${least === most && most < 16 ? `str_few(${size}, 0, ${most}, &o)` : `str_some(${many ? '(u32)' : ''}${size}, 0, &o)`};`);
-      this.putParts(parts, false);
-      this.line(`if (UNLIKELY(!p)) p = str_kept(${many ? '(u32)' : ''}${size}, 0);`);
-      this.line(`${t} = STR_B(p, 0);`);
-      this.line(chars.length ? `} else ${t} = str_join(${parts.length}, ${this.boxesOf(parts)});` : '}');
-      return { av: this.av(i), rep: 'box', code: t };
+      return { av: this.av(i), rep: 'box', code: some.length ? this.textFrom(i, some, shared) : `str_cat(${list.slice(0, 2).map(x => this.str(shared(x))).join(', ')})` };
     }
     const first = added && this.str(list[0]), holder = this.heldIn.get(this.ropeOf(from[0]));
     const s = this.temp('u64', !added ? this.em.str('') : holder && holder !== this.heldIn.get(i) ? this.seal(first) : first);
