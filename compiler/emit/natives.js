@@ -2,6 +2,7 @@ import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, O, SYM, BIG, NIL, UNDEF, STRING,
 import { hintOf, turns, regexOf } from '../analyze/natives.js';
 import { valueRep, SIZE, CTYPE } from './layout.js';
 import { KIND } from './index.js';
+import { textOf } from './regex.js';
 import { TYPES } from '../types.js';
 
 const ref = (av, code) => ({ av, rep: 'ref', code, effect: true });
@@ -293,15 +294,13 @@ const table = {
   'String.prototype.search': (b, i, t, args) => i32(`(${regex(b, args[0], false, '(?:)').fn}(${b.str(t)}, 0) ? rx_cap[0] : -1)`, int(-1, 2 ** 30)),
   'String.prototype.replace': (b, i, t, args) => {
     const s = b.temp('u64', b.str(t)), k = constOf(arg(b, args, 1).av), expand = !k || String(k.v).includes('$');
-    if (!args[0]?.av.o.length) {
-      if (expand) none();
-      return string(`str_replace1(${s}, ${b.str(arg(b, args, 0))}, ${b.str(arg(b, args, 1))})`);
-    }
+    if (!args[0]?.av.o.length) return string(`str_replace(${s}, ${b.str(arg(b, args, 0))}, ${b.str(arg(b, args, 1))}, 0)`);
     if (expand && args[0].av.o.some(o => b.em.regexps.named(regexOf(o).source, regexOf(o).flags))) none();
     const used = b.used.has(i), re = regex(b, args[0], used && expand, 'undefined');
     if (re.state) re.last('0');
+    if (re.text) return string(`str_replace(${s}, ${b.str(re.text)}, ${b.str(arg(b, args, 1))}, ${re.global})`);
     if (!used) { b.line(`rx_each(${re.fn}, ${s}, ${re.global});`); return b.em.constV(''); }
-    return string(`rx_replace(${re.fn}, ${s}, ${b.str(arg(b, args, 1))}, ${re.global}, ${re.groups}, ${expand ? 1 : 0})`);
+    return string(`rx_replace(${re.fn}, ${s}, ${b.str(arg(b, args, 1))}, ${re.global}, ${re.groups})`);
   },
   'String.prototype.split': (b, i, t, args) => {
     const c = madeAt(b, i, 'split'), s = b.temp('u64', b.str(t)), kind = KIND[b.em.rep(c.elem)];
@@ -317,6 +316,7 @@ const table = {
       return ref(objOf(c), r);
     }
     const re = regex(b, args[0], true, 'null');
+    if (re.text) return ref(b.av(i), `str_split(${s}, ${b.str(re.text)}, ${c.cid}, ${c.size})`);
     if (args[0].av.f & U) {
       const r = b.temp('u32', '0');
       b.line(`if (${re.code} == 1) {`);
@@ -347,7 +347,7 @@ const regex = (b, v, caps, none_ = null) => {
   const { regexps } = b.em, of = list.map(regexOf);
   const re = {
     code, list,
-    fn: sel(o => regexps.compile(regexOf(o).source, regexOf(o).flags, caps), nil && none_ && `(${code} == 1 ? ${regexps.compile(none_, '', caps)} : ${regexps.compile('null', '', caps)})`),
+    get fn() { return sel(o => regexps.compile(regexOf(o).source, regexOf(o).flags, caps), nil && none_ && `(${code} == 1 ? ${regexps.compile(none_, '', caps)} : ${regexps.compile('null', '', caps)})`); },
     global: sel(o => regexOf(o).flags.includes('g') ? 1 : 0, 0),
     groups: sel(o => regexps.groups(regexOf(o).source, regexOf(o).flags), nil && none_ && regexps.groups(none_, '')),
     state: of.some(r => /[gy]/.test(r.flags)), mixed: of.some(r => /[gy]/.test(r.flags)) && of.some(r => !/[gy]/.test(r.flags)),
@@ -369,6 +369,8 @@ const regex = (b, v, caps, none_ = null) => {
     }
   };
   if (re.mixed) none();
+  const text = nil || of.some(r => r.source !== of[0].source || r.flags.includes('y')) ? null : textOf(of[0].source, of[0].flags);
+  if (text !== null) re.text = b.em.constV(text);
   return re;
 };
 // o, or a copy with room for more, with a part of t behind it. nothing but the caller knows o, its block always has the size said here
@@ -419,7 +421,7 @@ export const finding = {
 };
 const match = (b, re, s) => {
   if (!re.state) return b.temp('int', `${re.fn}(${s}, 0)`);
-  const from = b.temp('u32', re.last()), ok = b.temp('int', `${from} <= SLEN(${s}) && ${re.fn}(${s}, ${from})`);
+  const last = re.last(), from = b.temp('u32', re.list.some(o => regexOf(o).flags.includes('u')) ? `rx_whole(${s}, ${last})` : last), ok = b.temp('int', `${from} <= SLEN(${s}) && ${re.fn}(${s}, ${from})`);
   re.last(`(${ok} ? rx_cap[1] : 0)`);
   return ok;
 };

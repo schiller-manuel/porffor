@@ -685,29 +685,20 @@ export const __Porffor_string_repeat = (str: any, cnt: any): any => {
 export const __String_prototype_repeat = function (this: string, cnt: any): string { return __Porffor_string_repeat(this, cnt); };
 export const __ByteString_prototype_repeat = function (this: bytestring, cnt: any): bytestring { return __Porffor_string_repeat(this, cnt); };
 
-export const __Porffor_string_substringLike = (str: any, start: number, end: number) => {
-  if (Porffor.type(str) == Porffor.TYPES.bytestring) {
-    return Porffor.callThis(__ByteString_prototype_substring, str, start, end);
-  }
-
-  return Porffor.callThis(__String_prototype_substring, str, start, end);
-};
-
-export const __Porffor_string_indexOfLike = (str: any, searchString: any, position: any = 0) => {
-  if (Porffor.type(str) == Porffor.TYPES.bytestring) {
-    return Porffor.callThis(__ByteString_prototype_indexOf, str, searchString, position);
-  }
-
-  return Porffor.callThis(__String_prototype_indexOf, str, searchString, position);
-};
-
-export const __Porffor_string_replacement = (str: any, matched: any, position: number, replaceValue: any): any => {
-  if (Porffor.type(replaceValue) == Porffor.TYPES.function) return ecma262.ToString(replaceValue(matched, position, str));
-  if (!__Porffor_regex_flagIn(replaceValue, 36)) return replaceValue; // no $
-  return __Porffor_regex_getSubstitution(matched, str, position, Porffor.array.new(0), undefined, replaceValue);
+export const __Porffor_string_replaceText = (str: any, search: any, to: any, all: i32): any => {
+  let out: any = str;
+  Porffor.c`${out} = up_obj(str_replace(pk_obj(${str}), pk_obj(${search}), pk_obj(${to}), ${all}));`;
+  return out;
 };
 
 export const __Porffor_string_replace = (str: any, searchValue: any, replaceValue: any) => {
+  if (Porffor.comptime.flag`hasType.regexp`) {
+    if ((Porffor.type(replaceValue) | 0b10000000) == Porffor.TYPES.bytestring) if (__Porffor_regex_plain(str, searchValue, 3, Symbol.replace, __RegExp_prototype_Symbol_replace)) {
+      const replaced: any = __Porffor_regex_replaceText(searchValue, str, replaceValue);
+      if (replaced !== undefined) return replaced;
+    }
+  }
+
   if (Porffor.object.isObject(searchValue)) {
     const replacer: any = __Porffor_regex_getData(searchValue, Symbol.replace);
     if (Porffor.comptime.flag`hasType.regexp`) {
@@ -717,15 +708,13 @@ export const __Porffor_string_replace = (str: any, searchValue: any, replaceValu
   }
 
   if ((Porffor.type(str) | 0b10000000) != Porffor.TYPES.bytestring) str = ecma262.ToString(str);
-  const thisLen: i32 = str.length;
   searchValue = ecma262.ToString(searchValue);
-  if (Porffor.type(replaceValue) != Porffor.TYPES.function) replaceValue = ecma262.ToString(replaceValue);
-  const searchLen: i32 = searchValue.length;
-  const matchIndex: i32 = searchLen == 0 ? 0 : __Porffor_string_indexOfLike(str, searchValue, 0);
-  if (matchIndex == -1) return str;
+  if (Porffor.type(replaceValue) != Porffor.TYPES.function) return __Porffor_string_replaceText(str, searchValue, ecma262.ToString(replaceValue), 0);
 
-  const out: any = __Porffor_strcat(__Porffor_string_substringLike(str, 0, matchIndex), __Porffor_string_replacement(str, searchValue, matchIndex, replaceValue));
-  return __Porffor_strcat(out, __Porffor_string_substringLike(str, matchIndex + searchLen, thisLen));
+  const at: i32 = __Porffor_string_find(str, searchValue, 0);
+  if (at == -1) return str;
+  const out: any = __Porffor_strcat(__Porffor_string_cut(str, 0, at), ecma262.ToString(replaceValue(searchValue, at, str)));
+  return __Porffor_strcat(out, __Porffor_string_cut(str, at + searchValue.length, str.length));
 };
 
 export const __String_prototype_replace = function <T>(this: any, searchValue: T, replaceValue: any): T extends RegExp ? string | bytestring : T extends object ? any : string | bytestring {
@@ -753,36 +742,23 @@ export const __Porffor_string_replaceAll = (str: any, searchValue: any, replaceV
   }
 
   if ((Porffor.type(str) | 0b10000000) != Porffor.TYPES.bytestring) str = ecma262.ToString(str);
-  const thisLen: i32 = str.length;
   searchValue = ecma262.ToString(searchValue);
-  if (Porffor.type(replaceValue) != Porffor.TYPES.function) replaceValue = ecma262.ToString(replaceValue);
-  const searchLen: i32 = searchValue.length;
+  if (Porffor.type(replaceValue) != Porffor.TYPES.function) return __Porffor_string_replaceText(str, searchValue, ecma262.ToString(replaceValue), 1);
 
+  const thisLen: i32 = str.length;
+  const searchLen: i32 = searchValue.length;
   let out: any = '';
   let appendIndex: i32 = 0;
-  let searchIndex: i32 = 0;
-  let matched: boolean = false;
-
-  while (searchIndex <= thisLen) {
-    const matchIndex: i32 = searchLen == 0 ? searchIndex : __Porffor_string_indexOfLike(str, searchValue, searchIndex);
-    if (matchIndex == -1) break;
-
-    matched = true;
-    out = __Porffor_strappend(out, __Porffor_string_substringLike(str, appendIndex, matchIndex));
-    out = __Porffor_strappend(out, __Porffor_string_replacement(str, searchValue, matchIndex, replaceValue));
-
-    appendIndex = matchIndex + searchLen;
-    if (searchLen == 0) {
-      if (matchIndex >= thisLen) break;
-      searchIndex = matchIndex + 1;
-      continue;
-    }
-
-    searchIndex = appendIndex;
+  let at: i32 = __Porffor_string_find(str, searchValue, 0);
+  if (at == -1) return str;
+  while (at != -1) {
+    out = __Porffor_strappend(out, __Porffor_string_cut(str, appendIndex, at));
+    out = __Porffor_strappend(out, ecma262.ToString(replaceValue(searchValue, at, str)));
+    appendIndex = at + searchLen;
+    if (searchLen == 0) at = at < thisLen ? at + 1 : -1;
+      else at = __Porffor_string_find(str, searchValue, appendIndex);
   }
-
-  if (!matched) return str;
-  return __Porffor_strseal(__Porffor_strappend(out, __Porffor_string_substringLike(str, appendIndex, thisLen)));
+  return __Porffor_strseal(__Porffor_strappend(out, __Porffor_string_cut(str, appendIndex, thisLen)));
 };
 
 export const __String_prototype_replaceAll = function <T>(this: any, searchValue: T, replaceValue: any): T extends RegExp ? string | bytestring : T extends object ? any : string | bytestring {
@@ -804,18 +780,20 @@ export const __Porffor_string_splitRegex = (str: any, separator: any, limit: num
   const uv: boolean = (Porffor.IR.loadU16(separator, 4) & 0b10010000) != 0;
 
   if (thisLen == 0) {
-    const e0: i32 = __Porffor_regex_interpretFrom(separator, str, 2, 0);
+    const e0: i32 = __Porffor_regex_seek(separator, str, 0);
     out.length = 0;
     if (e0 == -1) Porffor.array.fastPush(out, str);
+      else if (Porffor.comptime.flag`hasFunc.__Porffor_regex_legacyGet`) __Porffor_regex_legacyLast(separator, str, 0);
     return out;
   }
 
   let p: i32 = 0;
   let q: i32 = 0;
   while (q < thisLen) {
-    const e: i32 = __Porffor_regex_interpretFrom(separator, str, 2, q);
+    const e: i32 = __Porffor_regex_seek(separator, str, q);
     if (e == -1) break;
     const mi: i32 = __Porffor_regex_matchStart();
+    if (Porffor.comptime.flag`hasFunc.__Porffor_regex_legacyGet`) __Porffor_regex_legacyLast(separator, str, mi);
     if (mi >= thisLen) break; // only matches starting before the end split
     if (e == p) { // empty match at previous split point: advance
       q = mi + 1;

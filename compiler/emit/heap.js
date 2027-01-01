@@ -636,9 +636,116 @@ static int arr_back(u32 a, u32 kind, i64 at) {
   if (kind == ELREF || kind == ELBOX) WBS(b, 0, 8 + n * w);
   return 1;
 }
-` : ''}static u64 str_replace1(u64 s, u64 from, u64 to) {
+` : ''}// the places where a replace found its text: start and end of each, then those of its groups
+static i32 *str_spots;
+static u32 str_spot_room;
+static NOINLINE void str_spots_more(u32 n) {
+  if (n > 1u << 30) porf_throw_new(${TYPES.rangeerror}, 0);
+  str_spot_room = n < 1024 ? 2048 : n * 2;
+  str_spots = realloc(str_spots, (size_t)str_spot_room * 4);
+  if (!str_spots) porf_throw_new(${TYPES.rangeerror}, 0);
+}
+static u32 str_finds(u64 s, u64 t, u32 at, int all) {
+  const u32 n = SLEN(s), m = SLEN(t);
+  u32 k = 0;
+  do {
+    if (k + 2 > str_spot_room) str_spots_more(k + 2);
+    str_spots[k++] = at; str_spots[k++] = at + m;
+    if (!all || at >= n) break;
+    at = str_index(s, t, m ? at + m : at + 1);
+  } while (at != (u32)-1);
+  return k / 2;
+}
+static int str_has_unit(u64 s, u32 c) {
+  for (u32 i = 0; i < SLEN(s); i += 8 >> SWIDE(s)) if (str_marks(s, i, c)) return 1;
+  return 0;
+}
+static inline __attribute__((always_inline)) u8 *put_part(u8 *out, u64 s, u32 from, u32 to, u32 wide, const u8 *last) {
+  const u32 l = (to - from) << wide;
+  if ((u32)SWIDE(s) != wide) {
+    for (; from < to; from++, out += 2) *(u16*)out = SCHARS(s)[from];
+    return out;
+  }
+  const u8 *x = SCHARS(s) + ((size_t)from << wide);
+  if (l <= 16 && out <= last) memcpy(out, x, 16); else porf_copy(out, x, l);
+  return out + l;
+}
+// s with the text to at each of these places. each: the numbers of a place, more than 2 when to refers to groups. refers: there is a $ in it
+static NOINLINE u64 str_fill(u64 s, u64 to, u32 count, u32 each, int refers) {
+  const u32 n = SLEN(s), tn = SLEN(to), wide = SWIDE(s) | SWIDE(to), used = count * each;
+  // the new text in parts: 0 and which characters of it, or 1 and what of s, -1 is its start or its end, else the number in the place
+  u32 np = 0, k = 0;
+#define PART(kind, from, to) do { \\
+    if (used + np * 3 + 3 > str_spot_room) str_spots_more(used + np * 3 + 3); \\
+    i32 *part = str_spots + used + np++ * 3; \\
+    part[0] = (kind); part[1] = (from); part[2] = (to); \\
+  } while (0)
+  if (refers) {
+    for (u32 i = 0; i + 1 < tn; i++) {
+      if (str_unit(to, i) != '$') continue;
+      const u32 c = str_unit(to, i + 1), d = c - '0', e = i + 2 < tn ? str_unit(to, i + 2) - '0' : 10;
+      i32 x, y, l = 2;
+      if (c == '$') { PART(0, k, i + 1); k = i + 2; i++; continue; }
+      if (c == '&') { x = 0; y = 1; }
+        else if (c == '\`') { x = -1; y = 0; }
+        else if (c == '\\'') { x = 1; y = -1; }
+        else if (d < 10 && e < 10 && d + e && (d * 10 + e) * 2 < each) { x = (d * 10 + e) * 2; y = x + 1; l = 3; }
+        else if (d - 1 < 9 && d * 2 < each) { x = d * 2; y = x + 1; }
+        else continue;
+      if (i > k) PART(0, k, i);
+      PART(1, x, y);
+      k = i + l; i = k - 1;
+    }
+    PART(0, k, tn);
+  }
+#undef PART
+  const i32 *parts = str_spots + used, *end = parts + np * 3;
+#define FROM (!part[0] ? part[1] : part[1] < 0 ? 0 : p[part[1]])
+#define TO (!part[0] ? part[2] : part[2] < 0 ? (i32)n : p[part[2]])
+  u64 total = n + (np ? 0 : (u64)count * tn);
+  for (const i32 *p = str_spots; p < parts; p += each) {
+    total -= p[1] - p[0];
+    for (const i32 *part = parts; part < end; part += 3) total += TO - FROM;
+  }
+  if (total > 0x1FFFFFE8) porf_throw_new(${TYPES.rangeerror}, 0);
+  if (!total) return EMPTY_B;
+  const u32 r = str_new((u32)total, wide);
+  u8 *out = MEM + r + 4;
+  const u8 *last = MEM + r + ((4 + (total << wide) + 15) & ~15ull) - 16;
+  u32 at = 0;
+  for (const i32 *p = str_spots; p < parts; p += each) {
+    out = put_part(out, s, at, p[0], wide, last);
+    if (!np) out = put_part(out, to, 0, tn, wide, last);
+    for (const i32 *part = parts; part < end; part += 3) if (FROM != TO) out = put_part(out, part[0] ? s : to, FROM, TO, wide, last);
+    at = p[1];
+  }
+#undef FROM
+#undef TO
+  put_part(out, s, at, n, wide, last);
+  return STR_B(r, wide);
+}
+static u64 str_replace(u64 s, u64 from, u64 to, int all) {
   const int at = str_index(s, from, 0);
-  return at < 0 ? s : str_cat(str_cat(str_sub(s, 0, at), to), str_sub(s, at + SLEN(from), SLEN(s)));
+  if (at < 0) return s;
+  const u32 n = SLEN(s), wide = SWIDE(s);
+  if (!all || SLEN(from) != 1 || SLEN(to) != 1 || (!wide && str_unit(to, 0) > 255)) return str_fill(s, to, str_finds(s, from, at, all), 2, str_has_unit(to, '$'));
+  // one unit in place of another. the length in front of the characters goes through as well
+  const u32 c = str_unit(from, 0), d = str_unit(to, 0), r = str_new(n, wide);
+  for (u32 i = 0; i < 4 + (n << wide); i += 16) {
+    if (wide) {
+      u16 x[8];
+      memcpy(x, SCHARS(s) - 4 + i, 16);
+      for (u32 k = 0; k < 8; k++) x[k] = x[k] == c ? d : x[k];
+      memcpy(MEM + r + i, x, 16);
+    } else {
+      u8 x[16];
+      memcpy(x, SCHARS(s) - 4 + i, 16);
+      for (u32 k = 0; k < 16; k++) x[k] = x[k] == c ? d : x[k];
+      memcpy(MEM + r + i, x, 16);
+    }
+  }
+  SLEN(r) = n;
+  return STR_B(r, wide);
 }
 static u32 str_split(u64 s, u64 sep, u32 cid, u32 size) {
   const u32 n = SLEN(s), m = SLEN(sep), wide = SWIDE(s), c = m ? str_unit(sep, 0) : 0;
