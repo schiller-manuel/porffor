@@ -1419,7 +1419,7 @@ export class Body {
           const rep = valueRep(av, false);
           return rep === 'i32' || rep === 'i64' ? { av, rep, code: `(${CTYPE[rep]})UD(${v.code})` } : { av, rep: 'f64', code: `UD(${v.code})` };
         }
-        return { av, rep: 'f64', code: v.slice ? this.withSlices(`slice_num(${v.slice})`) : `box_num(${v.code})` };
+        return { av, rep: 'f64', code: v.slice ? this.withSlices(`slice_num(${v.slice})`) : `${v.av.f === S && !v.av.o.length ? 'str' : 'box'}_num(${v.code})` };
       }
       // throws
       case 'big': case 'bi': case 'bu': return { av, rep: 'f64', code: `box_num(${this.em.conv(v, 'box')})` };

@@ -6104,7 +6104,6 @@ ${st}jsval porf_num_to_str(f64 d) {
   return porf_bstr_of((const char*)buf, (u32)(porf_num_write(buf, d) - buf));
 }
 
-static const u64 porf_tens[16] = { ${Array.from({ length: 16 }, (_, i) => '1' + '0'.repeat(i)).join(', ')} };
 ${st}jsval porf_num_to_fixed(f64 d, i32 f) {
   char buf[128];
   const f64 x = fabs(d);
@@ -6305,35 +6304,41 @@ static f64 porf_digits_radix(const char* q, i32 radix, const char** end) {
   return shift ? ldexp((f64)bits, more) : n;
 }
 
-// up to 19 digits and a power of ten a double holds exactly: rounds once, like strtod. whole: nothing may follow
+// a decimal number of up to 19 digits. whole: nothing may follow, NaN if something does. 0: it can be something else
 ${st}int porf_dec(const u8* p, const u8* end, int whole, f64* out) {
-  static const f64 tens[] = { 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22 };
   const int neg = p < end && *p == '-';
   if (p < end && (*p == '-' || *p == '+')) p++;
   const u8* from = p;
   u64 m = 0;
-  i32 e = 0;
-  while (p < end && (u8)(*p - '0') < 10) m = m * 10u + (u64)(*p++ - '0');
+  p = porf_read_all(p, end, &m);
   i64 n = p - from;
+  i32 e = 0;
   if (p < end && *p == '.') {
     from = ++p;
-    while (p < end && (u8)(*p - '0') < 10) m = m * 10u + (u64)(*p++ - '0');
+    p = porf_read_all(p, end, &m);
     e = (i32)(from - p);
-    n += p - from;
+    n -= e;
   }
   if (n == 0 || n > 19) return 0;
   if (p < end && (*p | 32) == 'e') {
-    if (++p == end) return 0;
-    const int down = *p == '-';
-    if (*p == '-' || *p == '+') p++;
-    from = p;
-    i32 x = 0;
-    while (p < end && (u8)(*p - '0') < 10 && p - from < 4) x = x * 10 + (*p++ - '0');
-    if (p == from || p - from == 4) return 0;
-    e += down ? -x : x;
-  } else if (p < end && (whole || (*p | 32) == 'x' || (*p | 32) == 'o' || (*p | 32) == 'b')) return 0;
-  if ((whole && p != end) || m > 1ull << 53 || e < -22 || e > 22) return 0;
-  const f64 d = e < 0 ? (f64)m / tens[-e] : (f64)m * tens[e];
+    const u8* q = p + 1;
+    const int down = q < end && *q == '-';
+    if (q < end && (*q == '-' || *q == '+')) q++;
+    const u8* const digits = q;
+    i32 by = 0;
+    while (q < end && (u8)(*q - '0') < 10 && q - digits < 4) by = by * 10 + (*q++ - '0');
+    if (q - digits == 4) return 0;
+    if (q != digits) {
+      p = q;
+      e += down ? -by : by;
+    }
+  }
+  if (whole && p != end) {
+    const u32 c = *p | 32;
+    *out = NAN;
+    return *p > 32 && *p != 160 && c != 'x' && c != 'o' && c != 'b';
+  }
+  const f64 d = m >> 53 || (u32)(e + 22) > 44 ? porf_read_num(m, e) : e < 0 ? (f64)(i64)m / porf_powers[-e] : (f64)(i64)m * porf_powers[e];
   *out = neg ? -d : d;
   return 1;
 }
@@ -6346,16 +6351,16 @@ ${st}int porf_text_num(jsval s, f64* out) {
   return 1;
 }
 ${st}f64 porf_str_to_num(jsval s, i32 strict) {
-  if (porf_jv_is(s, ${TYPES.bytestring})) {
-    const u8* p = (const u8*)MEM + porf_jv_ptr(s) + 4;
-    f64 d;
-    if (porf_dec(p, p + *(u32*)(p - 4), strict, &d)) return d;
-  }
+  const u8* const p = (const u8*)MEM + porf_jv_ptr(s) + 4;
+  const u32 first = porf_jv_is(s, ${TYPES.string}) ? *(u16*)p : *p;
+  // a sign, a point, a digit or Infinity
+  if (first - '+' > '9' - '+' && first != 'I') return NAN;
+  f64 n = NAN;
+  if (porf_jv_is(s, ${TYPES.bytestring}) && porf_dec(p, p + *(u32*)(p - 4), strict, &n)) return n;
   char small[256];
   char* buf = porf_str_cstr(s, small, sizeof small);
   const char* q = buf + (buf[0] == '+' || buf[0] == '-');
   const char* end = q;
-  f64 n = NAN;
 
   // strtod also takes hex floats, inf and nan
   if (q[0] == '0' && ((q[1] | 32) == 'x' || (q[1] | 32) == 'o' || (q[1] | 32) == 'b')) {

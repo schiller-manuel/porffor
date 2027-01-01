@@ -602,18 +602,35 @@ static u64 num_str(double d) { return porf_pack(porf_num_to_str(d)); }
 static NOINLINE u64 box_str_slow(u64 x) { return porf_pack(porf_to_str(porf_unpack(x))); }
 static inline __attribute__((always_inline)) u64 box_str(u64 x) { return LIKELY(ISSTR(x)) ? x : box_str_slow(x); }
 static int is_space(u32 c) { return c < 160 ? c == 32 || c - 9 < 5 : c == 160 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff; }
-static double str_num(u64 s) {
-  if (PORF_NUM_TEXT(s)) return (double)PORF_NUM_OF_TEXT(s);
+static NOINLINE double str_num_long(u64 s) {
   u32 a = 0, b = SLEN(s);
+  double d;
+  if (!SWIDE(s)) {
+    const u8 *const x = SCHARS(s);
+    const u32 first = b ? x[0] : ' ';
+    if (first - '+' <= '9' - '+') { if (x[b - 1] > 32 && porf_dec(x, x + b, 1, &d)) return d; }
+    else if (first > 32 && first < 160 && first != 'I') return NAN;
+  }
   while (a < b && is_space(str_unit(s, a))) a++;
   while (b > a && is_space(str_unit(s, b - 1))) b--;
+  if (a == b) return 0;
+  if (!SWIDE(s) && b - a < SLEN(s)) {
+    const u8 *const x = SCHARS(s) + a;
+    if (b - a <= 8 && porf_read_short(x, b - a, &d)) return d;
+    if (porf_dec(x, x + (b - a), 1, &d)) return d;
+  }
+  return porf_str_to_num(porf_unpack(str_sub(s, a, b)), 1);
+}
+static NOINLINE double str_num(u64 s) {
   double d;
-  if (!SWIDE(s) && porf_dec(SCHARS(s) + a, SCHARS(s) + b, 1, &d)) return d;
-  return a == b ? 0 : porf_str_to_num(porf_unpack(str_sub(s, a, b)), 1);
+  if (PORF_NUM_TEXT(s)) return (double)PORF_NUM_OF_TEXT(s);
+  if (LIKELY(SLEN(s) - 1 < 8 && !SWIDE(s)) && porf_read_short(SCHARS(s), SLEN(s), &d)) return d;
+  return str_num_long(s);
 }
 static NOINLINE double key_num(u64 x) { return ISNUM(x) ? UD(x) : ISSTR(x) ? str_num(x) : porf_to_num(porf_unpack(x)); }
 static PORF_SELDOM double box_num_slow(u64 x) {
-  if (!ISSTR(x)) { const i32 t = porf_jv_type(porf_unpack(x)); if (t == ${TYPES.bigint} || t == ${TYPES.symbol}) porf_throw_text(${TYPES.typeerror}, t == ${TYPES.symbol} ? "Cannot convert a Symbol value to a number" : "Cannot convert a BigInt value to a number"); }
+  if (LIKELY(ISSTR(x))) return str_num(x);
+  { const i32 t = porf_jv_type(porf_unpack(x)); if (t == ${TYPES.bigint} || t == ${TYPES.symbol}) porf_throw_text(${TYPES.typeerror}, t == ${TYPES.symbol} ? "Cannot convert a Symbol value to a number" : "Cannot convert a BigInt value to a number"); }
   return key_num(x);
 }
 static inline __attribute__((always_inline)) double box_num(u64 x) { return LIKELY(ISNUM(x)) ? UD(x) : box_num_slow(x); }

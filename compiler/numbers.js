@@ -271,4 +271,109 @@ ${st}u8* porf_num_write(u8* p, f64 d) {
   if (d < 9007199254740992.0 && (f64)(u64)d == d) return porf_write_16(p, (u64)d);
   return d < 1e8 ? porf_num_write_short(p, d) : porf_num_write_long(p, d);
 }
+
+// and back
+static const u64 porf_tens[20] = { ${Array.from({ length: 20 }, (_, i) => `${10n ** BigInt(i)}ull`).join(', ')} };
+static const f64 porf_powers[23] = { ${Array.from({ length: 23 }, (_, i) => `1e${i}`).join(', ')} };
+// how many digits 8 characters begin with. all: 128 for each that is looked at
+static inline u32 porf_count_digits(u64 w, u64 all) {
+  const u64 odd = (((w ^ 0x3030303030303030ull) + 0x7676767676767676ull) | w) & all;
+  return odd ? (u32)__builtin_ctzll(odd) >> 3 : 8;
+}
+// of 8 digits without the 48, the first one lowest
+static inline u32 porf_digits_sum(u64 w) {
+  w = w * 10 + (w >> 8);
+  return (u32)(((w & 0xff000000ffull) * 0xf424000000064ull + ((w >> 16) & 0xff000000ffull) * 0x271000000001ull) >> 32);
+}
+static inline u64 porf_digits_value(u64 w, u32 n) { return porf_digits_sum((w ^ 0x3030303030303030ull) << (32 - n * 4) << (32 - n * 4)); }
+static inline u32 porf_read_digits(const u8* p, u64* x) {
+  u64 w;
+  memcpy(&w, p, 8);
+  const u32 n = porf_count_digits(w, 0x8080808080808080ull);
+  *x = porf_digits_value(w, n);
+  return n;
+}
+static inline u32 porf_read_digits_to(const u8* p, const u8* end, u64* x) {
+  if (p >= end) { *x = 0; return 0; }
+  u64 w;
+  memcpy(&w, p, 8);
+  const u32 room = end - p < 8 ? (u32)(end - p) : 8, all = porf_count_digits(w, 0x8080808080808080ull), n = all < room ? all : room;
+  *x = porf_digits_value(w, n);
+  return n;
+}
+// for 8 without the 48
+#define PORF_NO_DIGITS(w) (((w) | ((w) + 0x0606060606060606ull)) & 0xf0f0f0f0f0f0f0f0ull)
+// adds all digits that follow to m, gives where they end
+static inline const u8* porf_read_all(const u8* p, const u8* end, u64* m) {
+  u64 v = *m, w;
+  while (end - p >= 8) {
+    memcpy(&w, p, 8);
+    w ^= 0x3030303030303030ull;
+    if (PORF_NO_DIGITS(w) != 0) break;
+    v = v * 100000000 + porf_digits_sum(w);
+    p += 8;
+  }
+  while (p < end && (u8)(*p - '0') < 10) v = v * 10 + (u64)(*p++ - '0');
+  *m = v;
+  return p;
+}
+// m * 10^q by the method of Eisel and Lemire, https://arxiv.org/abs/2101.11408, NaN when it can't tell
+static f64 porf_scaled(u64 m, i32 q) {
+  if (q < -342 || q > 308) return NAN;
+  const u64* const power = porf_pow10(q);
+  const i32 up = __builtin_clzll(m);
+  u64 low, more, rest;
+  m <<= up;
+  u64 high = porf_mul64(m, power[0], &low);
+  if ((high & 511) == 511) {
+    more = porf_mul64(m, power[1] + (q < 0 && q >= -27), &rest); // those are rounded up
+    low += more;
+    if (low < more) high++;
+  }
+  const i32 top = (i32)(high >> 63), by = top + 9;
+  u64 bits = high >> by;
+  i32 e = ((217706 * q) >> 16) + 63 + top - up + 1023;
+  if (e <= 0 || e >= 2046) return NAN;
+  if (low <= 1 && q >= -4 && q <= 23 && (bits & 3) == 1 && bits << by == high) bits--;
+  bits = (bits + (bits & 1)) >> 1;
+  if (bits >> 53) { bits = 1ull << 52; e++; }
+  return porf_bits_to_f64((bits & 0xfffffffffffffull) | (u64)e << 52);
+}
+static PORF_NOINLINE f64 porf_read_num(u64 m, i32 q) {
+  if (m >> 53 == 0) {
+    if (q >= -22 && q <= 0) return (f64)(i64)m / porf_powers[-q];
+    if (q > 0 && q <= 22) return (f64)(i64)m * porf_powers[q];
+    if (!m) return 0;
+  }
+  const f64 d = porf_scaled(m, q);
+  if (d == d) return d;
+  char text[32];
+  snprintf(text, sizeof text, "%llue%d", (unsigned long long)m, (int)q);
+  return strtod(text, NULL);
+}
+// 1 to 8 characters, digits with or without a sign and a point. 0: it's something else
+static inline PORF_ALWAYS_INLINE int porf_read_short(const u8* p, u32 n, f64* out) {
+  const u32 free = 64 - n * 8;
+  u64 w;
+  memcpy(&w, p, 8);
+  w = (w ^ 0x3030303030303030ull) << free;
+  u64 odd = PORF_NO_DIGITS(w);
+  if (__builtin_expect(odd == 0, 1)) { *out = (f64)porf_digits_sum(w); return 1; }
+  u32 at = (u32)__builtin_ctzll(odd) & 56, c = (u32)(w >> at) & 255;
+  const int sign = at == free && n != 1 && (c == ('-' ^ '0') || c == ('+' ^ '0')), minus = sign && c == ('-' ^ '0');
+  if (sign) {
+    w ^= (u64)c << at;
+    n--;
+    odd = PORF_NO_DIGITS(w);
+  }
+  if (odd != 0) {
+    at = (u32)__builtin_ctzll(odd) & 56;
+    if (((w >> at) & 255) != ('.' ^ '0') || n == 1) return 0;
+    w = (w & ((1ull << at) - 1)) << 8 | (w & ~((256ull << at) - 1));
+    if (PORF_NO_DIGITS(w) != 0) return 0;
+  } else at = 56;
+  const f64 d = (f64)porf_digits_sum(w) / porf_powers[7 - at / 8];
+  *out = minus ? -d : d;
+  return 1;
+}
 `;

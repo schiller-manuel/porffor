@@ -132,31 +132,41 @@ static u64 str_trim(u64 s, int ends) {
   if (ends & 2) while (b > a && is_space(str_unit(s, b - 1))) b--;
   return str_sub(s, a, b);
 }`;
-// up to as many digits as a double holds exactly
 const READS = `
+static NOINLINE double str_int_far(u64 s, u32 at, u32 n, int radix) { return porf_parse_int(porf_unpack(str_sub(s, at, at + n)), radix); }
 static NOINLINE double str_int(u64 s, u32 at, u32 n, int radix) {
-  const u32 by = radix ? radix : 10;
-  if (LIKELY(!SWIDE(s) && by - 2 < 35)) {
+  if (LIKELY(!SWIDE(s))) {
     const u8 *p = SCHARS(s) + at, *const end = p + n;
+    u64 v;
+    if (radix == 10 || radix == 0) {
+      const u32 k = porf_read_digits_to(p, end, &v);
+      if (k && (k == n || (k < 8 && (p[k] | 32) != 'x'))) return (double)v;
+    }
     while (p < end && is_space(*p)) p++;
     const int minus = p < end && *p == '-';
     if (p < end && (*p == '-' || *p == '+')) p++;
+    if ((radix | 16) == 16 && end - p > 1 && *p == '0' && (p[1] | 32) == 'x') { p += 2; radix = 16; }
+    const u32 by = radix ? radix : 10;
+    if (by - 2 > 34) return NAN;
     const u8 *const from = p;
-    u64 v = 0;
-    for (; p < end; p++) {
+    v = 0;
+    if (by == 10) p = porf_read_all(p, end, &v);
+    else for (; p < end; p++) {
       const u32 c = *p, d = c - '0' < 10 ? c - '0' : (c | 32) - 'a' < 26 ? (c | 32) - 'a' + 10 : 36;
       if (d >= by) break;
       v = v * by + d;
     }
     if (p == from) return NAN;
-    if (p - from < (by > 10 ? 13 : 19) && v <= 1ull << 53 && !(p == from + 1 && p < end && (*p | 32) == 'x')) return minus ? -(double)v : (double)v;
+    // as many as 64 bits or a double hold exactly
+    if (by == 10 ? p - from < 20 : p - from < (by > 10 ? 13 : 19) && v <= 1ull << 53) return minus ? -(double)v : (double)v;
   }
-  return porf_parse_int(porf_unpack(str_sub(s, at, at + n)), radix);
+  return str_int_far(s, at, n, radix);
 }
 static NOINLINE double str_float(u64 s, u32 at, u32 n) {
+  double d;
+  if (LIKELY(n - 1 < 8 && !SWIDE(s)) && porf_read_short(SCHARS(s) + at, n, &d)) return d;
   const u32 end = at + n;
   while (at < end && is_space(str_unit(s, at))) at++;
-  double d;
   if (!SWIDE(s) && porf_dec(SCHARS(s) + at, SCHARS(s) + end, 0, &d)) return d;
   return porf_str_to_num(porf_unpack(str_sub(s, at, end)), 0);
 }`;
