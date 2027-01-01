@@ -468,9 +468,15 @@ export const __Porffor_array_lengthEntry = (arr: any[]): i32 => {
   return entryPtr;
 };
 
+// whether what it has of its own can matter to its elements: some are properties with flags of their own, its length is read-only, …
+export const __Porffor_array_isMarked = (arr: any[]): boolean => {
+  const own: i32 = __Porffor_object_underlyingPtr(arr);
+  return own != 0 && (Porffor.IR.loadU8(own, 4) & 0b0100) != 0;
+};
+
 // whether a read-only length keeps it from getting an element there
 export const __Porffor_array_isFull = (arr: any[], index: number): boolean => {
-  if (Porffor.fastOr(index < arr.length, __Porffor_object_underlyingPtr(arr) == 0)) return false;
+  if (Porffor.fastOr(index < arr.length, !__Porffor_array_isMarked(arr))) return false;
   const u: any = __Porffor_object_underlying(arr);
   const slot: i32 = __Porffor_object_find(u, 'length', __Porffor_object_hash('length'));
   return slot != 0 && (__Porffor_object_slotFlags(u, slot - 1) & 0b1000) == 0;
@@ -522,7 +528,7 @@ export const __Porffor_array_setLengthValue = (arr: any[], value: any, strict: b
   let newLen: number;
   if (Porffor.fastAnd(Porffor.type(value) == Porffor.TYPES.number, value >= 0, value <= 2147483647, Math.trunc(value) == value)) {
     newLen = value;
-    if (__Porffor_object_underlyingPtr(arr) == 0) {
+    if (!__Porffor_array_isMarked(arr)) {
       __Porffor_array_setLength(arr, newLen);
       return;
     }
@@ -606,8 +612,8 @@ export const __Porffor_array_setLengthOf = (O: any, len: number): void => {
   if (Porffor.type(O) == Porffor.TYPES.array) {
     if (len > 4294967295) throw new RangeError('Invalid array length');
 
-    const u: any = __Porffor_object_underlyingIfAny(O);
-    if (u != null) {
+    if (__Porffor_array_isMarked(O as any[])) {
+      const u: any = __Porffor_object_underlying(O);
       const slot: i32 = __Porffor_object_find(u, 'length', __Porffor_object_hash('length'));
       if (slot != 0) if ((__Porffor_object_slotFlags(u, slot - 1) & 0b1000) == 0) __Porffor_object_refuseWrite(O, 'length', O);
 
@@ -629,7 +635,7 @@ export const __Porffor_array_setLengthOf = (O: any, len: number): void => {
 export const __Porffor_array_createDataProperty = (A: any, k: number, V: any): void => {
   if (Porffor.type(A) == Porffor.TYPES.array) {
     const u: any = __Porffor_object_underlyingIfAny(A);
-    if (u == null) {
+    if (u == null || (Porffor.IR.loadU8(u, 4) & 0b0101) == 0) {
       (A as any[])[k] = V;
       return;
     }
@@ -691,7 +697,8 @@ export const __Porffor_array_speciesCreate = (O: any, len: number): any => {
     if (proto == __Object_prototype) return __Porffor_array_create(len);
     C = __Porffor_object_get(proto, 'constructor');
   } else {
-    C = __Porffor_object_get(O, 'constructor');
+    C = O.constructor;
+    if (C === Array) if (__Porffor_object_speciesKnown(Porffor.TYPES.array)) return __Porffor_array_create(len);
   }
 
   if (C === Array) __Porffor_object_speciesLearn(Porffor.TYPES.array, C, __Array_Symbol_species$get);
