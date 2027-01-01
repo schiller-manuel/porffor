@@ -698,8 +698,8 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
       if (OBJECTS[type]) type = TYPES[OBJECTS[type]];
       const x = this.hold(a), is = () => this.lib('__Porffor_object_instanceofType', [ x, num32(type), link.prototypeAddress(name) ], BOOLEAN);
       const out = this.temp('int', '0');
-      // most objects inherit from nothing but Object.prototype
-      this.line(`if (porf_jv_is(${x.code}, ${TYPES.object}) && MEM[porf_jv_ptr(${x.code}) + 5u] == 0) ${out} = 0;`);
+      // most objects inherit from nothing but Object.prototype, and what isn't one has no prototype to look at
+      this.line(`if (porf_jv_is(${x.code}, ${TYPES.object}) ? MEM[porf_jv_ptr(${x.code}) + 5u] == 0 : PORF_IS_BELOW(${x.code}.b, ${TYPES.function})) ${out} = 0;`);
       if (link.proxies()) {
         this.line(`else if (porf_jv_type(${x.code}) == ${TYPES.proxy}) {`);
         this.line(`${out} = ${this.em.conv(this.lib('__Porffor_object_instanceof', [ x, b ], BOOLEAN), 'b')};`);

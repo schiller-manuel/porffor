@@ -4742,6 +4742,8 @@ static inline PORF_ALWAYS_INLINE u8* porf_at(u32 o) { u8* m = MEM + o; PORF_AS_I
 // not for numbers
 #define PORF_IS(b, type) (porf_tag(b) == PORF_TAGGED(type))
 #define PORF_IS_TEXT(b) ((porf_tag(b) | 128) == PORF_TAGGED(${TYPES.bytestring}))
+// of a type before this one, or a number
+#define PORF_IS_BELOW(b, type) ((u64)porf_tag(b) < (u64)PORF_TAGGED(type))
 static inline PORF_ALWAYS_INLINE int porf_jv_is(jsval v, u32 type) { return PORF_IS(v.b, type); }
 // neither a number nor undefined nor a boolean
 static inline PORF_ALWAYS_INLINE int porf_jv_refers(jsval v) { return v.b >= (JV_PATTERN | ${TYPES.boolean + 1}ull << 43); }
