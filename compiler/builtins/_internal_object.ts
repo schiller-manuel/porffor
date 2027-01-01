@@ -737,18 +737,16 @@ export const __Porffor_object_keyIndexNew = (obj: any, key: any, shape: i32): i3
 };
 
 export const __Porffor_object_knownEntry = (obj: any, key: any): i32 => {
-  // entries with an index for a key aren't learned, and numbers have no address
-  if (Porffor.fastOr(Porffor.IR.loadU16(obj, 6) != 0, Porffor.type(key) == Porffor.TYPES.number)) return 0;
-  const owner: i32 = Porffor.IR.ptr(obj);
-  let i: i32 = 0;
-  Porffor.c`${i} = porf_key_hint(porf_pack(${key}), (u32)${owner});`;
-  if (i >= Porffor.IR.loadI32(obj, 0)) return 0;
-  const entryPtr: i32 = Porffor.IR.loadI32(obj, 12) + i * 20;
-  return Porffor.fastAnd(Porffor.IR.loadI32(entryPtr, 4) == Porffor.IR.ptr(key), Porffor.IR.loadU8(entryPtr, 18) == Porffor.type(key)) ? entryPtr : 0;
+  if (Porffor.IR.loadU16(obj, 6) != 0) return 0;
+  let entryPtr: i32 = 0;
+  Porffor.c`{
+    const u8* const e = porf_key_entry(porf_jv_ptr(${obj}), porf_pack(${key}));
+    if (e != NULL) ${entryPtr} = (i32)(e - MEM);
+  }`;
+  return entryPtr;
 };
 export const __Porffor_object_learnEntry = (obj: any, key: any, i: i32): void => {
-  const owner: i32 = Porffor.IR.ptr(obj);
-  Porffor.c`porf_key_hinted(porf_pack(${key}), (u32)${owner}, (u32)${i});`;
+  Porffor.c`porf_key_hinted(porf_jv_ptr(${obj}), porf_pack(${key}), (u32)${i});`;
 };
 
 export const __Porffor_object_keySeen = (): boolean => keyCacheHit == 1;
@@ -764,11 +762,8 @@ export const __Porffor_object_learnAbsent = (obj: any, key: any): void => {
   if (shape == 0) return;
   if (!__Porffor_object_icFlagChain(obj)) return;
   Porffor.c`{
-    porf_key_slot* const s = porf_key_absent(porf_key_bits(${key}), (u32)${shape});
-    if (s->found != PORF_KEY_NONE) {
-      s->found = PORF_KEY_LACKING;
-      s->epoch = (u32)${icEpoch};
-    }
+    porf_key_slot* const s = porf_key_absent(porf_key_bits(${key}), (u32)${shape}, (u32)${icEpoch});
+    if (s->found != PORF_KEY_NONE) s->found = PORF_KEY_LACKING;
   }`;
 };
 
@@ -777,7 +772,7 @@ export const __Porffor_object_appendKnown = (obj: any, key: any, value: any): bo
   let next: i32 = 0;
   Porffor.c`{
     const porf_key_slot* const s = porf_key_known(porf_key_bits(${key}), (u32)${shape});
-    if (s != NULL && (s->found == PORF_KEY_NONE || s->added == (u32)${icEpoch})) ${next} = s->next;
+    if (s != NULL && (s->found == PORF_KEY_NONE || s->epoch == (u32)${icEpoch})) ${next} = s->next;
   }`;
   if (Porffor.fastOr(next == 0, Porffor.IR.loadU8(obj, 4) != 0)) return false;
   const proto: i32 = Porffor.IR.loadI32(obj, 8);
@@ -798,11 +793,7 @@ export const __Porffor_object_appendLearn = (obj: any, key: any, hash: i32, shap
   if ((__Porffor_object_slotFlags(obj, size) & 0b1111) != 0b1110) return;
   if (!__Porffor_object_icFlagLacking(obj, key, hash)) return;
 
-  Porffor.c`{
-    porf_key_slot* const s = porf_key_absent(porf_key_bits(${key}), (u32)${shape});
-    s->next = (u16)${next};
-    s->added = (u32)${icEpoch};
-  }`;
+  Porffor.c`porf_key_absent(porf_key_bits(${key}), (u32)${shape}, (u32)${icEpoch})->next = (u16)${next};`;
 };
 
 // program names are few, they can't make too many shapes
