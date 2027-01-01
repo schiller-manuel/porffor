@@ -859,6 +859,7 @@ export class Body {
     const loose = x => { const v = this.av(x); return !(v instanceof AV) || (v.f & (O | BIG | SYM)) !== 0 || v.o.some(o => !isTyped(o)); };
     if (i.op === 'getprop' && this.accessible(this.av(i.a[0]), i.x)) return true;
     if (i.op === 'getprop' && isPrivate(i.x)) { const v = this.av(i.a[0]); return v.f !== 0 || v.o.some(x => !this.a.owns(x, i.x)); }
+    if (i.op === 'getprop' && this.isConst(i) && !this.av(i.a[0]).f && this.av(i.a[0]).o.every(x => this.a.holds(x, i.x))) return false;
     if (i.op === 'getelem') { const k = this.av(i.a[1]), n = k.sym ? symbolName(k.sym) : constOf(k)?.v; if (n !== undefined && this.accessible(this.av(i.a[0]), String(n))) return true; }
     if ((i.op === 'getelem' || i.op === 'getprop') && this.legacy(this.av(i.a[0]))) return true;
     if (i.op === 'getprop' || i.op === 'getelem') return i.a.some(loose) || !passed && (this.av(i.a[0]).f & NIL) !== 0;
