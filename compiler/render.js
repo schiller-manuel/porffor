@@ -5672,7 +5672,7 @@ ${st}i32 porf_arr_find(u32 a, u32 from, jsval key, i32 same) {
 }
 // for arrays without own properties, while no index can be inherited
 ${st}jsval porf_arr_push_all(u32 a, u32 n, const jsval* v) {
-  const u32 len = (u32)PORF_ARR_LEN(a), ent = porf_arr_grow(a, len + n);
+  const u32 len = (u32)PORF_ARR_LEN(a), ent = len + n <= (u32)PORF_ARR_CAP(a) ? PORF_ARR_ENT(a) : porf_arr_grow(a, len + n);
   jsbits* to = (jsbits*)(MEM + ent) + len;
   i32 refs = 0;
   for (u32 i = 0; i < n; i++) {
@@ -5847,9 +5847,9 @@ ${st}jsval porf_rope_append(jsval r, jsval s) {
 
 // a + b of strings for x[k] += b: long results become ropes
 ${st}jsval porf_rope_add(jsval a, jsval b) {
-  volatile u32 keep_a = porf_jv_ptr(a), keep_b = porf_jv_ptr(b);
   if (!porf_jv_is(a, ${TYPES.__porffor_rope})) {
-    if (*(u32*)(MEM + keep_a) + *(u32*)(MEM + keep_b) < 1024) return porf_str_concat(a, b);
+    if (*(u32*)(MEM + porf_jv_ptr(a)) + *(u32*)(MEM + porf_jv_ptr(b)) < 1024) return porf_str_concat(a, b);
+    volatile u32 keep_a = porf_jv_ptr(a), keep_b = porf_jv_ptr(b);
     a = porf_rope_append(porf_rope_new(0, porf_rope_buffer(0, 0)), a);
   }
   return porf_rope_append(a, b);
@@ -7983,6 +7983,7 @@ ${st}i32 porf_arr_put(jsbits o, jsbits k, jsval v) {
 ${st}PORF_NOINLINE PORF_CC void porf_index_set${mode}_other(jsbits o, f64 d, jsval v) { ${other}(porf_unpack(o), porf_box_num(d), v); }
 ${st}PORF_NOINLINE PORF_CC void porf_index_set${mode}_far(jsbits o, i64 i, f64 d, jsval v) { if (!porf_index_put(o, i, v)) porf_index_set${mode}_other(o, d, v); }
 ${st}PORF_NOINLINE PORF_CC void porf_index_set${mode}(jsbits o, i64 i, f64 d, jsval v) {
+  if (PORF_IS_ARRAY(o) && (u64)i < 2147483647u && !porf_arr_fixed((u32)o)) { porf_arr_set((u32)o, (u32)i, v); return; }
   if (PORF_IS_OBJECT(o) && (u64)i < 2147483647u) {
     u8* const e = porf_index_guess(MEM + (u32)o, porf_index_hash((u32)i));
     if (e != NULL && PORF_ENTRY_OWN(*(const u32*)(e + 16))) {

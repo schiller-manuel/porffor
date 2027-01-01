@@ -421,7 +421,7 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
   };
   B.pushAll = function (r, vals, av, other) {
     const out = this.temp('jsval', 'JV_UNDEFINED');
-    this.line(`if (porf_jv_type(${r.code}) == ${TYPES.array} && porf_arr_plain(porf_jv_ptr(${r.code}))) ${out} = porf_arr_push_all(porf_jv_ptr(${r.code}), ${vals.length}, (jsval[]){ ${vals.map(x => x.code).join(', ')} });`);
+    this.line(`if (porf_jv_type(${r.code}) == ${TYPES.array} && porf_arr_plain(porf_jv_ptr(${r.code}))) ${out} = ${vals.length === 1 ? `porf_arr_push(porf_jv_ptr(${r.code}), ${vals[0].code}` : `porf_arr_push_all(porf_jv_ptr(${r.code}), ${vals.length}, (jsval[]){ ${vals.map(x => x.code).join(', ')} }`});`);
     this.line('else {');
     this.line(`${out} = ${this.jv(other())};`);
     this.line('}');
