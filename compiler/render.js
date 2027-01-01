@@ -5151,11 +5151,28 @@ ${toStr ? `
     const jsval _s = porf_typed_text && porf_jv_is(v, ${TYPES.__porffor_typed}) ? porf_unpack(porf_typed_text(porf_pack(v))) : ${toStr}(v);
     const i32 _st = porf_jv_type(_s);
     const u32 _sp = porf_jv_ptr(_s);
-    if (_st == ${TYPES.bytestring} && _sp) { fprintf(stderr, "Uncaught %.*s\\n", (int)*(u32*)(MEM + _sp), (const char*)(MEM + _sp + 4)); exit(1); }
-    if (_st == ${TYPES.string} && _sp) {
+    if ((_st == ${TYPES.bytestring} || _st == ${TYPES.string}) && _sp) {
       const u32 _sl = *(u32*)(MEM + _sp);
-      fprintf(stderr, "Uncaught ");
-      for (u32 _i = 0; _i < _sl; _i++) { const u16 _c = porf_load_un_u16(MEM + _sp + 4 + _i * 2); fputc(_c < 128 ? (int)_c : '?', stderr); }
+      u8* const _utf8 = malloc((size_t)_sl * 3 + 1);
+      size_t _n = 0;
+      for (u32 _i = 0; _utf8 && _i < _sl; _i++) {
+        u32 _c = _st == ${TYPES.bytestring} ? MEM[_sp + 4 + _i] : porf_load_un_u16(MEM + _sp + 4 + _i * 2);
+        if (_c >> 10 == 0x36 && _i + 1 < _sl) {
+          const u32 _d = porf_load_un_u16(MEM + _sp + 6 + _i * 2);
+          if (_d >> 10 == 0x37) { _c = 0x10000 + ((_c & 0x3ff) << 10) + (_d & 0x3ff); _i++; }
+        }
+        if (_c >> 11 == 0x1b) _c = 0xfffd;
+        if (_c < 0x80) { _utf8[_n++] = _c; continue; }
+        if (_c < 0x800) _utf8[_n++] = 0xc0 | _c >> 6;
+        else {
+          if (_c < 0x10000) _utf8[_n++] = 0xe0 | _c >> 12;
+          else { _utf8[_n++] = 0xf0 | _c >> 18; _utf8[_n++] = 0x80 | (_c >> 12 & 0x3f); }
+          _utf8[_n++] = 0x80 | (_c >> 6 & 0x3f);
+        }
+        _utf8[_n++] = 0x80 | (_c & 0x3f);
+      }
+      fputs("Uncaught ", stderr);
+      if (_n) fwrite(_utf8, 1, _n, stderr);
       fputc('\\n', stderr);
       exit(1);
     }
