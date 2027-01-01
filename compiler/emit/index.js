@@ -1354,7 +1354,9 @@ export class Body {
   }
   viewOf(i) { return this.views?.get(i.b)?.list.get(this.viewBase(i.op === 'rt' ? this.goesOver(i.a[0]).base : i.a[0], i)); }
   // the one that has the length i asks for
-  countedBy(i) { const v = this.viewOf(i); return v && (!v.kind || this.getsOwn(this.av(i.a[0]), 'length')) ? v : null; }
+  countedBy(i) { const v = this.viewOf(i); return v && (!v.kind || this.getsOwn(this.av(i.a[0]), i.x)) ? v : null; }
+  // whether it asks how many elements there are
+  asksCount(i) { return i.op === 'getprop' && (i.x === 'length' || i.x === 'byteLength' && buffers(this.av(i.a[0]))?.every(x => ELEMENTS[x].size === 1)) && this.used.has(i) && !this.known(i); }
   setViews(region, list = region.list) {
     return [ ...list.values() ].map(({ n, p, m, c, code, base, kind, hope, bytes, w }) => bytes ? this.bytesAt(base, n, p, w) : (code ??= kind ? null : this.baseVal(base).code, kind) ? `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0; if ((b >> 43) == (${hex(boxBits(this.em.hostType(kind)))} >> 43)) { const i32 l = BUFLEN(b); if (l > 0 && !PORF_VIEW_GONE(b)) { ${n} = (u32)l; ${p} = P(BUFELS(b), 0); } } }` : `if (${code} > 1) { ${n} = LEN(${code}); ${p} = P(ELS(${code}), 8);${m ? ` ${m} = arr_ints(ELS(${code}), ${n});` : ''}${c ? ` ${c} = CAP_ALONE(${code});` : ''} } else { ${n} = 0; ${p} = 0;${m ? ` ${m} = 0;` : ''}${c ? ` ${c} = 0;` : ''} }`).join(' ');
   }
@@ -1903,16 +1905,17 @@ export class Body {
     if (!this.isConst(i.a[0]) && this.hit(i.a[0])) return this.ofHit(i);
     let o = this.receiver(i, !isPrivate(key));
     if (isBot(o.av)) return;
-    const view = key === 'length' && this.used.has(i) && !this.known(i) ? this.countedBy(i) : null;
+    const view = this.asksCount(i) ? this.countedBy(i) : null;
     if (view && !view.bytes && (this.clean || !view.kind && !o.av.f)) {
       if (this.clean && !this.clean.steady && (view.kind || o.av.f)) this.line(`if (UNLIKELY(!${view.n})) ${this.fall(i)}`);
       return this.assign(i, { av: LENGTH, rep: 'i32', code: `(int)${view.n}` });
     }
-    if (key === 'length' && buffers(o.av) && this.getsOwn(o.av, key)) {
+    const kinds = /^(byteL|l)ength$|^byteOffset$/.test(key) ? buffers(o.av) : null, size = kinds && ELEMENTS[kinds[0]].size;
+    if (kinds && this.getsOwn(o.av, key) && (key !== 'byteLength' || kinds.every(x => ELEMENTS[x].size === size))) {
       if (!this.used.has(i) || this.known(i)) return;
       const p = this.temp('u32', `(u32)${this.em.conv(o, 'box')}`), n = this.temp('i32', `BUFLEN(${p})`);
       this.line(`if (LIKELY(${n} >= 0 && !PORF_VIEW_GONE(${p}))) {`);
-      this.assign(i, { av: LENGTH, rep: 'i32', code: n });
+      this.assign(i, { av: LENGTH, rep: 'i32', code: key === 'length' ? n : key === 'byteOffset' ? `(int)M(BufAt, ${p}, 8)` : `${n} * ${size}` });
       this.line('} else {');
       this.genericGet(i, o, key);
       return this.line('}');
