@@ -1,7 +1,8 @@
-import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, O, SYM, BIG, UNDEF, STRING, NUMBER, BOOLEAN, LENGTH, join, constOf, isBot, isTyped, int, withFlags, objOf } from '../analyze/value.js';
+import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, LENGTH, join, constOf, isBot, isTyped, int, withFlags, objOf } from '../analyze/value.js';
 import { hintOf, turns, regexOf } from '../analyze/natives.js';
 import { valueRep, SIZE, CTYPE } from './layout.js';
 import { KIND } from './index.js';
+import { TYPES } from '../types.js';
 
 const ref = (av, code) => ({ av, rep: 'ref', code, effect: true });
 const box = (av, code) => ({ av, rep: 'box', code, effect: true });
@@ -55,9 +56,66 @@ const rounding = (fn, round) => (b, i, t, args) => {
   return dbl(`${fn}_f64(${x.code})`, out);
 };
 
-const owns = (b, o, k) => bool(`${b.em.typedHas()}(${b.em.conv(o, 'box')}, ${b.str(k)})`);
+const nil = (b, v) => `if (UNLIKELY(${v.rep === 'ref' ? `${v.code} < 2` : v.rep === 'box' ? `ISNIL(${v.code})` : '1'})) ${b.throwText('TypeError', 'Cannot convert undefined or null to object')}`;
+// an array of what objects have, by class. item: what for each value, just the names without
+const listed = (own, item, held) => (b, i, t, [ v ]) => {
+  b.a.at = b.c;
+  const c = b.a.arrayAt(i.x.node, 'listed'), typed = isTyped(c), to = 'x' + b.temps++, av = objOf(c);
+  if (v.av.f) b.line(nil(b, v));
+  b.line(`${typed ? 'u32' : 'u64'} ${to};`);
+  b.split({ ...v, av: withFlags(v.av, 0) }, o => b.dispatch(o.av.o, o.code, c => {
+    if (item) return b.ownOf(c, o, own);
+    const names = b.a.keysOf(c, [], own);
+    return { text: JSON.stringify(names), v: names };
+  }, (list, classes) => {
+    let all = list;
+    if (item && list.some(([ , x ]) => x.getter)) all = list.map(([ k, x ]) => {
+      // getters run before anything is made
+      if (!x.getter) return [ k, keep(b, x) ];
+      const t = 'x' + b.temps++;
+      b.line(`u64 ${t};`);
+      b.found(i, x, classes, o, x => b.line(`${t} = ${b.em.conv(x, 'box')};`));
+      return [ k, { av: b.a.arrayAt(i.x.node, held).elem.av, rep: 'box', code: t } ];
+    });
+    all = all.map(k => item ? item(b, i, b.em.constV(k[0]), k[1]) : b.em.constV(k));
+    if (typed) b.literalArray(c, all, to); else b.line(`${to} = ${general(b, all)};`);
+  }), () => {});
+  return { av, rep: typed ? 'ref' : 'box', code: to };
+};
+const general = (b, values) => b.em.conv(b.gen({ type: 'ArrayExpression', elements: b.operands(values) }), 'box');
+const keep = (b, x) => b.layout.isConst(x.av) ? x : { ...x, code: b.temp(CTYPE[x.rep], x.code) };
+const owns = (b, o, k) => {
+  if (o.av.f) b.line(nil(b, o));
+  o = { ...o, av: withFlags(o.av, 0) };
+  const name = constOf(k.av), own = c => { const v = name ? b.a.ownsAlways(c, String(name.v)) : null; return { text: String(v), v }; };
+  if (o.av.o.some(c => own(c).v === null)) return bool(`${b.em.typedHas()}(${b.em.conv(o, 'box')}, ${b.str(k)})`);
+  const out = b.temp('int', 0);
+  b.dispatch(o.av.o, b.em.conv(o, 'ref'), own, v => { if (v) b.line(`${out} = 1;`); });
+  return bool(out);
+};
 const table = {
   __proto__: null,
+  'Object.keys': listed(true),
+  'Object.getOwnPropertyNames': listed('all'),
+  'Object.values': listed(true, (b, i, k, x) => x, 'listed'),
+  'Object.entries': listed(true, (b, i, k, x) => {
+    b.a.at = b.c;
+    const c = b.a.arrayAt(i.x.node, 'pair'), av = objOf(c);
+    if (!isTyped(c)) return { av, rep: 'box', code: b.temp('u64', general(b, [ k, x ])) };
+    const to = 'x' + b.temps++;
+    b.line(`u32 ${to};`);
+    b.literalArray(c, [ k, x ], to);
+    return { av, rep: 'ref', code: to };
+  }, 'pair'),
+  'Object.assign': (b, i, t, [ to, ...from ]) => {
+    to = keep(b, to);
+    if (to.av.f & NIL) b.line(nil(b, to));
+    const own = { ...to, av: withFlags(to.av, ~NIL) }, { strict } = b.f;
+    b.f.strict = true;
+    for (const v of from) b.eachOwn(i, v, (k, x) => b.setprop(i, k, x, own));
+    b.f.strict = strict;
+    return own;
+  },
   'Object.hasOwn': (b, i, t, args) => owns(b, args[0], arg(b, args, 1)),
   'Object.prototype.hasOwnProperty': (b, i, t, args) => owns(b, t, arg(b, args, 0)),
   'Math.floor': rounding('floor', x => Math.floor(x)), 'Math.ceil': rounding('ceil', x => Math.ceil(x)), 'Math.round': rounding('round', x => Math.round(x)), 'Math.trunc': rounding('trunc', x => Math.trunc(x)),
@@ -312,6 +370,52 @@ const regex = (b, v, caps, none_ = null) => {
   };
   if (re.mixed) none();
   return re;
+};
+// o, or a copy with room for more, with a part of t behind it. nothing but the caller knows o, its block always has the size said here
+const TEXT = `
+static inline u32 tx_room(u64 s, u32 n) { const u32 k = SLEN(s) + (SLEN(s) >> 3) + 8; return n <= k ? k : 1u << (32 - __builtin_clz(n - 1)); }
+static inline void tx_put(u32 p, int wide, u32 at, u64 t, u32 from, u32 to) {
+  if (!wide) porf_copy(MEM + p + 4 + at, SCHARS(t) + from, to - from);
+    else if (SWIDE(t)) memcpy(MEM + p + 4 + at * 2, SCHARS(t) + from * 2, (to - from) * 2);
+    else for (u32 i = from; i < to; i++) ((u16*)(MEM + p + 4))[at + i - from] = SCHARS(t)[i];
+}
+static NOINLINE u64 tx_more(u64 s, u64 o, u32 n, int wide) {
+  if (n > 0x1FFFFFE8) porf_throw_new(${TYPES.rangeerror}, 0);
+  const u32 p = str_new(tx_room(s, n), wide);
+  tx_put(p, wide, 0, o, 0, SLEN(o));
+  return STR_B(p, wide);
+}
+static u64 tx_add(u64 o, u64 s, u64 t, u32 from, u32 to) {
+  if (from >= to) return o;
+  const u32 k = SLEN(o), n = k + to - from;
+  const int wide = SWIDE(o) | SWIDE(t);
+  if (UNLIKELY(!k || wide != SWIDE(o) || n > tx_room(s, k))) o = tx_more(s, o, n, wide);
+  tx_put((u32)o, wide, k, t, from, to);
+  *(u32*)(MEM + (u32)o) = n;
+  return o;
+}
+// v instead of from..to
+static NOINLINE u64 tx_swap(u64 s, u32 from, u32 to, u64 v) {
+  const u32 n = SLEN(s), k = SLEN(v), all = n - (to - from) + k;
+  const int wide = SWIDE(s) | SWIDE(v);
+  if (all > 0x1FFFFFE8) porf_throw_new(${TYPES.rangeerror}, 0);
+  if (!all) return EMPTY_B;
+  const u32 p = str_new(all, wide);
+  tx_put(p, wide, 0, s, 0, from);
+  tx_put(p, wide, from, v, 0, k);
+  tx_put(p, wide, from + k, s, to, n);
+  return STR_B(p, wide);
+}`;
+const text = b => { if (!b.em.extra.some(x => x.text === TEXT)) b.em.extra.push({ text: TEXT }); };
+export const finding = {
+  __proto__: null,
+  'regex.find': (b, [ r, s, at ]) => ({ rep: 'b', code: `(${regex(b, r, 1).fn}(${b.str(s)}, ${b.index(at)}) != 0)`, effect: true }),
+  'regex.capture': (b, [ k ]) => ({ rep: 'i32', code: `rx_cap[${constOf(k.av).v}]`, effect: true }),
+  'regex.group': (b, [ s, k ]) => ({ rep: 'box', code: `rx_group(${b.str(s)}, ${constOf(k.av).v})`, effect: true }),
+  'text.index': (b, [ s, t, from ]) => ({ rep: 'i32', code: `str_index(${b.str(s)}, ${b.str(t)}, ${b.index(from)})`, effect: true }),
+  'text.sub': (b, [ s, from, to ]) => ({ rep: 'box', code: `str_sub(${b.str(s)}, ${b.index(from)}, ${b.index(to)})`, effect: true }),
+  'text.add': (b, [ o, s, t, from, to ]) => { text(b); return { rep: 'box', code: `tx_add(${b.str(o)}, ${b.str(s)}, ${b.str(t)}, ${b.index(from)}, ${b.index(to)})`, effect: true }; },
+  'text.put': (b, [ s, from, to, v ]) => { text(b); return { rep: 'box', code: `tx_swap(${b.str(s)}, ${b.index(from)}, ${b.index(to)}, ${b.str(v)})`, effect: true }; }
 };
 const match = (b, re, s) => {
   if (!re.state) return b.temp('int', `${re.fn}(${s}, 0)`);

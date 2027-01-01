@@ -9,7 +9,7 @@ import { TYPES } from '../types.js';
 import { C } from './c.js';
 import { single } from '../library/annotations.js';
 import typedHeap, { boxBits, hex, UNDEF_NUM, EL, ELS_TAG, INTS, GAPS } from './heap.js';
-import { emitNative } from './natives.js';
+import { emitNative, finding } from './natives.js';
 import intrinsics, { repOf } from './intrinsics.js';
 import library from '../library/index.js';
 import { takes } from '../analyze/effects.js';
@@ -706,7 +706,7 @@ export class Body {
   acts(i, passed = false) {
     if (i.op === 'rt' && i.x.name === 'coercible') return !passed && (this.av(i.a[0]).f & NIL) !== 0;
     if (i.op === 'rt' && i.x.name === 'ctorret') return (this.av(i.a[1]).f & TDZ) !== 0 || (this.av(i.a[0]).f & ~(U | O)) !== 0;
-    if (i.op === 'intrinsic') return !/^(IR\.(load|ptr|f32|bits)|argc$|type$|fast|as$|array\.has$)/.test(i.x.path);
+    if (i.op === 'intrinsic') return !/^(IR\.(load|ptr|f32|bits)|argc$|type$|fast|as$|array\.has$|regex\.[cg]|text\.(index|sub)$)/.test(i.x.path);
     if (EFFECTS.has(i.op) || i.op === 'rt' && !QUIET.has(i.x.name)) return true;
     const loose = x => { const v = this.av(x); return !(v instanceof AV) || (v.f & (O | BIG | SYM)) !== 0 || v.o.some(o => !isTyped(o)); };
     if (i.op === 'getprop' && this.accessible(this.av(i.a[0]), i.x)) return true;
@@ -1550,12 +1550,12 @@ export class Body {
     this.genericGet(i, o, key);
   }
 
-  // made: into something just made, so no barrier is needed
+  // made: into something just made, so no barrier is needed. 'only' when nothing at all came between
   store(slot, obj, off, v, made = false) {
     const g = this.layout.group(slot), rep = this.layout.repOf(g);
     const code = this.em.conv(v, rep, g.av);
     this.line(`M(G${g.id}, ${obj}, ${off}) = ${code};`);
-    if ((rep === 'ref' || rep === 'box' || rep === 'jv') && this.heapValue(v) && !obj.startsWith('(IMG + ') && !(made && !(v.av.f & BIG) && /^(\w+\()?v\d+\)?$/.test(v.code))) this.line(`WB(${obj}, ${off}, 0);`);
+    if ((rep === 'ref' || rep === 'box' || rep === 'jv') && this.heapValue(v) && !obj.startsWith('(IMG + ') && !(made && !(v.av.f & BIG) && (made === 'only' || /^(\w+\()?v\d+\)?$/.test(v.code)))) this.line(`WB(${obj}, ${off}, 0);`);
   }
   unlessNumber(v, rep, code) { return rep === 'box' && v.av.f & NUM ? `if (!ISNUM(${code})) ` : ''; }
   heapValue(v) { return v.av.o.some(x => x.alloc || x.ctor || !x.insts.length) || (v.av.f & S && !v.av.s) || (v.av.f & (O | BIG | SYM)) !== 0; }
@@ -2257,7 +2257,7 @@ export class Body {
     switch (i.op) {
       case 'phi': case 'env': return;
       case 'cast': case 'rawbin': case 'rawlen': case 'setrawlen': case 'rawelem': case 'anyelem': case 'setrawelem': case 'rawdyn': return this.rawOp(i);
-      case 'intrinsic': return this.intrinsic(i);
+      case 'intrinsic': return finding[i.x.path] ? this.assign(i, { av: this.av(i), ...finding[i.x.path](this, this.args(i, 0)) }) : this.intrinsic(i);
       case 'flag': return; // its branch asks
       case 'libget': case 'libset': case 'libcall': return this.libraryOp(i);
       case 'const':
@@ -2360,22 +2360,7 @@ export class Body {
         if (!isTyped(c)) return this.genericArray(i, spreads ? `${n} + ${this.roomOf(i)}` : null);
         const g = this.layout.group(c.elem), rep = this.layout.repOf(g);
         const values = i.a.map(x => x.x === HOLE && x.op === 'const' ? em.constV(undefined) : this.val(x));
-        const fixed = v => this.layout.isConst(v.av) && !v.av.sym && (constOf(v.av) || isTyped(v.av.o[0]));
-        if (n && !spreads && !c.stored && !c.resized && !c.rewritten && values.every(fixed)) {
-          // elements that never change are shared
-          const e = em.image.elements(values.map(v => em.image.valueOf(v.av)), rep);
-          this.line(`v${i.id} = ALLOC(${c.size}); CID(v${i.id}) = ${c.cid}; LEN(v${i.id}) = ${n}; CAP(v${i.id}) = 0; ELS(v${i.id}) = IMG + ${e};`);
-          this.initMore(c, 'v' + i.id);
-          return;
-        }
-        this.line(`v${i.id} = ${spreads ? `arr_new(${c.cid}, ${c.size}, ${KIND[rep]}, ${n}, ${n} + ${this.roomOf(i)})` : newArray(c, KIND[rep], n)};`);
-        this.initMore(c, 'v' + i.id);
-        if (n >= 32 && values.every(fixed)) {
-          const list = values.map(v => em.image.valueOf(v.av)), e = em.image.elements(list, rep);
-          this.line(`memcpy(P(ELS(v${i.id}), 8), P(IMG + ${e}, 8), ${n * SIZE[rep]});`);
-          if (rep === 'ti' && !list.every(isInt32)) this.line(`ELKIND(ELS(v${i.id})) &= ~INTS;`);
-        } else if (n) this.fill(c, `v${i.id}`, values);
-        return;
+        return this.literalArray(c, values, 'v' + i.id, spreads ? `arr_new(${c.cid}, ${c.size}, ${KIND[rep]}, ${n}, ${n} + ${this.roomOf(i)})` : null);
       }
       case 'regexp': {
         const c = this.av(i).o[0];
@@ -2392,6 +2377,24 @@ export class Body {
       case 'catch': return this.assign(i, { av: this.av(i), rep: 'box', code: 'porf_pack(porf_exception)' });
     }
     this.general(i);
+  }
+  // made: how to make it when it needs more room
+  literalArray(c, values, to, made = null) {
+    const { em } = this, n = values.length, rep = em.rep(c.elem);
+    const fixed = values.every(v => this.layout.isConst(v.av) && !v.av.sym && (constOf(v.av) || isTyped(v.av.o[0])));
+    if (n && !made && !c.stored && !c.resized && !c.rewritten && fixed) {
+      // elements that never change are shared
+      const e = em.image.elements(values.map(v => em.image.valueOf(v.av)), rep);
+      this.line(`${to} = ALLOC(${c.size}); CID(${to}) = ${c.cid}; LEN(${to}) = ${n}; CAP(${to}) = 0; ELS(${to}) = IMG + ${e};`);
+      return this.initMore(c, to);
+    }
+    this.line(`${to} = ${made ?? newArray(c, KIND[rep], n)};`);
+    this.initMore(c, to);
+    if (n >= 32 && fixed) {
+      const list = values.map(v => em.image.valueOf(v.av)), e = em.image.elements(list, rep);
+      this.line(`memcpy(P(ELS(${to}), 8), P(IMG + ${e}, 8), ${n * SIZE[rep]});`);
+      if (rep === 'ti' && !list.every(isInt32)) this.line(`ELKIND(ELS(${to})) &= ~INTS;`);
+    } else if (n) this.fill(c, to, values);
   }
   fill(c, arr, values) {
     const g = this.layout.group(c.elem), rep = this.layout.repOf(g), e = this.temp('u32', `ELS(${arr})`);

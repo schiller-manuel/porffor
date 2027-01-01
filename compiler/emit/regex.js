@@ -601,6 +601,7 @@ class Matcher {
 
 export const hasNames = source => /\(\?<[\w$]/.test(source);
 const compilable = new Map();
+// false, or its groups
 export const canMatch = (source, flags) => {
   const key = flags + '/' + source;
   let r = compilable.get(key);
@@ -608,7 +609,7 @@ export const canMatch = (source, flags) => {
     try {
       const re = parse(source, flags);
       new Matcher(new RegexCompiler(), re, true, true, flags.includes('y')).write('x');
-      r = new RegexCompiler().groups(source, flags) < 128;
+      r = re.groups < 127 && { count: re.groups, names: re.names };
     } catch { r = false; }
     compilable.set(key, r);
   }

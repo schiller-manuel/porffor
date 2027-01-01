@@ -1,4 +1,4 @@
-import { AV, ANY, BOOLEAN, OBJECT, STRING, NUMBER, BIGINT, SYMBOL, UNDEF, INT32, UINT32, PRIMITIVE, NUM, NZ, U, O, N, constOf } from '../analyze/value.js';
+import { AV, ANY, BOOLEAN, OBJECT, STRING, NUMBER, BIGINT, SYMBOL, UNDEF, INT32, UINT32, PRIMITIVE, NUM, NZ, U, O, N, constOf, int, join } from '../analyze/value.js';
 import { I32, F64, kind, valueOf, isInt, single, arith } from '../library/annotations.js';
 import { TYPES, TYPE_FLAGS } from '../types.js';
 import { boxBits, hex } from './heap.js';
@@ -10,8 +10,11 @@ const UNALIGNED = { __proto__: null, I16: 'u16', U16: 'u16', I32: 'u32', U32: 'u
 const ACCESS = /^IR\.(load|store)(Un)?(\w+)$/;
 const GIVES = { __proto__: null, char: kind('u32'), 'IR.ptr': kind('u32'), type: I32, 'array.ensure': kind('u32'), 'array.new': valueOf(TYPES.array), malloc: kind('u32'), 'IR.f32ToBits': I32, 'IR.bitsToF32': F64 };
 const PLAIN = new Set([ 'fastAnd', 'fastOr', 'as', 'call', 'callThis', 'array.has', 'array.delete', 'array.setLength', 'printStatic', 'IR.copy', 'IR.fill', 'IR.gcBarrier', 'IR.gcBarrierValue' ]);
+// what replace is made of, see analyze/inline.js
+const FOUND = { __proto__: null, 'regex.find': BOOLEAN, 'regex.capture': int(0, 2 ** 30), 'regex.group': join(STRING, UNDEF), 'text.index': int(-1, 2 ** 30), 'text.sub': STRING, 'text.add': STRING, 'text.put': STRING };
+export const found = path => FOUND[path];
 export const pathOf = c => c.object.type === 'Identifier' ? c.property.name : `${pathOf(c.object)}.${c.property.name}`;
-export const isBuiltin = path => ACCESS.test(path) || path in GIVES || PLAIN.has(path);
+export const isBuiltin = path => ACCESS.test(path) || path in GIVES || PLAIN.has(path) || path in FOUND;
 // null when that can be anything
 export const gives = (path, args) => {
   const m = ACCESS.exec(path);

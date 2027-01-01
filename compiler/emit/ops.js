@@ -349,6 +349,26 @@ export default B => {
     });
   };
 
+  // the own properties of a class and where they are, to dispatch on
+  B.ownOf = function (c, o, own = true, but = []) {
+    const list = this.a.keysOf(c, [], own).filter(k => !but.includes(k)).map(k => {
+      const held = this.a.heldBy(c, o.av.inst, k), x = held ? this.constSource(held) : this.source(c, k, o.code);
+      return [ k, x ];
+    });
+    return { text: JSON.stringify(list.map(([ k, x ]) => [ k, x.text ])), v: list.map(([ k, x ]) => [ k, x.v ]) };
+  };
+  // done(key, value) for each, in order
+  B.fetch = function (i, list, classes, o, done) {
+    for (const [ k, x ] of list) this.found(i, x, classes, o, v => done(k, v.effect ? { av: v.av, rep: v.rep, code: this.temp(CTYPE[v.rep], v.code) } : v));
+  };
+  B.eachOwn = function (i, v, done) {
+    this.split(v, o => this.dispatch(o.av.o, o.code, c => this.ownOf(c, o), (list, classes) => this.fetch(i, list, classes, o, done)), () => {});
+  };
+  // whether nothing happened since the object it copies into was made
+  B.untouched = function (i) {
+    const [ o ] = i.a, { ins } = i.b, quiet = x => /^(const|param|getvar|refine)$/.test(x.op) || x.op === 'rt' && x.x.name === 'objspread' && !this.isGeneral(x) && !this.av(x.a[1]).o.some(c => c.accessors);
+    return o.op === 'object' && o.b === i.b && ins.slice(ins.indexOf(o) + 1, ins.indexOf(i) + 1).every(quiet) && 'only';
+  };
   B.helperOp = function (i, name) {
     const v = n => this.val(i.a[n]), done = r => this.assign(i, r), { em } = this;
     const skip = !this.used.has(i) || this.known(i);
@@ -423,9 +443,9 @@ export default B => {
       }
 
       case 'objspread': {
-        const own = this.a.library(this.c, i, 'spread', UNDEF, [ v(0).av, v(1).av ]);
-        if (own) return this.callTarget(i, own, em.constV(undefined), em.constV(undefined), [ v(0), v(1) ], () => {});
-        return this.builtinVoid('__Porffor_object_spread', [ v(0), v(1) ]);
+        if (this.isGeneral(i)) return this.builtinVoid('__Porffor_object_spread', [ v(0), v(1) ]);
+        const to = v(0), made = this.untouched(i);
+        return this.eachOwn(i, v(1), (k, x) => this.define1(to, k, x, made));
       }
       case 'setproto': {
         const p = any(this.temp('u64', em.conv(v(1), 'box')), v(1).av);
@@ -434,7 +454,21 @@ export default B => {
         this.line('}');
         return;
       }
-      case 'objrest': return done(this.gen(callOf(ident('__Porffor_object_rest'), [ { type: 'ObjectExpression', properties: [] }, ...i.a.map(x => this.operand(this.val(x))) ]), OBJECT));
+      case 'objrest': {
+        if (this.isGeneral(i)) return done(this.gen(callOf(ident('__Porffor_object_rest'), [ { type: 'ObjectExpression', properties: [] }, ...i.a.map(x => this.operand(this.val(x))) ]), this.av(i)));
+        const from = { ...v(0), av: withFlags(v(0).av, ~NIL) }, but = i.a.slice(1).map(k => String(constOf(this.av(k)).v));
+        this.a.at = this.c;
+        return this.split(from, o => this.dispatch(o.av.o, o.code, c => {
+          const own = this.ownOf(c, o, true, but), cls = this.a.restCls(i, c);
+          return { text: cls.id + own.text, v: [ cls, own.v ] };
+        }, ([ cls, list ], classes) => {
+          const calls = list.some(([ , x ]) => x.getter), av = objOf(cls);
+          if (skip && !calls) return;
+          const to = isTyped(cls) ? { av, rep: 'ref', code: this.temp('u32', `${em.allocator(cls)}()`) } : any(this.temp('u64', em.conv(this.gen({ type: 'ObjectExpression', properties: [] }), 'box')), av);
+          this.fetch(i, list, classes, o, (k, x) => this.define1(to, k, x, !calls && 'only'));
+          if (!skip) done(to);
+        }), () => {});
+      }
       case 'tokey': return skip ? undefined : v(0).av.f === S && !v(0).av.o.length ? done(v(0)) : done(this.builtin('__ecma262_ToPropertyKey', [ v(0) ], strict));
       case 'defelem': case 'defmethod': {
         const k = v(1).av.sym ? { v: symbolName(v(1).av.sym) } : constOf(v(1).av), key = k && !/^\d/.test(k.v);

@@ -133,22 +133,61 @@ const matching = (a, v, reads) => {
   }
 };
 
+export const searches = (a, v) => {
+  try { matching(a, v, false); return true; } catch (e) {
+    if (e !== GENERAL) throw e;
+    return false;
+  }
+};
+
 const owning = (a, o, k = UNDEF) => {
   // the program's variables are not on the global object yet
   if (a.watched && o.o.includes(a.watched)) { const n = constOf(k); if (!n || a.it.watched.has(String(n.v))) throw SHARED; }
-  if (!o.o.length || o.f || k.o.length || k.f & (O | SYM | BIG) || o.o.some(x => x.realm || x.kind !== 'object' && x.kind !== 'array')) bail('hasOwnProperty');
+  if (!o.o.length || o.f & ~V.NIL || k.o.length || k.f & (O | SYM | BIG) || o.o.some(x => x.realm || x.kind !== 'object' && x.kind !== 'array')) bail('hasOwnProperty');
+  if (o.f) a.throws('TypeError');
   const name = constOf(k);
+  let yes = false, no = false;
   for (const x of o.o) {
+    const r = name ? a.ownsAlways(x, String(name.v)) : null;
+    if (r !== false) yes = true;
+    if (r !== true) no = true;
+    if (r !== null) continue;
     if (a.now && !a.frozen) (x.enumerated ??= new Set()).add(a.now);
     a.anyKey(x);
     for (const p of x.insts) for (const n of p.props.keys()) a.field(x, n);
-    for (const f of x.fields.values()) if (f.exists && f.absent && (!name || String(name.v) === f.name)) { a.loosen(x); bail(); }
+    // a layout can't tell what was never set
+    for (const f of x.fields.values()) if (f.exists && f.absent && (!name || String(name.v) === f.name)) { a.expose(x); bail(); }
   }
-  return BOOLEAN;
+  return yes && no ? BOOLEAN : yes ? V.TRUE : V.FALSE;
 };
 const stores = t => t.f || t.o.some(x => x.type !== '__Porffor_AsyncLocalStorage') ? bail('AsyncLocalStorage method') : t.o;
+// what objects with a layout have, field by field
+const lists = (own, item) => (a, c, i, t, [ v ]) => {
+  if (!v || v.f & ~V.NIL || !v.o.length) bail();
+  const from = a.ownNames(v, own) ?? bail(), r = a.arrayAt(i.x.node, 'listed');
+  if (a.now && !a.frozen) a.now.lists = v;
+  if (v.f) a.throws('TypeError');
+  for (const [ x, names ] of from) for (const k of names) a.write(r.elem, item(a, i, constAV(k), () => a.ownValue(c, i, v, x, k)));
+  return objOf(r);
+};
+// the objects copied from have a layout, the one copied to can be any
+const assign = (a, c, i, [ to = UNDEF, ...from ]) => {
+  if (to.f & ~(V.NIL | O) || !(to.f & O) && !to.o.length || to.o.some(x => x.kind === 'array')) bail();
+  const lists = from.map(v => a.copied(v) ?? bail());
+  if (to.o.some(x => x.kind !== 'object') && lists.some(l => l.some(([ , names ]) => names.some(k => /^(length|name|prototype)$/.test(k))))) bail();
+  for (const v of [ to, ...from ]) for (const x of v.o) if (!x.realm) a.asking(x);
+  if (to.f & V.NIL) a.throws('TypeError');
+  if (a.now && !a.frozen) a.now.assigns = from;
+  const own = V.withFlags(to, ~V.NIL);
+  from.forEach((v, n) => { for (const [ x, names ] of lists[n]) for (const k of names) a.setProp(c, i, own, k, a.ownValue(c, i, v, x, k)); });
+  return own;
+};
 const heap = {
   __proto__: null,
+  'Object.keys': lists(true, (a, i, k) => k),
+  'Object.getOwnPropertyNames': lists('all', (a, i, k) => k),
+  'Object.values': lists(true, (a, i, k, value) => value()),
+  'Object.entries': lists(true, (a, i, k, value) => a.pairAt(i.x.node, k, value())),
   'Object.hasOwn': (a, c, i, t, args) => owning(a, args[0] ?? UNDEF, args[1]),
   'Object.prototype.hasOwnProperty': (a, c, i, t, args) => owning(a, t, args[0]),
   // run is in inline.js
@@ -430,6 +469,7 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
     return UNDEF;
   }
   if (name === 'JSON.stringify' && !isNew) return stringify(a, c, i, ...args);
+  if (name === 'Object.assign' && !isNew) return args.some(V.isBot) ? BOT : assign(a, c, i, args);
   if (loose(thisv) || !heap[name] && !pure[name]) bail('native ' + name);
   if (isNew && /^(Number|String|Boolean)$/.test(name)) bail('new ' + name);
   if ((thisv.o.length || thisv.f & V.NIL) && name.startsWith('String.prototype.')) bail();

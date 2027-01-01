@@ -1466,7 +1466,7 @@ const finish = blocks => {
     const { a } = x;
     for (let n = 0; n < a.length; n++) if (n === 0 || a.indexOf(a[n]) === n) { const y = a[n]; if (y.uses === NONE) y.uses = [ x ]; else y.uses.push(x); }
   }
-  return { blocks: order, instrs, ops, edges, makes: undefined, scopes: undefined, looped: undefined, checked: undefined, sees: undefined, calls: undefined, tries: undefined };
+  return { blocks: order, instrs, ops, edges, makes: undefined, scopes: undefined, looped: undefined, checked: undefined, sees: undefined, calls: undefined, tries: undefined, own: undefined, unsets: undefined };
 };
 
 // enclosing try blocks per instruction, outermost first

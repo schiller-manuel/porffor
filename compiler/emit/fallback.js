@@ -436,7 +436,7 @@ export default (Body, Emitter) => {
     // 0 when keys have to be looked for
     let shape = null;
     if (v.av.f & O || v.av.o.some(x => !isTyped(x))) (this.moreVars ??= new Map()).set(shape = `fs${i.id}`, 'u32').set(`fi${i.id}`, 'u32');
-    const ownKeys = c => ({ text: String(c.id), v: this.a.keysOf(c, [], i.x._own) });
+    const ownKeys = c => ({ text: String(c.id), v: this.a.keysOf(c) });
     // no array has a layout then
     if (!isTyped(cls)) return this.split(v, o => this.dispatch(o.av.o, o.code, ownKeys, keys => this.give(i, { type: 'ArrayExpression', elements: keys.map(literal) })),
       v => this.keysMemo(v, shape, l => this.assign(i, { av: OBJECT, rep: 'box', code: `(${ARRAY_B} | (u64)${l})` }), v => { const l = this.keysOf(v, shape); this.assign(i, l); return `(u32)${l.code}`; }));
@@ -1105,12 +1105,12 @@ export default (Body, Emitter) => {
     }
     throw new Error('emit ' + i.op);
   };
-  B.define1 = function (o, key, v) {
+  B.define1 = function (o, key, v, made = false) {
     this.split(o, o => this.dispatch(o.av.o, o.code, c => {
       const f = this.a.field(c, key);
       if (!f.stored || this.layout.isConst(this.a.lookup(c, key))) return { text: '', v: null };
       return { text: 'g' + this.layout.group(f).id, v: f };
-    }, f => { if (f) this.store(f, o.code, this.layout.group(f).off, v); }), o => this.builtinVoid(isPrivate(key) ? '__Porffor_private_define' : '__Porffor_object_expr_init', [ o, isSymbolName(key) ? this.em.constV(symbolOf(key)) : this.em.constV(key), v ]));
+    }, f => { if (f) this.store(f, o.code, this.layout.group(f).off, v, made); }), o => this.builtinVoid(isPrivate(key) ? '__Porffor_private_define' : '__Porffor_object_expr_init', [ o, isSymbolName(key) ? this.em.constV(symbolOf(key)) : this.em.constV(key), v ]));
   };
   B.defMethod = function (o, key, f, { kind, e }) {
     if (kind !== 'get' && kind !== 'set' && key.type === 'Literal' && o.av.o.some(isTyped)) return this.define1(o, key.value, f);

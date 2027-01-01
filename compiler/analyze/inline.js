@@ -4,7 +4,10 @@ import resolve from '../syntax/scope.js';
 import { known } from './index.js';
 import { children } from '../syntax/walk.js';
 import { CALLING } from '../library/names.js';
-import { O, NUM, NZ, NIL, U, isTyped, withFlags } from './value.js';
+import { canMatch } from '../emit/regex.js';
+import { O, NUM, NZ, NIL, U, S, SYM, isTyped, withFlags } from './value.js';
+import { CUSTOM } from './effects.js';
+import { regexOf, searches } from './natives.js';
 
 const list = (n, name) => Array.from({ length: n }, (_, i) => name + i);
 const each = (n, body) => list(n, 'x').map(body).join(' ');
@@ -18,7 +21,6 @@ const set = body => loop(`${gap} continue; ${body}`);
 const back = body => `for (let i = this.length - 1; i >= 0; i--) { const x = i < this.length ? AT(this, i) : undefined; ${body} }`;
 const setBack = body => back(`${gap} continue; ${body}`);
 const from = 'let i = s === undefined ? 0 : Math.trunc(s) || 0; if (i < 0) i = Math.max(n + i, 0);';
-const over = (own, body) => `for (const k in ${own}) ${body}`; // own keys only
 
 const callback = make => argc => `(f, t) { ${make(calls(argc))} }`;
 const ARRAY = {
@@ -75,16 +77,6 @@ const ARRAY = {
   },
   toSorted: argc => `(f) { const r = ROOM(this.length); for (let i = 0; i < this.length; i++) ADD(r, AT(this, i)); return r.sort(${argc ? 'f' : ''}); }`
 };
-const some = `if (o === null || o === undefined) throw new TypeError('Cannot convert undefined or null to object');`;
-const OBJECT = {
-  keys: () => `(o) { ${some} const r = []; ${over('o', 'ADD(r, k);')} return r; }`,
-  getOwnPropertyNames: () => `(o) { ${some} const r = []; ${over('o', 'ADD(r, k);')} return r; }`,
-  values: () => `(o) { ${some} const r = []; ${over('o', 'ADD(r, o[k]);')} return r; }`,
-  entries: () => `(o) { ${some} const r = []; ${over('o', 'ADD(r, [ k, o[k] ]);')} return r; }`,
-  assign: argc => `(o${list(argc - 1, 'x').map(x => ', ' + x).join('')}) { ${some} ${each(argc - 1, x => over(x, `o[k] = ${x}[k];`))} return o; }`,
-  spread: () => `(o, x) { ${over('x', 'o[k] = x[k];')} }`
-};
-
 const fill = (type, add) => () => `(x) { const r = new ${type}(); if (x !== undefined && x !== null) for (const v of x) ${add} return r; }`;
 const pair = `{ if ((typeof v !== 'object' || v === null) && typeof v !== 'function') throw new TypeError('Iterator contains non-object'); r.set(v[0], v[1]); }`;
 const NEW = { Set: fill('Set', 'r.add(v);'), WeakSet: fill('WeakSet', 'r.add(v);'), Map: fill('Map', pair), WeakMap: fill('WeakMap', pair) };
@@ -92,15 +84,33 @@ const from_ = (argc, x, i) => argc > 2 ? `f.call(t, ${x}, ${i})` : argc > 1 ? `f
 const FROM = {
   __proto__: null,
   'Array.from over': argc => argc < 1 ? null : `(x, f, t) { const r = []; let i = 0; for (const v of x) { ADD(r, ${from_(argc, 'v', 'i')}); i++; } return r; }`,
-  'Array.from length': argc => argc < 1 ? null : `(x, f, t) { const n = Math.trunc(x.length), r = ROOM(n); for (let i = 0; i < n; i++) ADD(r, ${from_(argc, 'undefined', 'i')}); return r; }`
+  'Array.from length': argc => argc < 1 ? null : `(x, f, t) { const n = Math.trunc(x.length), r = ROOM(n); for (let i = 0; i < n; i++) ADD(r, ${from_(argc, 'undefined', 'i')}); return r; }`,
+  'Object.groupBy': () => '(x, f) { const r = { __proto__: null }; let i = 0; for (const v of x) (r[f(v, i++)] ??= []).push(v); return r; }',
+  'Map.groupBy': () => '(x, f) { const r = new Map(); let i = 0; for (const v of x) { const k = f(v, i++), l = r.get(k); if (l) l.push(v); else r.set(k, [ v ]); } return r; }'
 };
 const within = (argc, store) => { const args = list(argc, 'x').join(', '); return `(${store}f${args && ', ' + args}) { const outer = __Porffor_promise_getContext(); this.enterWith(${store ? 's' : 'undefined'}); try { return f(${args}); } finally { __Porffor_promise_setContext(outer); } }`; };
+// replace with a function, a: where something was found, o: the new text up to there
+const turned = args => `const v = \`\${f(${args.join(', ')})}\`;`;
+const put = 'o = Porffor.text.add(o, s, s, last, a); o = Porffor.text.add(o, s, v, 0, v.length);';
+const done = 'return at === 0 ? s : Porffor.text.add(o, s, s, last, s.length);';
+// read before the function runs, it can use expressions too
+const found = (n, names) => `const a = Porffor.regex.capture(0), b = Porffor.regex.capture(1), x0 = Porffor.text.sub(s, a, b)${list(+n, 'x').map((_, k) => `, x${k + 1} = Porffor.regex.group(s, ${k + 1})`).join('')};
+  ${turned([ ...list(+n + 1, 'x'), 'a', 's', ...names.length ? [ `{ __proto__: null, ${names.map(x => x.replace(/(\d+):(.*)/, '$2: x$1')).join(', ')} }` ] : [] ])}`;
+const REPLACE = {
+  text: () => `(p, f) { const s = this, m = \`\${p}\`, a = Porffor.text.index(s, m, 0); if (a < 0) return s; ${turned([ 'm', 'a', 's' ])} return Porffor.text.put(s, a, a + m.length, v); }`,
+  texts: () => `(p, f) { const s = this, m = \`\${p}\`, n = m.length; let o = '', last = 0, at = 0;
+    while (at <= s.length) { const a = Porffor.text.index(s, m, at); if (a < 0) break; ${turned([ 'm', 'a', 's' ])} ${put} last = a + n; at = n === 0 ? last + 1 : last; } ${done} }`,
+  first: (n, ...names) => `(r, f) { const s = this; if (!Porffor.regex.find(r, s, 0)) return s; ${found(n, names)} return Porffor.text.put(s, a, b, v); }`,
+  all: (n, ...names) => `(r, f) { const s = this; let o = '', last = 0, at = 0; r.lastIndex = 0;
+    while (at <= s.length && Porffor.regex.find(r, s, at)) { ${found(n, names)} ${put} last = b; at = a === b ? b + 1 : b; } ${done} }`
+};
 const CONTEXT = { run: argc => argc < 2 ? null : within(argc - 2, 's, '), exit: argc => argc < 1 ? null : within(argc - 1, '') };
 const IN_CONTEXT = '__Porffor_AsyncLocalStorage.prototype.';
 export const COLLECTIONS = new Set(Object.keys(NEW));
 
 // without the program seeing it
 const goneOver = v => !v.f && v.o.length > 0 && v.o.every(x => x.kind === 'array' ? known(x) : x.kind === 'host' && !x.leaked && (x.gives || (x.type === 'Set' || x.type === 'Map') && !x.loose));
+const builtin = (a, type, key) => { const p = a.clsOf(a.realm[type + 'Prototype']); return a.lookup(p, key).o[0]?.native !== undefined && !a.gotten(p, key); };
 const justLength = (a, x) => isTyped(x) && x.kind === 'object' && a.listing(x) && !x.extra && !x.accessors && !x.insts.some(o => o.props.size > 1) && [ ...x.fields.values() ].every(f => !f.exists || f.name === 'length') && !a.has(x, a.ITERATOR) && !a.finds(x, a.ITERATOR) &&
   (l => (l.f & NUM) !== 0 && !(l.f & ~(NUM | NZ)) && !l.o.length)(a.lookup(x, 'length'));
 const typed = (v, kinds) => v.o.every(x => isTyped(x) && kinds.includes(x.kind));
@@ -108,12 +118,24 @@ const callable = (a, f) => f !== undefined && !f.f && f.o.length > 0 && !a.calls
 // these only look at the array, the same for arrays of the general form
 const LOOKS = /^(map|filter|forEach|some|every|find\w*|reduce\w*|includes|indexOf|at)$/;
 const MAKES = /^(map|filter|slice|splice|concat|flat|flatMap)$/;
-// symbols are copied too, but not found by for in
-const plain = (v, kinds = [ 'object' ]) => typed(v, kinds) && !v.o.some(x => x.symbols);
-// a spread defines what is there already, where assigning would call a setter
-const sets = (a, x) => { a.asking(x); for (let p = x; p && !p.realm; p = p.proto) if (p.accessors || p.protoSlot) return true; return false; };
+
+// how to replace
+const replaces = (a, key, thisv, [ by, to ]) => {
+  if (thisv.f !== S || thisv.o.length || !callable(a, to) || a.customizes(by, CUSTOM[key])) return false;
+  if (!by.o.length) return !(by.f & (O | SYM)) && (key === 'replace' ? 'text' : 'texts');
+  if (by.f || !by.o.every(isTyped) || !searches(a, by)) return false;
+  const how = by.o.map(o => {
+    const { source, flags } = regexOf(o), re = canMatch(source, flags);
+    return re && !flags.includes('y') && (key === 'replace' || flags.includes('g')) && !re.names.has('__proto__') && [ flags.includes('g') ? 'all' : 'first', re.count, ...[ ...re.names ].map(([ x, k ]) => `${k}:${x}`) ].join(' ');
+  });
+  return how.every(x => x === how[0]) && how[0];
+};
 
 export const covers = (a, name, thisv, args) => {
+  if (name === 'String.prototype.replace' || name === 'String.prototype.replaceAll') {
+    const how = args.length > 1 && replaces(a, name.slice(17), thisv, args);
+    return how && `${name} ${how}`;
+  }
   if (name.startsWith('Array.prototype.')) {
     const key = name.slice(16);
     if (!Object.hasOwn(ARRAY, key) || thisv.f || !thisv.o.length || !typed(thisv, [ 'array' ]) && !(LOOKS.test(key) && a.above.length === 0 && thisv.o.every(x => x.kind === 'array' && known(x)))) return false;
@@ -126,15 +148,14 @@ export const covers = (a, name, thisv, args) => {
     }
     return true;
   }
-  if (COLLECTIONS.has(name)) return args.length === 1 && a.lookup(a.clsOf(a.realm[name + 'Prototype']), name.endsWith('Map') ? 'set' : 'add').o[0]?.native !== undefined && !a.gotten(a.clsOf(a.realm[name + 'Prototype']), name.endsWith('Map') ? 'set' : 'add') && !(args[0].f & ~NIL) && goneOver(withFlags(args[0], 0));
+  if (COLLECTIONS.has(name)) return args.length === 1 && builtin(a, name, name.endsWith('Map') ? 'set' : 'add') && !(args[0].f & ~NIL) && goneOver(withFlags(args[0], 0));
+  if (/^(Object|Map)\.groupBy$/.test(name)) return args.length > 1 && goneOver(args[0]) && callable(a, args[1]) && (name[0] === 'O' || [ 'get', 'set' ].every(k => builtin(a, 'Map', k)));
   if (name === 'Array.from') {
     if (thisv.f || !thisv.o.length || !args.length || thisv.o.some(x => x !== a.clsOf(a.realm.globals.get('Array'))) || args.length > 1 && !callable(a, args[1])) return false;
     return goneOver(args[0]) ? 'Array.from over' : !args[0].f && args[0].o.length > 0 && args[0].o.every(x => justLength(a, x)) && 'Array.from length';
   }
   if (name.startsWith(IN_CONTEXT)) return Object.hasOwn(CONTEXT, name.slice(IN_CONTEXT.length)) && !thisv.f && thisv.o.length > 0 && thisv.o.every(x => x.type === '__Porffor_AsyncLocalStorage' && !x.loose) && callable(a, args[name.endsWith('run') ? 1 : 0]);
-  if (name === 'spread') return !args[0].f && plain(args[0]) && !(args[1].f & ~(NIL | NUM)) && plain(args[1]) && !args[0].o.some(x => sets(a, x));
-  if (!name.startsWith('Object.') || !Object.hasOwn(OBJECT, name.slice(7)) || !args.length || args[0].f & ~NIL || !args[0].o.length || !plain(args[0])) return false;
-  return name !== 'Object.assign' || args.slice(1).every(x => !(x.f & ~(NIL | NUM)) && plain(x));
+  return false;
 };
 
 // on arrays nothing is known about
@@ -173,14 +194,14 @@ export const instance = (name, argc, unit) => {
   const key = `${name} ${argc}`;
   let ast = texts.get(key);
   if (ast === undefined) {
-    const short = name.slice(name.lastIndexOf('.') + 1).split(' ')[0], make = Object.hasOwn(FROM, name) ? FROM[name](argc) : (name.startsWith('Array.') ? ARRAY : COLLECTIONS.has(name) ? NEW : name.startsWith(IN_CONTEXT) ? CONTEXT : OBJECT)[short](argc);
+    const [ own, how, ...rest ] = name.split(' '), short = own.slice(own.lastIndexOf('.') + 1);
+    const make = Object.hasOwn(FROM, name) ? FROM[name](argc) : name.startsWith('String.') ? REPLACE[how](...rest) : (name.startsWith('Array.') ? ARRAY : COLLECTIONS.has(name) ? NEW : CONTEXT)[short](argc);
     texts.set(key, ast = make === null ? null : parse(`(function ${COLLECTIONS.has(name) ? '' : short}${make});`));
   }
   if (!ast) return null;
   ast = structuredClone(ast);
   const mark = node => {
     children(node, mark);
-    if (node.type === 'ForInStatement') node._own = name === 'Object.getOwnPropertyNames' ? 'all' : true;
     // AT(a, i), PUT(a, i, x): an element that is there
     if (node.type === 'CallExpression' && (node.callee.name === 'AT' || node.callee.name === 'PUT')) {
       const [ object, property, right ] = node.arguments, element = { type: 'MemberExpression', computed: true, optional: false, object, property, _sure: true };
@@ -200,6 +221,6 @@ export const instance = (name, argc, unit) => {
   resolve(ast, { module: true });
   const fn = ast.body[0].expression._f;
   fn.unit = unit;
-  fn.goesOver = COLLECTIONS.has(name) || name === 'Array.from over' || name.startsWith('Array.prototype.') && LOOKS.test(name.slice(16));
+  fn.goesOver = COLLECTIONS.has(name) || /^(Array\.from over|(Object|Map)\.groupBy)$/.test(name) || name.startsWith('Array.prototype.') && LOOKS.test(name.slice(16));
   return fn;
 };
