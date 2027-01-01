@@ -217,17 +217,18 @@ export const findAppends = em => {
         if (layout.isConst(slot.av) || slot.off === undefined || layout.repOf(layout.group(slot)) !== 'box') continue;
         layout.group(slot).grows = true;
       } else {
-        const o = c.vals[to.a[0].id];
-        if (o.o.some(x => isTyped(x) && x.kind !== 'object')) continue;
-        if (!o.f && o.o.every(isTyped)) {
-          if (!isSum(c.vals, i) && !maybeSum(c.vals, i) || o.o.some(x => hasAccessor(x, to.x))) continue;
-          const groups = new Set(o.o.map(x => a.field(x, to.x)).filter(f => f.stored && !layout.isConst(f.av)).map(f => layout.group(f)));
-          if (groups.size !== 1 || layout.repOf([ ...groups ][0]) !== 'box' || layout.isConst(c.vals[from.id])) continue;
-          for (const g of groups) g.grows = true;
+        const o = c.vals[to.a[0].id], typed = o.o.filter(isTyped);
+        if (typed.some(x => x.kind !== 'object')) continue;
+        // where objects with a layout have it: as it is, as long as nothing else can be asked for it
+        const groups = new Set(typed.map(x => a.field(x, to.x)).filter(f => f.stored && !layout.isConst(f.av)).map(f => layout.group(f)));
+        info.own = groups.size > 0 && [ ...groups ].every(g => layout.repOf(g) === 'box') && !layout.isConst(c.vals[from.id]) && !typed.some(x => hasAccessor(x, to.x));
+        if (!(o.f & ~NIL) && typed.length === o.o.length) {
+          if (!info.own || !isSum(c.vals, i) && !maybeSum(c.vals, i)) continue;
         } else {
           if (!(o.f & O) && !o.o.some(x => x.loose && !x.realm) || !(c.vals[from.id].f & S) || !/^[\w$]+$/.test(to.x) || /^(__proto__|Infinity|NaN)$/.test(to.x) || uncopied(i.a[0]) !== from) continue;
           info.general = true;
         }
+        if (info.own) for (const g of groups) g.grows = true;
       }
       (c.appends ??= new Map()).set(from, info).set(i, info).set(to, info);
     }
@@ -541,7 +542,7 @@ export default (B, E) => {
       const g = info && `g${info.get.id}`;
       // it can have grown since it was read
       if (g) this.line(`if (${g} >> 32) porf_str_held--;`);
-      if (g) this.line(`if (UNLIKELY(SLEN(${s}) != (u32)${g} && (u32)${g} != 0xffffffffu)) ${s} = str_sub(${s}, 0, (u32)${g});`);
+      if (g) this.cutBack(s, g);
       const parts = this.partsOf(some), own = { av: this.av(i), rep: 'box', code: s };
       if (!parts.length) return own;
       if (parts.length === 1 && parts[0].str && !parts[0].part) {
@@ -634,9 +635,16 @@ export default (B, E) => {
     this.line('}');
   };
   B.ropeAdd = function (i, info) {
-    const b = this.folded.has(i.a[1]) ? this.sumOf(i.a[1]) : this.val(i.a[1]), r = 'v' + i.id, a = 'v' + info.get.id;
+    const b = this.folded.has(i.a[1]) ? this.sumOf(i.a[1]) : this.val(i.a[1]), r = 'v' + i.id, a = 'v' + info.get.id, g = info.own && 'g' + info.get.id;
+    if (g) this.line(`if (${g} >> 32 & 1) porf_str_held--;`);
     this.line(`if (ISSTR(${a}) || ISROPE(${a})) {`);
-    this.line(`${r} = rope_add(${a}, ${this.str(b)});`);
+    if (g) {
+      const s = this.temp('const u64', this.str(b));
+      this.line(`if (${g} >> 33) {`);
+      this.cutBack(a, g);
+      this.line(`${r} = str_append(${a}, ${s});`);
+      this.line(`} else ${r} = rope_add(${a}, ${s});`);
+    } else this.line(`${r} = rope_add(${a}, ${this.str(b)});`);
     this.line('} else {');
     const p = this.gen({ type: 'BinaryExpression', operator: '+', left: this.operand({ av: this.av(info.get), rep: 'box', code: a }), right: this.operand(b) });
     this.line(`${r} = ${this.em.conv(p, 'box')};`);
@@ -644,8 +652,12 @@ export default (B, E) => {
   };
   B.ropeFlat = function (x) {
     const code = 'v' + x.id;
-    this.line(`if (ISROPE(${code})) ${code} = ${this.em.conv(this.builtin('__Porffor_rope_flat', [ { av: this.av(x), rep: 'box', code } ], STRING), 'box')};`);
+    this.line(`if (ISROPE(${code})) {`);
+    this.line(`${code} = ${this.em.conv(this.builtin('__Porffor_rope_flat', [ { av: this.av(x), rep: 'box', code } ], STRING), 'box')};`);
+    this.line('}');
   };
+  // without what was added since it was read, which is what g<id> tells
+  B.cutBack = function (s, g) { this.line(`if (UNLIKELY(SLEN(${s}) != (u32)${g} && (u32)${g} != 0xffffffffu)) ${s} = str_sub(${s}, 0, (u32)${g});`); };
   B.ropeSet = function (i, o, info, k = null) {
     const v = { av: this.av(info.sum), rep: 'box', code: 'v' + info.sum.id };
     this.line(`if (ISROPE(${v.code})) {`);

@@ -1721,7 +1721,8 @@ export class Body {
       this.link.demand(key);
       return { text: `up${p.id} ${cls.id}`, v: { av: ANY, rep: 'jv', code: this.link.call('__Porffor_object_getWithReceiver', [ this.gen(em.realmNode(p.single)), em.constV(key), { av: objOf(cls), rep: 'ref', code: obj } ].map(x => this.arg(x))).text, effect: true } };
     }
-    const load = (g, code) => g.grows && !raw ? `str_seal(${code})` : code;
+    // a text that grows further up isn't this object's to add to
+    const load = (g, code) => g.grows && !(raw === 'own' ? f.cls === cls : raw) ? `str_seal(${code})` : code;
     if (!isTyped(f.cls)) return { text: 'r' + f.id, v: { av, rep: 'box', code: `\x01Q${em.realmRef(f.cls.single, key)}\x01` } };
     const g = layout.group(f), rep = layout.repOf(g);
     if (f.cls === cls && !cls.single) return { text: 'g' + g.id, v: { av: f.absent ? join(f.av, f.def) : f.av, rep, code: load(g, `M(G${g.id}, ${obj}, ${g.off})`) } };
@@ -1790,12 +1791,14 @@ export class Body {
     }
     if (isPrivate(key)) { o = this.ownPrivate(o, key); if (isBot(o.av)) return; }
     const grows = this.used.has(i) && !this.known(i) && this.appendOf(i);
-    if (grows?.general) return this.split(o, o => this.dispatch(o.av.o, o.code, c => this.source(c, key, o.code), (v, l) => this.found(i, v, l, o, v => this.assign(i, v))), o => this.ropeGet(i, o));
-    if (grows) {
-      this.dispatch(o.av.o, o.code, c => this.source(c, key, o.code, true), v => this.assign(i, v));
-      this.lengthOf(i);
-      return;
-    }
+    if (grows) return this.split(o, o => {
+      this.dispatch(o.av.o, o.code, c => this.source(c, key, o.code, grows.own && 'own'), (v, l) => this.found(i, v, l, o, v => this.assign(i, v)));
+      if (grows.own) this.lengthOf(i, grows.general);
+    }, o => {
+      if (!grows.general) return this.restProp(i, o, key);
+      if (grows.own) this.line(`g${i.id} = 0;`);
+      this.ropeGet(i, o);
+    });
     const skip = (!this.used.has(i) || this.known(i)) && !this.legacy(o.av);
     this.split(o, o => { if (!skip || this.accessible(o.av, key)) { this.dispatch(o.av.o, o.code, c => this.source(c, key, o.code, i.op === 'getprop' && this.glanced(i)), (v, l) => this.found(i, v, l, o, v => { if (!skip) this.assign(i, v); })); if (i.op === 'getprop') this.lengthOf(i); } }, o => this.restProp(i, o, key));
   }
@@ -2652,10 +2655,11 @@ export class Body {
         else if (!/^(b|i32|i64|bi|bu)$/.test(rep)) this.line(`M(G${g.id}, v${i.id}, ${s.off}) = ${this.em.literal(UNDEF, rep)};`);
     }
   }
-  grown(i) { const x = this.c.appends?.get(i); return !!x && x.get === i && !x.general; }
+  grown(i) { const x = this.c.appends?.get(i); return !!x && x.get === i && (!x.general || x.own); }
   measured(i) { return this.grown(i) && this.used.has(i) && !this.isConst(i); }
   grownOf(live) { return [ ...new Set(live.map(x => { while (/^(refine|toprim|tdz)$/.test(x.op)) x = x.a[0]; return x; })) ].filter(x => this.grown(x)); }
-  lengthOf(i) {
+  // own: objects without a layout can have it as well, and what those have isn't added to in place
+  lengthOf(i, own = false) {
     if (!this.measured(i)) return;
     const s = this.em.conv({ av: this.av(i), rep: this.rep(i), code: 'v' + i.id }, 'box');
     // what runs before the append can add to the text as well, or move it
@@ -2663,7 +2667,7 @@ export class Body {
     const between = to < from ? null : i.b.ins.slice(from + 1, to), runs = between?.filter(x => !/^(br|tdz|global)$/.test(x.op) && this.effect(x));
     const known = runs?.every(x => x.op === 'toprim' && !between.includes(x.a[0])) ? runs.map(x => this.val(x.a[0])) : null;
     const held = known === null ? '1' : known.map(v => v.rep === 'jv' ? `JMAYOBJECT(${v.code})` : v.rep === 'box' ? `!ISSTR(${v.code}) && !ISNUM(${v.code})` : '1').join(' || ');
-    this.line(`g${i.id} = ISSTR(${s}) ? SLEN(${s}) : 0xffffffffull;`); // what it is made into has nothing added yet
+    this.line(`g${i.id} = ${own ? '1ull << 33 | ' : ''}${own ? '(' : ''}ISSTR(${s}) ? SLEN(${s}) : 0xffffffffull${own ? ')' : ''};`); // what it is made into has nothing added yet
     if (held) this.line(`${held === '1' ? '' : `if (UNLIKELY(${held})) `}{ porf_str_held++; g${i.id} |= 1ull << 32; }`);
   }
   appendOf(i) {
@@ -3137,7 +3141,7 @@ export class Body {
     }
     for (let n = 0; n < this.tries; n++) out.push(`i32 tf${n};`);
     for (const [ i, rep ] of this.results ?? []) out.push(`${CTYPE[rep]} r${i.id};`);
-    for (const [ i, x ] of this.c.appends ?? []) if (x.get === i && !x.general) out.push(`u64 g${i.id} = 0;`);
+    for (const [ i ] of this.c.appends ?? []) if (this.grown(i)) out.push(`u64 g${i.id} = 0;`);
     for (const [ n, t ] of this.moreVars ?? []) out.push(/^(struct|union) /.test(t) ? `${t} ${n};` : `${t} ${n} = ${t === 'jsval' ? 'JV_UNDEFINED' : 0};`);
     return out.join(' ');
   }
@@ -3224,8 +3228,14 @@ export class Body {
         if (hit) { slots.push(`(u64)(uintptr_t)(const ${hit.type}[1]){ ${this.hitOf(x, hit.type)} }`); continue; }
         if (this.sliced(x)) { slots.push(part(`v${x.id}`)); continue; }
         const r = this.ropeOf(x), info = this.appendOf(r);
-        if (info?.general && (x === r ? info.get === r : this.ropeCopy(x))) slots.push((x === r ? this.slow.appendOf(r)?.general : this.slow.ropeCopy(x)) ? `v${r.id}` : this.em.conv(this.builtin('__Porffor_rope_flat', [ { av: this.av(x), rep: 'box', code: `v${r.id}` } ], this.av(x)), 'box'));
-          else slots.push(this.rep(x) === 'env' ? `(u64)${this.envCode(x)}` : bits({ rep: this.slow.rep(x), code: this.em.conv(this.closed(x), this.slow.rep(x), this.slow.told(x)) }));
+        if (info?.general && (x === r ? info.get === r : this.ropeCopy(x))) {
+          const v = `v${r.id}`, g = `g${r.id}`;
+          if (x === r ? this.slow.appendOf(r)?.general : this.slow.ropeCopy(x)) slots.push(v);
+            else {
+              const flat = this.em.conv(this.builtin('__Porffor_rope_flat', [ { av: this.av(x), rep: 'box', code: v } ], this.av(x)), 'box');
+              slots.push(info.own ? `(${g} >> 33 && (u32)${g} != 0xffffffffu ? str_seal(str_sub(${v}, 0, (u32)${g})) : ${flat})` : flat);
+            }
+        } else slots.push(this.rep(x) === 'env' ? `(u64)${this.envCode(x)}` : bits({ rep: this.slow.rep(x), code: this.em.conv(this.closed(x), this.slow.rep(x), this.slow.told(x)) }));
       }
       for (const x of this.grownOf(e.live)) {
         const s = this.em.conv(this.val(x), 'box');
