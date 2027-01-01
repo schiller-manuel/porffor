@@ -383,6 +383,7 @@ export class Analysis {
     this.thrown = new Slot('thrown'); // by the runtime
     this.promises = new Slot('promises');
     this.rejecting = null; // where what is thrown goes when it rejects a promise
+    this.idle = new Slot('idle'); // thrown by what runs while a program waits
     this.failing = new Set();
     this.work = [];
     this.loosened = [];
@@ -2058,7 +2059,7 @@ export class Analysis {
         let r = V.withFlags(v, ~O, []);
         if (v.f & O) { this.unknown(); r = ANY; }
         for (const o of v.o) r = join(r, this.awaited(o));
-        this.write(this.thrownBy({ c, i }), this.whys(v));
+        this.write(this.thrownBy({ c, i }), i.x === 'top' || c.fn.program ? join(this.whys(v), this.read(this.idle)) : this.whys(v));
         return r;
       }
       case 'yield': case 'yieldstar': this.escape(val(0)); this.unknown(); return isBot(val(0)) ? BOT : ANY;
@@ -3342,6 +3343,13 @@ export class Analysis {
         // called with what nothing catches, promises can also be made by natives without a model
         const of = i.x.callee.name === '__Porffor_setFatalHook' ? null : this.read(this.promises), why = of ? this.whys(of) : this.read(this.main.thrown);
         this.callBack(v[0], UNDEF, [ join(why, this.read(this.thrown)), ...of ? [ join(of, OBJECT) ] : [] ]);
+        return UNDEF;
+      }
+      if (i.x.callee.name === '__Porffor_promise_setIdleHook') {
+        const { rejecting } = this;
+        this.rejecting = this.idle;
+        this.callBack(v[0], UNDEF, []);
+        this.rejecting = rejecting;
         return UNDEF;
       }
         if (i.x.callee.name === '__Porffor_module_namespace' && v[1].o.length === 1 && !v[1].f && known(v[1].o[0])) {

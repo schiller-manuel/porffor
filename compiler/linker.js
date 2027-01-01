@@ -5,6 +5,7 @@ import describeObjects, { TYPED_ARRAY_NAMES } from './library/objects.js';
 import { library } from './compile.js';
 import { TYPES, TYPE_NAMES, TYPED_ARRAY_TYPES, ITERATOR_TYPES } from './types.js';
 import { hashOf, ownerOf, oneByte } from './emit/general.js';
+import { PROMISE_CALLS, COMBINE_CALLS } from './render.js';
 import { declared } from './library/annotations.js';
 import './prefs.js';
 
@@ -383,13 +384,16 @@ export class Linker {
   }
   finish(emitter) {
     this.emitter = emitter;
-    if (this.funcs.some(f => f.async)) { this.include('__Porffor_promise_resolve'); this.include('__ecma262_RejectPromise'); }
     for (let n = 0;; n++) {
       if (n === 64) throw new Error('the library keeps asking for more');
       const before = this.funcs.length + this.types.size;
       this.resolveDemands();
       for (const make of this.lazy) make();
-      if (this.hasPromises()) this.jobs.text = `(void)${this.call('__Porffor_promise_runJobs', []).text};`;
+      if (this.hasPromises()) {
+        for (const x of PROMISE_CALLS) this.include(x);
+        if (this.included.has('__Porffor_promise_combinator')) for (const x of COMBINE_CALLS) this.include(x);
+        this.jobs.text = `(void)${this.call('__Porffor_promise_runJobs', []).text};`;
+      }
       this.writeLibrary();
       if (this.funcs.length + this.types.size === before) break;
     }
@@ -399,7 +403,7 @@ export class Linker {
     this.entry.body.unshift({ text: this.setup.flat().join('\n') });
   }
 
-  hasPromises() { return this.funcs.some(f => f.async) || [ 'Promise', '__Porffor_promise_create', '__Promise_resolve', '__Promise_reject' ].some(x => this.included.has(x)); }
+  hasPromises() { return this.funcs.some(f => f.async) || [ 'Promise', '__Porffor_promise_create', '__Porffor_promise_microtask', '__Promise_resolve', '__Promise_reject' ].some(x => this.included.has(x)); }
   errorType(name) { const t = TYPES[name.toLowerCase()]; this.uses(t); return t; }
   bigints() { return this.mentions.bigints; }
   ownArrayIterator() { return this.mentions.arrayIterator; }

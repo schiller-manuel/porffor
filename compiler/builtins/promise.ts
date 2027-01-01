@@ -1,4 +1,3 @@
-const pendingRejections: any[] = [];
 // host event loop step for awaitSync before it deadlocks
 let idleHook: any = undefined;
 // host handler for unhandled rejections, oldest first
@@ -8,8 +7,9 @@ export const __ecma262_IsPromise = (x: any): boolean => {
   return Porffor.type(x) == Porffor.TYPES.promise;
 };
 
+// porf_promise in render.js is the layout
 export const __Porffor_promise_state = (promise: any): i32 => {
-  return Porffor.IR.loadU8(promise, 32);
+  return Porffor.IR.loadU8(promise, 12);
 };
 
 export const __Porffor_promise_result = (promise: any): any => {
@@ -17,25 +17,11 @@ export const __Porffor_promise_result = (promise: any): any => {
 };
 
 export const __Porffor_promise_isHandled = (promise: any): boolean => {
-  return Porffor.IR.loadU8(promise, 34) != 0;
+  return Porffor.IR.loadU8(promise, 13) != 0;
 };
 
 export const __Porffor_promise_setHandled = (promise: any): void => {
-  Porffor.IR.storeU8(promise, 34, 1);
-};
-
-export const __Porffor_promise_newReaction = (handler: any, promise: any, kind: i32): i32 => {
-  const out: i32 = Porffor.malloc(48);
-  Porffor.IR.storeJv(out, 0, handler);
-  Porffor.IR.storeJv(out, 8, promise);
-  Porffor.IR.storeJv(out, 16, undefined);
-  Porffor.IR.storeI32(out, 24, 0);
-  Porffor.IR.storeI32(out, 28, 0);
-  Porffor.IR.storeU8(out, 32, kind);
-  Porffor.IR.storeU8(out, 33, 0);
-  Porffor.c`*(jsbits*)(MEM + (u32)${out} + PORF_REACTION_CONTEXT) = porf_async_context;
-porf_gc_barrier((u32)${out}, PORF_GC_KIND_PROMISE_REACTION);`;
-  return out;
+  Porffor.c`porf_promise_handle((u32)${promise}.val);`;
 };
 
 export const __Porffor_promise_getContext = (): any => {
@@ -48,144 +34,118 @@ export const __Porffor_promise_setContext = (context: any): void => {
   Porffor.c`porf_async_context = porf_pack(${context});`;
 };
 
-export const __Porffor_promise_reactionSetPayload = (reaction: i32, payload: i32): void => {
-  Porffor.IR.storeI32(reaction, 28, payload);
-};
-
-export const __Porffor_promise_reactionPayload = (reaction: i32): i32 => {
-  return Porffor.IR.loadI32(reaction, 28);
-};
-
-export const __Porffor_promise_reactionKind = (reaction: i32): i32 => {
-  return Porffor.IR.loadU8(reaction, 32);
-};
-
-export const __Porffor_promise_reactionHandler = (reaction: i32): any => {
-  return Porffor.IR.loadJv(reaction, 0);
-};
-
-export const __Porffor_promise_reactionPromise = (reaction: i32): any => {
-  return Porffor.IR.loadJv(reaction, 8);
-};
-
-export const __Porffor_promise_reactionValue = (reaction: i32): any => {
-  return Porffor.IR.loadJv(reaction, 16);
-};
-
-export const __Porffor_promise_enqueueReaction = (reaction: i32, argument: any): void => {
-  Porffor.IR.storeJv(reaction, 16, argument);
-  Porffor.c`porf_gc_barrier((u32)${reaction}, PORF_GC_KIND_PROMISE_REACTION);
-porf_promise_enqueue_job((u32)${reaction});`;
-};
-
-export const __Porffor_promise_dequeueReaction = (): i32 => {
-  let reaction: i32 = 0;
-  Porffor.c`${reaction} = (i32)porf_promise_dequeue_job();`;
-  return reaction;
-};
-
-export const __Porffor_promise_appendFulfillReaction = (promise: any, reaction: i32): void => {
-  const tail: i32 = Porffor.IR.loadI32(promise, 12);
-  if (tail == 0) {
-    Porffor.IR.storeI32(promise, 8, reaction);
-  } else {
-    Porffor.IR.storeI32(tail, 24, reaction);
-    Porffor.c`porf_gc_barrier((u32)${tail}, PORF_GC_KIND_PROMISE_REACTION);`;
-  }
-
-  Porffor.IR.storeI32(promise, 12, reaction);
-  Porffor.IR.gcBarrier(promise, Porffor.TYPES.promise);
-};
-
-export const __Porffor_promise_appendRejectReaction = (promise: any, reaction: i32): void => {
-  const tail: i32 = Porffor.IR.loadI32(promise, 20);
-  if (tail == 0) {
-    Porffor.IR.storeI32(promise, 16, reaction);
-  } else {
-    Porffor.IR.storeI32(tail, 24, reaction);
-    Porffor.c`porf_gc_barrier((u32)${tail}, PORF_GC_KIND_PROMISE_REACTION);`;
-  }
-
-  Porffor.IR.storeI32(promise, 20, reaction);
-  Porffor.IR.gcBarrier(promise, Porffor.TYPES.promise);
-};
-
-export const __ecma262_TriggerPromiseReactions = (reactions: i32, argument: any): void => {
-  let reaction: i32 = reactions;
-  while (reaction != 0) {
-    const next: i32 = Porffor.IR.loadI32(reaction, 24);
-    Porffor.IR.storeI32(reaction, 24, 0);
-    __Porffor_promise_enqueueReaction(reaction, argument);
-    reaction = next;
-  }
-};
-
 export const __ecma262_FulfillPromise = (promise: any, value: any): void => {
-  if (__Porffor_promise_state(promise) != 0) return;
-
-  const reactions: i32 = Porffor.IR.loadI32(promise, 8);
-  Porffor.IR.storeJv(promise, 0, value);
-  Porffor.IR.storeI32(promise, 8, 0);
-  Porffor.IR.storeI32(promise, 12, 0);
-  Porffor.IR.storeI32(promise, 16, 0);
-  Porffor.IR.storeI32(promise, 20, 0);
-  Porffor.IR.storeU8(promise, 32, 1);
-  Porffor.IR.gcBarrier(promise, Porffor.TYPES.promise);
-
-  __ecma262_TriggerPromiseReactions(reactions, value);
+  if (__Porffor_promise_state(promise) == 0) Porffor.c`porf_promise_settle((u32)${promise}.val, porf_pack(${value}), 1);`;
 };
 
 export const __ecma262_RejectPromise = (promise: any, reason: any): void => {
-  if (__Porffor_promise_state(promise) != 0) return;
-
-  const reactions: i32 = Porffor.IR.loadI32(promise, 16);
-  Porffor.IR.storeJv(promise, 0, reason);
-  Porffor.IR.storeI32(promise, 8, 0);
-  Porffor.IR.storeI32(promise, 12, 0);
-  Porffor.IR.storeI32(promise, 16, 0);
-  Porffor.IR.storeI32(promise, 20, 0);
-  Porffor.IR.storeU8(promise, 32, 2);
-  Porffor.IR.gcBarrier(promise, Porffor.TYPES.promise);
-
-  if (!__Porffor_promise_isHandled(promise)) Porffor.array.fastPush(pendingRejections, promise);
-
-  __ecma262_TriggerPromiseReactions(reactions, reason);
+  if (__Porffor_promise_state(promise) == 0) Porffor.c`porf_promise_reject((u32)${promise}.val, porf_pack(${reason}));`;
 };
 
-export const __Porffor_then = (promise: any, fulfillReaction: i32, rejectReaction: i32): void => {
-  const state: i32 = __Porffor_promise_state(promise);
-  __Porffor_promise_setHandled(promise);
+// what then of a promise nobody changed gives back
+export const __Porffor_then = (promise: any, onFulfilled: any, onRejected: any): any => {
+  let out: any;
+  Porffor.c`${out} = porf_promise_then(${promise}, ${onFulfilled}, ${onRejected}, PORF_JOB_THEN);`;
+  return out;
+};
 
-  if (state == 0) {
-    __Porffor_promise_appendFulfillReaction(promise, fulfillReaction);
-    __Porffor_promise_appendRejectReaction(promise, rejectReaction);
-  } else if (state == 1) {
-    __Porffor_promise_enqueueReaction(fulfillReaction, __Porffor_promise_result(promise));
+// calls a function after the jobs queued so far, another one with what it throws
+export const __Porffor_promise_microtask = (callback: any, onError: any): void => {
+  Porffor.c`porf_promise_microtask(${callback}, ${onError});`;
+};
+
+// slot of a method that only a write can change without moving the ic epoch, 0 for none
+export const __Porffor_promise_methodSlot = (own: any, key: any): i32 => {
+  __Porffor_object_icFlagProto(own);
+  const slot: i32 = __Porffor_object_find(own, key, __Porffor_object_hash(key));
+  if (Porffor.fastOr(slot == 0, Porffor.IR.loadU16(own, 6) == 0)) return 0;
+  return (__Porffor_object_slotFlags(own, slot - 1) & 0b0001) != 0 ? 0 : slot;
+};
+
+// ic epoch at which Promise.prototype was last searched for then, and where that keeps its value and type
+let thenEpoch: i32 = -1;
+let thenAt: i32 = 0;
+let thenTypeAt: i32 = 0;
+
+export const __Porffor_promise_findThen = (): void => {
+  const proto: any = __Porffor_object_underlying(__Porffor_object_getHiddenPrototype(Porffor.TYPES.promise));
+  const slot: i32 = __Porffor_promise_methodSlot(proto, 'then');
+  thenEpoch = __Porffor_object_icEpoch();
+  thenAt = 0;
+  if (slot == 0) return;
+  const values: i32 = Porffor.IR.loadI32(proto, 12);
+  thenAt = __Porffor_object_valueAt(values, slot - 1);
+  thenTypeAt = __Porffor_object_typeAt(values, slot - 1);
+};
+
+export const __Porffor_promise_isThenKept = (): i32 => {
+  if (thenEpoch != __Porffor_object_icEpoch()) __Porffor_promise_findThen();
+  if (thenAt == 0) return 0;
+  return Porffor.fastAnd(Porffor.IR.loadF64(thenAt, 0) == Porffor.IR.ptr(__Promise_prototype_then), Porffor.IR.loadU8(thenTypeAt, 0) == Porffor.TYPES.function) ? 1 : 0;
+};
+
+// whether the constructor, species and then of a promise are the standard ones, found without user code
+export const __Porffor_promise_isStandard = (promise: any): i32 => {
+  if (!__Porffor_promise_isPlain(promise)) return 0;
+  return __Porffor_promise_isThenKept();
+};
+
+// whether looking up then on a value finds nothing. does not invoke getters
+export const __Porffor_promise_isThenless = (value: any): i32 => {
+  const type: i32 = Porffor.type(value);
+  if (type != Porffor.TYPES.object) {
+    if (!Porffor.object.isObject(value)) return 1;
+    // 1 for values without anything of their own, 2 when that takes a closer look
+    let known: i32 = 0;
+    const epoch: i32 = __Porffor_object_icEpoch();
+    Porffor.c`if (porf_thenless[${type}] == (u32)${epoch} + 1u) ${known} = 1 + (porf_underlying_maybe(${value}) != 0);`;
+    if (known != 0) if (type == Porffor.TYPES.array ? Porffor.IR.loadI32(value, 12) == 0 : known == 1) return 1;
+    if (Porffor.fastOr(type == Porffor.TYPES.proxy, __Porffor_object_underlyingPtr(value) != 0)) return 0;
+    if (known != 0) return 1;
   } else {
-    __Porffor_promise_enqueueReaction(rejectReaction, __Porffor_promise_result(promise));
+    if (Porffor.IR.ptr(value) == 0) return 1;
+    const at: i32 = __Porffor_object_keyIndex(value, 'then');
+    if (at > 0) return 0;
+    if (at == 0) if (__Porffor_object_knownAbsent(value)) return 1;
   }
+
+  const hash: i32 = __Porffor_object_hash('then');
+  let proto: any = value;
+  if (type != Porffor.TYPES.object) proto = __Porffor_object_getHiddenPrototype(type);
+  while (Porffor.IR.ptr(proto) != 0) {
+    if (Porffor.type(proto) == Porffor.TYPES.proxy) return 0;
+    const own: any = __Porffor_object_underlying(proto);
+    if (__Porffor_object_find(own, 'then', hash) != 0) return 0;
+    if (type != Porffor.TYPES.object) __Porffor_object_icFlagProto(own);
+
+    let next: any = __Porffor_object_getPrototype(own);
+    if (Porffor.type(next) == Porffor.TYPES.undefined) {
+      next = __Porffor_object_getHiddenPrototype(Porffor.type(proto));
+      if (Porffor.IR.ptr(next) == Porffor.IR.ptr(proto)) next = __Object_prototype;
+    }
+    if (Porffor.IR.ptr(next) == Porffor.IR.ptr(proto)) break;
+    proto = next;
+  }
+
+  if (type == Porffor.TYPES.object) __Porffor_object_learnAbsent(value, 'then');
+  else {
+    const epoch: i32 = __Porffor_object_icEpoch();
+    Porffor.c`porf_thenless[${type}] = (u32)${epoch} + 1u;`;
+  }
+  return 1;
 };
 
 export const __Porffor_promise_resolve = (value: any, promise: any): void => {
-  if (value == promise) {
-    __ecma262_RejectPromise(promise, new TypeError('Chaining cycle detected: cannot resolve promise with itself'));
-    return;
-  }
-
-  if (Porffor.type(value) == Porffor.TYPES.object) {
-    // cheap prototype-chain probe for 'then' before the expensive Get below, does not invoke getters
-    const thenHash: i32 = __Porffor_object_hash('then');
-    let probe: any = value;
-    while (Porffor.type(probe) == Porffor.TYPES.object) {
-      if (Porffor.IR.ptr(probe) == 0) {
-        __ecma262_FulfillPromise(promise, value);
-        return;
-      }
-
-      if (__Porffor_object_find(probe, 'then', thenHash) != 0) break;
-      probe = __Porffor_object_getPrototypeWithHidden(probe, Porffor.TYPES.object);
+  if (__ecma262_IsPromise(value)) {
+    if (value === promise) {
+      __ecma262_RejectPromise(promise, new TypeError('Chaining cycle detected: cannot resolve promise with itself'));
+      return;
     }
-  } else if (!Porffor.object.isObject(value)) {
+    if (__Porffor_promise_isStandard(value)) {
+      Porffor.c`porf_promise_queue_thenable((u32)${promise}.val, ${value}, 0);`;
+      return;
+    }
+  } else if (__Porffor_promise_isThenless(value)) {
     __ecma262_FulfillPromise(promise, value);
     return;
   }
@@ -198,14 +158,8 @@ export const __Porffor_promise_resolve = (value: any, promise: any): void => {
     return;
   }
 
-  if (Porffor.type(then) == Porffor.TYPES.function) {
-    const reaction: i32 = __Porffor_promise_newReaction(then, promise, 0);
-    __Porffor_promise_reactionSetPayload(reaction, 1);
-    __Porffor_promise_enqueueReaction(reaction, value);
-    return;
-  }
-
-  __ecma262_FulfillPromise(promise, value);
+  if (Porffor.type(then) == Porffor.TYPES.function) Porffor.c`porf_promise_queue_thenable((u32)${promise}.val, ${value}, (u32)${then}.val);`;
+    else __ecma262_FulfillPromise(promise, value);
 };
 
 export const __Porffor_promise_reject = (reason: any, promise: any): void => {
@@ -213,103 +167,58 @@ export const __Porffor_promise_reject = (reason: any, promise: any): void => {
 };
 
 export const __Porffor_promise_create = (): Promise => {
-  const obj: Promise = Porffor.malloc(40);
-  Porffor.IR.storeJv(obj, 0, undefined);
-  Porffor.IR.storeI32(obj, 8, 0);
-  Porffor.IR.storeI32(obj, 12, 0);
-  Porffor.IR.storeI32(obj, 16, 0);
-  Porffor.IR.storeI32(obj, 20, 0);
-  Porffor.IR.storeJv(obj, 24, undefined);
-  Porffor.IR.storeU8(obj, 32, 0);
-  Porffor.IR.storeU8(obj, 34, 0);
-  return obj;
+  let out: any;
+  Porffor.c`${out} = porf_box((f64)porf_promise_new(JV_UNDEFINED_BITS, 0), PORF_TYPE_PROMISE);`;
+  return out;
 };
 
-// jobs run in the async context their reaction captured
-export const __Porffor_promise_runOne = (reaction: i32): void => {
+export const __Porffor_promise_runThenable = (then: any, value: any, promise: any): void => {
+  // the then of all promises, called on one
+  if (Porffor.fastAnd(then === __Promise_prototype_then, __ecma262_IsPromise(value))) {
+    let C: any;
+    try {
+      C = __Porffor_promise_speciesConstructor(value);
+    } catch (e) {
+      __ecma262_RejectPromise(promise, e);
+      return;
+    }
+    if (C === Promise) {
+      Porffor.c`porf_promise_follow((u32)${promise}.val, (u32)${value}.val);`;
+      return;
+    }
+  }
+
+  const resolvers: any[] = __Porffor_promise_createResolvingFunctions(promise);
+  try {
+    Porffor.callThis(then, value, resolvers[0], resolvers[1]);
+  } catch (e) {
+    const reject: any = resolvers[1];
+    reject(e);
+  }
+};
+
+// a job porf_promise_run gave back
+export const __Porffor_promise_runJob = (job: i32): void => {
   const outer: any = __Porffor_promise_getContext();
-  Porffor.c`porf_async_context = *(jsbits*)(MEM + (u32)${reaction} + PORF_REACTION_CONTEXT);`;
-  __Porffor_promise_runReaction(reaction);
+  const value: any = Porffor.IR.loadJv(job, 0);
+  const handler: i32 = Porffor.IR.loadI32(job, 24);
+  const kind: i32 = Porffor.IR.loadU8(job, 15);
+  __Porffor_promise_setContext(Porffor.IR.loadJv(job, 16));
+  Porffor.IR.storeU8(job, 15, 0);
+
+  let f: any = __Promise_prototype_then;
+  if (handler != 0) f = Porffor.as(handler, Porffor.TYPES.function);
+  if (kind == 6) f(value);
+    else __Porffor_promise_runThenable(f, value, Porffor.as(job, Porffor.TYPES.promise));
   __Porffor_promise_setContext(outer);
 };
 
-export const __Porffor_promise_runReaction = (reaction: i32): void => {
-  const kind: i32 = __Porffor_promise_reactionKind(reaction);
-
-  if (kind == 11) {
-    Porffor.c`porf_promise_run_coro_reaction((u32)${reaction});`;
-    return;
-  }
-
-  const handler: any = __Porffor_promise_reactionHandler(reaction);
-  const outPromise: any = __Porffor_promise_reactionPromise(reaction);
-  const value: any = __Porffor_promise_reactionValue(reaction);
-
-  if (__Porffor_promise_reactionPayload(reaction) == 1) {
-    // native then on a native promise: settle outPromise directly
-    if (Porffor.fastAnd(handler === __Promise_prototype_then, __ecma262_IsPromise(value))) {
-      let C: any;
-      try {
-        C = __Porffor_promise_speciesConstructor(value);
-      } catch (e) {
-        __Porffor_promise_reject(e, outPromise);
-        return;
-      }
-      if (C === Promise) {
-        __Porffor_then(value, __Porffor_promise_newReaction(undefined, outPromise, 0), __Porffor_promise_newReaction(undefined, outPromise, 1));
-        return;
-      }
-    }
-
-    const resolvers: any[] = __Porffor_promise_createResolvingFunctions(outPromise);
-    try {
-      Porffor.call(handler, resolvers, value, undefined);
-    } catch (e) {
-      const reject: any = resolvers[1];
-      reject(e);
-    }
-    return;
-  }
-
-  let outValue: any = value;
-  let ok: boolean = kind == 0;
-  if (Porffor.type(handler) == Porffor.TYPES.function) {
-    try {
-      outValue = handler(value);
-      ok = true;
-    } catch (e) {
-      outValue = e;
-      ok = false;
-    }
-  }
-
-  if (Porffor.IR.loadU8(reaction, 33) == 1) {
-    // a custom capability [ promise, resolve, reject ]
-    const settle: any = outPromise[ok ? 1 : 2];
-    settle(outValue);
-  } else if (ok) {
-    __Porffor_promise_resolve(outValue, outPromise);
-  } else {
-    __ecma262_RejectPromise(outPromise, outValue);
-  }
-};
-
 export const __Porffor_promise_runReactions = (): void => {
+  let job: i32 = 0;
   while (true) {
-    const reaction: i32 = __Porffor_promise_dequeueReaction();
-    if (reaction == 0) break;
-
-    // awaiting coroutines resume from c in the context they awaited in
-    if (Porffor.IR.loadU8(reaction, 32) == 11) {
-      Porffor.c`{
-  const jsbits outer = porf_async_context;
-  porf_async_context = *(jsbits*)(MEM + (u32)${reaction} + PORF_REACTION_CONTEXT);
-  porf_promise_run_coro_reaction((u32)${reaction});
-  porf_async_context = outer;
-}`;
-      continue;
-    }
-    __Porffor_promise_runOne(reaction);
+    Porffor.c`${job} = (i32)porf_promise_run(0);`;
+    if (job == 0) break;
+    __Porffor_promise_runJob(job);
   }
 };
 
@@ -319,22 +228,22 @@ export const __Porffor_promise_runJobs = (): void => {
     if (__Porffor_finalization_run()) __Porffor_promise_runReactions();
   }
 
-  while (pendingRejections.length > 0) {
-    const hooked: boolean = Porffor.type(rejectionHook) == Porffor.TYPES.function;
-    const p: any = hooked ? pendingRejections.shift() : pendingRejections.pop();
-    if (Porffor.fastAnd(!__Porffor_promise_isHandled(p), __Porffor_promise_state(p) == 2)) {
-      if (hooked) {
-        rejectionHook(__Porffor_promise_result(p), p);
-        continue;
-      }
-      let ignored: i32 = 0;
-      Porffor.c`
+  while (true) {
+    let p: i32 = 0;
+    Porffor.c`${p} = (i32)porf_promise_take_unhandled();`;
+    if (p == 0) break;
+    const reason: any = Porffor.IR.loadJv(p, 0);
+    if (Porffor.type(rejectionHook) == Porffor.TYPES.function) {
+      rejectionHook(reason, Porffor.as(p, Porffor.TYPES.promise));
+      continue;
+    }
+    let ignored: i32 = 0;
+    Porffor.c`
 #ifdef PORF_IGNORE_UNHANDLED_REJECTIONS
 ${ignored} = 1;
 #endif
 `;
-      if (ignored == 0) throw __Porffor_promise_result(p);
-    }
+    if (ignored == 0) throw reason;
   }
 
   if (Porffor.comptime.flag`hasFunc.WeakRef`) {
@@ -362,37 +271,52 @@ export const __Porffor_promise_createResolvingFunctions = (promise: any): any[] 
   return out;
 };
 
+// those of a new promise, which remembers whether they were used itself
+export const __Porffor_promise_ownResolve = (promise: any): any => {
+  return (value: any): void => {
+    if (Porffor.IR.loadU8(promise, 14) != 0) return;
+    Porffor.IR.storeU8(promise, 14, 1);
+    __Porffor_promise_resolve(value, promise);
+  };
+};
+
+export const __Porffor_promise_ownReject = (promise: any): any => {
+  return (reason: any): void => {
+    if (Porffor.IR.loadU8(promise, 14) != 0) return;
+    Porffor.IR.storeU8(promise, 14, 1);
+    __ecma262_RejectPromise(promise, reason);
+  };
+};
+
 export const Promise = function (executor: any): Promise {
   if (!new.target) throw new TypeError("Constructor Promise requires 'new'");
   if (Porffor.type(executor) != Porffor.TYPES.function) throw new TypeError('Promise executor is not a function');
 
   const obj: Promise = __Porffor_promise_create();
-  const resolvers: any[] = __Porffor_promise_createResolvingFunctions(obj);
-
   try {
-    executor(resolvers[0], resolvers[1]);
+    executor(__Porffor_promise_ownResolve(obj), __Porffor_promise_ownReject(obj));
   } catch (e) {
-    const reject: any = resolvers[1];
-    reject(e);
+    if (Porffor.IR.loadU8(obj, 14) == 0) {
+      Porffor.IR.storeU8(obj, 14, 1);
+      __ecma262_RejectPromise(obj, e);
+    }
   }
 
   return obj;
 };
 
 export const __Porffor_promise_newCapability = (C: any): any[] => {
+  const out: any[] = Porffor.array.new(3);
   if (C === Promise) {
     const obj: Promise = __Porffor_promise_create();
-    const resolvers: any[] = __Porffor_promise_createResolvingFunctions(obj);
-    const out: any[] = Porffor.array.new(3);
     out[0] = obj;
-    out[1] = resolvers[0];
-    out[2] = resolvers[1];
+    out[1] = __Porffor_promise_ownResolve(obj);
+    out[2] = __Porffor_promise_ownReject(obj);
     return out;
   }
 
   if (!__ecma262_IsConstructor(C)) throw new TypeError('Promise capability constructor is not a constructor');
 
-  const out: any[] = Porffor.array.new(3);
   out[1] = undefined;
   out[2] = undefined;
   const executor: any = __Porffor_promise_capabilityExecutor(out);
@@ -414,9 +338,9 @@ export const __Porffor_promise_capabilityExecutor = (cap: any[]): any => {
   };
 };
 
-export const __Porffor_promise_isPlain = (O: any): boolean => {
-  if (Porffor.type(O) != Porffor.TYPES.promise) return false;
-  return Porffor.fastAnd(__Porffor_object_speciesKnown(Porffor.TYPES.promise), __Porffor_object_underlyingPtr(O) == 0);
+export const __Porffor_promise_isPlain = (O: any): i32 => {
+  if (Porffor.type(O) != Porffor.TYPES.promise) return 0;
+  return Porffor.fastAnd(__Porffor_object_speciesKnown(Porffor.TYPES.promise), __Porffor_object_underlyingPtr(O) == 0) ? 1 : 0;
 };
 
 export const __Porffor_promise_speciesConstructor = (O: any): any => {
@@ -435,6 +359,12 @@ export const __Porffor_promise_resolveWith = (C: any, x: any): any => {
   if (__ecma262_IsPromise(x)) {
     if (C === Promise) if (__Porffor_promise_isPlain(x)) return x;
     if (x.constructor === C) return x;
+  }
+
+  if (C === Promise) {
+    let out: any;
+    Porffor.c`${out} = porf_promise_of(${x});`;
+    return out;
   }
 
   const cap: any[] = __Porffor_promise_newCapability(C);
@@ -460,6 +390,12 @@ export const __Promise_resolve = function (this: any, value: any): this extends 
 };
 
 export const __Promise_reject = function (this: any, reason: any): this extends typeof Promise ? Promise : object {
+  if (this === Promise) {
+    let out: any;
+    Porffor.c`${out} = porf_promise_of_error(${reason});`;
+    return out;
+  }
+
   const cap: any[] = __Porffor_promise_newCapability(this);
   const reject: any = cap[2];
   reject(reason);
@@ -473,57 +409,60 @@ export const __Promise_Symbol_species$get = function (this: any): any {
 export const __Promise_prototype_then = function (this: any, onFulfilled: any, onRejected: any): this extends Promise ? Promise : object {
   if (!__ecma262_IsPromise(this)) throw new TypeError('Promise.prototype.then called on non-Promise');
 
-  if (Porffor.type(onFulfilled) != Porffor.TYPES.function) onFulfilled = undefined;
-  if (Porffor.type(onRejected) != Porffor.TYPES.function) onRejected = undefined;
-
   const C: any = __Porffor_promise_speciesConstructor(this);
-  let out: any;
-  let flags: i32 = 0;
-  if (C === Promise) {
-    out = __Porffor_promise_create();
-  } else {
-    out = __Porffor_promise_newCapability(C);
-    flags = 1;
-  }
+  if (C === Promise) return __Porffor_then(this, onFulfilled, onRejected);
 
-  const fulfillReaction: i32 = __Porffor_promise_newReaction(onFulfilled, out, 0);
-  const rejectReaction: i32 = __Porffor_promise_newReaction(onRejected, out, 1);
-  Porffor.IR.storeU8(fulfillReaction, 33, flags);
-  Porffor.IR.storeU8(rejectReaction, 33, flags);
+  const cap: any[] = __Porffor_promise_newCapability(C), promise: any = this;
+  const ok: any = __Porffor_promise_capabilityJob(cap, onFulfilled, true), error: any = __Porffor_promise_capabilityJob(cap, onRejected, false);
+  Porffor.c`porf_promise_then(${promise}, ${ok}, ${error}, PORF_JOB_CALL);`;
+  return cap[0];
+};
 
-  __Porffor_then(this, fulfillReaction, rejectReaction);
+// settles what another constructor made
+export const __Porffor_promise_capabilityJob = (cap: any[], handler: any, fulfilled: boolean): any => {
+  return (value: any): void => {
+    let ok: boolean = fulfilled;
+    if (Porffor.type(handler) == Porffor.TYPES.function) {
+      try {
+        value = handler(value);
+        ok = true;
+      } catch (e) {
+        value = e;
+        ok = false;
+      }
+    }
 
-  if (flags == 1) return out[0];
-  return out;
+    const settle: any = cap[ok ? 1 : 2];
+    settle(value);
+  };
 };
 
 // Invoke(promise, "then", ...): an observable lookup, so a replaced then is used
 export const __Porffor_promise_invokeThen = (promise: any, onFulfilled: any, onRejected: any): any => {
+  if (__Porffor_promise_isStandard(promise)) return __Porffor_then(promise, onFulfilled, onRejected);
   const then: any = Porffor.object.get(promise, 'then');
   if (Porffor.type(then) != Porffor.TYPES.function) throw new TypeError('then is not a function');
-  return Porffor.call(then, [ onFulfilled, onRejected ], promise, null);
+  return Porffor.callThis(then, promise, onFulfilled, onRejected);
 };
 
 export const __Promise_prototype_catch = function (this: any, onRejected: any): this extends Promise ? Promise : any {
   return __Porffor_promise_invokeThen(this, undefined, onRejected);
 };
 
+export const __Porffor_promise_afterFinally = (C: any, onFinally: any, next: any): any => {
+  const p: any = __Porffor_promise_resolveWith(C, onFinally());
+  if (__Porffor_promise_isStandard(p)) return __Porffor_then(p, next, undefined);
+  return Porffor.callThis(Porffor.object.get(p, 'then'), p, next);
+};
+
 export const __Porffor_promise_thenFinally = (C: any, onFinally: any): any => {
-  return (value: any): any => {
-    const result: any = onFinally();
-    const p: any = __Porffor_promise_resolveWith(C, result);
-    return Porffor.call(Porffor.object.get(p, 'then'), [ (): any => value ], p, null);
-  };
+  return (value: any): any => __Porffor_promise_afterFinally(C, onFinally, (): any => value);
 };
 
 export const __Porffor_promise_catchFinally = (C: any, onFinally: any): any => {
-  return (reason: any): any => {
-    const result: any = onFinally();
-    const p: any = __Porffor_promise_resolveWith(C, result);
-    return Porffor.call(Porffor.object.get(p, 'then'), [ (): any => {
-      throw reason;
-    } ], p, null);
-  };
+  return (reason: any): any => __Porffor_promise_afterFinally(C, onFinally, (): any => {
+    throw reason;
+  });
 };
 
 export const __Promise_prototype_finally = function (this: any, onFinally: any): this extends Promise ? Promise : any {
@@ -541,16 +480,52 @@ export const __Porffor_promise_getResolve = (C: any): any => {
   return resolve;
 };
 
+let resolveEpoch: i32 = -1;
+let resolveAt: i32 = 0;
+let resolveTypeAt: i32 = 0;
+
+// whether Promise and its prototype have all that Promise.all and the like look up, found without user code
+export const __Porffor_promise_isKept = (): i32 => {
+  if (!__Porffor_object_speciesKnown(Porffor.TYPES.promise)) {
+    __Porffor_object_speciesLearn(Porffor.TYPES.promise, Promise, __Promise_Symbol_species$get);
+    if (!__Porffor_object_speciesKnown(Porffor.TYPES.promise)) return 0;
+  }
+  if (!__Porffor_promise_isThenKept()) return 0;
+
+  if (resolveEpoch != __Porffor_object_icEpoch()) {
+    const own: any = __Porffor_object_underlying(Promise);
+    const slot: i32 = __Porffor_promise_methodSlot(own, 'resolve');
+    resolveEpoch = __Porffor_object_icEpoch();
+    resolveAt = 0;
+    if (slot != 0) {
+      const values: i32 = Porffor.IR.loadI32(own, 12);
+      resolveAt = __Porffor_object_valueAt(values, slot - 1);
+      resolveTypeAt = __Porffor_object_typeAt(values, slot - 1);
+    }
+  }
+  if (resolveAt == 0) return 0;
+  return Porffor.fastAnd(Porffor.IR.loadF64(resolveAt, 0) == Porffor.IR.ptr(__Promise_resolve), Porffor.IR.loadU8(resolveTypeAt, 0) == Porffor.TYPES.function) ? 1 : 0;
+};
+
+export const __Porffor_promise_outcome = (value: any, state: i32): any => {
+  if (state == 2) return { status: 'rejected', reason: value };
+  return { status: 'fulfilled', value };
+};
+
+export const __Porffor_promise_allRejected = (errors: any): any => {
+  const error: any = new AggregateError(Porffor.array.new(0), 'All promises were rejected');
+  __Object_defineProperty(error, 'errors', { configurable: true, enumerable: false, writable: true, value: errors });
+  return error;
+};
+
+// decides is 1 when a value of an element settles the promise, 2 when an error does, 3 for both and 0 for neither.
 // st: [ remaining, values, resolve or reject, keys (keyed only) ]
-export const __Porffor_promise_settleCombinator = (st: any[], kind: i32): void => {
+export const __Porffor_promise_settleCombinator = (st: any[], decides: i32): void => {
   if ((st[0] = st[0] - 1) != 0) return;
 
   let values: any = st[1];
-  if (kind == 3) {
-    const error: any = new AggregateError(Porffor.array.new(0));
-    __Object_defineProperty(error, 'errors', { configurable: true, enumerable: false, writable: true, value: values });
-    values = error;
-  } else if (st[3] !== undefined) {
+  if (decides == 1) values = __Porffor_promise_allRejected(values);
+  else if (st[3] !== undefined) {
     const keys: any[] = st[3];
     const out: object = Porffor.object.new(4);
     __Porffor_object_setPrototype(out, null);
@@ -562,57 +537,47 @@ export const __Porffor_promise_settleCombinator = (st: any[], kind: i32): void =
   settle(values);
 };
 
-// kind: 0 all (fulfil), 1 allSettled fulfilled, 2 allSettled rejected, 3 any (reject)
-export const __Porffor_promise_combinatorElement = (st: any[], index: any, kind: any, alreadyCalled: any[]): any => {
+export const __Porffor_promise_combinatorElement = (st: any[], index: any, decides: any, state: any, alreadyCalled: any[]): any => {
   return (x: any): void => {
     if (alreadyCalled[0]) return;
     alreadyCalled[0] = true;
 
-    let value: any = x;
-    if (Porffor.fastOr(kind == 1, kind == 2)) {
-      const o: object = {};
-      o.status = kind == 1 ? 'fulfilled' : 'rejected';
-      o[kind == 1 ? 'value' : 'reason'] = x;
-      value = o;
-    }
-
     const values: any[] = st[1];
-    values[index] = value;
-    __Porffor_promise_settleCombinator(st, kind);
+    values[index] = decides == 0 ? __Porffor_promise_outcome(x, state) : x;
+    __Porffor_promise_settleCombinator(st, decides);
   };
 };
 
-// variant: 0 all, 1 allSettled, 2 any, 3 race
-export const __Porffor_promise_combinate = (C: any, cap: any[], promiseResolve: any, x: any, st: any[], index: i32, variant: i32): void => {
+export const __Porffor_promise_combinate = (C: any, cap: any[], promiseResolve: any, x: any, st: any[], index: i32, decides: i32): void => {
   const nextPromise: any = promiseResolve.call(C, x);
-  if (variant == 3) {
-    __Porffor_promise_invokeThen(nextPromise, cap[1], cap[2]);
-    return;
-  }
+  let ok: any = cap[1], error: any = cap[2];
+  if (decides != 3) {
+    const values: any[] = st[1];
+    values[index] = undefined;
+    st[0] = st[0] + 1;
 
-  const values: any[] = st[1];
-  values[index] = undefined;
-  st[0] = st[0] + 1;
-
-  // shared by an element's fulfil and reject functions
-  const alreadyCalled: any[] = Porffor.array.new(1);
-  alreadyCalled[0] = false;
-  if (variant == 0) {
-    __Porffor_promise_invokeThen(nextPromise, __Porffor_promise_combinatorElement(st, index, 0, alreadyCalled), cap[2]);
-  } else if (variant == 1) {
-    __Porffor_promise_invokeThen(nextPromise, __Porffor_promise_combinatorElement(st, index, 1, alreadyCalled), __Porffor_promise_combinatorElement(st, index, 2, alreadyCalled));
-  } else {
-    __Porffor_promise_invokeThen(nextPromise, cap[1], __Porffor_promise_combinatorElement(st, index, 3, alreadyCalled));
+    // shared by an element's fulfil and reject functions
+    const alreadyCalled: any[] = Porffor.array.new(1);
+    alreadyCalled[0] = false;
+    if ((decides & 1) == 0) ok = __Porffor_promise_combinatorElement(st, index, decides, 1, alreadyCalled);
+    if ((decides & 2) == 0) error = __Porffor_promise_combinatorElement(st, index, decides, 2, alreadyCalled);
   }
+  __Porffor_promise_invokeThen(nextPromise, ok, error);
 };
 
-export const __Porffor_promise_combinator = (C: any, promises: any, variant: i32, keyed: boolean): any => {
+export const __Porffor_promise_combinator = (C: any, promises: any, decides: i32, keyed: boolean): any => {
+  if (Porffor.fastAnd(C === Promise, !keyed, Porffor.type(promises) == Porffor.TYPES.array)) if (__Porffor_iterator_inPlace(Porffor.TYPES.array)) if (__Porffor_promise_isKept()) {
+    let out: any;
+    Porffor.c`${out} = porf_promise_combine((u32)${promises}.val, (u32)${decides});`;
+    if (out !== undefined) return out;
+  }
+
   const cap: any[] = __Porffor_promise_newCapability(C);
 
   const st: any[] = Porffor.array.new(4);
   st[0] = 1;
   st[1] = Porffor.array.new(4);
-  st[2] = variant == 2 ? cap[2] : cap[1];
+  st[2] = decides == 1 ? cap[2] : cap[1];
   st[3] = undefined;
 
   try {
@@ -633,17 +598,17 @@ export const __Porffor_promise_combinator = (C: any, promises: any, variant: i32
 
         const value: any = promises[key];
         keys[index] = key;
-        __Porffor_promise_combinate(C, cap, promiseResolve, value, st, index, variant);
+        __Porffor_promise_combinate(C, cap, promiseResolve, value, st, index, decides);
         index++;
       }
     } else {
       for (const x of promises) {
-        __Porffor_promise_combinate(C, cap, promiseResolve, x, st, index, variant);
+        __Porffor_promise_combinate(C, cap, promiseResolve, x, st, index, decides);
         index++;
       }
     }
 
-    if (variant != 3) __Porffor_promise_settleCombinator(st, variant == 2 ? 3 : 0);
+    if (decides != 3) __Porffor_promise_settleCombinator(st, decides);
   } catch (e) {
     const reject: any = cap[2];
     reject(e);
@@ -653,15 +618,15 @@ export const __Porffor_promise_combinator = (C: any, promises: any, variant: i32
 };
 
 export const __Promise_all = function (this: any, promises: any): this extends typeof Promise ? Promise : object {
-  return __Porffor_promise_combinator(this, promises, 0, false);
+  return __Porffor_promise_combinator(this, promises, 2, false);
 };
 
 export const __Promise_allSettled = function (this: any, promises: any): this extends typeof Promise ? Promise : object {
-  return __Porffor_promise_combinator(this, promises, 1, false);
+  return __Porffor_promise_combinator(this, promises, 0, false);
 };
 
 export const __Promise_any = function (this: any, promises: any): this extends typeof Promise ? Promise : object {
-  return __Porffor_promise_combinator(this, promises, 2, false);
+  return __Porffor_promise_combinator(this, promises, 1, false);
 };
 
 export const __Promise_race = function (this: any, promises: any): this extends typeof Promise ? Promise : object {
@@ -669,11 +634,11 @@ export const __Promise_race = function (this: any, promises: any): this extends 
 };
 
 export const __Promise_allKeyed = function (this: any, promises: any): this extends typeof Promise ? Promise : object {
-  return __Porffor_promise_combinator(this, promises, 0, true);
+  return __Porffor_promise_combinator(this, promises, 2, true);
 };
 
 export const __Promise_allSettledKeyed = function (this: any, promises: any): this extends typeof Promise ? Promise : object {
-  return __Porffor_promise_combinator(this, promises, 1, true);
+  return __Porffor_promise_combinator(this, promises, 0, true);
 };
 
 export const __Promise_try = function (this: any, callback: any, ...args: any[]): this extends typeof Promise ? Promise : object {
@@ -710,12 +675,15 @@ export const __Porffor_fatal = (e: any): any => {
   return undefined;
 };
 
+// a promise to wait for, or the value when there is nothing to ask it
 export const __Porffor_promise_awaitValue = (value: any): any => {
-  if (__Porffor_promise_isPlain(value)) return value;
-  if (__ecma262_IsPromise(value) && value.constructor === Promise) {
-    __Porffor_object_speciesLearn(Porffor.TYPES.promise, Promise, __Promise_Symbol_species$get);
-    return value;
-  }
+  if (__ecma262_IsPromise(value)) {
+    if (__Porffor_promise_isPlain(value)) return value;
+    if (value.constructor === Promise) {
+      __Porffor_object_speciesLearn(Porffor.TYPES.promise, Promise, __Promise_Symbol_species$get);
+      return value;
+    }
+  } else if (__Porffor_promise_isThenless(value)) return value;
 
   const obj: Promise = __Porffor_promise_create();
   __Porffor_promise_resolve(value, obj);
@@ -723,23 +691,29 @@ export const __Porffor_promise_awaitValue = (value: any): any => {
 };
 
 export const __Porffor_promise_awaitSync = (value: any): any => {
-  const promise: any = __Porffor_promise_awaitValue(value);
-  __Porffor_promise_setHandled(promise);
+  let promise: any = __Porffor_promise_awaitValue(value);
+  const settled: boolean = !__ecma262_IsPromise(promise);
 
   // jobs queued before ours run first
   let queued: i32 = 0;
   Porffor.c`${queued} = (i32)porf_promise_job_len;`;
-  if (Porffor.fastOr(queued != 0, __Porffor_promise_state(promise) == 0)) {
-    const resumed: Promise = __Porffor_promise_create();
-    __Porffor_promise_setHandled(resumed);
-    __Porffor_then(promise, __Porffor_promise_newReaction(undefined, resumed, 0), __Porffor_promise_newReaction(undefined, resumed, 1));
-    while (__Porffor_promise_state(resumed) == 0) {
-      const reaction: i32 = __Porffor_promise_dequeueReaction();
-      if (reaction == 0) {
-        if (Porffor.type(idleHook) == Porffor.TYPES.function && idleHook()) continue;
-        throw new TypeError('Deadlock: awaited pending promise with no pending jobs');
+  if (queued == 0) {
+    if (settled) return promise;
+    __Porffor_promise_setHandled(promise);
+  }
+  if (queued != 0 || __Porffor_promise_state(promise) == 0) {
+    Porffor.c`${promise} = porf_promise_then(${promise}, JV_UNDEFINED, JV_UNDEFINED, PORF_JOB_SETTLE);`;
+    __Porffor_promise_setHandled(promise);
+    while (__Porffor_promise_state(promise) == 0) {
+      let job: i32 = 0;
+      Porffor.c`${job} = (i32)porf_promise_run((u32)${promise}.val);`;
+      if (job != 0) {
+        __Porffor_promise_runJob(job);
+        continue;
       }
-      __Porffor_promise_runOne(reaction);
+      if (__Porffor_promise_state(promise) != 0) break;
+      if (Porffor.type(idleHook) == Porffor.TYPES.function && idleHook()) continue;
+      throw new TypeError('Deadlock: awaited pending promise with no pending jobs');
     }
   }
 
