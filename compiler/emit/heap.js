@@ -136,7 +136,9 @@ static inline __attribute__((always_inline)) int JISOBJECT(jsval x) { return ISO
 static inline __attribute__((always_inline)) f64 JUDU(jsval x) { return x.b == JV_UNDEFINED_BITS ? UNDEF_D : DB(x.b); }
 static inline __attribute__((always_inline)) int box_true(u64 x) {
   if (x < JV_PATTERN) return fabs(DB(x)) > 0; // NaN isn't
-  return ISSTR(x) ? porf_truthy_call((jsval){ x }) : ${used.has(TYPES.bigint) ? `ISTAG(x, ${TYPES.bigint}) ? x != PORF_BIG_NONE : ` : ''}(u32)x != 0;
+  // undefined, null, false and the empty text
+  if (!(u32)x) return ${used.has(TYPES.bigint) ? `ISTAG(x, ${TYPES.bigint}) && x != PORF_BIG_NONE` : 0};
+  return !ISSTR(x) || *(u32*)(MEM + (u32)x) != 0;
 }
 #define Jbox_true(x) box_true((x).b)
 static inline __attribute__((always_inline)) double UDU(u64 x) { return x == JV_UNDEFINED_BITS ? UNDEF_D : UD(x); }

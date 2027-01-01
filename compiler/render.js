@@ -4780,21 +4780,6 @@ static void porf_root_add(u32 h) {
 }
 static inline i32 porf_jv_eq(jsval a, jsval b) { return porf_jv_is_num(a) && porf_jv_is_num(b) ? porf_jv_num(a) == porf_jv_num(b) : a.b == b.b; }
 
-static inline i32 porf_truthy_of(jsval v) {
-  if (porf_jv_is_num(v)) return porf_jv_num(v) == porf_jv_num(v) && porf_jv_num(v) != 0.0;
-  if (porf_jv_is(v, ${TYPES.string}) || porf_jv_is(v, ${TYPES.bytestring})) return *(u32*)(MEM + porf_jv_ptr(v)) != 0u;
-  if (porf_jv_is(v, ${TYPES.bigint})) return v.b != PORF_BIG_NONE;
-  return porf_jv_ptr(v) != 0u;
-}
-${st}PORF_LEAF i32 porf_truthy_call(jsval v) { return porf_truthy_of(v); }
-// numbers, booleans and undefined inline
-static inline i32 porf_truthy(jsval v) {
-  if (porf_jv_is_num(v)) return porf_jv_num(v) == porf_jv_num(v) && porf_jv_num(v) != 0.0;
-  if (porf_jv_is(v, ${TYPES.boolean})) return (i32)porf_jv_ptr(v);
-  if (porf_jv_is(v, ${TYPES.undefined})) return 0;
-  return porf_truthy_call(v);
-}
-
 // new on an explicit return: an object stands, else the instance
 ${st}PORF_LEAF jsval porf_ctor_ret(jsval ret, jsval thisv) {
   const i32 t = porf_jv_type(ret);
