@@ -173,7 +173,8 @@ export const __Porffor_object_indexKeysUsed = (): i32 => {
 // shaped objects keep only values, their shape's descriptors hold the keys
 // shape node (24):
 //  key hash (i32, 4), parent (u16, 2), key count (u16, 2), descriptors (u32, 4), key index (u32, 4, 0 until built),
-//  key (u32, 4), flags (u8, 1), key type (u8, 1), kind (u8, 1), for roots: room objects outgrew (u8, 1)
+//  key (u32, 4), flags (u8, 1), key type (u8, 1), kind (u8, 1), room objects that went on from here got to (u8, 1)
+//  roots have no key: in place of its type how many outgrow that room, 3 up for each that does, 1 down for each made
 // kind: 1 index keys, 2 flags other than plain, 4 own prototype
 // roots: 1 empty, 2 object prototypes (keyed by the prototype ptr), 3 other prototypes
 // descriptors (shared down a chain, children append): used (u32, 4), capacity (u32, 4), then per key (12):
@@ -196,22 +197,37 @@ export const __Porffor_object_shapeHashSlot = (shape: i32, hash: i32, flags: i32
 
 // at: a site's cache, the last prototype and its root shape
 export const __Porffor_object_newFrom = (proto: any, capacity: i32, at: i32): object => {
-  const shape: i32 = Porffor.IR.loadI32(at, 4);
-  if (Porffor.type(proto) == Porffor.TYPES.object) if (Porffor.fastAnd(shape != 0, Porffor.IR.loadI32(at, 0) == Porffor.IR.ptr(proto))) {
-    const room: i32 = Porffor.IR.loadU8(shapeTable + shape * 24, 23);
-    const obj: object = __Porffor_object_new(room > capacity ? room : capacity);
-    Porffor.IR.storeU16(obj, 6, shape);
-    Porffor.IR.storeI32(obj, 8, proto);
-    Porffor.IR.storeU8(obj, 5, Porffor.TYPES.object);
-    return obj;
+  if (Porffor.type(proto) == Porffor.TYPES.object) {
+    const of: i32 = Porffor.IR.ptr(proto);
+    let shape: i32 = Porffor.IR.loadI32(at, 4);
+    if (Porffor.IR.loadI32(at, 0) != of) {
+      shape = 0;
+      // new doesn't take null for a prototype
+      if (of != 0) {
+        shape = __Porffor_object_shapeTransition(2, proto, of, 0);
+        Porffor.IR.storeI32(at, 0, of);
+        Porffor.IR.storeI32(at, 4, shape);
+      }
+    }
+    if (shape != 0) {
+      const root: i32 = shapeTable + shape * 24;
+      const outgrew: i32 = Porffor.IR.loadU8(root, 21);
+      if (outgrew != 0) Porffor.IR.storeU8(root, 21, outgrew - 1);
+      let room: i32 = Porffor.IR.loadU8(root, 23);
+      if (room < capacity) {
+        room = capacity;
+        Porffor.IR.storeU8(root, 23, room);
+      }
+      const obj: object = __Porffor_object_new(room);
+      Porffor.IR.storeU16(obj, 6, shape);
+      Porffor.IR.storeI32(obj, 8, proto);
+      Porffor.IR.storeU8(obj, 5, Porffor.TYPES.object);
+      return obj;
+    }
   }
 
   const obj: object = __Porffor_object_new(capacity);
   if (Porffor.object.isObject(proto)) __Porffor_object_setPrototype(obj, proto);
-  if (Porffor.type(proto) == Porffor.TYPES.object) if (Porffor.IR.loadU16(obj, 6) > 3) {
-    Porffor.IR.storeI32(at, 0, Porffor.IR.ptr(proto));
-    Porffor.IR.storeI32(at, 4, Porffor.IR.loadU16(obj, 6));
-  }
   return obj;
 };
 

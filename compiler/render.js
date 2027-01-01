@@ -7482,10 +7482,21 @@ ${st}PORF_NOINLINE u32 porf_shape_grow(u32 o, u32 needed) {
   while (capacity < needed) capacity *= 2u;
   if (room > capacity) capacity = room < capacity * 4u ? room : capacity * 4u;
   capacity = (capacity + 1u) & ~1u;
-  if (capacity <= 255u) while (shape > 1u) {
+  if (capacity <= 255u) while (shape > 3u) {
     u8* const node = MEM + porf_shapes + shape * 24u;
     shape = *(const u16*)(node + 4);
-    if (node[23] < capacity && (capacity <= 8u || shape - 2u >= 2u)) node[23] = (u8)capacity;
+    if (shape - 2u >= 2u) {
+      if (node[23] < capacity) node[23] = (u8)capacity;
+      continue;
+    }
+    // those made with this prototype start with what one needed, above 8 with what most do
+    const u32 had = node[23], start = had < 2u ? 2u : (had + 1u) & ~1u;
+    if (needed <= 8u) {
+      if (had < needed) node[23] = (u8)needed;
+    } else if (had < 64u && *(const u16*)(p + 2) == start && (node[21] += 3u) > 3u) {
+      node[21] = 0;
+      node[23] = (u8)((start & ~7u) + 8u);
+    }
   }
   const u32 to = porf_alloc(capacity * 8u, 0);
   // slots past the size stay zero for the gc's whole-block scans
