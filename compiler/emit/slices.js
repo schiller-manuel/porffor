@@ -79,11 +79,7 @@ static NOINLINE double slice_num(slice v) {
   if (!SWIDE(v.s) && porf_dec(slice_chars(v), slice_chars(v) + v.n, 1, &d)) return d;
   return v.n ? str_num(slice_text(v)) : 0;
 }
-static inline __attribute__((always_inline)) u8 *slice_put(u8 *o, slice v) {
-  memcpy(o, slice_chars(v), 16);
-  if (UNLIKELY(v.n > 16)) memcpy(o + 16, slice_chars(v) + 16, v.n - 16);
-  return o + v.n;
-}`;
+static inline __attribute__((always_inline)) u8 *slice_put(u8 *o, slice v) { return put_chars(o, slice_chars(v), v.n); }`;
 
 export const CUTS = /^(slice|substring|substr|trim|trimStart|trimEnd)$/;
 const LOOKS_FOR = /^(exec|test|match|search)$/;

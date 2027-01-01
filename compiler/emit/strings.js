@@ -50,20 +50,53 @@ const bytesOf = text => {
 };
 // the parts of a sum are written where they belong, one after the other
 const PARTS = `
-static inline u32 int_len(i64 v) {
-  u64 a = v < 0 ? 0 - (u64)v : (u64)v;
-  u32 n = v < 0;
-  for (; a >> 32; a /= 1000000000) n += 9;
-  return n + porf_digits((u32)a);
+struct digits { u64 text, n; };
+static inline __attribute__((always_inline)) u32 two_digits(u64 v) { u16 x; memcpy(&x, (const u16*)PORF_TWO_DIGITS + v, 2); return x; }
+// the length, which the next text waits for, takes few steps
+static inline __attribute__((always_inline)) struct digits digits_999(i64 v) {
+  const u32 a = (u32)v, h = a * 41 >> 12, n = 1 + (a > 9) + (a > 99);
+  return (struct digits){ ('0' + h | two_digits(a - h * 100) << 8) >> (3 - n) * 8, n };
 }
-static inline u8 *put_int(u8 *o, i64 v, u32 n) {
-  u64 a = v < 0 ? 0 - (u64)v : (u64)v;
-  u8 *q = o + n;
-  for (; a >= 100; a /= 100) memcpy(q -= 2, &PORF_TWO_DIGITS[a % 100 * 2], 2);
-  if (a >= 10) memcpy(q - 2, &PORF_TWO_DIGITS[a * 2], 2); else q[-1] = (u8)('0' + a);
-  if (v < 0) *o = '-';
-  return o + n;
+static inline __attribute__((always_inline)) struct digits digits_4(u32 v) {
+  const u32 h = v * 5243 >> 19, n = 1 + (v > 9) + (v > 99) + (v > 999);
+  return (struct digits){ (two_digits(h) | two_digits(v - h * 100) << 16) >> (4 - n) * 8, n };
 }
+static inline __attribute__((always_inline)) struct digits digits_6(u32 v) {
+  const u32 top = (u32)((u64)v * 429497 >> 32), a = v - top * 10000, h = a * 5243 >> 19, five = v < 100000;
+  return (struct digits){ (two_digits(top) | (u64)(two_digits(h) | two_digits(a - h * 100) << 16) << 16) >> five * 8, 6 - five };
+}
+static inline __attribute__((always_inline)) struct digits digits_8(u32 v) {
+  const u32 seven = v < 10000000;
+  return (struct digits){ __builtin_bswap64(porf_8_digits(v) | PORF_ZEROS) >> seven * 8, 8 - seven };
+}
+// how many characters it takes, and up to 8 as they are written
+static PORF_LEAF struct digits digits_of(i64 v) {
+  if ((u64)v < 100) return (struct digits){ two_digits((u64)v) >> (v < 10) * 8, 1 + (v > 9) };
+  if ((u64)v < 10000) return digits_4((u32)v);
+  if ((u64)v < 1000000) return digits_6((u32)v);
+  if ((u64)v < 100000000) return digits_8((u32)v);
+  if (v < 0 && v > -10000000) {
+    const u32 a = 0 - (u32)v;
+    const struct digits d = a < 10000 ? digits_4(a) : a < 1000000 ? digits_6(a) : digits_8(a);
+    return (struct digits){ d.text << 8 | '-', d.n + 1 };
+  }
+  u64 n = 8 + (v < 0);
+  for (u64 x = 100000000, all = v < 0 ? 0 - (u64)v : (u64)v; all >= x; x *= 10) n++;
+  return (struct digits){ 0, n };
+}
+static PORF_LEAF void put_far(u8 *o, i64 v, u64 n) {
+  u64 a = v < 0 ? 0 - (u64)v : (u64)v;
+  for (o += n; a >= 100; a /= 100) memcpy(o -= 2, &PORF_TWO_DIGITS[a % 100 * 2], 2);
+  if (a >= 10) memcpy(o -= 2, &PORF_TWO_DIGITS[a * 2], 2); else *--o = (u8)('0' + a);
+  if (v < 0) *--o = '-';
+}
+static inline __attribute__((always_inline)) u8 *put_digits(u8 *o, struct digits d, i64 v) {
+  memcpy(o, &d.text, 8);
+  if (UNLIKELY(d.n > 8)) put_far(o, v, d.n);
+  return o + d.n;
+}
+static inline __attribute__((always_inline)) u8 *put_9(u8 *o, i64 v) { *o = (u8)('0' + v); return o + 1; }
+static inline __attribute__((always_inline)) u8 *put_99(u8 *o, i64 v, u32 n) { memcpy(o, &PORF_TWO_DIGITS[v * 2 + 2 - n], 2); return o + n; }
 static NOINLINE u8 *put_num(u8 *o, double d) {
   if (isfinite(d)) return porf_num_write(o, d);
   const u32 n = d != d ? 3 : d < 0 ? 9 : 8;
@@ -74,13 +107,6 @@ static NOINLINE u8 *put_num(u8 *o, double d) {
 // or how many fit in all if they are two bytes wide. 16 more bytes are free after them.
 // without room it is copied before anything is added, as what others have too must not change
 const START = 128; // bytes of a text more is added to
-const SHORT = `
-static inline __attribute__((always_inline)) u8 *put_short(u8 *o, u64 s) {
-  const u32 n = SLEN(s);
-  memcpy(o, SCHARS(s), 16);
-  if (UNLIKELY(n > 16)) memcpy(o + 16, SCHARS(s) + 16, n - 16);
-  return o + n;
-}`;
 const ROOM = `
 static u64 str_room;
 static inline __attribute__((always_inline)) u64 str_shared(u64 s, u64 *room) { *room = 0; return s; }
@@ -504,7 +530,10 @@ export default (B, E) => {
         else if (p.digits) out.push(this.numeralPart(p));
         else if (p.av.f & ~(NUM | NZ) || p.av.o.length) out.push({ str: this.temp('const u64', this.str(p)), n: sized(p.av) });
         else if (valueRep(p.av, false) === 'f64') out.push({ num: this.temp('const double', this.f64(p)), most: 25 });
-        else out.push({ int: this.temp('const i64', p.rep === 'i64' ? p.code : p.rep === 'i32' ? this.int32(p) : `(i64)${this.f64(p)}`), most: Math.max(String(p.av.lo).length, String(p.av.hi).length) });
+        else {
+          const int = this.temp('const i64', p.rep === 'i64' ? p.code : p.rep === 'i32' ? this.int32(p) : `(i64)${this.f64(p)}`), { lo, hi } = p.av, size = `1 + (${int} > 9)`;
+          out.push({ int, least: lo < 0 ? 1 : String(lo).length, ...lo < 0 || hi > 99 ? { most: Math.max(String(lo).length, String(hi).length), of: lo >= 0 && hi < 1000 ? 'digits_999' : 'digits_of' } : hi < 10 ? { n: 1, put: () => `put_9(o, ${int})` } : { most: 2, size, put: (n = size) => `put_99(o, ${int}, ${n})` } });
+        }
     }
     return out;
   };
@@ -512,28 +541,33 @@ export default (B, E) => {
   // whether characters fit into one byte, and there are any
   const narrow = parts => { const l = parts.filter(p => p.chr).map(p => p.chr); return l.length ? [ `(u32)${l.length > 1 ? `(${l.join(' | ')})` : l[0]} < 256` ] : []; };
   B.boxesOf = function (parts) { return `(u64[]){ ${parts.map(p => p.text ? this.em.str(p.text) : p.box ?? p.str ?? `BD(${p.num ?? `(double)${p.int}`})`).join(', ')} }`; };
-  // with 16 bytes to spare short texts are copied without looking at their length
-  B.putParts = function (parts, spare) {
+  // there are 16 bytes more than they need: what is short is written without looking at its length.
+  // on: o is where they end afterwards
+  const upTo = n => n > 8 ? n + 15 & ~15 : n > 4 ? 8 : n > 2 ? 4 : n;
+  B.putParts = function (parts, on) {
     parts.forEach((p, k) => {
-      const n = p.text?.length, end = k === parts.length - 1 && !spare ? '' : ' o +=';
-      if (n === 1 || p.chr) this.line(`*o${end && '++'} = ${p.chr ? `(u8)${p.chr}` : p.text.charCodeAt(0)};`);
-        else if (n) this.line(`memcpy(o, ${n <= 8 ? bytesOf(p.text) : `SCHARS(${this.em.str(p.text)})`}, ${n});${end && `${end} ${n};`}`);
-        else if (p.put) this.line(`${end ? 'o = ' : ''}${p.put(p.n || p.len)};`);
-        else if (p.n) this.line(p.n === 1 ? `*o${end && '++'} = *SCHARS(${p.str});` : `memcpy(o, SCHARS(${p.str}), ${p.n});${end && `${end} ${p.n};`}`);
-        else if (p.str) this.line(spare ? `o = ${p.part ? 'slice_put' : 'put_short'}(o, ${p.part ?? p.str});` : `porf_copy(o, ${p.part ? `slice_chars(${p.part})` : `SCHARS(${p.str})`}, ${lengthOf(p)});${end && `${end} ${lengthOf(p)};`}`);
-        else if (p.int) this.line(`${end ? 'o = ' : ''}put_int(o, ${p.int}, ${p.len ?? `int_len(${p.int})`});`);
-        else this.line(spare ? `o = put_num(o, ${p.num});` : `porf_copy(o, ${p.chars}, ${p.len});${end && `${end} ${p.len};`}`);
+      const n = p.text?.length ?? p.n, end = !on && k === parts.length - 1, moved = code => this.line(end ? `${code};` : `o = ${code};`);
+      if (p.put) moved(p.put(p.n || p.len));
+        else if (n === 1 || p.chr) this.line(`*o${end ? '' : '++'} = ${p.chr ? `(u8)${p.chr}` : p.text ? p.text.charCodeAt(0) : `*SCHARS(${p.str})`};`);
+        else if (n) this.line(`memcpy(o, ${p.text && n <= 8 ? bytesOf(p.text.padEnd(upTo(n), '\0')) : `SCHARS(${p.str ?? this.em.str(p.text)})`}, ${upTo(n)});${end ? '' : ` o += ${n};`}`);
+        else if (p.str) moved(p.part ? `slice_put(o, ${p.part})` : `put_short(o, ${p.str})`);
+        else if (p.int) moved(`put_digits(o, ${p.digits ?? `${p.of}(${p.int})`}, ${p.int})`);
+        else moved(p.chars ? `put_chars(o, ${p.chars}, ${p.len})` : `put_num(o, ${p.num})`);
     });
   };
   // room is found by the most it can be, a new string is as long as it has to be
-  B.sizeOf = function (parts, spare) {
-    const known = parts.reduce((n, p) => n + (p.chr ? 1 : p.text?.length ?? (p.n || spare && p.most || 0)), 0);
-    if (!spare) for (const p of parts) if (p.num) {
+  B.sizeOf = function (parts, most) {
+    const known = parts.reduce((n, p) => n + (p.chr ? 1 : p.text?.length ?? (p.n || most && p.most || 0)), 0);
+    if (!most) for (const p of parts) if (p.num) {
       p.chars = 'c' + this.temps++;
       this.line(`u8 ${p.chars}[32];`);
       p.len = this.temp('const u32', `(u32)(put_num(${p.chars}, ${p.num}) - ${p.chars})`);
-    } else if (p.int && !p.n) p.len = this.temp('const u32', p.size ?? `int_len(${p.int})`);
-    return (spare && parts.filter(p => p.str && !p.n).length > 1 ? '(u64)' : '') + [ ...known ? [ known ] : [], ...parts.filter(p => !p.text && !p.chr && !p.n && !(spare && p.most)).map(p => p.str ? lengthOf(p) : p.len) ].join(' + ');
+    } else if (p.size) p.len = this.temp('const u32', p.size);
+      else if (p.int && !p.n) {
+        p.len = `(u32)${p.digits = this.temp('const struct digits', `${p.of}(${p.int})`)}.n`;
+        this.line(`if (${p.digits}.n < ${p.least} || ${p.digits}.n > ${p.most}) __builtin_unreachable();`);
+      }
+    return (most && parts.filter(p => p.str && !p.n).length > 1 ? '(u64)' : '') + [ ...known ? [ known ] : [], ...parts.filter(p => !p.text && !p.chr && !p.n && !(most && p.most)).map(p => p.str ? lengthOf(p) : p.len) ].join(' + ');
   };
   B.sumOf = function (i) {
     const list = [], from = [], visit = x => { for (const y of x.a) if (this.folded.has(y)) visit(y); else { from.push(y); list.push(this.val(y)); } };
@@ -567,14 +601,17 @@ export default (B, E) => {
       extra(PARTS);
       const t = 'x' + this.temps++;
       this.line(`u64 ${t};`);
-      // seven of the longest texts still have a length below 2 ** 32, which str_new looks at
+      // seven of the longest texts still have a length below 2 ** 32, which str_some looks at
       const many = strs.filter(p => !p.n).length > 7, size = this.temp(many ? 'const u64' : 'const u32', (many ? '(u64)' : '') + this.sizeOf(parts, false));
       if (strs.length) chars.push(`(${strs.map(p => p.str).join(' & ')}) >> 50 & 1${parts.every(p => p.str && !p.n) ? ` && ${size}` : ''}`);
       if (many) chars.push(`${size} <= PORF_STR_MOST`);
       this.line(chars.length ? `if (LIKELY(${chars.join(' && ')})) {` : '{');
-      this.line(`const u32 p = str_new(${many ? '(u32)' : ''}${size}, 0);`);
-      this.line('u8 *o = MEM + p + 4;');
+      // it can be known how many times 16 bytes it takes
+      const [ least, most ] = [ [ 'least', 0 ], [ 'most', Infinity ] ].map(([ k, other ]) => Math.floor(parts.reduce((n, p) => n + (p.chr ? 1 : p.text?.length ?? (p.n || (p[k] ?? other))), 3) / 16));
+      this.line('u8 *o;');
+      this.line(`u32 p = ${least === most && most < 16 ? `str_few(${size}, 0, ${most}, &o)` : `str_some(${many ? '(u32)' : ''}${size}, 0, &o)`};`);
       this.putParts(parts, false);
+      this.line(`if (UNLIKELY(!p)) p = str_kept(${many ? '(u32)' : ''}${size}, 0);`);
       this.line(`${t} = STR_B(p, 0);`);
       this.line(chars.length ? `} else ${t} = str_join(${parts.length}, ${this.boxesOf(parts)});` : '}');
       return { av: this.av(i), rep: 'box', code: t };
@@ -598,7 +635,6 @@ export default (B, E) => {
       }
       const [ one ] = parts, single = parts.length === 1 && !!(one.part || one.chr || one.text);
       extra(PARTS);
-      extra(SHORT);
       extra(single && one.part ? ADDS_PART : ADDS);
       if (!parts.some(p => LONG.test(p.text))) {
         const size = this.temp('const u64', this.sizeOf(parts, true)), room = this.temp('const u32', `PORF_STR_ROOM((u32)${s})`), n = this.temp('const u32', `SLEN(${s})`);
@@ -615,7 +651,6 @@ export default (B, E) => {
       return own;
     }
     extra(PARTS);
-    extra(SHORT);
     extra(ROOM);
     const parts = this.partsOf(some), room = this.temp('u64', added && this.spareOf(from[0]) || '0');
     if (parts.length) {
