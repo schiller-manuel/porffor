@@ -703,7 +703,7 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
     if (re.global !== '1') none();
     const c = madeAt(b, i, 'matches'), s = b.temp('u64', b.str(t));
     re.last('0');
-    return ref(b.av(i), `rx_all(${re.fn}, ${re.every}, ${s}, ${c.cid}, ${c.size}, ${KIND[b.em.rep(c.elem)]})`);
+    return ref(b.av(i), `rx_all(${re.fn}, ${re.every}, ${s}, ${c.cid}, ${c.size})`);
   },
   'String.prototype.matchAll': (b, i, t, args) => b.startFinding(i, t, args[0]),
   'String.prototype.search': (b, i, t, args) => {
@@ -714,28 +714,32 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
   'String.prototype.replaceAll': replaced,
   'String.prototype.split': (b, i, t, args) => {
     if (b.used.has(i) && b.hit(i)) return b.madeParts(i, t, args[0]);
-    const c = madeAt(b, i, 'split'), s = b.temp('u64', b.str(t)), kind = KIND[b.em.rep(c.elem)];
+    const c = madeAt(b, i, 'split'), s = b.temp('u64', b.str(t));
     const whole = () => b.typedArray(c, [ string(s) ]);
+    const by = v => {
+      const k = constOf(v.av)?.v, n = k?.length, made = `${c.cid}, ${c.size}`;
+      if (n === 1 || n === 2 && k[0] !== k[1]) return `str_split_at(${s}, ${k.charCodeAt(0)}, ${k.charCodeAt(n - 1)}, ${n}, ${made})`;
+      return n === 0 ? `str_split_chars(${s}, ${made})` : `str_split(${s}, ${b.str(v)}, ${made})`;
+    };
     if (missing(args[0])) return ref(objOf(c), whole());
     if (!args[0].av.o.length) {
-      const by = code => `str_split(${s}, ${code}, ${c.cid}, ${c.size})`;
-      if (!(args[0].av.f & U)) return ref(objOf(c), by(b.str(args[0])));
+      if (!(args[0].av.f & U)) return ref(objOf(c), by(args[0]));
       const x = b.temp('u64', b.em.conv(args[0], 'box')), r = b.temp('u32', '0');
       b.line(`if (${x} == JV_UNDEFINED_BITS) {`);
       b.line(`${r} = ${whole()};`);
-      b.line(`} else ${r} = ${by(b.str({ av: withFlags(args[0].av, ~U), rep: 'box', code: x }))};`);
+      b.line(`} else ${r} = ${by({ av: withFlags(args[0].av, ~U), rep: 'box', code: x })};`);
       return ref(objOf(c), r);
     }
     const re = regex(b, args[0], true, 'null', true);
-    if (re.text) return ref(b.av(i), `str_split(${s}, ${b.str(re.text)}, ${c.cid}, ${c.size})`);
+    if (re.text) return ref(b.av(i), by(re.text));
     if (args[0].av.f & U) {
       const r = b.temp('u32', '0');
       b.line(`if (${re.code} == 1) {`);
       b.line(`${r} = ${whole()};`);
-      b.line(`} else ${r} = rx_split(${re.fn}, ${re.every}, ${s}, ${c.cid}, ${c.size}, ${kind}, ${re.groups});`);
+      b.line(`} else ${r} = rx_split(${re.fn}, ${re.every}, ${s}, ${c.cid}, ${c.size}, ${re.groups});`);
       return ref(objOf(c), r);
     }
-    return ref(b.av(i), `rx_split(${re.fn}, ${re.every}, ${s}, ${c.cid}, ${c.size}, ${kind}, ${re.groups})`);
+    return ref(b.av(i), `rx_split(${re.fn}, ${re.every}, ${s}, ${c.cid}, ${c.size}, ${re.groups})`);
   }
 };
 for (const x of [ 'slice', 'substring', 'substr' ]) table['String.prototype.' + x] = (b, i, t, args) => {

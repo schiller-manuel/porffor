@@ -1211,25 +1211,27 @@ static NOINLINE void rx_each(rx_fn f, u64 s, int global) {
   u32 from = 0, n = SLEN(s);
   while (from <= n && f(s, from) && global) from = rx_cap[1] == rx_cap[0] ? rx_cap[1] + 1 : rx_cap[1];
 }
-static NOINLINE u32 rx_all(rx_fn f, rx_every every, u64 s, u32 cid, u32 size, u32 kind) {
+static NOINLINE u32 rx_all(rx_fn f, rx_every every, u64 s, u32 cid, u32 size) {
   const u32 count = rx_spots(f, every, s, 0, -1, 1, 0);
   if (!count) return 0;
-  const u32 a = arr_new(cid, size, kind, 0, count | 1);
+  const u32 a = cuts_array(cid, size, count);
   if (count * 2 + 2 > str_spot_room) str_spots_more(count * 2 + 2);
   str_parts(a, s, count, str_spots[0], str_spots + 1);
   return a;
 }
-static NOINLINE u32 rx_split(rx_fn f, rx_every every, u64 s, u32 cid, u32 size, u32 kind, u32 groups) {
+static NOINLINE u32 rx_split(rx_fn f, rx_every every, u64 s, u32 cid, u32 size, u32 groups) {
   const u32 n = SLEN(s);
-  if (!n && f(s, 0)) return arr_new(cid, size, kind, 0, 1);
+  if (!n && f(s, 0)) return arr_new(cid, size, ELBOX, 0, 1);
   const u32 count = n ? rx_spots(f, every, s, 0, -1, groups, 1) : 0, parts = count * groups + 1;
-  const u32 a = arr_new(cid, size, kind, 0, parts | 1), e = ELS(a);
+  if (!count) return str_alone(s, cid, size);
   if (groups == 1) {
+    const u32 a = cuts_array(cid, size, parts);
     if (parts * 2 > str_spot_room) str_spots_more(parts * 2);
     str_spots[parts * 2 - 2] = (i32)n;
     str_parts(a, s, parts, 0, str_spots);
     return a;
   }
+  const u32 a = arr_new(cid, size, ELBOX, 0, parts | 1), e = ELS(a);
   const i32 *p = str_spots;
   for (u32 k = 0, i = 0, at = 0; k < parts; k++) {
     const u64 x = i ? p[i * 2] < 0 ? JV_UNDEFINED_BITS : str_sub(s, p[i * 2], p[i * 2 + 1]) : str_sub(s, at, k + 1 < parts ? (u32)p[0] : n);
