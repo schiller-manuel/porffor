@@ -9197,6 +9197,25 @@ static void porf_promise_reject(u32 p, jsbits reason) {
   }
   porf_promise_settle(p, reason, 2);
 }
+// calls of the functions new Promise hands out where f is known to be one. v: no thenable for fulfill
+static inline u32 porf_promise_unused(u32 f) {
+  const u32 p = *(u32*)(MEM + f + 4);
+  if (PORF_PROMISE(p)->resolved) return 0;
+  PORF_PROMISE(p)->resolved = 1;
+  return p;
+}
+static void porf_promise_fulfill_by(u32 f, jsbits v) {
+  const u32 p = porf_promise_unused(f);
+  if (p != 0) porf_promise_settle(p, v, 1);
+}
+static void porf_promise_resolve_by(u32 f, jsbits v) {
+  const u32 p = porf_promise_unused(f);
+  if (p != 0) porf_promise_resolve(p, porf_unpack(v));
+}
+static void porf_promise_reject_by(u32 f, jsbits v) {
+  const u32 p = porf_promise_unused(f);
+  if (p != 0) porf_promise_reject(p, v);
+}
 // the oldest rejected promise nobody handled, 0 when there is none left
 static u32 porf_promise_take_unhandled(void) {
   while (porf_promise_unhandled_head < porf_promise_unhandled_len) {
