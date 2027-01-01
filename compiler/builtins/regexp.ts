@@ -4095,7 +4095,7 @@ export const __Porffor_regex_capsRead = (k: i32): i32 => Porffor.IR.loadI32(__Po
 let __Porffor_regex_legacyState: i32 = 0; // 0: no match yet (all ''), 1: valid, 2: invalidated (subclass instance matched)
 let __Porffor_regex_legacySrc: any = '';
 let __Porffor_regex_legacyInput: any = ''; // [[RegExpInput]], separately writable
-let __Porffor_regex_legacyPos: any = 0; // i32 x 21: match start, end, capture count, then 9 capture (start, end) pairs
+let __Porffor_regex_legacyPos: any = 0; // i32 x 23: match start, end, capture count, then (start, end) of the first 9 captures, and of the last one when there are more
 
 // after a loop only the start of the last match is kept, the rest is found once asked for
 let __Porffor_regex_legacyLater: any = 0;
@@ -4138,7 +4138,7 @@ export const __Porffor_regex_legacyUpdate = (regexp: RegExp, input: any, end: i3
     __Porffor_regex_legacyState = 2;
     return;
   }
-  if (__Porffor_regex_legacyPos === 0) __Porffor_regex_legacyPos = __Porffor_regex_alloc(84);
+  if (__Porffor_regex_legacyPos === 0) __Porffor_regex_legacyPos = __Porffor_regex_alloc(92);
   const p: i32 = Porffor.IR.ptr(__Porffor_regex_legacyPos);
   const nCaps: i32 = Porffor.IR.loadU16(regexp, 6);
   __Porffor_regex_legacyState = 1;
@@ -4148,9 +4148,10 @@ export const __Porffor_regex_legacyUpdate = (regexp: RegExp, input: any, end: i3
   Porffor.IR.storeI32(p, 4, end);
   Porffor.IR.storeI32(p, 8, nCaps);
   const caps: i32 = __Porffor_regex_capsPtr;
-  for (let k: i32 = 0; Porffor.fastAnd(k < nCaps, k < 9); k++) {
-    Porffor.IR.storeI32(p + k * 8, 12, Porffor.IR.loadI32(caps + k * 8, 0));
-    Porffor.IR.storeI32(p + k * 8, 16, Porffor.IR.loadI32(caps + k * 8, 4));
+  for (let k: i32 = 0; Porffor.fastAnd(k < nCaps, k < 10); k++) {
+    const from: i32 = caps + (k == 9 ? nCaps - 1 : k) * 8;
+    Porffor.IR.storeI32(p + k * 8, 12, Porffor.IR.loadI32(from, 0));
+    Porffor.IR.storeI32(p + k * 8, 16, Porffor.IR.loadI32(from, 4));
   }
 };
 
@@ -4642,7 +4643,7 @@ export const __Porffor_regex_legacyGet = (C: any, kind: i32): any => {
   if (kind == 10) {
     n = Porffor.IR.loadI32(p, 8);
     if (n == 0) return '';
-    if (n > 9) return ''; // only the first 9 captures are kept
+    if (n > 10) n = 10;
   }
   if (n > Porffor.IR.loadI32(p, 8)) return '';
   const cs: i32 = Porffor.IR.loadI32(p + (n - 1) * 8, 12);

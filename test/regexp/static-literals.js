@@ -89,6 +89,8 @@ check(show(limited('a,b,c', 2)), '["a","b"]', 'limit');
 const last = () => `${RegExp.$1}|${RegExp.$2}|${RegExp.lastMatch}|${RegExp.leftContext}|${RegExp.rightContext}`;
 const leaves = [ s => s.replace(/(\d)(\d)?/, ''), s => s.match(/(\d)(\d)?/), s => s.split(/(\d)(\d)/), s => s.search(/(\d)(\d)/), s => s.match(/(\d)/g) ];
 check(leaves.map(f => { f(text); return last(); }).join(' '), '1||1|a|b22c 1||1|a|b22c 2|2|22|a1b|c 2|2|22|a1b|c 2||2|a1b2|c', 'legacy properties');
+const paren = [ /(a)(b)(c)(d)(e)(f)(g)(h)(i)/, /(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)/, /(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)/, /(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(x)?/ ];
+check(paren.map(re => { re.exec('abcdefghijklm'); return `${RegExp.lastParen}${RegExp.$9}`; }).join(), 'ii,ji,li,i', 'the last group');
 
 // where the program can see the object, each call has another one
 const seen = [];
