@@ -56,7 +56,7 @@ export default (Body, Emitter) => {
       const to = (f, thisv, args) => !a.callsAny(f) && f.o.every(x => {
         if (x.kind !== 'func') return false;
         if (isNew ? !x.fn.constructs : x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) return !isNew;
-        const t = args.of ? version(a, x, thisv, args.of(x.fn), null) : version(a, x, thisv, args);
+        const t = args.of ? version(a, x, thisv, args.of(x.fn), null) : version(a, x, f === o ? a.calledOn(u, x, thisv) : thisv, args);
         if (t) all.push(ignored ? this.mute(t) : t);
         return t !== null;
       });
@@ -280,7 +280,7 @@ export default (Body, Emitter) => {
       return this.fast || this.c.kinds ? this.em.narrowed(t, args) : t;
     }
     // what the fast version knows better can't matter here
-    const { vals } = this.c.whole ?? this.c, av = y => y.i ? vals[y.i.id] : y.av;
+    const { vals } = this.c.whole ?? this.c, av = y => y.all ?? (y.i ? vals[y.i.id] : y.av);
     return this.em.lent(version(this.a.cloneFor(x, av(thisv), argc, args.map(y => y.lit ?? null), false, args.map(av))), keys);
   };
 

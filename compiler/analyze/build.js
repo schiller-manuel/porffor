@@ -1238,7 +1238,7 @@ export default (fn, body, rootScope, g = null, keeps = () => false) => {
     return { it, next: emit('getprop', [ it ], 'next'), node: calls[1] };
   };
   const element = ({ it, next, node }, end) => {
-    const done = block(), on = block(), x = object(emit('call', [ next, it ], { node }), 'Iterator result is not an object');
+    const done = block(), on = block(), x = object(emit('call', [ next, emit('refine', [ it ], 'object') ], { node }), 'Iterator result is not an object');
     branch(emit('getprop', [ x ], 'done'), done, on);
     start(done); jump(end);
     start(on);

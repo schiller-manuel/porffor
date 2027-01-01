@@ -2585,9 +2585,11 @@ export class Analysis {
       case 'genstart': return;
 
       case 'call': {
-        const f = val(0);
+        const f = val(0), args = i.a.slice(2).map(x => c.vals[x.id]), lits = i.a.slice(2).map(litOf);
         if (isBot(f)) return BOT;
-        return this.invoke(c, i, f, val(1), i.a.slice(2).map(x => c.vals[x.id]), i.a.slice(2).map(litOf));
+        if (this.readUnder(i, val(1)) === null || this.callsAny(f)) return this.invoke(c, i, f, val(1), args, lits);
+        if (f.f) this.throws('TypeError');
+        return f.o.reduce((r, x) => join(r, this.invoke(c, i, objOf(x, x.single), this.calledOn(i, x, val(1)), args, lits)), BOT);
       }
       case 'callspread': {
         const f = val(0), thisv = val(1), l = this.passed(c, i);
@@ -3549,6 +3551,23 @@ export class Analysis {
     this.throws('TypeError');
     const f = [ [ S, 'String' ], [ NUM | NZ, 'Number' ], [ BOOL, 'Boolean' ], [ BIG, 'BigInt' ], [ SYM, 'Symbol' ] ].reduce((r, [ f, name ]) => is.includes(name) ? r | f : r, NIL);
     return { av: V.withFlags(o, f, o.o.filter(x => is.includes(groupOf(x)))), is, not: [ ...kinds.keys() ].filter(x => !is.includes(x)) };
+  }
+  // the name the method i calls was read under before, as the next of an iterator is, when that was of one of several classes
+  readUnder(i, thisv) {
+    if (i.op !== 'call' || thisv.f || thisv.o.length < 2 || !thisv.o.every(isTyped)) return null;
+    const bare = x => { while (x.op === 'refine') [ x ] = x.a; return x; }, from = (f, o) => f.op === 'getprop' && bare(f.a[0]) === o ? f.x : null;
+    const f = bare(i.a[0]), o = bare(i.a[1]);
+    if (f.op !== 'phi' || o.op !== 'phi' || f.b !== o.b) return from(f, o);
+    const names = new Set(f.a.map((x, k) => x.op === 'const' ? undefined : from(bare(x), bare(o.a[k]))));
+    names.delete(undefined);
+    return names.size === 1 ? [ ...names ][0] : null;
+  }
+  // those of them x is called on, as only they have it
+  calledOn(i, x, thisv) {
+    const key = this.readUnder(i, thisv);
+    if (key === null) return thisv;
+    const has = y => { const v = this.heldBy(y, thisv.inst, key) ?? this.lookup(y, key); return (v.f & O) !== 0 || v.o.includes(x); };
+    return V.withFlags(thisv, 0, thisv.o.filter(y => y.gives || this.gotten(y, key) || has(y)));
   }
   // whether the version this is the fast one of leaves a method of these to general code
   leaves(c, i, o) { return !!c.general && (c.general.nodes[i.id]?.outside || (c.general.vals[i.a[0].id].f & O) !== 0 && !o.o.every(isTyped)); }

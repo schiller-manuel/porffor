@@ -29,7 +29,7 @@ const computes = (a, c, i) => {
   if (f.f || !f.o.length) return 'no';
   const of = f.o.map(x => {
     if (x.kind !== 'func' || x.fn.cls || x.loose) return converts(x, args) ? 'yes' : 'no';
-    try { return sums(a, a.cloneFor(x, c.vals[i.a[1].id], args.length, i.a.slice(2).map(litOf), false, args)); } catch (e) {
+    try { return sums(a, a.cloneFor(x, a.calledOn(i, x, c.vals[i.a[1].id]), args.length, i.a.slice(2).map(litOf), false, args)); } catch (e) {
       if (!(e instanceof NoClone)) throw e; // never called that way
       return 'no';
     }

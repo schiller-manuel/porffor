@@ -834,7 +834,7 @@ export class Body {
     if (!over && (!f || f.f || f.o.length !== 1 || f.o[0].kind !== 'func')) return null;
     const given = i.a.slice(over ? 1 : 2, over ? 1 + takes('Array.prototype.' + i.x.key) : undefined);
     try {
-      const t = this.a.cloneFor(over ? over.f : f.o[0], over ? over.on : this.av(i.a[1]), given.length, given.map(litOf), false, given.map(x => this.av(x)));
+      const t = this.a.cloneFor(over ? over.f : f.o[0], over ? over.on : this.a.calledOn(i, f.o[0], this.av(i.a[1])), given.length, given.map(litOf), false, given.map(x => this.av(x)));
       return t.generic || t.fn.async || t.fn.generator ? null : t;
     } catch (e) {
       if (!(e instanceof NoClone)) throw e;
@@ -2638,7 +2638,11 @@ export class Body {
     if (f.av.f || others.some(x => !isTyped(x))) this.line(`if (UNLIKELY(${f.rep === 'ref' ? `${f.code} < 2` : f.rep === 'box' ? known.some(x => !isTyped(x)) ? `(${f.code} >> 43) != (${FUNC_B} >> 43) && !ISTYPED(${f.code})${known.some(callsNothing) ? ` && !CALLSNOTHING(${f.code})` : ''}` : `!ISTYPED(${f.code})` : '1'})) ${this.throwText('TypeError', 'value is not a function')}`);
     const cids = others.some(isTyped) && this.among(`CID((u32)${f.code})`, others.filter(isTyped), f.av.o.filter(isTyped));
     if (cids) this.line(`if (UNLIKELY(${f.rep === 'box' ? `ISTYPED(${f.code}) && (${cids})` : f.av.f ? `${f.code} > 1 && (${cids})` : cids})) ${this.throwText('TypeError', 'value is not a function')}`);
-    this.split({ ...f, av: withFlags(f.av, 0, known) }, f => this.dispatch(f.av.o, f.code, c => ({ text: String(c.id), v: c }), c => this.callTarget(i, c, { ...f, av: objOf(c, c.single) }, thisv, args, done, opts)),
+    const on = x => opts.read ? { ...thisv, av: this.a.calledOn(i, x, thisv.av), all: this.a.calledOn(i, x, (this.c.whole ?? this.c).vals[i.a[1].id]) } : thisv;
+    this.split({ ...f, av: withFlags(f.av, 0, known) }, f => this.dispatch(f.av.o, f.code, c => ({ text: String(c.id), v: c }), c => {
+      const self = on(c);
+      if (isBot(self.av)) this.line('__builtin_unreachable();'); else this.callTarget(i, c, { ...f, av: objOf(c, c.single) }, self, args, done, opts);
+    }),
       f => {
         const by = new Map();
         for (const x of f.av.o) if (x.kind === 'func' && f.av.o.length > 1) by.set(this.em.genericOf(x).index, [ ...by.get(this.em.genericOf(x).index) ?? [], x ]);
@@ -2669,7 +2673,8 @@ export class Body {
   call(i) {
     const done = v => this.awaited(i) ? this.waitFor(v) : this.assign(i, v), opts = { ignored: this.ignores(i) };
     if (i.op === 'call') {
-      this.callValue(i, this.val(i.a[0]), this.val(i.a[1]), this.args(i, 2), done, opts);
+      const self = this.val(i.a[1]), read = this.a.readUnder(i, self.av) !== null;
+      this.callValue(i, this.val(i.a[0]), self, this.args(i, 2), done, { ...opts, read });
       if (this.shaky?.has(i)) this.refresh(i);
       return;
     }
