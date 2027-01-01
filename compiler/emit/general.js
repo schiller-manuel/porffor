@@ -227,7 +227,7 @@ export default (Body, Emitter, typeOfAV) => {
   const hasProperties = t => t == null || t > TYPES.symbol && !isText(t);
   B.getNamed = function (o, k, t = null, av = ANY) {
     const text = typeof k === 'string', key = text ? this.em.constV(k) : k, hash = text ? hashOf(k) : null, hidden = this.isHidden(k);
-    const site = (hash !== null || !text) && !this.once() && hasProperties(t) ? this.sight?.of.sites.pop() ?? this.link.site(this.f) : null;
+    const site = (hash !== null || !text) && !this.once() && hasProperties(t) ? this.sight?.of.sites.pop() ?? this.siteFor(this.at) : null;
     if (!site) this.unsee(); else if (this.sight) return this.getSeen(o, this.siteKey(key), site.text, av, hidden);
     if (hidden) {
       if (!site) {
@@ -344,7 +344,7 @@ export default (Body, Emitter, typeOfAV) => {
       this.line(`if (${at} <= 2147483647u) *(u32*)(MEM + porf_jv_ptr(${o.code}) + 8) = ${at};`);
       this.line('else {');
     }
-    const site = (hash !== null || !text) && !this.once() && hasProperties(t) && t !== TYPES.function ? this.link.site(this.f) : null, hidden = this.isHidden(k);
+    const site = (hash !== null || !text) && !this.once() && hasProperties(t) && t !== TYPES.function ? this.siteFor(this.at) : null, hidden = this.isHidden(k);
     if (hidden && !site) {
       this.builtinVoid('__Porffor_private_check', [ o = this.hold(o), key ]);
       return void this.lib('__Porffor_private_store', [ o, key, v ]);

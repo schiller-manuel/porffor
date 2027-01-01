@@ -296,7 +296,7 @@ export default (Body, Emitter) => {
     // fields are where their class has them
     const follows = (x, y) => { const n = kind === AGAIN && order ? order.indexOf(x) : -1; return n === -1 || order[n + 1] === y; };
     for (const i of ins) {
-      if (this.cuts?.has(i) || this.unsure?.has(i) || this.carried.has(i) || this.falls.has(i) || this.entries?.some(e => e.i === i)) { end(); continue; }
+      if (this.cuts?.has(i) || this.unsure?.has(i) || this.carried.has(i) || this.falls.has(i) || this.sites?.has(i) || this.entries?.some(e => e.i === i)) { end(); continue; }
       const k = this.joins(i);
       if (k) {
         if (row.length && (k !== kind || row.length === 31 || !follows(keyOf(row.at(-1)), keyOf(i)) || !sameNew(origin(i.a[0]), origin(row[0].a[0])) || row.some(m => keyOf(m) === keyOf(i)))) end();
@@ -387,7 +387,7 @@ export default (Body, Emitter) => {
       loads.clear();
     };
     for (const i of ins) {
-      if (this.cuts?.has(i) || this.unsure?.has(i) || this.carried.has(i) || this.falls.has(i) || this.entries?.some(e => e.i === i)) end();
+      if (this.cuts?.has(i) || this.unsure?.has(i) || this.carried.has(i) || this.falls.has(i) || this.sites?.has(i) || this.entries?.some(e => e.i === i)) end();
         else if (this.onlyReads(i)) reads.push(i);
         else if (this.used.has(i) && this.acts(i)) end();
         else if (/^(this|getvar|getmem)$/.test(i.op)) loads.set(i, reads.length);
