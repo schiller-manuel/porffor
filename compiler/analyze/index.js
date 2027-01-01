@@ -2404,7 +2404,7 @@ export class Analysis {
         for (const x of o.o) {
           if (x.kind === 'array' && isTyped(x) && this.numbers(k) && o.o.every(y => y.kind === 'array') && (!(k.f & ~(I | NZ)) && k.lo >= 0 && k.hi < 2 ** 32 - 1 || isBot(this.read(x.extra)))) { yes = no = true; continue; }
           const r = key !== null ? this.contains(x, key) : null;
-          if (r === null && isTyped(x) && (s || !this.searched(x, k))) this.expose(x);
+          if (r === null && isTyped(x) && (s || !this.searched(x, this.keyOf(c, i, k)))) this.expose(x);
           if (r !== false) yes = true;
           if (r !== true) no = true;
         }
@@ -4369,7 +4369,7 @@ export class Analysis {
   // general code does it
   primOf(o) {
     this.unknown();
-    const text = known(o) && quiet(this, o);
+    const text = known(o) && !o.leaked && quiet(this, o);
     converts(this, objOf(o));
     return text ? join(o.wraps ?? BOT, STRING) : PRIMITIVE;
   }

@@ -525,7 +525,7 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
     });
     return string(texts.length === 1 ? texts[0] : texts.reduce((r, x) => `str_cat(${r}, ${x})`, 'EMPTY_B'));
   },
-  'String': (b, i, t, args) => string(!args.length ? 'EMPTY_B' : args[0].av.f & SYM ? none() : b.str(args[0])),
+  'String': () => string('EMPTY_B'),
   'Number': (b, i, t, args) => {
     const [ v ] = args, { em } = b;
     if (!v) return em.constV(0);
@@ -1209,9 +1209,21 @@ const apart = (b, i, name, f, thisv, args) => {
     o => { const v = of(o); go(forLibrary(b, i, name, v.thisv, v.args), args => b.genericNative(i, name, v.thisv, args, false, give)); });
   return own ? bool(out) : box(b.full(i), out);
 };
+// only symbols themselves have a text, objects that become one don't
+const described = (b, i, v) => {
+  const text = (v, set) => { const x = b.primitive(i, v, 'string'); if (isBot(x.av)) b.line('__builtin_unreachable();'); else set(b.str(x)); };
+  let out = null;
+  if (!(v.av.f & (SYM | O))) { text(v, code => { out = code; }); return out === null ? b.em.constV(undefined) : string(out); }
+  const any = (v, set) => b.genericNative(i, 'String', b.em.constV(undefined), [ v ], false, r => set(b.em.conv(r, 'box')));
+  if (!v.av.o.some(isTyped)) { any(v, code => { out = code; }); return string(out); }
+  out = b.temp('u64', '0');
+  b.split(keep(b, v), o => text(o, code => b.line(`${out} = ${code};`)), o => any(o, code => b.line(`${out} = ${code};`)));
+  return string(out);
+};
 export const emitNative = (b, i, name, thisv, args, isNew) => {
   const how = b.howCalled(i), f = how.general && !table[name]?.anyway || (name.startsWith('String.prototype.') ? b.odd(thisv) : name.startsWith('Number.prototype.') && (thisv.av.o.length || thisv.av.f & ~(NUM | NZ))) || isNew && !/^(Array|Object|Date|(Weak)?(Map|Set))$/.test(name) && !(name in ELEMENTS) ? null : table[name];
   if (f && how.apart && name in ASKS && !isNew) return apart(b, i, name, f, thisv, args);
+  if (f && name === 'String' && args.length) return described(b, i, args[0]);
   const mapped = f ? forTyped(b, i, name, args) : args;
   if (mapped.some(x => isBot(x.av))) { b.line('__builtin_unreachable();'); return b.em.constV(undefined); }
   if (name in promises && isNew === (name === 'Promise')) try { return promises[name](b, i, thisv, args); } catch (e) { if (e !== NONE) throw e; }
