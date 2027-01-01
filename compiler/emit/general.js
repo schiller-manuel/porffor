@@ -245,6 +245,7 @@ export default (Body, Emitter, typeOfAV) => {
   B.pointerOf = function (key) { const [ , seg ] = this.link.string(constOf(key.av).v); return seg === null ? '0u' : `\x01D${seg}\x01`; };
   // see __Porffor_object_icKey
   B.siteKey = function (key) { return key.av.sym ? `(i32)((u32)${this.em.conv(key, 'box')} | 1u)` : `(i32)${this.pointerOf(key)}`; };
+  B.isPrototype = function (x, name) { return `((${x} >> 43) == (NULL_B >> 43) && (u32)${x} != 0 && (u32)${x} == ${this.link.prototypeAddress(name).text})`; };
   // the library always means its own
   B.replaced = function (name) { return !this.em.main && this.link.replaced(name); };
   B.lengthAny = function (o, t, av) {

@@ -14,7 +14,7 @@ import general, { hashOf } from './general.js';
 const IDENT = /^[A-Za-z_$][\w$]*$/;
 // a function of the constructor owner does the same on v as on its owner, some make what they are called on
 const sameOn = (name, owner, { f, o }) => /^(Promise\.|\w+Array\.(from|of)$)/.test(name) ? !f && o.every(x => x.single === owner) :
-  f && !/^Array\.(from|of|fromAsync)$/.test(name) || !(f & O) && o.every(x => x.realm && (x.kind !== 'native' || x.single === owner));
+  !/^Array\.(from|of|fromAsync)$/.test(name) || !(f & O) && o.every(x => x.realm && (x.kind !== 'native' || x.single === owner));
 // the value x is, whatever was learned about it on the way
 export const origin = x => {
   while (x.op === 'refine' || x.op === 'tdz') x = x.a[0];

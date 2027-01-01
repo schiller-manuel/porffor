@@ -153,7 +153,7 @@ export default Body => {
       }
       case 'get': { this.asked(i.x.key, v[0], null); return this.assign(i, { ...this.getNamed(v[0], i.x.key), effect: true }); }
       case 'object.maybeUnderlying': return give(BOOLEAN, 'b', `porf_underlying_maybe(porf_unpack(${this.em.conv(v[0], 'box')}))`);
-      case 'isPrototype': { const o = this.temp('u64', this.em.conv(v[0], 'box')); return give(BOOLEAN, 'b', `((${o} >> 43) == (NULL_B >> 43) && (u32)${o} != 0 && (u32)${o} == ${this.link.prototypeAddress(i.x.name).text})`); }
+      case 'isPrototype': return give(BOOLEAN, 'b', this.isPrototype(this.temp('u64', this.em.conv(v[0], 'box')), i.x.name));
       case 'hasLength': return give(BOOLEAN, 'b', `((porf_jv_type(porf_unpack(${this.em.conv(v[0], 'box')})) & ${TYPE_FLAGS.length}) != 0)`);
       case 'throw': return this.line(this.throwText(i.x.kind, i.x.text));
       case 'char': return give(UINT32, 'i64', `(i64)porf_char_str(${this.integer(v[0])})`, true);
