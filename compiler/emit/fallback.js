@@ -264,7 +264,7 @@ export default (Body, Emitter) => {
     this.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(base, key), right: this.operand(v) });
     this.near = false;
   };
-  // writes that give a new object properties, one after the other, are one
+  // writes that give a new object properties, one after the other, are one. so are those of properties it got one after the other
   const isNew = (c, x) => /^(object|super|superspread)$/.test(x.op) || x.op === 'this' && (c.fn.kind === 'constructor' || c.newt.av.o.length > 0 && !(c.newt.av.f & U));
   const hasSetter = (o, key) => { for (let p = o.proto; p; p = p.proto) if (p.fields?.has(key)) return !!p.fields.get(key).accessor; return false; };
   B.joins = function (i) {
@@ -273,6 +273,12 @@ export default (Body, Emitter) => {
     return isNew(this.c, x) && !(x.op === 'object' && x.x.keys.includes(i.x)) && !isBot(this.av(i.a[1])) && ((o.f & O) !== 0 || o.f === 0 && o.o.length > 0) &&
       o.o.every(x => x.kind === 'object' && !isTyped(x) && !hasSetter(x, i.x)) && (!this.fast || this.a.likely(o, i, undefined) === o);
   };
+  const sameNew = (x, y) => x === y || x.op === 'this' && y.op === 'this';
+  // its class declares the key, or it was written before
+  B.writesAgain = function (i) {
+    const x = origin(i.a[0]);
+    return /^(this|super|superspread)$/.test(x.op) && !!this.c.fn.cls?._fieldKeys?.includes(i.x) || this.c.ssa.blocks.some(b => (b === i.b || this.dominates(b, i.b)) && b.ins.some((p, n) => p !== i && p.op === 'setprop' && p.x === i.x && sameNew(origin(p.a[0]), x) && (b !== i.b || n < b.ins.indexOf(i))));
+  };
   // whether a setter can't tell if it comes before or after this
   B.passive = function (i) {
     return !this.used.has(i) || !this.effect(i) && !(this.fast && this.leaves(i)) && (this.isConst(i) || /^(const|param|this|self|env|refine|tdz|un|toprim|object|array|func|typeof)$/.test(i.op) || i.op === 'bin' && !(this.av(i).f & S));
@@ -280,13 +286,14 @@ export default (Body, Emitter) => {
   B.findRows = function (ins) {
     if (!Prefs.ic || this.em.main || this.c.fn.program || this.c.steps || !this.c.ssa.ops.has('setprop')) return null;
     const rows = new Map();
-    let row = [];
+    let row = [], again = false;
     const end = () => { if (row.length > 1) for (const i of row) rows.set(i, row); row = []; };
     for (const i of ins) {
       if (this.cuts?.has(i) || this.unsure?.has(i) || this.carried.has(i) || this.falls.has(i) || this.entries?.some(e => e.i === i)) { end(); continue; }
       if (this.joins(i)) {
-        const x = origin(i.a[0]), y = row.length ? origin(row[0].a[0]) : null;
-        if (y && x !== y && !(x.op === 'this' && y.op === 'this') || row.some(m => m.x === i.x)) end();
+        const known = this.writesAgain(i);
+        if (row.length && (known !== again || !sameNew(origin(i.a[0]), origin(row[0].a[0])) || row.some(m => m.x === i.x))) end();
+        again = known;
         row.push(i);
       } else if (!this.passive(i)) end();
     }
@@ -303,7 +310,7 @@ export default (Body, Emitter) => {
       return { code: this.isConst(i.a[1]) ? code : this.temp('u64', code), heap: this.heapValue(v) };
     });
     link.include('__Porffor_object_set_ic');
-    const o = this.hold(this.val(row.at(-1).a[0])).code, site = link.site(this.f).text, to = this.temp('u32', `porf_ic_extend(${o}, ${site}, ${row.length})`);
+    const o = this.hold(this.val(row.at(-1).a[0])).code, site = link.site(this.f).text, to = this.temp('u32', this.writesAgain(row[0]) ? `porf_ic_over(${o}, ${site})` : `porf_ic_extend(${o}, ${site}, ${row.length})`);
     this.line(`if (LIKELY(${to} != 0)) {`);
     values.forEach((v, n) => this.line(`((jsbits*)(MEM + ${to}))[${n}] = ${v.code};`));
     if (values.some(v => v.heap)) this.line(`porf_gc_card_inline(porf_jv_ptr(${o}));`);

@@ -7148,12 +7148,23 @@ ${sti}u32 porf_ic_extend(jsval o, u32 slot, u32 n) {
   *(u16*)(m + 6) = (u16)at;
   return *(const u32*)(m + 12) + count * 8u;
 }
-// one by one, and when each was new the site knows it from now on. at: their keys and sites
+// where the values of properties go that it got one after the other, 0 when the site doesn't know
+${sti}u32 porf_ic_over(jsval o, u32 slot) {
+  u32 at;
+  return porf_jv_is(o, ${TYPES.object}) && porf_ic_has(porf_jv_ptr(o), slot, &at) ? *(const u32*)(MEM + porf_jv_ptr(o) + 12u) + porf_ic_index(at) * 8u : 0;
+}
+// one by one, and when each was new or all of them stand together the site knows it from now on. at: their keys and sites
 ${st}PORF_SELDOM void porf_ic_run(jsval o, u32 slot, u32 n, i32 strict, const u32* at, const jsbits* v) {
   const u8* const m = MEM + porf_jv_ptr(o);
   const u32 before = porf_jv_is(o, ${TYPES.object}) ? *(const u16*)(m + 6) : 0, proto = before != 0 ? *(const u32*)(m + 8) : 0;
   for (u32 i = 0; i < n; i++) ${setIc}(o, (i32)at[i * 2u], (jsval){ v[i] }, (i32)at[i * 2u + 1u], strict);
   u32 shape = before;
+  const u32 first = ((const u32*)(MEM + at[1]))[before & 15u];
+  if (shape != 0 && (first ^ shape << 16u) >= PORF_IC_OWN) {
+    for (u32 i = 1; i < n; i++) if (((const u32*)(MEM + at[i * 2u + 1u]))[before & 15u] != first + i) return;
+    ((u32*)(MEM + slot))[before & 15u] = first;
+    return;
+  }
   for (u32 i = 0; i < n && shape != 0; i++) {
     const u32 word = ((const u32*)(MEM + at[i * 2u + 1u]))[shape & 15u];
     shape = (word ^ shape << 16u) >> 18u == PORF_IC_ABSENT >> 18u ? word & 0xffffu : 0;
