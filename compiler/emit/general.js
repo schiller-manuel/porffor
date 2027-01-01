@@ -606,13 +606,18 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
       }
       return { ...o, type: TYPES.object };
     }
-    const vals = values.map(x => this.hold(x));
-    const room = Math.max(keys.length + (keys.length & 1), 2), small = room <= 8 && this.temp('u32', `porf_obj_small(${keys.length | room << 16}, ${16 + room * 8})`);
+    // the library is the same for every program, so it finds the layout as it runs
+    const vals = values.map(x => this.hold(x)), shape = this.em.main ? null : link.shapeOf(keys, this.f);
+    const room = Math.max(keys.length + (keys.length & 1), 2), small = room <= 8 && this.temp('u32', `porf_obj_small(${keys.length | room << 16}, ${16 + room * 8}, ${(shape ?? 1) << 16}u)`);
     const o = small ? { av: OBJECT, rep: 'box', code: `(${KINDS(TYPES.object)} | (u64)${small})`, type: TYPES.object } : this.hold(this.lib('__Porffor_object_new', [ num32(room) ], OBJECT));
     const p = small || `porf_jv_ptr(${o.code})`;
     if (keys.length) {
       vals.forEach((v, i) => this.line(`*(jsbits*)(MEM + ${p} + ${16 + i * 8}u) = porf_pack(${v.code});`));
       if (!small) this.line(`*(u16*)(MEM + ${p}) = ${keys.length};`);
+      if (shape !== null) {
+        if (!small) this.line(`*(u16*)(MEM + ${p} + 6) = ${shape};`);
+        return { ...o, type: TYPES.object };
+      }
       const names = () => this.arrayOf(keys.map(value => ({ type: 'Literal', value })));
       const site = this.once() ? null : link.site(this.f);
       if (!site) this.lib('__Porffor_object_literalShape', [ o, link.scratch(this.f), names() ]);

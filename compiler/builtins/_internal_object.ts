@@ -85,7 +85,7 @@ export const __Porffor_object_new = (capacity: i32): object => {
   capacity = capacity < 2 ? 2 : (capacity + 1) & -2;
   if (capacity <= 8) {
     let small: i32 = 0;
-    Porffor.c`${small} = (i32)porf_obj_small((u32)${capacity} << 16, ((u32)${capacity} + 2) << 3);`;
+    Porffor.c`${small} = (i32)porf_obj_small((u32)${capacity} << 16, ((u32)${capacity} + 2) << 3, 1u << 16);`;
     return Porffor.as(small, Porffor.TYPES.object);
   }
   const obj: object = Porffor.malloc(16 + capacity * 8);
@@ -257,12 +257,26 @@ let shapeOld: i32 = 0;
 let plainProtoRoots: i32 = 0;
 let shapeCap: i32 = 0;
 
-// transitions in an open addressed table of child ids (u16), keyed by (parent, key hash, flags)
+// transitions in an open addressed table of child ids (u16), keyed by (parent, key hash, flags). 0 until the first is asked for
 let shapeHash: i32 = 0;
 let shapeHashCap: i32 = 0;
 
 export const __Porffor_object_shapeHashSlot = (shape: i32, hash: i32, flags: i32): i32 => {
   return __Porffor_object_hashAvalanche(hash ^ (shape << 16) ^ (flags << 8)) & (shapeHashCap - 1);
+};
+
+// a new table of transitions for every shape but the roots, under half full
+export const __Porffor_object_shapeRehash = (): void => {
+  do {
+    shapeHashCap *= 2;
+  } while (shapeCount * 2 > shapeHashCap);
+  shapeHash = Porffor.malloc(shapeHashCap * 2);
+  for (let i: i32 = 4; i < shapeCount; i++) {
+    const base: i32 = shapeTable + i * 24;
+    let slot: i32 = __Porffor_object_shapeHashSlot(Porffor.IR.loadU16(base, 4), Porffor.IR.loadI32(base, 0), Porffor.IR.loadU8(base, 20));
+    while (Porffor.IR.loadU16(shapeHash + slot * 2, 0) != 0) slot = (slot + 1) & (shapeHashCap - 1);
+    Porffor.IR.storeU16(shapeHash + slot * 2, 0, i);
+  }
 };
 
 // an object with a prototype, whose root shape this is
@@ -314,13 +328,16 @@ export const __Porffor_object_shapeKind = (shape: i32): i32 => Porffor.IR.loadU8
 export const __Porffor_object_shapeTransition = (shape: i32, key: any, hash: i32, flags: i32): i32 => {
   let id: i32 = hash;
   if (Porffor.type(key) == Porffor.TYPES.symbol) id = Porffor.IR.ptr(key);
-  if (shapeTable == 0) {
-    shapeCap = 1024;
-    shapeCount = 4;
-    shapeTable = Porffor.malloc(shapeCap * 24);
-    shapeHashCap = 4096;
-    shapeHash = Porffor.malloc(shapeHashCap * 2);
-    Porffor.c`porf_shapes = (u32)${shapeTable};`;
+  if (shapeHash == 0) {
+    // those of the program's literals are there from the start, see shapeOf in linker.js
+    if (shapeTable == 0) {
+      shapeCap = 1024;
+      shapeCount = 4;
+      shapeTable = Porffor.malloc(shapeCap * 24);
+      Porffor.c`porf_shapes = (u32)${shapeTable};`;
+    }
+    shapeHashCap = 2048;
+    __Porffor_object_shapeRehash();
   }
 
   let slot: i32 = __Porffor_object_shapeHashSlot(shape, id, flags);
@@ -351,10 +368,10 @@ export const __Porffor_object_shapeTransition = (shape: i32, key: any, hash: i32
     plainProtoRoots++;
   }
   if (shapeCount >= shapeCap) {
-    const newTable: i32 = Porffor.malloc(shapeCap * 48);
-    Porffor.IR.copy(newTable, shapeTable, shapeCap * 24);
+    shapeCap = shapeCap < 512 ? 1024 : shapeCap * 2;
+    const newTable: i32 = Porffor.malloc(shapeCap * 24);
+    Porffor.IR.copy(newTable, shapeTable, shapeCount * 24);
     shapeTable = newTable;
-    shapeCap *= 2;
     Porffor.c`porf_shapes = (u32)${newTable};`;
   }
 
@@ -399,18 +416,7 @@ export const __Porffor_object_shapeTransition = (shape: i32, key: any, hash: i32
     if (child < shapeOld) shapeOld = child;
   } else Porffor.IR.storeU8(node, 22, 4);
 
-
-  // keep under half full: rehash every shape but the roots
-  if (shapeCount * 2 > shapeHashCap) {
-    shapeHashCap *= 2;
-    shapeHash = Porffor.malloc(shapeHashCap * 2);
-    for (let i: i32 = 4; i < shapeCount; i++) {
-      const base: i32 = shapeTable + i * 24;
-      let s2: i32 = __Porffor_object_shapeHashSlot(Porffor.IR.loadU16(base, 4), Porffor.IR.loadI32(base, 0), Porffor.IR.loadU8(base, 20));
-      while (Porffor.IR.loadU16(shapeHash + s2 * 2, 0) != 0) s2 = (s2 + 1) & (shapeHashCap - 1);
-      Porffor.IR.storeU16(shapeHash + s2 * 2, 0, i);
-    }
-  }
+  if (shapeCount * 2 > shapeHashCap) __Porffor_object_shapeRehash();
   return child;
 };
 

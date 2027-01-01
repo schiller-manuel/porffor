@@ -65,6 +65,8 @@ export class Linker {
     this.units = [];
     this.segments = new Map();
     this.sites = new Map();
+    // what object literals have, each goes on from what one without the last key has
+    this.shapes = [ { id: 1, count: 0, kind: 0, next: new Map() } ];
     this.variables = [];
     this.variableIds = new Map();
     // constants, symbols, then what functions make
@@ -137,6 +139,56 @@ export class Linker {
     const at = s.count++ % SITES;
     if (at === 0) s.segment = this.segment(unit, `#ic:${unit}:${s.count}`, { zero: true, align: 128, length: 2 * SITES * SITE });
     return piece(C.u32, at === 0 ? `\x01D${s.segment}\x01` : `(\x01D${s.segment}\x01 + ${at * SITE}u)`);
+  }
+
+  // the number of the shape a literal with these keys has, null when only the runtime gives it one
+  shapeOf(keys, f) {
+    const { shapes } = this, hashes = keys.map(hashOf);
+    // the runtime needs numbers too
+    if (keys.length > 64 || shapes.length + keys.length > 16384 || new Set(hashes).size < keys.length) return null;
+    let at = shapes[0];
+    keys.forEach((key, i) => {
+      let to = at.next.get(key);
+      if (!to) {
+        at.next.set(key, to = { id: shapes.length + 3, parent: at, count: i + 1, hash: hashes[i], text: this.string(key, f)[1], kind: at.kind | (hashes[i] < 0 ? 9 : 8), list: null, next: new Map() });
+        shapes.push(to);
+      }
+      at = to;
+    });
+    return at.id;
+  }
+  // as __Porffor_object_shapeTransition makes them and goes on from there
+  layShapes() {
+    const [ , ...shapes ] = this.shapes, lists = [], count = shapes.length + 4;
+    if (!shapes.length) return;
+    for (const x of shapes) {
+      x.list = x.parent.list;
+      if (x.list?.length !== x.parent.count) lists.push(x.list = x.list?.slice(0, x.parent.count) ?? []);
+      x.list.push(x);
+    }
+    let size = count * 24;
+    for (const list of lists) { list.at = size; size += 8 + list.length * 12; }
+    const bytes = new Uint8Array(size), view = new DataView(bytes.buffer), id = this.segment('main', '#shapes', bytes), relocs = bytes.relocs = [], FLAGS = 0b1110;
+    for (const x of shapes) {
+      const at = x.id * 24;
+      view.setInt32(at, x.hash, true);
+      view.setUint16(at + 4, x.parent.id, true);
+      view.setUint16(at + 6, x.count, true);
+      bytes.set([ FLAGS, TYPES.bytestring, x.kind ], at + 20);
+      relocs.push([ at + 8, 0, id, false, x.list.at ], [ at + 16, 0, x.text ]);
+    }
+    for (const list of lists) {
+      view.setUint32(list.at, list.length, true);
+      view.setUint32(list.at + 4, list.length, true);
+      list.forEach((x, i) => {
+        const at = list.at + 8 + i * 12;
+        view.setInt32(at, x.hash, true);
+        bytes.set([ FLAGS, TYPES.bytestring ], at + 8);
+        relocs.push([ at + 4, 0, x.text ]);
+      });
+    }
+    for (const [ name, x ] of Object.entries({ shapeTable: `(i32)\x01D${id}\x01`, shapeCount: count, shapeCap: count, shapeOld: count })) this.setup[0].push(`${this.variable(name, C.i32).text} = ${x};`);
+    this.setup[0].push(`porf_shapes = \x01D${id}\x01;`);
   }
 
   variable(name, type) {
@@ -452,6 +504,7 @@ export class Linker {
     this.own?.finish();
     emitter.finish();
     for (const s of this.sites.values()) this.data[s.segment].length = (SITES + (s.count - 1) % SITES + 1) * SITE;
+    this.layShapes();
     this.entry.body.unshift({ text: this.setup.flat().join('\n') });
   }
 

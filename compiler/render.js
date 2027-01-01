@@ -5447,13 +5447,13 @@ ${sti}u32 porf_arr_start(u32 a, i32 len) {
   memset(MEM + a + 16, 0, 32);
   return a;
 }
-${sti}u32 porf_obj_start(u32 o, u32 head) {
-  *(u32*)(MEM + o) = head; *(u32*)(MEM + o + 4) = 1u << 16; *(u32*)(MEM + o + 8) = 0; *(u32*)(MEM + o + 12) = o + 16;
+${sti}u32 porf_obj_start(u32 o, u32 head, u32 word) {
+  *(u32*)(MEM + o) = head; *(u32*)(MEM + o + 4) = word; *(u32*)(MEM + o + 8) = 0; *(u32*)(MEM + o + 12) = o + 16;
   return o;
 }
 // what is small and of a known size has no frame, only where its window is used up. the first classes are 16 bytes apart
 ${st}PORF_NOINLINE u32 porf_arr_small_slow(i32 len) { return porf_arr_start(porf_alloc(48u, ${TYPES.array}), len); }
-${st}PORF_NOINLINE u32 porf_obj_small_slow(u32 head, u32 bytes) { return porf_obj_start(porf_alloc(bytes, ${TYPES.object}), head); }
+${st}PORF_NOINLINE u32 porf_obj_small_slow(u32 head, u32 bytes, u32 word) { return porf_obj_start(porf_alloc(bytes, ${TYPES.object}), head, word); }
 #if PORF_GC_ENABLED
 #define PORF_ROOM(bytes) __builtin_expect(porf_gc_active[((bytes) >> 4) - 1u].cur < porf_gc_active[((bytes) >> 4) - 1u].end, 1)
 #define PORF_SMALL(bytes, typeId) porf_alloc_window(((bytes) >> 4) - 1u, bytes, typeId)
@@ -5465,13 +5465,13 @@ ${st}PORF_NOINLINE u32 porf_obj_small_slow(u32 head, u32 bytes) { return porf_ob
 #define PORF_PLACED(bytes, typeId) porf_alloc(bytes, typeId)
 #endif
 ${st}PORF_NOINLINE u32 porf_arr_small(i32 len) { return PORF_ROOM(48u) ? porf_arr_start(PORF_SMALL(48u, ${TYPES.array}), len) : porf_arr_small_slow(len); }
-// head: how many properties it has and has room for, up to eight. their values and its shape are still to be set
-${st}PORF_NOINLINE u32 porf_obj_small(u32 head, u32 bytes) { return PORF_ROOM(bytes) ? porf_obj_start(PORF_SMALL(bytes, ${TYPES.object}), head) : porf_obj_small_slow(head, bytes); }
+// head: how many properties it has and has room for, up to eight, word: its shape << 16. their values are still to be set
+${st}PORF_NOINLINE u32 porf_obj_small(u32 head, u32 bytes, u32 word) { return PORF_ROOM(bytes) ? porf_obj_start(PORF_SMALL(bytes, ${TYPES.object}), head, word) : porf_obj_small_slow(head, bytes, word); }
 // the same for who keeps its registers, see rare.js
 ${st}PORF_RARE u32 porf_arr_small_rare(i32 len) { return porf_arr_small_slow(len); }
-${st}PORF_RARE u32 porf_obj_small_rare(u32 head, u32 bytes) { return porf_obj_small_slow(head, bytes); }
+${st}PORF_RARE u32 porf_obj_small_rare(u32 head, u32 bytes, u32 word) { return porf_obj_small_slow(head, bytes, word); }
 ${st}PORF_LEAF u32 rare_porf_arr_small(i32 len) { return PORF_ROOM(48u) ? porf_arr_start(PORF_SMALL(48u, ${TYPES.array}), len) : porf_arr_small_rare(len); }
-${st}PORF_LEAF u32 rare_porf_obj_small(u32 head, u32 bytes) { return PORF_ROOM(bytes) ? porf_obj_start(PORF_SMALL(bytes, ${TYPES.object}), head) : porf_obj_small_rare(head, bytes); }
+${st}PORF_LEAF u32 rare_porf_obj_small(u32 head, u32 bytes, u32 word) { return PORF_ROOM(bytes) ? porf_obj_start(PORF_SMALL(bytes, ${TYPES.object}), head, word) : porf_obj_small_rare(head, bytes, word); }
 ${st}u32 porf_arr_room(i32 len, i32 cap) {
   if (cap < len) cap = len;
   if (cap < 4) cap = 4;
@@ -8120,12 +8120,11 @@ ${st}PORF_NOINLINE u32 porf_obj_part(jsval from, u32 site) {
   const u32 shape = *(const u16*)(p + 6);
   const porf_part* const e = (const porf_part*)(MEM + site) + (shape & 3u);
   if (e->from != shape || shape == 0u) return 0;
-  const u32 room = e->n < 2u ? 2u : (e->n + 1u) & ~1u, bytes = 16u + room * 8u;
-  const u32 o = room <= 8u ? porf_obj_small(e->n | room << 16, bytes) : porf_obj_small_slow(e->n | room << 16, bytes);
+  const u32 room = e->n < 2u ? 2u : (e->n + 1u) & ~1u, head = e->n | room << 16, bytes = 16u + room * 8u, word = (u32)e->to << 16;
+  const u32 o = room <= 8u ? porf_obj_small(head, bytes, word) : porf_obj_small_slow(head, bytes, word);
   const jsbits* const v = (const jsbits*)(MEM + *(const u32*)(p + 12));
   jsbits* to = (jsbits*)(MEM + o + 16u);
   for (u64 left = e->left; left != 0; left &= left - 1u) *to++ = v[__builtin_ctzll(left)];
-  *(u16*)(MEM + o + 6u) = e->to;
   return o;
 }
 ${st}PORF_SELDOM void porf_obj_part_learn(jsval from, jsval to, u32 site) {
@@ -8152,13 +8151,12 @@ ${st}PORF_NOINLINE jsval porf_obj_copy(jsval from, u32 more, i32 open) {
   const u32 n = shares ? *(const u16*)p : 0u, had = open && shares ? MEM[porf_shapes + shape * 24u + 23u] : 0u;
   more += n;
   if (had > more) more = had < more * 2u ? had : more * 2u;
-  const u32 room = more < 2u ? 2u : (more + 1u) & ~1u, bytes = 16u + room * 8u;
-  const u32 o = room <= 8u ? porf_obj_small(n | room << 16, bytes) : porf_obj_small_slow(n | room << 16, bytes);
+  const u32 room = more < 2u ? 2u : (more + 1u) & ~1u, head = n | room << 16, bytes = 16u + room * 8u, word = (shares ? shape : 1u) << 16;
+  const u32 o = room <= 8u ? porf_obj_small(head, bytes, word) : porf_obj_small_slow(head, bytes, word);
   const jsval to = porf_box_ptr(o, ${TYPES.object});
   if (!shares) { (void)${spread}(to, from); return to; }
   const jsbits* const v = (const jsbits*)(MEM + *(const u32*)(p + 12));
   for (u32 i = 0; i < n; i++) ((jsbits*)(MEM + o + 16u))[i] = v[i];
-  *(u16*)(MEM + o + 6u) = (u16)shape;
   return to;
 }
 ` : ''}// values with room for so many, see __Porffor_object_ensureCapacity
