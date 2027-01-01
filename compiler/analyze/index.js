@@ -2824,7 +2824,8 @@ export class Analysis {
     if (o.realm && (o.anyName || !isBot(this.read(this.nameSlot(key))))) return null;
     const list = this.protosOf(o);
     if (list === null) return null;
-    let any;
+    // some of them can inherit from nothing
+    let any = list.length && o.protoSlot?.av.f & N ? false : undefined;
     for (const p of list) {
       const r = this.contains(p, key);
       if (r === null || any !== undefined && any !== r) return null;

@@ -39,6 +39,15 @@ const make = x => class extends x { m() { return 5; } };
 const G = make(process.argv.length > 99 ? Object : null);
 log(G.prototype.m(), Object.getPrototypeOf(G.prototype) === null, 'toString' in G.prototype);
 
+// only some inherit from nothing
+const H = make(process.argv.length > 99 ? null : Object);
+const count = C => { let n = 0; for (let i = 0; i < 3; i++) if ('toString' in C.prototype) n++; return n; };
+log(count(G), count(H));
+const e = new E;
+log('toString' in e, 'm' in e, e.toString === undefined);
+const heir = p => ({ __proto__: p, own: 1 }), parent = { k: 1 };
+for (const x of [ heir(later(null)), heir(process.argv.length > 99 ? null : parent) ]) log('k' in x, 'own' in x, 'toString' in x, x.k);
+
 const want = [
   '1 true false true',
   '2 true true',
@@ -46,7 +55,11 @@ const want = [
   '1 true',
   '3 true true',
   '4 true true',
-  '5 true false'
+  '5 true false',
+  '0 3',
+  'false true true',
+  'false true false ',
+  'true true true 1'
 ];
 let wrong = 0;
 for (let i = 0; i < Math.max(said.length, want.length); i++) if (said[i] !== want[i]) { wrong++; console.log(`got      ${said[i]}\nexpected ${want[i]}`); }
