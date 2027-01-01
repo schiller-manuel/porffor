@@ -3610,7 +3610,7 @@ static void porf_gc_mark_shapes(i32 table, i32 count, i32* old) {
   if (table == 0) return;
 #ifdef PORF_IC_SITES
   // shapes don't keep the prototype they stand for, another can get its memory
-  if (!porf_gc_minor_mode || porf_ic_young) porf_ic_forget();
+  if (!porf_gc_minor_mode || porf_ic_young) porf_ic_forget(0);
 #endif
   porf_gc_mark_raw(table);
   i32 i = porf_gc_minor_mode && *old > 4 ? *old : 4;
@@ -4875,17 +4875,20 @@ static void porf_ic_keep(u32 slot, u32 shape, u32 word, u32 more) {
   if (s[shape & 15u] == 0) s[shape & 15u] = word ^ (shape >> 2u) << 18u;
     else s[PORF_IC_REST / 4u + 12u + (shape >> 4u & 3u)] = more ^ shape << 16u;
 }
-static void porf_ic_forget(void) {
+// a collection (types 0) leaves what types lack: the prototypes of the language stay where they are
+static void porf_ic_forget(i32 types) {
   u32 slot = porf_ic_sites;
   porf_ic_sites = porf_ic_young = 0;
   while (slot != 0) {
     u32* const s = (u32*)(MEM + slot);
     u32* const rest = s + PORF_IC_REST / 4u;
+    const u32 next = rest[11] & ~1u;
     for (u32 i = 0; i < 16u; i++) if ((s[i] >> 18u & 3u) != (i >> 2u ^ 3u)) s[i] = 0;
     for (u32 i = 12; i < 16u; i++) if (rest[i] & 0xc000u) rest[i] = 0;
-    rest[10] = 0;
-    slot = rest[11] & ~1u;
+    if (types) rest[10] = 0;
     rest[11] = 0;
+    if (rest[10] != 0) porf_ic_link(slot, 0);
+    slot = next;
   }
 }
 ` : ''}static u8 porf_keys_none;
