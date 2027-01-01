@@ -79,6 +79,8 @@ export default (Body, Emitter) => {
           case 'call': return to(o, av(u.a[1]), list(2)(u));
           case 'callm':
             if (through(u)) return u.x.key === 'call' ? to(o, av(u.a[1]), list(2)(u)) : u.a.length === 3 && isArguments(u.a[2]) && !c.argcs && to(o, av(u.a[1]), own());
+            // what maps and sets have is of the language
+            if (!(o.f & ~(U | N | TDZ)) && o.o.every(x => x.kind === 'host')) return a.methods(c, withFlags(o, 0), u.x.key).every(([ self, f ]) => !f.f && f.o.every(x => x.kind === 'native') && to(f, self, list(1)(u)));
             return each((x, self) => !accessor(x, u.x.key) && plain(x, u.x.key) && to(a.heldBy(x, o.inst, u.x.key) ?? a.lookup(x, u.x.key), self, list(1)(u)));
           case 'getprop': return each((x, self) => {
             const get = accessor(x, u.x);

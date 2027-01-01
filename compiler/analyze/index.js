@@ -5,7 +5,7 @@ import build, { TDZ as UNSET, fits, reaching, tries } from './build.js';
 import * as V from './value.js';
 import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, NIL, ANY, OBJECT, PRIMITIVE, UNDEF, NULL, STRING, BOOLEAN, LENGTH, TIME, join, objOf, constAV, constOf, isBot, isPrivate, isSymbolName, symbolName } from './value.js';
 import { nativeCall, generalCall, takesPart, SPREADS, PRINTS } from './natives.js';
-import { constructs, covers, goes, lasts, looks, instance, binds, binder } from './inline.js';
+import { constructs, covers, goes, overTable, lasts, looks, instance, binds, binder } from './inline.js';
 import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, given, taken } from './effects.js';
 import { gives, resultOf } from './returns.js';
 import { settled, later, startOf, checkPairs } from './proxies.js';
@@ -922,7 +922,7 @@ export class Analysis {
   retire(c) {
     if (!c.lent) return;
     for (const [ n, f ] of c.lent) {
-      if (f.fn.goesOver && !c.leaked) continue;
+      if (f.fn.goesOver && !c.leaked || overTable(f.fn.written)) continue;
       n.general = true;
       this.push(n);
       f.callers.delete(n);
@@ -3633,8 +3633,10 @@ export class Analysis {
     for (const x of o.o) {
       let m = x.gives && key === 'next' ? ANY : this.heldBy(x, o.inst, key) ?? this.lookup(x, key, i && c, i);
       if (x.loose && known(x) && this.gotten(x, key)) out.gets = true;
-      // functions that aren't typed are called together
-      if (x.loose && known(x) || !isTyped(x) && !m.f && m.o.length === 1 && /^Function\.prototype\.(call|apply)$/.test(m.o[0].native)) { recv = join(recv, objOf(x, o.inst)); f = join(f, m); } else out.push([ V.withFlags(o, 0, [ x ]), m ]);
+      // functions that aren't typed are called together, and what goes over maps is made together
+      if (x.loose && known(x) || !isTyped(x) && !m.f && m.o.length === 1 && /^Function\.prototype\.(call|apply)$/.test(m.o[0].native)) { recv = join(recv, objOf(x, o.inst)); f = join(f, m); continue; }
+      const like = x.kind === 'host' && !m.f && m.o.length === 1 && overTable(m.o[0].native) ? out.find(([ v, f ]) => v.o[0]?.type === x.type && f.o[0] === m.o[0]) : null;
+      if (like) like[0] = join(like[0], objOf(x)); else out.push([ V.withFlags(o, 0, [ x ]), m ]);
     }
     if (recv.o.length) out.push([ recv, f ]);
     return out;
@@ -4481,6 +4483,13 @@ export class Analysis {
       case 'room': { const cls = this.arrayAt(i.x.node); cls.elem.of = cls; this.mix(cls); return objOf(cls); }
       case 'push': for (const x of v[0].o) this.write(x.elem, v[1]); return;
       case 'revoke': return;
+      case 'tablekeys': return OBJECT;
+      case 'tablefirst': case 'tableforward': return LENGTH;
+      case 'tablenext': return V.int(-1, LENGTH.hi);
+      case 'tablekey': case 'tablevalue': return v[0].o.reduce((r, x) => {
+        this.asking(x);
+        return join(r, x.leaked ? ANY : this.read(name === 'tablekey' ? x.held : x.kept));
+      }, v[0].f ? ANY : BOT);
       case 'gap': if (v[1].o.some(x => x.holed)) for (const x of v[0].o) { x.holed = true; this.expose(x); } return;
       case 'pushhole': for (const x of v[0].o) this.loosen(x); return; // elements written as missing stay missing
       case 'pushall': {

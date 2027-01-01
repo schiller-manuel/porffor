@@ -28,6 +28,14 @@ export const bindsFirst = fn => fn.generator && fn.node.params.some(p => p.type 
 // states of generators kept inside each other, more could need too much of the stack
 const MOST = 64;
 
+// the next entry of a map or set that wasn't deleted, -1 after the last
+const ENTRY = `static inline i32 entry_from(u32 table, u32 at) {
+  const jsbits* const keys = (const jsbits*)(MEM + PORF_TABLE(table)->key);
+  const u32 n = (u32)PORF_ARR_LEN(PORF_TABLE(table)->keys);
+  while (at < n && keys[at] == ~0ull) at++;
+  return at < n ? (i32)at : -1;
+}`;
+
 export default B => {
   B.variableOf = function (ctype, name) {
     (this.moreVars ??= new Map()).set(name, ctype);
@@ -716,6 +724,18 @@ export default B => {
       case 'push': this.near = this.often(i); this.append(v(0), v(1), i); this.near = false; return;
       case 'gap': return;
       case 'revoke': this.builtinVoid('__Porffor_proxy_revoke', [ v(0) ]); return;
+      case 'tablekeys': case 'tablefirst': case 'tableforward': case 'tablenext': case 'tablekey': case 'tablevalue': {
+        if (skip) return;
+        this.link.include('__Porffor_hashtableNew');
+        const av = this.av(i), m = `(u32)${em.conv(v(0), 'box')}`, at = () => em.conv(v(i.a.length - 1), 'i32');
+        switch (name) {
+          case 'tablekeys': return done(any(`(${ARRAY_B} | (u64)PORF_TABLE(${m})->keys)`, av));
+          case 'tablefirst': return done({ av, rep: 'i32', code: `(i32)PORF_TABLE(${m})->first` });
+          case 'tableforward': return done({ av, rep: 'i32', code: `(i32)${em.tableForward()}(${m}, (u32)${em.conv(v(1), 'box')}, ${at()})` });
+          case 'tablenext': em.needs(ENTRY); return done({ av, rep: 'i32', code: `entry_from(${m}, (u32)${at()})` });
+        }
+        return done(any(`*(jsbits*)(MEM + PORF_TABLE(${m})->${name === 'tablekey' ? 'key' : 'val'} + ((u32)${at()} << 3))`, av));
+      }
       case 'pushhole': return this.split(v(0), o => this.append(o, em.constV(undefined)), o => {
         this.append(o, em.constV(undefined));
         this.line(`*(u64*)(MEM + *(u32*)(MEM + (u32)${o.code} + 4) + (SLEN(${o.code}) - 1) * 8) = 0;`);

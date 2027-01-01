@@ -153,14 +153,29 @@ const FROM = {
   'Map.groupBy': () => '(x, f) { const r = new this(); let i = 0; for (const v of x) { const k = f(v, i++), l = r.get(k); if (l) l.push(v); else r.set(k, [ v ]); } return r; }'
 };
 for (const x of TYPED) FROM[x + ' typed'] = () => converted;
-// what goes over a list is an object like those of the program, with a function for each step. $name: a field only these know
-const GOES = { 'Array.prototype.values': 'AT(l, i)', 'Array.prototype.keys': 'i', 'Array.prototype.entries': '[ i, AT(l, i) ]' };
+// what goes over a list, map or set is an object like those of the program, with a function for each step. $name: a field only these know
+const GOES = {
+  'Array.prototype.values': 'AT(l, i)', 'Array.prototype.keys': 'i', 'Array.prototype.entries': '[ i, AT(l, i) ]',
+  'Map.prototype.keys': 'KEY(m, i)', 'Map.prototype.values': 'VALUE(m, i)', 'Map.prototype.entries': '[ KEY(m, i), VALUE(m, i) ]',
+  'Set.prototype.values': 'KEY(m, i)', 'Set.prototype.entries': '[ KEY(m, i), KEY(m, i) ]'
+};
+const ended = '{ this.$at = -1; return { value: undefined, done: true }; }';
 for (const k in GOES) {
-  FROM[k] = () => '() { return { $list: this, $at: 0 }; }';
-  FROM[k + ' next'] = () => `() { const l = this.$list, i = this.$at; if (i < 0 || i >= l.length) { this.$at = -1; return { value: undefined, done: true }; } this.$at = i + 1 | 0; return { value: ${GOES[k]}, done: false }; }`;
+  const gives = `this.$at = i + 1 | 0; return { value: ${GOES[k]}, done: false };`;
+  if (k[0] === 'A') {
+    FROM[k] = () => '() { return { $list: this, $at: 0 }; }';
+    FROM[k + ' next'] = () => `() { const l = this.$list, i = this.$at; if (i < 0 || i >= l.length) ${ended} ${gives} }`;
+  } else {
+    FROM[k] = () => '() { return { $map: this, $keys: KEYS(this), $at: FIRST(this) }; }';
+    // the keys can have moved to another list, where i is another one
+    FROM[k + ' next'] = () => `() { const m = this.$map, k = KEYS(m); let i = this.$at;
+      if (i >= 0) { if (k !== this.$keys) { i = FORWARD(m, this.$keys, i); this.$keys = k; } i = NEXT(m, i); } if (i < 0) ${ended} ${gives} }`;
+  }
   FROM[k + ' self'] = () => '() { return this; }';
 }
 export const goes = name => Object.hasOwn(GOES, name);
+// the table of a map or set is the same whatever is done with it
+export const overTable = name => goes(name) && name[0] !== 'A';
 const within = (argc, store) => { const args = list(argc, 'x').join(', '); return `(${store}f${args && ', ' + args}) { const outer = __Porffor_promise_getContext(); this.enterWith(${store ? 's' : 'undefined'}); try { return f(${args}); } finally { __Porffor_promise_setContext(outer); } }`; };
 // replace with a function, a: where something was found, o: the new text up to there
 const turned = args => `const v = \`\${f(${args.join(', ')})}\`;`;
@@ -235,6 +250,7 @@ export const covers = (a, name, thisv, args) => {
     }
     return true;
   }
+  if (overTable(name)) return !thisv.f && thisv.o.length > 0 && thisv.o.every(x => x.kind === 'host' && x.type === name.slice(0, 3)) && a.plainIterators();
   if (COLLECTIONS.has(name)) return args.length === 1 && builtin(a, name, name.endsWith('Map') ? 'set' : 'add') && !copies(a, name, args[0]) && goneOver(a, withFlags(args[0], ~NIL));
   if (name in ELEMENTS) return args.length === 1 && otherKinds(args[0], name) && name + ' typed';
   if (/^(Object|Map)\.groupBy$/.test(name)) return args.length > 1 && goneOver(a, args[0]) && callable(a, args[1]) && builtin(a, 'Array', 'push') && (name[0] === 'O' || [ 'get', 'set' ].every(k => builtin(a, 'Map', k)));
@@ -290,7 +306,7 @@ export const caller = (takes, unit) => {
   return f;
 };
 
-const MAKING = { __proto__: null, ROOM: 'room', ADD: 'push', GAP: 'gap', REVOKE: 'revoke' };
+const MAKING = { __proto__: null, ROOM: 'room', ADD: 'push', GAP: 'gap', REVOKE: 'revoke', KEYS: 'tablekeys', FIRST: 'tablefirst', FORWARD: 'tableforward', NEXT: 'tablenext', KEY: 'tablekey', VALUE: 'tablevalue' };
 const texts = new Map();
 export const instance = (name, argc, unit) => {
   const key = `${name} ${argc}`, [ own, how, ...rest ] = name.split(' ');
@@ -316,7 +332,9 @@ export const instance = (name, argc, unit) => {
       Object.assign(node, right ? { type: 'AssignmentExpression', operator: '=', left: element, right } : element);
     }
     // ROOM(n), ADD(r, x): an array with room for n, one more for an array only this has. GAP(r, a): r lacks what a lacks.
-    // REVOKE(p): the proxy p can't be used any more
+    // REVOKE(p): the proxy p can't be used any more. Of a map or set m, KEYS(m): the list its keys are in, FIRST(m): where to
+    // start, FORWARD(m, k, i): where what was at i in the list k is now, NEXT(m, i): the next one from i on that isn't deleted
+    // or -1, KEY(m, i), VALUE(m, i): what is there
     if (node.type === 'CallExpression' && Object.hasOwn(MAKING, node.callee.name)) {
       const { callee, arguments: expressions } = node;
       delete node.callee;
