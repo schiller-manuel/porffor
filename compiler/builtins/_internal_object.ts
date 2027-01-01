@@ -1702,14 +1702,14 @@ export const __Porffor_object_instanceProtoLearn = (constr: any): void => {
 
 // porf_species: [epoch + 1, where the prototype's constructor is, the constructor]
 // the epoch misses plain writes to constructor, so that is still read
-export const __Porffor_object_speciesKnown = (t: i32): boolean => {
+export const __Porffor_object_speciesKnown = (t: i32): i32 => {
   const epoch: i32 = icEpoch + 1;
   let known: i32 = 0;
   Porffor.c`{
     const u32* const e = porf_species[${t}];
     ${known} = e[0] == (u32)${epoch} && *(const jsbits*)(MEM + e[1]) == (JV_PATTERN | 6ull << 43 | e[2]);
   }`;
-  return known != 0;
+  return known;
 };
 
 export const __Porffor_object_speciesLearn = (t: i32, C: any, getter: any): void => {

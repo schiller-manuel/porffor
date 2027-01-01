@@ -662,6 +662,12 @@ export const __Porffor_array_create = (len: number): any[] => {
   return out;
 };
 
+// whether plain arrays are known to make arrays, for calls that do the rest in place. speciesCreate finds out
+export const __Porffor_array_makesArrays = (): i32 => {
+  if (!Porffor.comptime.flag`hasObject.Array`) return 1;
+  return __Porffor_object_speciesKnown(Porffor.TYPES.array);
+};
+
 export const __Porffor_array_speciesCreate = (O: any, len: number): any => {
   // 1. Let isArray be ? IsArray(originalArray).
   // 2. If isArray is false, return ? ArrayCreate(length).

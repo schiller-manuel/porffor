@@ -455,6 +455,7 @@ export class Linker {
   patchArrayIterator() { this.mentions.arrayIterator = true; }
   proxies() { return this.mentions.keys.has('Proxy'); }
   definesKey(key) { return this.mentions.keys.has(key); }
+  changesSpecies() { return this.mentions.species; }
   // whether an object can have another method under it than its kind has, or none
   hidesMethod(key) { return this.astray || this.definesKey(key); }
   replaced(name) { return this.mentions.replaced.has(name); }

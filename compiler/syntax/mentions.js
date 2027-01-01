@@ -22,6 +22,8 @@ export default (program, functions) => {
     bigints: false,
     arrayIterator: false,
     iterator: false,
+    // whether it could change what arrays make: 'constructor' as a text, Symbol.species. the runtime only has them for classes of its own
+    species: false,
     // functions of the library it replaces
     replaced: new Set(),
     replaceGlobal(name) {
@@ -60,7 +62,7 @@ export default (program, functions) => {
     else if (x.type === 'BinaryExpression' && x.operator === '+') { piece(x.left); piece(x.right); }
     else if (typeof x.value === 'string' && /^[\w$]+$/.test(x.value)) pieces.add(x.value[0].toUpperCase() + x.value.slice(1));
   };
-  let evaluates = false, written = false;
+  let evaluates = false, written = false, ours = false;
   const replaces = x => {
     if (x?.type === 'Identifier') out.replaceGlobal(x.name);
     if (x?.type !== 'MemberExpression') return;
@@ -84,10 +86,12 @@ export default (program, functions) => {
         if (typeof x.value === 'string') text(x.value);
         if (x.bigint != null || NUMBERS.has(x.value)) out.bigints = true;
         if (x.value === 'Proxy') keys.add('Proxy');
+        if (!ours && (x.value === 'constructor' || x.value === 'species')) out.species = true;
         break;
       case 'Identifier':
         if (NUMBERS.has(x.name)) out.bigints = true;
         if (x.name === 'Iterator') out.iterator = true;
+        if (x.name === 'species' && !ours) out.species = true;
         if (x.name === 'eval' || x.name === 'Function') evaluates = true;
         if (x.name === 'Proxy' || x.name === '__Proxy_revocable') keys.add('Proxy');
         break;
@@ -126,7 +130,11 @@ export default (program, functions) => {
     if (x.type === 'CallExpression') { walk(x.callee, true); walk(x.arguments, false); }
       else for (const k of keysOf(x)) walk(x[k], false);
   };
-  walk(program, false);
+  const runtime = new Set(program._units?.filter(x => x.ours).map(x => x.id));
+  for (const x of program.body) {
+    ours = runtime.has(x._unit ?? x._hoistedUnit);
+    walk(x, false);
+  }
   if (evaluates && written) out.bigints = true;
   return out;
 };

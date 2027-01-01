@@ -16,7 +16,7 @@ import { told } from './told.js';
 import intrinsics, { repOf } from './intrinsics.js';
 import library, { takes } from '../library/index.js';
 import { TYPED_ARRAY_NAMES } from '../library/objects.js';
-import { kindOf } from '../library/names.js';
+import { ANOTHER, kindOf } from '../library/names.js';
 import { outcomes, watched } from '../analyze/tests.js';
 import { RegexCompiler, REGEX } from './regex.js';
 import fallback, { origin, typeOfAV } from './fallback.js';
@@ -2649,7 +2649,9 @@ export class Body {
     const over = (this.c.general ?? this.c).nodes[i.id]?.over;
     if (!over) return this.callOthers(i, o, key, args, done, opts);
     const b = this.temp('u64', this.em.conv(o, 'box'));
-    this.line(`if (LIKELY((${b} >> 43) == (${ARRAY_B} >> 43) && porf_arr_plain((u32)${b}))) {`);
+    // what these make depends on Array.prototype.constructor and its Symbol.species, which something unknown can be
+    const makes = ANOTHER.test(key) && (this.link.changesSpecies() || this.a.givenTo('constructor')) ? ` && ${this.link.call('__Porffor_array_makesArrays', []).text}` : '';
+    this.line(`if (LIKELY((${b} >> 43) == (${ARRAY_B} >> 43) && porf_arr_plain((u32)${b})${makes})) {`);
     this.callTarget(i, over.f, this.em.constV(undefined), { av: over.on, rep: 'box', code: b }, args.slice(0, takes('Array.prototype.' + key)), done, opts);
     this.line('} else {');
     this.callOthers(i, { ...o, rep: 'box', code: b }, key, args, done, opts);
