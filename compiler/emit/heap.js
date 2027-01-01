@@ -954,7 +954,19 @@ static inline __attribute__((always_inline)) u32 str_finds_in(u64 s, u64 t, u32 
   }
   return k;
 }
-// all of one character, or of two that differ. four places are written at once: guessing how many there are would take longer
+// the bits of at are places, counted from i. four are written at once: guessing how many there are would take longer
+static inline __attribute__((always_inline)) u32 str_finds_put(u32 k, u32 i, u64 at, u32 m) {
+  if (!at) return k;
+  if (k * 2 + 128 > str_spot_room) str_spots_more(k * 2 + 128);
+  i32 *p = str_spots + k * 2;
+  k += (u32)__builtin_popcountll(at);
+  for (; at; p += 8) for (u32 j = 0; j < 8; j += 2, at &= at - 1) {
+    const u64 place = (i + (u32)__builtin_ctzll(at)) * 0x100000001ull + ((u64)m << 32);
+    memcpy(p + j, &place, 8);
+  }
+  return k;
+}
+// all of one character, or of two that differ
 static NOINLINE u32 str_finds_all(u64 s, u32 c, u32 d, u32 m, u32 from) {
   const u32 n = SLEN(s) - m + 1;
   const u8 *const x = SCHARS(s);
@@ -963,14 +975,7 @@ static NOINLINE u32 str_finds_all(u64 s, u32 c, u32 d, u32 m, u32 from) {
     u64 at = far_marks(x + i, c);
     if (m == 2) at &= far_marks(x + i + 1, d);
     if (n - i < 64) at &= (1ull << (n - i)) - 1;
-    if (!at) continue;
-    if (k * 2 + 128 > str_spot_room) str_spots_more(k * 2 + 128);
-    i32 *p = str_spots + k * 2;
-    k += (u32)__builtin_popcountll(at);
-    for (; at; p += 8) for (u32 j = 0; j < 8; j += 2, at &= at - 1) {
-      const u64 place = (i + (u32)__builtin_ctzll(at)) * 0x100000001ull + ((u64)m << 32);
-      memcpy(p + j, &place, 8);
-    }
+    k = str_finds_put(k, i, at, m);
   }
   return k;
 }

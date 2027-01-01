@@ -5065,7 +5065,7 @@ export const __Porffor_regex_spots = (regexp: RegExp, str: any, start: i32, most
     Porffor.c`${count} = (i32)str_finds(pk_obj(${str}), STR_B((u32)${blob} + 44, ${text} - 1), (u32)${start}, (u32)${most});`;
   } else if (Porffor.comptime.flag`hasFunc.__Porffor_regex_matcherOf`) {
     const known: i32 = Porffor.IR.loadU16(blob, 42);
-    if (known != 0) Porffor.c`${count} = (i32)rx_spots(rx_list[${known} - 1].match, pk_obj(${str}), (u32)${start}, (u32)${most}, (u32)${groups} + 1, ${split});`;
+    if (known != 0) Porffor.c`${count} = (i32)rx_spots(rx_list[${known} - 1].match, rx_list[${known} - 1].every, pk_obj(${str}), (u32)${start}, (u32)${most}, (u32)${groups} + 1, ${split});`;
   }
   if (Porffor.comptime.flag`hasFunc.__Porffor_regex_legacyGet`) if (split != 0) {
     // RegExp.lastMatch and co are of the last match before the end, also when split passes over it: with none left, whether there was one isn't known

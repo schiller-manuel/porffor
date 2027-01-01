@@ -3,7 +3,7 @@ import { hintOf, turns, regexOf, groupsAt, isDate, isPoint, asked, ASKS } from '
 import { valueRep, isWord, SIZE, CTYPE } from './layout.js';
 import { hex, boxBits } from './heap.js';
 import { KIND, ARRAY_B } from './index.js';
-import { textOf, canMatch } from './regex.js';
+import { RX_NONE, textOf, canMatch } from './regex.js';
 import { TYPES } from '../types.js';
 
 const ref = (av, code) => ({ av, rep: 'ref', code, effect: true });
@@ -338,7 +338,7 @@ const replaced = (b, i, t, args, isNew, name) => {
   if (re.state) re.last('0');
   if (re.text) return string(`str_replace(${s}, ${b.str(re.text)}, ${b.str(arg(b, args, 1))}, ${re.global})`);
   if (!used) { b.line(`rx_each(${re.fn}, ${s}, ${re.global});`); return b.em.constV(''); }
-  return string(`rx_replace(${re.fn}, ${s}, ${b.str(arg(b, args, 1))}, ${re.global}, ${re.groups})`);
+  return string(`rx_replace(${re.fn}, ${re.global === '0' || k && expand && re.groups !== '1' ? RX_NONE : re.every}, ${s}, ${b.str(arg(b, args, 1))}, ${re.global}, ${expand ? re.groups : 0})`);
 };
 
 const table = {
@@ -655,7 +655,7 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
     if (re.global !== '1') none();
     const c = madeAt(b, i, 'matches'), s = b.temp('u64', b.str(t));
     re.last('0');
-    return ref(b.av(i), `rx_all(${re.fn}, ${s}, ${c.cid}, ${c.size}, ${KIND[b.em.rep(c.elem)]})`);
+    return ref(b.av(i), `rx_all(${re.fn}, ${re.every}, ${s}, ${c.cid}, ${c.size}, ${KIND[b.em.rep(c.elem)]})`);
   },
   'String.prototype.matchAll': (b, i, t, args) => b.startFinding(i, t, args[0]),
   'String.prototype.search': (b, i, t, args) => {
@@ -684,10 +684,10 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
       const r = b.temp('u32', '0');
       b.line(`if (${re.code} == 1) {`);
       b.line(`${r} = ${whole()};`);
-      b.line(`} else ${r} = rx_split(${re.fn}, ${s}, ${c.cid}, ${c.size}, ${kind}, ${re.groups});`);
+      b.line(`} else ${r} = rx_split(${re.fn}, ${re.every}, ${s}, ${c.cid}, ${c.size}, ${kind}, ${re.groups});`);
       return ref(objOf(c), r);
     }
-    return ref(b.av(i), `rx_split(${re.fn}, ${s}, ${c.cid}, ${c.size}, ${kind}, ${re.groups})`);
+    return ref(b.av(i), `rx_split(${re.fn}, ${re.every}, ${s}, ${c.cid}, ${c.size}, ${kind}, ${re.groups})`);
   }
 };
 for (const x of [ 'slice', 'substring', 'substr' ]) table['String.prototype.' + x] = (b, i, t, args) => {
@@ -714,6 +714,7 @@ export const regex = (b, v, caps, none_ = null, split = false) => {
     code, list, nil,
     get fn() { return all((source, flags) => regexps.compile(source, flags, caps)); },
     get part() { return all((source, flags) => regexps.compilePart(source, flags, caps)); },
+    get every() { return all((source, flags) => split && regexps.groups(source, flags) > 1 ? RX_NONE : regexps.every(source, flags)); },
     global: sel(o => regexOf(o).flags.includes('g') ? 1 : 0, 0),
     groups: sel(o => regexps.groups(regexOf(o).source, regexOf(o).flags), nil && none_ && regexps.groups(none_, '')),
     get counts() { return [ ...of.map(r => regexps.groups(r.source, r.flags)), ...nil && none_ ? [ regexps.groups(none_, '') ] : [] ]; },
@@ -1035,8 +1036,8 @@ static NOINLINE u64 str_reversed(u64 s) {
     else for (u32 i = 0; i < n; i++) MEM[r + 4 + i] = SCHARS(s)[n - 1 - i];
   return STR_B(r, wide);
 }`, RX_REJOIN = `
-static NOINLINE u64 rx_rejoin(rx_fn f, u64 s, u64 to) {
-  const u32 count = SLEN(s) ? rx_spots(f, s, 0, -1, 1, 1) : 0;
+static NOINLINE u64 rx_rejoin(rx_fn f, rx_every every, u64 s, u64 to) {
+  const u32 count = SLEN(s) ? rx_spots(f, every, s, 0, -1, 1, 1) : 0;
   return count ? str_fill(s, to, count, 2, 0) : s;
 }`;
 // see unsplit in strings.js
@@ -1049,7 +1050,7 @@ export const rejoin = (b, i) => {
   const to = b.str(i.a[1] ? b.val(i.a[1]) : b.em.constV(',')), re = by.av.o.length ? regex(b, by, true, null, true) : { text: by };
   if (re.text) return string(`str_rejoin(${text}, ${b.str(re.text)}, ${to})`);
   extra(b, RX_REJOIN);
-  return string(`rx_rejoin(${re.fn}, ${text}, ${to})`);
+  return string(`rx_rejoin(${re.fn}, ${re.every}, ${text}, ${to})`);
 };
 
 // arguments that have to be a text or a number, for typed code and for the library

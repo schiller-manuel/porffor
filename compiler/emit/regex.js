@@ -323,6 +323,18 @@ const span = n => {
   }
   return [ 0, 0 ];
 };
+// an expression that takes runs of at least so many of some characters, or each of them (0). null for all others
+const runs = ast => {
+  let list = opened(ast);
+  const all = x => x?.t === 'rep' && x.b.t === 'set' && x.min && x.max === Infinity && x.greedy && x;
+  // all of a word ends where words do
+  if (list.length > 1) {
+    const x = all(list.find(y => y.t !== 'word'));
+    if (x && !without(x.b.r, WORD).length && !without(WORD, x.b.r).length && list.length <= 3 && list.filter(y => y !== x).every(y => y.t === 'word') && list.indexOf(x) < 2) list = [ x ];
+  }
+  const [ x ] = list;
+  return list.length !== 1 ? null : x.t === 'set' ? { r: x.r, least: 0 } : all(x) ? { r: x.b.r, least: x.min } : null;
+};
 // which characters can be at the first positions of a match
 const AHEAD = 8;
 const ahead = (ast, wide) => {
@@ -361,6 +373,21 @@ const ahead = (ast, wide) => {
 // a guess at how much of ordinary text is in a set
 const SHARES = [ 0 ]; // of the characters before each
 for (let c = 0; c < 256; c++) SHARES.push(SHARES[c] + (c === 32 ? 1200 : c >= 97 && c <= 122 ? 300 : c >= 48 && c <= 57 ? 100 : c >= 65 && c <= 90 ? 60 : c > 32 && c < 127 ? 50 : 5));
+// which of the 16 characters in the vector v are among these, and how many tests that takes
+const among = (r, v) => {
+  const c = x => `RX_SET(${x})`, inv = invert(r).filter(x => x[0] < 256).map(([ a, b ]) => [ a, Math.min(b, 255) ]), not = inv.length < r.length;
+  if (not) r = inv;
+  const tests = [];
+  for (const [ a, b ] of r) {
+    // letters in both cases are one range with this bit set
+    const twice = a >> 5 === b >> 5 && r.some(y => y[0] === (a ^ 32) && y[1] === (b ^ 32));
+    if (twice && a & 32) continue;
+    const [ x, from ] = twice ? [ `RX_OR(${v}, ${c(32)})`, a + 32 ] : [ v, a ];
+    tests.push(a === b ? `RX_EQ(${x}, ${c(from)})` : `RX_MOST(RX_SUB(${x}, ${c(from)}), ${c(b - a)})`);
+  }
+  const code = tests.length ? tests.reduce((q, t) => `RX_OR(${q}, ${t})`) : c(0);
+  return { code: not ? `RX_NOT(${code})` : code, cost: tests.length };
+};
 const share = r => Math.min(1, r.reduce((p, [ a, b ]) => a > 255 ? p : p + SHARES[Math.min(b, 255) + 1] - SHARES[a], 0) / 10000);
 // n when it doesn't begin at the start of the text, null when it has to
 const later = n => {
@@ -403,12 +430,14 @@ const places = (list, wide) => {
   return at;
 };
 
+export const RX_NONE = '(rx_every)0';
 export class RegexCompiler {
   constructor() {
     this.sets = new Map();
     this.ranges = new Map();
     this.done = new Map();
     this.parts = new Set();
+    this.runs = new Map();
     this.text = [];
     this.listed = new Map();
   }
@@ -418,7 +447,7 @@ export class RegexCompiler {
     const key = flags.replace(/[dg]/g, '') + '/' + source;
     if (this.listed.has(key)) return;
     const { groups, names } = parse(source, flags);
-    this.listed.set(key, `{${text}, ${this.compile(source, flags, true)}, ${[ ...'gimsuy' ].reduce((r, x, n) => r | (x !== 'g' && flags.includes(x)) << n, 0)}, ${groups + (names.size ? 256 : 0)}}`);
+    this.listed.set(key, `{${text}, ${this.compile(source, flags, true)}, ${this.every(source, flags)}, ${[ ...'gimsuy' ].reduce((r, x, n) => r | (x !== 'g' && flags.includes(x)) << n, 0)}, ${groups + (names.size ? 256 : 0)}}`);
   }
   groups(source, flags) { return parse(source, flags).groups + 1; }
   named(source, flags) { return parse(source, flags).names.size > 0; }
@@ -453,7 +482,7 @@ export class RegexCompiler {
   }
 
   lookup() {
-    return `typedef struct { u64 text; rx_fn match; u16 flags, groups; } rx_known;
+    return `typedef struct { u64 text; rx_fn match; rx_every every; u16 flags, groups; } rx_known;
 static const rx_known rx_list[${this.listed.size}] = {${[ ...this.listed.values() ].join(',\n')}};
 // its number from 1, and above 16 bits the groups with 256 added when there are names
 static NOINLINE i32 rx_find(u64 text, u32 flags) {
@@ -473,6 +502,40 @@ static NOINLINE i32 rx_find(u64 text, u32 flags) {
     const re = parse(source, flags);
     const body = wide => new Matcher(this, re, wide, caps, flags.includes('y')).write(`${name}_${wide ? 2 : 1}`);
     this.text.push(body(false), body(true), `static NOINLINE int ${name}(u64 s, u32 from) { const u32 n = SLEN(s); return !SWIDE(s) ? ${name}_1(SCHARS(s), n, from) : ${name}_2((const u16*)SCHARS(s), n, from); }`);
+    return name;
+  }
+  // u32 name(const u8 *s, u32 n) finds all matches in a text of bytes, 64 characters at once: when the expression takes runs of some characters or single ones
+  every(source, flags) {
+    const x = flags.includes('y') ? null : runs(parse(source, flags).ast);
+    if (!x) return RX_NONE;
+    const r = x.r.filter(y => y[0] < 256).map(([ a, b ]) => [ a, Math.min(b, 255) ]), key = JSON.stringify([ r, x.least ]);
+    let name = this.runs.get(key);
+    if (name) return name;
+    const vector = k => among(r, `RX_V1(s + i + ${k * 16})`);
+    name = vector(0).cost > 8 ? RX_NONE : 'rx_every' + this.runs.size;
+    this.runs.set(key, name);
+    // up to the first one 16 characters at a time: many texts are short, or have none
+    if (name !== RX_NONE) this.text.push(`static NOINLINE u32 ${name}(const u8 *s, u32 n) {
+u32 i = 0, k = 0;
+#if RX_VECTOR
+for (;; i += 16) {
+if (i >= n) return 0;
+const u64 m = RX_MASK(${vector(0).code});
+if (m) { i += (u32)__builtin_ctzll(m) / RX_LANE; break; }
+}
+#endif
+${x.least ? 'u64 in = 0;\n' : ''}for (; i < n; i += 64) {
+#if RX_VECTOR
+u64 m = RX_MASKS(${[ 0, 1, 2, 3 ].map(k => vector(k).code).join(', ')});
+#else
+u64 m = 0;
+for (u32 j = 0; j < 64 && j < n - i; j++) m |= (u64)!!${this.test(r, false, 's[i + j]')} << j;
+#endif
+if (n - i < 64) m &= (1ull << (n - i)) - 1;
+${x.least ? 'k = rx_put(k, i, m ^ (m << 1 | in));\nin = m >> 63;' : 'k = str_finds_put(k, i, m, 1);'}
+}
+return ${x.least ? `rx_runs(k, in, n, ${x.least})` : 'k'};
+}`);
     return name;
   }
   // int name(u64 text, u32 at, u32 n, u32 from) sees nothing but the n units from at. from and captures count from there
@@ -980,20 +1043,8 @@ class Matcher {
       // wide characters are narrowed to 0 or 255
       if (this.wide && r.some(x => x[1] > 255)) low.push([ 0, 0 ], [ 255, 255 ]);
       r = norm(low);
-      const p = share(r), v = `RX_V${this.wide ? 2 : 1}(s + base ${k < 0 ? '-' : '+'} ${Math.abs(k)})`, c = y => `RX_SET(${y})`;
-      const inv = invert(r).filter(y => y[0] < 256).map(([ a, b ]) => [ a, Math.min(b, 255) ]), not = inv.length < r.length;
-      if (not) r = inv;
-      const tests = [];
-      for (const [ a, b ] of r) {
-        // letters in both cases are one range with this bit set
-        const twice = a >> 5 === b >> 5 && r.some(y => y[0] === (a ^ 32) && y[1] === (b ^ 32));
-        if (twice && a & 32) continue;
-        const [ x, from ] = twice ? [ `RX_OR(${v}, ${c(32)})`, a + 32 ] : [ v, a ];
-        tests.push(a === b ? `RX_EQ(${x}, ${c(from)})` : `RX_MOST(RX_SUB(${x}, ${c(from)}), ${c(b - a)})`);
-      }
-      if (!tests.length) return { p: 1 };
-      const code = tests.reduce((q, t) => `RX_OR(${q}, ${t})`);
-      return { k, p, code: not ? `RX_NOT(${code})` : code, cost: tests.length };
+      const x = among(r, `RX_V${this.wide ? 2 : 1}(s + base ${k < 0 ? '-' : '+'} ${Math.abs(k)})`);
+      return x.cost ? { k, p: share(r), ...x } : { p: 1 };
     }).filter(x => x.p < 0.6 && x.cost <= 4).sort((x, y) => x.p * (8 + x.cost) - y.p * (8 + y.cost));
     if (!list.length) return { p: 1, cost: 0, code: null };
     const out = [ list[0] ];
@@ -1061,6 +1112,7 @@ static int rx_cap[256];
 #define RX_AND(a, b) _mm_and_si128(a, b)
 #define RX_NOT(a) _mm_andnot_si128(a, _mm_set1_epi8(-1))
 #define RX_MASK(a) (u32)_mm_movemask_epi8(a)
+#define RX_MASKS(a, b, c, d) ((u64)RX_MASK(a) | (u64)RX_MASK(b) << 16 | (u64)RX_MASK(c) << 32 | (u64)RX_MASK(d) << 48)
 #elif defined(__aarch64__) && !defined(__TINYC__)
 #include <arm_neon.h>
 #define RX_VECTOR 1
@@ -1075,6 +1127,11 @@ static int rx_cap[256];
 #define RX_AND(a, b) vandq_u8(a, b)
 #define RX_NOT(a) vmvnq_u8(a)
 #define RX_MASK(a) (vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(a), 4)), 0) & 0x8888888888888888ull)
+static inline __attribute__((always_inline)) u64 RX_MASKS(uint8x16_t a, uint8x16_t b, uint8x16_t c, uint8x16_t d) {
+  const uint8x16_t bit = { 1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128 };
+  a = vpaddq_u8(vpaddq_u8(vandq_u8(a, bit), vandq_u8(b, bit)), vpaddq_u8(vandq_u8(c, bit), vandq_u8(d, bit)));
+  return vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(a, a)), 0);
+}
 #endif
 #define RX_LOAD1(p) (*(const u8*)(p))
 #define RX_LOAD2(p) ({ u16 _v; memcpy(&_v, (p), 2); _v; })
@@ -1098,10 +1155,35 @@ static NOINLINE u32 rx_array(u64 s, u32 cid, u32 size, u32 kind, u32 n) {
   }
   return a;
 }
+// for expressions that take runs of some characters or single ones: finds all matches in a text of bytes
+typedef u32 (*rx_every)(const u8 *s, u32 n);
+// the bits of at are where they begin and end, counted from i
+static inline __attribute__((always_inline)) u32 rx_put(u32 k, u32 i, u64 at) {
+  if (!at) return k;
+  if (k + 66 > str_spot_room) str_spots_more(k + 66);
+  i32 *p = str_spots + k;
+  k += (u32)__builtin_popcountll(at);
+  for (; at; p += 4) for (u32 j = 0; j < 4; j++, at &= at - 1) p[j] = (i32)(i + (u32)__builtin_ctzll(at));
+  return k;
+}
+// in: the last one goes on until the end. least: shorter ones don't count
+static NOINLINE u32 rx_runs(u32 k, u64 in, u32 n, u32 least) {
+  i32 *const p = str_spots;
+  u32 r = 0;
+  if (in) p[k++] = (i32)n;
+  if (least == 1) return k / 2;
+  for (u32 i = 0; i < k; i += 2) {
+    const i32 from = p[i], to = p[i + 1];
+    p[r] = from; p[r + 1] = to;
+    r += (u32)(to - from) >= least ? 2 : 0;
+  }
+  return r / 2;
+}
 // the places of the first matches in str_spots, each with this many groups: the first is the whole match. split: only those that split takes
-static NOINLINE u32 rx_spots(rx_fn f, u64 s, u32 from, u32 most, u32 groups, int split) {
+static NOINLINE u32 rx_spots(rx_fn f, rx_every every, u64 s, u32 from, u32 most, u32 groups, int split) {
   const u32 n = SLEN(s);
   u32 count = 0, k = 0, last = 0;
+  if (every && !SWIDE(s) && !from && most == -1 && groups == 1) return every(SCHARS(s), n);
   while (count < most && from <= n && f(s, from)) {
     const u32 a = rx_cap[0], b = rx_cap[1];
     from = a == b ? b + 1 : b;
@@ -1116,42 +1198,43 @@ static NOINLINE u32 rx_spots(rx_fn f, u64 s, u32 from, u32 most, u32 groups, int
   }
   return count;
 }
-static NOINLINE u64 rx_replace(rx_fn f, u64 s, u64 to, int global, u32 groups) {
-  const int refers = str_has_unit(to, '$');
+// groups: 0 when there is no $ in the text to
+static NOINLINE u64 rx_replace(rx_fn f, rx_every every, u64 s, u64 to, int global, u32 groups) {
+  const int refers = groups && str_has_unit(to, '$');
   if (!refers) groups = 1;
-  const u32 count = rx_spots(f, s, 0, global ? -1 : 1, groups, 0);
+  const u32 count = rx_spots(f, every, s, 0, global ? -1 : 1, groups, 0);
   return count ? str_fill(s, to, count, groups * 2, refers) : s;
 }
 static NOINLINE void rx_each(rx_fn f, u64 s, int global) {
   u32 from = 0, n = SLEN(s);
   while (from <= n && f(s, from) && global) from = rx_cap[1] == rx_cap[0] ? rx_cap[1] + 1 : rx_cap[1];
 }
-static NOINLINE u32 rx_all(rx_fn f, u64 s, u32 cid, u32 size, u32 kind) {
-  const u32 count = rx_spots(f, s, 0, -1, 1, 0);
+static NOINLINE u32 rx_all(rx_fn f, rx_every every, u64 s, u32 cid, u32 size, u32 kind) {
+  const u32 count = rx_spots(f, every, s, 0, -1, 1, 0);
   if (!count) return 0;
   const u32 a = arr_new(cid, size, kind, 0, count | 1);
   if (count * 2 + 2 > str_spot_room) str_spots_more(count * 2 + 2);
   str_parts(a, s, count, str_spots[0], str_spots + 1);
   return a;
 }
-static NOINLINE u32 rx_split(rx_fn f, u64 s, u32 cid, u32 size, u32 kind, u32 groups) {
+static NOINLINE u32 rx_split(rx_fn f, rx_every every, u64 s, u32 cid, u32 size, u32 kind, u32 groups) {
   const u32 n = SLEN(s);
   if (!n && f(s, 0)) return arr_new(cid, size, kind, 0, 1);
-  const u32 count = n ? rx_spots(f, s, 0, -1, groups, 1) : 0, all = count * groups + 1;
-  const u32 a = arr_new(cid, size, kind, 0, all | 1), e = ELS(a);
+  const u32 count = n ? rx_spots(f, every, s, 0, -1, groups, 1) : 0, parts = count * groups + 1;
+  const u32 a = arr_new(cid, size, kind, 0, parts | 1), e = ELS(a);
   if (groups == 1) {
-    if (all * 2 > str_spot_room) str_spots_more(all * 2);
-    str_spots[all * 2 - 2] = (i32)n;
-    str_parts(a, s, all, 0, str_spots);
+    if (parts * 2 > str_spot_room) str_spots_more(parts * 2);
+    str_spots[parts * 2 - 2] = (i32)n;
+    str_parts(a, s, parts, 0, str_spots);
     return a;
   }
   const i32 *p = str_spots;
-  for (u32 k = 0, i = 0, at = 0; k < all; k++) {
-    const u64 x = i ? p[i * 2] < 0 ? JV_UNDEFINED_BITS : str_sub(s, p[i * 2], p[i * 2 + 1]) : str_sub(s, at, k + 1 < all ? (u32)p[0] : n);
+  for (u32 k = 0, i = 0, at = 0; k < parts; k++) {
+    const u64 x = i ? p[i * 2] < 0 ? JV_UNDEFINED_BITS : str_sub(s, p[i * 2], p[i * 2 + 1]) : str_sub(s, at, k + 1 < parts ? (u32)p[0] : n);
     M(Raw8, e, 8 + k * 8) = x; WBA(a, e, 8 + k * 8);
-    if (++i == groups && k + 1 < all) { at = p[1]; p += groups * 2; i = 0; }
+    if (++i == groups && k + 1 < parts) { at = p[1]; p += groups * 2; i = 0; }
   }
-  LEN(a) = all;
+  LEN(a) = parts;
   return a;
 }
 `;
