@@ -10,7 +10,7 @@ import { TYPES } from '../types.js';
 import { C, packedList } from './c.js';
 import { single } from '../library/annotations.js';
 import { BLOCK, boxOf, wordOf } from '../bigint.js';
-import typedHeap, { boxBits, hex, UNDEF_NUM, EL, ELS_TAG, INTS, GAPS, OLD, PUSH_SUM } from './heap.js';
+import typedHeap, { boxBits, hex, UNDEF_NUM, EL, ELS_TAG, INTS, GAPS, OLD, PUSH_SUM, KEEP } from './heap.js';
 import { emitNative, finding, rejoin } from './natives.js';
 import { told } from './told.js';
 import intrinsics, { repOf } from './intrinsics.js';
@@ -389,6 +389,7 @@ export class Emitter {
     throw new Error(`${rep} to ${to}`);
   }
 
+  needs(text) { if (!this.extra.some(x => x.text === text)) this.extra.push({ text }); }
   allocator(c) {
     let f = this.allocs.get(c);
     if (f) return f;
@@ -1140,6 +1141,8 @@ export class Body {
       if (i.op === 'rt' && i.x.name === 'coercible') return !this.early.get(i)?.runs;
       if (isIter(i)) return this.iterQuiet(i);
       if (this.c.ssa.none.has(i) || this.resized(i) || i.op === 'rt' && i.x.name === 'gap') return true;
+      // nothing that was there changes
+      if (this.makes(i)) return i.op.endsWith('env') || isTyped(this.av(i).o[0]);
       switch (i.op) {
         case 'call': {
           const of = this.computes(i);
@@ -1199,7 +1202,7 @@ export class Body {
       for (const b of set) size += b.ins.length;
       const hope = !!around?.hope || [ ...list.values() ].some(x => x.hope);
       const checks = hope || [ ...set ].some(b => b.ins.some(i => this.v.vals[i.id] && (/^[gs]etelem$/.test(i.op) ? !this.inRange(i) : this.countedOver(i) || i.op === 'callm' && this.bytesOf(i))));
-      const region = { header: h, set, own: list, list: around ? new Map([ ...around.list, ...list ]) : list, around, twice: around ? around.twice : checks && size < 400, hope };
+      const region = { header: h, set, own: list, list: around ? new Map([ ...around.list, ...list ]) : list, around, twice: around ? around.twice : checks && size < 400, hope, keeps: [ ...set ].some(b => b.ins.some(i => this.v.vals[i.id] && this.allocates(i))) };
       for (const b of set) this.views.set(b, region);
     }
     // what gets longer or shorter, also by stores to what has no view
@@ -1210,6 +1213,25 @@ export class Body {
       if (own && !less) own.c = 'c' + own.n.slice(1);
       for (const x of [ ...own ? [ own ] : [], ...this.others(of ?? i.a[0], i) ]) { x.grows = true; x.m = null; if (less) x.shrinks = true; }
     }
+  }
+  // something new, without running any code of the program
+  makes(i) { return /^(object|array|closure|regexp|(new|make|copy)env)$/.test(i.op) || i.op === 'rt' && i.x.name === 'room'; }
+  // whether the collector may run meanwhile
+  allocates(i) {
+    if (this.makes(i) || this.resized(i)) return true;
+    if (i.op === 'setelem') return !this.inRange(i);
+    return /^(bin|un|call|callm|rt)$/.test(i.op) && [ i, ...i.a ].some(x => (this.av(x)?.f & (S | BIG | O)) !== 0);
+  }
+  // while a loop runs, C may only have an address in a list's elements: the collector finds the list by it, but not when it's the one behind the last
+  alive(from, to) {
+    let s = '';
+    for (let r = this.views.get(from); r && !r.set.has(to); r = r.around) if (r.keeps) for (const x of r.own.keys()) {
+      const v = this.baseVal(x);
+      if (this.layout.isConst(v.av)) continue;
+      this.em.needs(KEEP);
+      s += `KEEP(${v.rep === 'ref' ? v.code : this.em.conv(v, 'box')}); `;
+    }
+    return s;
   }
   // the known list that i makes longer or shorter, when it does nothing else
   resized(i) {
@@ -2290,7 +2312,7 @@ export class Body {
     this.line('{');
     if (rep === 'ti' && v.rep === 'i64' && !this.whole(v.av)) {
       const x = this.temp('i64', v.code);
-      if (!this.em.extra.some(x => x.text === PUSH_SUM)) this.em.extra.push({ text: PUSH_SUM });
+      this.em.needs(PUSH_SUM);
       this.line(`if (LIKELY(${x} == (int)${x} && ${n} < ${c})) { ${end} = BI((int)${x}); LEN(${obj}) = ++${n}; } else { arr_push_sum(${obj}, ${x}); ${n} = LEN(${obj}); ${reload} }`);
     } else {
       const s = this.temp(CTYPE[rep], this.em.conv(v, rep, told(g))), els = `(u32)(${p} - 8 - (char*)MEM)`;
@@ -3050,7 +3072,7 @@ export class Body {
     const { preds } = to;
     const k = preds.findIndex((p, n) => p === from && this.v.edges[to.first + n]);
     const moves = [];
-    let first = this.joined(to, k);
+    let first = this.joined(to, k) + this.alive(from, to);
     for (const p of to.phis) {
       if (!this.used.has(p) || this.isConst(p) || this.rep(p) === 'x' || this.homes?.has(p)) continue;
       const src = p.a[k];

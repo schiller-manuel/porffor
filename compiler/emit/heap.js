@@ -22,6 +22,12 @@ export const PUSH_SUM = `static PORF_COLD void arr_push_sum(u32 a, i64 x) {
   if (x != (int)x && ELKIND(e) & INTS) ELKIND(e) &= ~INTS;
   LEN(a) = n + 1;
 }`;
+// what x is in isn't freed before this
+export const KEEP = `#if PORF_GC_ENABLED && !defined(__TINYC__)
+#define KEEP(x) __asm__ volatile("" : : "r"(x))
+#else
+#define KEEP(x) ((void)0)
+#endif`;
 
 const tag = type => 0xFFF8000000000000n | BigInt(type) << 43n;
 export const boxBits = (type, payload = 0) => tag(type) | BigInt(payload >>> 0);
