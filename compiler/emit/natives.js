@@ -846,6 +846,9 @@ static NOINLINE u64 tx_swap(u64 s, u32 from, u32 to, u64 v) {
   tx_put(p, wide, from + k, s, to, n);
   return STR_B(p, wide);
 }`;
+// the character at i, and how many units that has
+const POINT = `static inline u64 tx_point(u64 s, u32 i) { return LIKELY(!SWIDE(s)) ? STR_B(porf_char_str(SCHARS(s)[i]), 0) : str_point_at(s, i); }
+static inline i32 tx_points(u64 s, u32 i) { return LIKELY(!SWIDE(s)) ? 1 : (i32)str_points(s, i); }`;
 const text = b => { if (!b.em.extra.some(x => x.text === TEXT)) b.em.extra.push({ text: TEXT }); };
 export const finding = {
   __proto__: null,
@@ -854,6 +857,8 @@ export const finding = {
   'regex.group': (b, [ , s, k ], av) => { const n = constOf(k.av).v; return { rep: 'box', code: av.f === S ? `str_sub(${b.str(s)}, rx_cap[${n * 2}], rx_cap[${n * 2 + 1}])` : `rx_group(${b.str(s)}, ${n})`, effect: true }; },
   'text.index': (b, [ s, t, from ]) => ({ rep: 'i32', code: `str_index(${b.str(s)}, ${b.str(t)}, ${b.index(from)})`, effect: true }),
   'text.sub': (b, [ s, from, to ]) => ({ rep: 'box', code: `str_sub(${b.str(s)}, ${b.index(from)}, ${b.index(to)})`, effect: true }),
+  'text.point': (b, [ s, at ]) => { b.em.needs(POINT); return { rep: 'box', code: `tx_point(${b.str(s)}, ${b.index(at)})`, effect: true }; },
+  'text.points': (b, [ s, at ]) => { b.em.needs(POINT); return { rep: 'i32', code: `tx_points(${b.str(s)}, ${b.index(at)})`, effect: true }; },
   'text.add': (b, [ o, s, t, from, to ]) => { text(b); return { rep: 'box', code: `tx_add(${b.str(o)}, ${b.str(s)}, ${b.str(t)}, ${b.index(from)}, ${b.index(to)})`, effect: true }; },
   'text.put': (b, [ s, from, to, v ]) => { text(b); return { rep: 'box', code: `tx_swap(${b.str(s)}, ${b.index(from)}, ${b.index(to)}, ${b.str(v)})`, effect: true }; }
 };

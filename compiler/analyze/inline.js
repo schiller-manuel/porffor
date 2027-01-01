@@ -153,16 +153,21 @@ const FROM = {
   'Map.groupBy': () => '(x, f) { const r = new this(); let i = 0; for (const v of x) { const k = f(v, i++), l = r.get(k); if (l) l.push(v); else r.set(k, [ v ]); } return r; }'
 };
 for (const x of TYPED) FROM[x + ' typed'] = () => converted;
-// what goes over a list, map or set is an object like those of the program, with a function for each step. $name: a field only these know
+// what goes over a list, map, set or text is an object like those of the program, with a function for each step. $name: a field only these know
+const TEXT = 'String.prototype.Symbol.iterator';
 const GOES = {
+  [TEXT]: 'Porffor.text.point(s, i)',
   'Array.prototype.values': 'AT(l, i)', 'Array.prototype.keys': 'i', 'Array.prototype.entries': '[ i, AT(l, i) ]',
   'Map.prototype.keys': 'KEY(m, i)', 'Map.prototype.values': 'VALUE(m, i)', 'Map.prototype.entries': '[ KEY(m, i), VALUE(m, i) ]',
   'Set.prototype.values': 'KEY(m, i)', 'Set.prototype.entries': '[ KEY(m, i), KEY(m, i) ]'
 };
 const ended = '{ this.$at = -1; return { value: undefined, done: true }; }';
 for (const k in GOES) {
-  const gives = `this.$at = i + 1 | 0; return { value: ${GOES[k]}, done: false };`;
-  if (k[0] === 'A') {
+  const gives = `this.$at = i + ${k === TEXT ? 'Porffor.text.points(s, i)' : '1'} | 0; return { value: ${GOES[k]}, done: false };`;
+  if (k === TEXT) {
+    FROM[k] = () => '() { return { $text: this, $at: 0 }; }';
+    FROM[k + ' next'] = () => `() { const s = this.$text, i = this.$at; if (i < 0 || i >= s.length) ${ended} ${gives} }`;
+  } else if (k[0] === 'A') {
     FROM[k] = () => '() { return { $list: this, $at: 0 }; }';
     FROM[k + ' next'] = () => `() { const l = this.$list, i = this.$at; if (i < 0 || i >= l.length) ${ended} ${gives} }`;
   } else {
@@ -241,6 +246,7 @@ export const covers = (a, name, thisv, args) => {
     const how = args.length > 1 && replaces(a, name.slice(17), thisv, args);
     return how && `${name} ${how}`;
   }
+  if (name === TEXT) return thisv.f === S && !thisv.o.length && a.plainIterators();
   if (name.startsWith('Array.prototype.')) {
     const key = name.slice(16);
     if (goes(name)) return !thisv.f && thisv.o.length > 0 && typed(thisv, [ 'array' ]) && a.plainIterators();
