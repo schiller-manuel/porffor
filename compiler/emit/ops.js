@@ -938,6 +938,7 @@ export default B => {
       if (x.op === 'rt' && x.x.name === 'getiter' && !this.placed(x.a[0]) && !this.placed(x)) for (const [ n, t ] of this.moreVars ?? []) if (/^i[a-z](\d+)/.exec(n)?.[1] === String(x.id)) keep.push([ n, t ]);
     }
     for (const x of this.grownOf(live)) if (this.measured(x)) keep.push([ `g${x.id}`, 'u64' ]);
+    for (const x of this.keyVars(live)) if (this.moreVars?.has(x)) keep.push([ x, 'u32' ]);
     const apart = this.goingOn(i).filter(p => p.kept);
     for (const { name, kept } of apart) {
       this.line(`${kept} = ${this.em.keepFrame()}(${kept}, &${name}, sizeof(${name}));`);

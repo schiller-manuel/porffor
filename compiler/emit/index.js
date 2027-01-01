@@ -1940,6 +1940,8 @@ export class Body {
     if (!this.isConst(i.a[0]) && this.hit(i.a[0])) return this.ofHit(i);
     let o = this.receiver(i, !isPrivate(key));
     if (isBot(o.av)) return;
+    const count = i.a[0].op === 'forinkeys' && key === 'length' ? this.keyCountOf(i.a[0]) : null;
+    if (count !== null) return this.assign(i, { av: constAV(count), rep: 'i32', code: String(count) });
     const view = this.asksCount(i) ? this.countedBy(i) : null;
     if (view && !view.bytes && (this.clean || !view.kind && !o.av.f)) {
       if (this.clean && !this.clean.steady && (view.kind || o.av.f)) this.line(`if (UNLIKELY(!${view.n})) ${this.fall(i)}`);
@@ -2083,7 +2085,11 @@ export class Body {
     if (sym) return this.getprop(i, symbolName(sym));
     const view = this.viewOf(i);
     if (view?.kind) return this.viewed(i, view);
-    if (i.a[0].op === 'forinkeys' && this.moreVars?.has(`fi${i.a[0].id}`)) this.line(`fi${i.a[0].id} = (u32)${this.index(this.val(i.a[1]))};`);
+    if (i.a[0].op === 'forinkeys') {
+      const { id } = i.a[0], at = `(u32)${this.index(this.val(i.a[1]))}`;
+      if (this.moreVars?.has(`fi${id}`)) this.line(`fi${id} = ${at};`);
+      if (this.moreVars?.has(`kp${id}`)) this.line(`kp${id} = kb${id} + ${at};`);
+    }
     const own = !view && this.used.has(i) && !this.known(i) && !(this.fast && this.v.checks.has(i)) && !this.appendOf(i) ? this.loopKey(i.a[0], i.a[1], false) : null;
     if (own) {
       this.line(`if (${own.test}) {`);
@@ -2204,6 +2210,8 @@ export class Body {
       const array = (o, arrays) => this.byKey(k, k => this.element(i, o, k, arrays),
         k => (k.av.f & ~(NIL | BOOL)) === 0 && !k.av.o.length && arrays.every(x => isBot(x.extra.av)) ? none() : any(o));
       const object = o => {
+        const at = this.keysAt(i.a[1], i.a[0], o.av.o);
+        if (at) return this.eachKey(at, ({ name, classes }) => this.dispatch(classes, o.code, c => this.source(c, name, o.code), (v, l) => this.found(i, v, l, o, v => this.assign(i, v))));
         const names = o.av.o.map(x => this.a.namesOf(x, k.av));
         if (names.includes(null) || new Set(names.flat()).size > 8 && o.av.o.every(x => x.whole)) return any(o);
         const all = [ ...new Set(names.flat()) ];
@@ -2386,6 +2394,8 @@ export class Body {
         this.line('}');
       }, any);
       const object = list => {
+        const at = this.keysAt(i.a[1], i.a[0], list);
+        if (at) return this.eachKey(at, ({ name, classes }) => this.setprop(i, name, v, { ...o, av: withFlags(o.av, 0, classes) }));
         const to = { ...o, av: withFlags(o.av, 0, list) }, names = this.a.keyStrings(k.av) && [ ...new Set(this.a.keyStrings(k.av)) ];
         if (!names) return any();
         if (names.length === 1) return this.setprop(i, names[0], v, to);
@@ -3515,6 +3525,7 @@ export class Body {
         const s = this.em.conv(this.val(x), 'box');
         slots.push(this.measured(x) ? `g${x.id}` : `(ISSTR(${s}) ? SLEN(${s}) : 0xffffffffull)`);
       }
+      for (const x of this.keyVars(e.live)) slots.push(this.moreVars?.has(x) ? `(u64)${x}` : '0');
       for (const g of this.slow.openIters(e)) for (const [ type, code ] of this.openAt(g, e)) slots.push(bits({ rep: WORDS[type], code }));
       if (this.triesAt(e.i).length) for (const [ code, rep ] of this.inMemory()) slots.push(bits({ rep, code }));
       this.leaveFor(n, e, slots);
@@ -3557,6 +3568,7 @@ export class Body {
         s += ` v${x.id} = ${this.wide(x) ? `porf_unpack(${given})` : this.char(x) ? this.charOf(given) : this.sliced(x) ? this.sliceOf(given) : unbits(this.rep(x), given)};`;
       }
       for (const x of this.grownOf(e.live)) s += ` g${x.id} = L[${at++}];`;
+      for (const x of this.keyVars(e.live)) { if (this.moreVars?.has(x)) s += ` ${x} = (u32)L[${at}];`; at++; }
       for (const g of this.openIters(e)) for (const [ type, name ] of this.openVars(g, e)) s += type in WORDS ? ` ${name} = ${unbits(WORDS[type], `L[${at++}]`)};` : ` memcpy(&${name}, (const void*)(uintptr_t)L[${at++}], sizeof(${name}));`;
       // the handlers it comes from are used
       for (const k of this.handlers?.get(e.i.b) ?? []) (this.f.handled ??= new Set()).add(k);

@@ -843,10 +843,12 @@ export default (Body, Emitter) => {
     let shape = null;
     if (v.av.f & O || v.av.o.some(x => !isTyped(x))) (this.moreVars ??= new Map()).set(shape = `fs${i.id}`, 'u32').set(`fi${i.id}`, 'u32');
     const ownKeys = c => ({ text: String(c.id), v: this.a.keysOf(c) });
+    if (v.av.o.some(x => this.keysHave(x))) (this.moreVars ??= new Map()).set(`kb${i.id}`, 'u32').set(`kp${i.id}`, 'u32');
+    const numbered = ([ c ]) => { if (this.keysHave(c)) this.line(`kb${i.id} = ${em.keysFrom(c)};`); };
     // in a loop around it the object before this one can have been an unknown one
     const known = write => o => { if (shape) this.line(`${shape} = 0;`); write(o); };
     // no array has a layout then
-    if (!isTyped(cls)) return this.split(v, known(o => this.dispatch(o.av.o, o.code, ownKeys, keys => this.give(i, { type: 'ArrayExpression', elements: keys.map(literal) }))),
+    if (!isTyped(cls)) return this.split(v, known(o => this.dispatch(o.av.o, o.code, ownKeys, (keys, c) => { numbered(c); this.give(i, { type: 'ArrayExpression', elements: keys.map(literal) }); })),
       v => this.keysMemo(v, shape, l => this.assign(i, { av: OBJECT, rep: 'box', code: `(${ARRAY_B} | (u64)${l})` }), v => { const l = this.keysOf(v, shape); this.assign(i, l); return `(u32)${l.code}`; }));
     const rep = em.rep(cls.elem), set = code => this.set(i, code);
     const list = keys => {
@@ -862,8 +864,8 @@ export default (Body, Emitter) => {
       return `v${i.id}`;
     };
     if (isBot(cls.elem.av)) return set(list([]));
-    this.split(v, known(o => this.dispatch(o.av.o, o.code, c => c.kind === 'array' ? { text: 'a', v: null } : ownKeys(c), keys => {
-      if (keys) return set(list(keys));
+    this.split(v, known(o => this.dispatch(o.av.o, o.code, c => c.kind === 'array' ? { text: 'a', v: null } : ownKeys(c), (keys, c) => {
+      if (keys) { numbered(c); return set(list(keys)); }
       const n = this.temp('u32', `LEN(${o.code})`), k = 'x' + this.temps++;
       set(`arr_new(${cls.cid}, ${cls.size}, ${KIND[rep]}, ${n}, ${n} + 2)`);
       // the list can be old before its last texts are made
@@ -872,6 +874,53 @@ export default (Body, Emitter) => {
       if (!(v.av.f & (S | O)) && !v.av.o.length && this.a.primitiveProto(v.av.f).every(p => this.a.keysOf(p)?.length === 0)) return set(list([]));
       this.keysMemo(v, shape, set, copy);
     });
+  };
+  // whether its keys are known, and which is which by number
+  B.keysHave = function (cls) { return isTyped(cls) && cls.kind !== 'array' && this.a.keysOf(cls) !== null; };
+  // the number of the first of them, the others follow
+  E.keysFrom = function (cls) {
+    const all = this.keyNumbers ??= new Map();
+    if (!all.has(cls)) { all.set(cls, this.keyCount ??= 1); this.keyCount += this.a.keysOf(cls).length; }
+    return all.get(cls);
+  };
+  // how many there are, null when that isn't the same for all
+  B.keyCountOf = function (list) {
+    const { f, o } = this.av(list.a[0]), n = !f && o.length && o.every(x => this.keysHave(x)) ? new Set(o.map(x => this.a.keysOf(x).length)) : [];
+    return n.size === 1 ? [ ...n ][0] : null;
+  };
+  // for o[k] with k from for in over objects with known keys: the names k can be, where o can be one of these classes then, and the numbers that say so
+  B.keysAt = function (k, of, classes) {
+    const loop = loopOf(k);
+    if (!loop || !this.moreVars?.has(`kp${loop.id}`)) return null;
+    const from = this.av(loop.a[0]), same = !!of && origin(loop.a[0]) === origin(of), list = same ? classes : from.o, out = new Map();
+    if (!same && from.f & ~NIL || !list.every(x => this.keysHave(x))) return null;
+    for (const c of list) {
+      const first = this.em.keysFrom(c);
+      this.a.keysOf(c).forEach((name, n) => {
+        const key = same ? `${c.id} ${name}` : name, e = out.get(key);
+        if (e) e.numbers.push(first + n); else out.set(key, { name, classes: same ? [ c ] : classes, numbers: [ first + n ] });
+      });
+    }
+    return { at: `kp${loop.id}`, list: [ ...out.values() ] };
+  };
+  B.eachKey = function ({ at, list }, write) {
+    if (list.length === 1) return write(list[0]);
+    this.line(`switch (${at}) {`);
+    for (const e of list) {
+      this.line(`${e.numbers.map(n => `case ${n}:`).join(' ')} {`);
+      write(e);
+      this.line('break; }');
+    }
+    this.line('default: __builtin_unreachable(); }');
+  };
+  // what loops over keys go on with somewhere else
+  B.keyVars = function (live) {
+    const out = new Set();
+    for (const x of live) {
+      const loop = x.op === 'forinkeys' ? x : loopOf(x);
+      if (loop) out.add('kb' + loop.id).add('kp' + loop.id);
+    }
+    return [ ...out ];
   };
   // the same each time for a shape, until the next collection
   B.keysMemo = function (v, shape, found, make) {
