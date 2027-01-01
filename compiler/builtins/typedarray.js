@@ -386,6 +386,27 @@ export const __Porffor_typedArray_view = (t: i32, bufferPtr: i32, offset: i32, l
   return Porffor.as(ta, t);
 };
 
+// from start up to end of one that has nothing of its own, 0 when there is more to ask
+export const __Porffor_typedArray_part = (t: i32, bpe: i32, ta: i32, start: f64, end: f64): i32 => {
+  const epoch: i32 = __Porffor_object_icEpoch() + 1;
+  let part: i32 = 0;
+  Porffor.c\`{
+    const i32* const of = (const i32*)(MEM + (u32)\${ta});
+    // see speciesKnown
+    const u32* const e = porf_species[\${t}];
+    const f64 i = \${start}, last = \${end};
+    // a length means it can't get shorter and isn't immutable
+    if (of[3] == 0 && i >= 0 && i <= last && last <= (f64)of[0] && !PORF_VIEW_GONE((u32)\${ta}) && e[0] == (u32)\${epoch} && *(const jsbits*)(MEM + e[1]) == (JV_PATTERN | 6ull << 43 | e[2])) {
+      const i32 off = (i32)i * \${bpe}, n = (i32)last - (i32)i, data = of[1] + off, at = of[2] + off;
+      const u32 p = PORF_ROOM(16u) ? PORF_SMALL(16u, (u32)\${t}) : porf_alloc(16u, (u32)\${t});
+      i32* const to = (i32*)(MEM + p);
+      to[0] = n; to[1] = data; to[2] = at; to[3] = 0;
+      \${part} = (i32)p;
+    }
+  }\`;
+  return part;
+};
+
 export const __Porffor_typedArray_speciesCreate = (exemplar: any, a: any, b: any, c: any): any => {
   const t: i32 = Porffor.type(exemplar);
   const plain: boolean = __Porffor_object_underlyingPtr(exemplar) == 0;
@@ -941,28 +962,9 @@ export const __TypedArray_prototype_subarray = function (this: any, start: any, 
 
   const t: i32 = Porffor.type(this);
   if (Porffor.fastAnd(Porffor.type(start) == Porffor.TYPES.number, Porffor.fastOr(Porffor.type(end) == Porffor.TYPES.number, Porffor.type(end) == Porffor.TYPES.undefined))) {
-    const viewFrom: f64 = start;
-    const viewTo: f64 = end;
-    const viewSelf: i32 = Porffor.IR.ptr(this);
-    const viewOpen: i32 = Porffor.type(end) == Porffor.TYPES.undefined ? 1 : 0;
-    const viewBpe: i32 = __Porffor_typedArray_bpe(t);
-    let viewLen: i32 = -1;
-    let viewAt: i32 = 0;
-    let viewBuffer: i32 = 0;
-    Porffor.c\`{
-      const i32* const ta = (const i32*)(MEM + (u32)\${viewSelf});
-      const i32 n = ta[0];
-      \${viewBuffer} = ta[1] - ta[2] - 4;
-      const i32* const b = (const i32*)(MEM + (u32)\${viewBuffer});
-      // not length-tracking, detached, resizable or immutable, and in bounds
-      const f64 last = \${viewOpen} ? (f64)n : \${viewTo};
-      if (n >= 0 && b[0] >= 0 && (b[1] & 0x7fffffff) == 0x7fffffff && \${viewFrom} >= 0 && \${viewFrom} <= last && last <= (f64)n) {
-        const i32 i = (i32)\${viewFrom};
-        \${viewLen} = (i32)last - i;
-        \${viewAt} = ta[2] + i * \${viewBpe};
-      }
-    }\`;
-    if (viewLen >= 0) if (Porffor.fastAnd(__Porffor_object_speciesKnown(t), __Porffor_object_underlyingPtr(this) == 0)) return __Porffor_typedArray_view(t, viewBuffer, viewAt, viewLen);
+    const last: f64 = Porffor.type(end) == Porffor.TYPES.undefined ? Porffor.IR.loadI32(this, 0) : end;
+    const part: i32 = __Porffor_typedArray_part(t, __Porffor_typedArray_bpe(t), Porffor.IR.ptr(this), start, last);
+    if (part != 0) return Porffor.as(part, t);
   }
 
   const srcLength: i32 = __Porffor_typedArray_length(this);
