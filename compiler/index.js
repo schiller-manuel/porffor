@@ -326,7 +326,7 @@ export default (code, module = Prefs.module, opts = {}) => {
         profileHash = hashId(fs.readFileSync(profile, 'latin1'));
         compilerArgs.push(`-fprofile-instr-use=${profile}`, '-Wno-profile-instr-unprofiled', '-Wno-profile-instr-out-of-date');
         const counts = execSync(`${profdata} show --all-functions --counts --detailed-summary ${profile}`, { encoding: 'utf8', maxBuffer: 2 ** 30 });
-        const least = +counts.match(/count >= (\d+) account for 99.9%/)[1];
+        const least = +counts.match(/count >= (\d+) account for 99\.9(?:%| percentage)/)[1];
         for (const [ , name, first, rest ] of counts.matchAll(/^  (\w+):\n.*\n.*\n    Function count: (\d+)\n    Block counts: \[(.*)\]/gm))
           if (first < least && rest.split(', ').every(x => x < least)) cold.add(name);
       }
