@@ -683,9 +683,11 @@ export default (Body, Emitter) => {
   };
   B.genericThisValue = function (v) { return this.receiverValue(v.av); };
   B.genericReturn = function (v) {
-    const code = v.rep === 'x' ? 'JV_UNDEFINED_BITS' : this.em.conv(v, 'box');
-    if (!this.c.sig.constructs) return this.line(`return ${unpacked(code)};`);
-    this.line(`return porf_jv_is(tnewtarget, 0) ? ${unpacked(code)} : porf_ctor_ret(${unpacked(code)}, tthis);`);
+    const code = v.rep === 'x' ? 'JV_UNDEFINED_BITS' : this.em.conv(v, 'box'), value = unpacked(code), { f, o } = v.av;
+    if (!this.c.sig.constructs) return this.line(`return ${value};`);
+    // new gives what it made unless this is an object
+    const made = !(f & O) && !o.length && /^\w+$/.test(code) ? 'tthis' : !(f & ~O) && (f || o.length) ? value : `porf_ctor_ret(${value}, tthis)`;
+    this.line(`return ${this.c.fn.cls ? made : `porf_jv_is(tnewtarget, 0) ? ${value} : ${made}`};`);
   };
   B.genericGlobal = function (i) {
     const name = i.x.name ?? i.x;

@@ -265,6 +265,23 @@ export const __Porffor_object_shapeHashSlot = (shape: i32, hash: i32, flags: i32
   return __Porffor_object_hashAvalanche(hash ^ (shape << 16) ^ (flags << 8)) & (shapeHashCap - 1);
 };
 
+// an object with a prototype, whose root shape this is
+export const __Porffor_object_newRooted = (proto: any, shape: i32, capacity: i32): object => {
+  const root: i32 = shapeTable + shape * 24;
+  const outgrew: i32 = Porffor.IR.loadU8(root, 21);
+  if (outgrew != 0) Porffor.IR.storeU8(root, 21, outgrew - 1);
+  let room: i32 = Porffor.IR.loadU8(root, 23);
+  if (room < capacity) {
+    room = capacity;
+    Porffor.IR.storeU8(root, 23, room);
+  }
+  const obj: object = __Porffor_object_new(room);
+  Porffor.IR.storeU16(obj, 6, shape);
+  Porffor.IR.storeI32(obj, 8, proto);
+  Porffor.IR.storeU8(obj, 5, Porffor.TYPES.object);
+  return obj;
+};
+
 // at: a site's cache, the last prototype and its root shape
 export const __Porffor_object_newFrom = (proto: any, capacity: i32, at: i32): object => {
   if (Porffor.type(proto) == Porffor.TYPES.object) {
@@ -279,21 +296,7 @@ export const __Porffor_object_newFrom = (proto: any, capacity: i32, at: i32): ob
         Porffor.IR.storeI32(at, 4, shape);
       }
     }
-    if (shape != 0) {
-      const root: i32 = shapeTable + shape * 24;
-      const outgrew: i32 = Porffor.IR.loadU8(root, 21);
-      if (outgrew != 0) Porffor.IR.storeU8(root, 21, outgrew - 1);
-      let room: i32 = Porffor.IR.loadU8(root, 23);
-      if (room < capacity) {
-        room = capacity;
-        Porffor.IR.storeU8(root, 23, room);
-      }
-      const obj: object = __Porffor_object_new(room);
-      Porffor.IR.storeU16(obj, 6, shape);
-      Porffor.IR.storeI32(obj, 8, proto);
-      Porffor.IR.storeU8(obj, 5, Porffor.TYPES.object);
-      return obj;
-    }
+    if (shape != 0) return __Porffor_object_newRooted(proto, shape, capacity);
   }
 
   const obj: object = __Porffor_object_new(capacity);

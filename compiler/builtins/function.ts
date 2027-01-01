@@ -121,6 +121,29 @@ export const __Porffor_function_makes = (f: any): i32 => {
   return __Porffor_funcLut_makes(f);
 };
 
+// what new gives f, undefined when f makes its own. porf_new only asks for functions it keeps nothing of
+export const __Porffor_function_madeFor = (f: any): any => {
+  if (!ecma262.IsConstructor(f)) throw new TypeError('value is not a constructor');
+  if (__Porffor_function_makes(f)) return undefined;
+
+  const proto: any = f.prototype;
+  if (Porffor.type(proto) == Porffor.TYPES.object) if (Porffor.IR.ptr(proto) != 0) {
+    const root: i32 = __Porffor_object_shapeTransition(2, proto, Porffor.IR.ptr(proto), 0);
+    if (root != 0) {
+      const own: any = __Porffor_object_underlying(f);
+      if (Porffor.IR.loadU16(own, 6) != 0) {
+        const at: i32 = __Porffor_object_find(own, 'prototype', __Porffor_object_hash('prototype')) - 1;
+        Porffor.c`porf_maker_keep(porf_jv_ptr(${f}), porf_jv_ptr(${own}), (u32)${at}, (u32)${root});`;
+      }
+      return __Porffor_object_newRooted(proto, root, 4);
+    }
+  }
+
+  const obj: object = __Porffor_object_new(4);
+  if (Porffor.object.isObject(proto)) __Porffor_object_setPrototype(obj, proto);
+  return obj;
+};
+
 // functions are bound to one of these, only constructors to the second. calls with few arguments don't get here
 export const __Porffor_function_boundCall = (_env: i32, ...args: any[]): any =>
   Porffor.call(__Porffor_function_held(_env, 0), __Porffor_function_boundArgs(_env, args), __Porffor_function_held(_env, 1), undefined);

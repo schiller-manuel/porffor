@@ -303,6 +303,61 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `${st}PORF_NOINLINE PORF_CC jsv
     return out;
   };
 
+  // new of a function only known when it runs, with the signature of thunks. porf_makers keeps by the function's record which
+  // one it is, where its own object of that shape has its prototype, and the root shape of what it makes with that one
+  const madeFor = funcByName.get('__Porffor_function_madeFor');
+  const news = f => !!madeFor && f.constr && !f.internal && !f.bound && dynRegThunk(f) && hasParam(f, '#newtarget');
+  const dynNewParams = [ 'u64 fn', 'jsval argc', ...dynRegs() ].join(', ');
+  const dynNewDecls = () => !madeFor ? '' : `typedef struct { u32 fn, prototype, root; u16 shape, at; } porf_maker;
+${split ? 'PORF_HIDDEN extern' : 'static'} porf_maker porf_makers[1024];
+${st}void porf_maker_keep(u32 f, u32 own, u32 at, u32 root);
+${st}PORF_NOINLINE PORF_CC jsval porf_new(${dynNewParams});
+${st}PORF_NOINLINE PORF_CC jsval porf_new_slow(${dynNewParams});
+${st}jsval porf_new_list(jsval fn, i32 argc, jsbits* argv);
+${st}jsval porf_made_for(jsval fn);
+`;
+  const dynNewDefs = () => !madeFor ? '' : `${split ? 'porf_maker porf_makers[1024];\n' : ''}static const u8 porf_fnnews[] = { ${linkFuncs.map(f => news(f) ? 1 : 0).join(', ')} };
+${st}void porf_maker_keep(u32 f, u32 own, u32 at, u32 root) {
+  const u32 fn = *(const u32*)(MEM + f);
+  if (porf_fnnews[fn]) porf_makers[f >> 4 & 1023u] = (porf_maker){ fn + 1u, porf_jv_ptr((jsval){ ((const jsbits*)(MEM + *(const u32*)(MEM + own + 12u)))[at] }), root, *(const u16*)(MEM + own + 6u), (u16)at };
+}
+// the object it is given, 0 for others
+static inline PORF_ALWAYS_INLINE u32 porf_new_made(u64 fn) {
+  if (__builtin_expect(!porf_jv_is((jsval){ fn }, ${TYPES.function}), 0)) return 0;
+  const u32* const f = (const u32*)(MEM + (u32)fn);
+  const u8* const own = MEM + f[2];
+  const porf_maker* const m = &porf_makers[(u32)fn >> 4 & 1023u];
+  if (__builtin_expect(m->fn != f[0] + 1u || m->shape != *(const u16*)(own + 6) || ((const jsbits*)(MEM + *(const u32*)(own + 12)))[m->at] != porf_box_ptr(m->prototype, ${TYPES.object}).b, 0)) return 0;
+  // see __Porffor_object_newRooted
+  u8* const root = MEM + porf_shapes + m->root * 24u;
+  const u32 bytes = ((root[23] + 1u & ~1u) + 2u) << 3;
+  if (__builtin_expect(bytes > 80u || !PORF_ROOM(bytes), 0)) return 0;
+  if (__builtin_expect(root[21] != 0, 0)) root[21]--;
+  const u32 o = PORF_SMALL(bytes, ${TYPES.object});
+  u32* const made = (u32*)(MEM + o);
+  made[0] = ((bytes >> 3) - 2u) << 16;
+  made[1] = (u32)m->root << 16 | ${TYPES.object << 8}u;
+  made[2] = m->prototype;
+  made[3] = o + 16u;
+  return o;
+}
+${st}PORF_NOINLINE PORF_CC jsval porf_new(${dynNewParams}) {
+  const u32 o = porf_new_made(fn);
+  if (__builtin_expect(o != 0, 1)) PORF_TAIL(porf_new, porf_thk_of(*(const u32*)(MEM + (u32)fn))((u64)(u32)fn | argc.b << 32 | 1ull << 63, porf_box_ptr(o, ${TYPES.object}), ${dynRegs().map((_, j) => 'a' + j).join(', ')}));
+  PORF_TAIL(porf_new, porf_new_slow(fn, argc, ${dynRegs().map((_, j) => 'a' + j).join(', ')}));
+}
+${st}PORF_NOINLINE PORF_CC jsval porf_new_slow(${dynNewParams}) {
+  const jsval f = { fn }, made = ${fnSym(madeFor)}(f);
+  jsbits argv[${DYN_REGS}] = { ${dynRegs().map((_, j) => `porf_pack(a${j})`).join(', ')} };
+  return porf_call_dynamic(f, made, f, (i32)argc.b, argv);
+}
+${st}jsval porf_made_for(jsval fn) {
+  const u32 o = porf_new_made(fn.b);
+  return o != 0 ? porf_box_ptr(o, ${TYPES.object}) : ${fnSym(madeFor)}(fn);
+}
+${st}jsval porf_new_list(jsval fn, i32 argc, jsbits* argv) { return porf_call_dynamic(fn, porf_made_for(fn), fn, argc, argv); }
+`;
+
   // as the functions above, for a number of arguments only known when it runs
   const fewArgs = (argc, arg, when = '') => `  if (${when}${argc} <= ${DYN_REGS} && porf_jv_type(fn) == ${TYPES.function}) {
     const u32 rec = porf_jv_ptr(fn), idx = *(u32*)(MEM + rec);
@@ -859,7 +914,7 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
       `${st}jsval porf_call_args(jsval fn, jsval thisv, i32 argc, const jsbits* argv);\n`,
       `${st}jsval porf_call_lead(jsval fn, jsval thisv, jsval newtv, i32 k, const jsbits* lead, i32 n, const jsbits* more);\n`
     ];
-    linkProtos.push(`typedef PORF_CC jsval (*porf_thk_t)(${dynThunkParams});\n`, dynTableDecls());
+    linkProtos.push(`typedef PORF_CC jsval (*porf_thk_t)(${dynThunkParams});\n`, dynTableDecls(), dynNewDecls());
     for (let n = 0; n <= DYN_REGS; n++) linkProtos.push(`${split ? '' : 'static inline '}PORF_CC jsval porf_call${n}(${dynCallParams(n)});\n`);
     if (usesSyncAsync) linkProtos.push(`${st}jsval porf_async_call_sync(u32 idx, const u8* direct, jsval callee, u32 env, jsval thisv, jsval newtv, i32 argc, jsbits* argv);\n`);
     if (usesCoro) {
@@ -921,8 +976,9 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `    ${n < DYN_REGS ? `case ${n
     env: '(*(u32*)(MEM + (u32)ra + 4))',
     thisv: 'thisv',
     callee: `porf_box((f64)(u32)ra, ${TYPES.function})`,
-    newtv: 'JV_UNDEFINED',
-    argc: '(i32)(ra >> 32)',
+    // the first bit says that it is the function itself
+    newtv: news(f) ? `((i64)ra < 0 ? porf_box_ptr((u32)ra, ${TYPES.function}) : JV_UNDEFINED)` : 'JV_UNDEFINED',
+    argc: news(f) ? '(i32)(ra >> 32 & 0x7fffffffu)' : '(i32)(ra >> 32)',
     arg: j => j < DYN_REGS ? `a${j}` : 'JV_UNDEFINED'
   })} }\n`;
 
@@ -1436,7 +1492,7 @@ const u32 porf_thk_count = ${linkFuncs.length}u;
   return JV_UNDEFINED;
 }
 `);
-    emit(dynCallDefs());
+    emit(dynCallDefs() + dynNewDefs());
   }
 
   // fn values are records [fnIdx u32][env u32], funcs a thunk fully serves fall through to it

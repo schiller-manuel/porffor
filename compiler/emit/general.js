@@ -2,7 +2,7 @@
 import { ANY, U, O, S, NUM, NZ, SYM, NIL, BOOL, OBJECT, STRING, NUMBER, BOOLEAN, LENGTH, constOf, constAV, isPlain } from '../analyze/value.js';
 import { takes } from '../analyze/realm.js';
 import { TYPES, TYPE_NAMES, TYPE_FLAGS } from '../types.js';
-import { C, piece, num32, undef, convert, callValue } from './c.js';
+import { C, piece, num32, undef, convert, callValue, packedList, REGISTERS } from './c.js';
 import { CTYPE } from './layout.js';
 import { canMatch, textOf } from './regex.js';
 
@@ -534,17 +534,11 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
       if (sig && !sig.params.some(x => x[0] === '#newtarget')) { this.line(this.throwText('TypeError', `${name.startsWith('__') ? name.slice(2).replaceAll('_', '.') : name} is not a constructor`)); return this.em.constV(undefined); }
       return this.bySignature(name, null, args, av, this.result(link.functionValue(name)));
     }
-    const f = this.hold(name ? this.named_(name) : this.evaluate(callee)), site = link.site(this.f);
-    this.line(`if (!${this.em.conv(this.lib('__ecma262_IsConstructor', [ f ], BOOLEAN), 'b')}) ${this.throwText('TypeError', 'value is not a constructor')}`);
-    const made = () => this.lib('__Porffor_object_newFrom', [ this.getAny(f, 'prototype'), num32(4), site ?? num32(0) ]);
-    let self;
-    if (link.proxies()) {
-      self = { av: ANY, rep: 'jv', code: this.temp('jsval', 'JV_UNDEFINED') };
-      this.line(`if (!${link.call('__Porffor_function_makes', [ this.raw(f) ]).text}) {`);
-      this.line(`${self.code} = ${this.jv(made())};`);
-      this.line('}');
-    } else self = made();
-    return this.result(callValue(this.raw(f), this.raw(self), args.list ? [] : args.map(x => this.raw(x)), { target: this.raw(f), ...(args.list ? this.spreads(args.list) : {}) }), av);
+    const f = this.raw(this.hold(name ? this.named_(name) : this.evaluate(callee))), given = args.list ? [] : args.map(x => this.raw(x));
+    link.include('__Porffor_function_madeFor');
+    if (args.list) return this.result(callValue(f, piece(C.jsval, this.temp('jsval', `porf_made_for(${f.text})`)), [], { target: f, ...this.spreads(args.list) }), av);
+    return this.result(piece(C.jsval, given.length > REGISTERS ? `porf_new_list(${f.text}, ${given.length}, ${packedList(given)})` :
+      `porf_new(porf_pack(${f.text}), (jsval){ ${given.length} }, ${Array.from({ length: REGISTERS }, (_, j) => given[j]?.text ?? 'JV_UNDEFINED').join(', ')})`), av);
   };
 
   B.arrayOf = function (nodes, seen = true) {
