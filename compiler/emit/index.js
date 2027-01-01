@@ -2941,9 +2941,8 @@ export class Body {
         const c = this.av(i).o[0], n = i.a.length, spreads = i.uses.some(u => u.op === 'rt' && u.x.name === 'pushall' && u.a[0] === i);
         if (spreads && !n) return this.assign(i, this.emptyArray(this.av(i), () => this.roomOf(i)));
         if (!isTyped(c)) return this.genericArray(i, spreads ? `${n} + ${this.roomOf(i)}` : null);
-        const g = this.layout.group(c.elem), rep = this.layout.repOf(g);
         const values = i.a.map(x => x.x === HOLE && x.op === 'const' ? em.constV(undefined) : this.val(x));
-        return this.literalArray(c, values, 'v' + i.id, spreads ? `arr_new(${c.cid}, ${c.size}, ${KIND[rep]}, ${n}, ${n} + ${this.roomOf(i)})` : null);
+        return this.literalArray(c, values, 'v' + i.id, spreads ? this.roomOf(i) : null);
       }
       case 'regexp': {
         const c = this.av(i).o[0];
@@ -2961,39 +2960,43 @@ export class Body {
     }
     this.general(i);
   }
-  // made: how to make it when it needs more room
-  literalArray(c, values, to, made = null) {
+  // more: room for that many more
+  literalArray(c, values, to, more = null) {
     const { em } = this, n = values.length, rep = em.rep(c.elem);
     const fixed = values.every(v => this.layout.isConst(v.av) && !v.av.sym && (constOf(v.av) || isTyped(v.av.o[0])));
-    if ((n || !c.grows) && !made && !c.stored && !c.resized && !c.rewritten && fixed) {
+    if ((n || !c.grows) && !more && !c.stored && !c.resized && !c.rewritten && fixed) {
       // elements that never change are shared
       const e = em.image.elements(values.map(v => em.image.valueOf(v.av)), rep);
       this.line(`${to} = ALLOC(${c.size}); SETCID(${to}, ${c.cid}); LEN(${to}) = ${n}; CAP(${to}) = 0; ELS(${to}) = IMG + ${e};`);
       return this.initMore(c, to);
     }
-    this.line(`${to} = ${made ?? this.newArray(c, n)};`);
+    const made = this.kindOf(c, values);
+    this.line(`${to} = ${more ? `arr_new(${c.cid}, ${c.size}, ${made.kind}, ${n}, ${n} + ${more})` : this.newArray(c, n, undefined, made.kind)};`);
     this.initMore(c, to);
-    if (n >= 32 && fixed) {
-      const list = values.map(v => em.image.valueOf(v.av)), e = em.image.elements(list, rep);
-      this.line(`memcpy(P(ELS(${to}), 8), P(IMG + ${e}, 8), ${n * SIZE[rep]});`);
-      if (rep === 'ti' && !list.every(isInt32)) this.line(`ELKIND(ELS(${to})) &= ~INTS;`);
-    } else if (n) this.fill(c, to, values);
+    if (n >= 32 && fixed) this.line(`memcpy(P(ELS(${to}), 8), P(IMG + ${em.image.elements(values.map(v => em.image.valueOf(v.av)), rep)}, 8), ${n * SIZE[rep]});`);
+    else if (n) this.fill(c, to, made.values);
   }
   fill(c, arr, values) {
-    const g = this.layout.group(c.elem), rep = this.layout.repOf(g), e = this.temp('u32', `ELS(${arr})`);
-    values.forEach((v, k) => this.store(c.elem, e, 8 + k * SIZE[rep], v, values.length <= 64, arr));
-    if (rep === 'ti' && values.some(v => !this.whole(v.av))) this.line(`ELKIND(${e}) &= ~INTS;`);
+    const e = this.temp('u32', `ELS(${arr})`);
+    values.forEach((v, k) => this.store(c.elem, e, 8 + k * SIZE[this.em.rep(c.elem)], v, values.length <= 64, arr));
   }
-  newArray(c, n, grows = c.grows || c.resized) {
-    const rep = this.em.rep(c.elem), w = SIZE[rep], size = 24 + (grows ? Math.max(n + (n >> 1) + 1, 40 / w) : n) * w + 15 & ~15;
-    return c.size === 16 && size <= 160 ? `arr_few(${c.cid}, ${KIND[rep]}, ${n}, ${size})` : `arr_new(${c.cid}, ${c.size}, ${KIND[rep]}, ${n}, ${n + (n & 1) || 4})`;
+  // also says whether all are int32, as far as that is soon told
+  kindOf(c, values) {
+    const rep = this.em.rep(c.elem), kind = KIND[rep], rest = values.filter(v => !this.whole(v.av));
+    if (rep !== 'ti' || !values.length || rest.length > 4 || rest.some(v => this.layout.isConst(v.av))) return { kind, values };
+    const asked = new Map(rest.map(v => [ v, { av: v.av, rep, code: this.temp('u64', this.em.conv(v, rep)) } ]));
+    return { kind: `${kind} | ${rest.length ? `(${[ ...asked.values() ].map(v => `ISI(${v.code})`).join(' && ')} ? INTS : 0)` : 'INTS'}`, values: values.map(v => asked.get(v) ?? v) };
+  }
+  newArray(c, n, grows = c.grows || c.resized, kind = KIND[this.em.rep(c.elem)]) {
+    const w = SIZE[this.em.rep(c.elem)], size = 24 + (grows ? Math.max(n + (n >> 1) + 1, 40 / w) : n) * w + 15 & ~15;
+    return c.size === 16 && size <= 160 ? `arr_few(${c.cid}, ${kind}, ${n}, ${size})` : `arr_new(${c.cid}, ${c.size}, ${kind}, ${n}, ${n + (n & 1) || 4})`;
   }
   initMore(c, obj) { if (c.more) this.line(`M(${this.em.struct(c.more)}, ${obj}, ${this.layout.group(c.more).off}) = JV_UNDEFINED_BITS;`); }
   typedArray(c, values, room = null) {
-    const rep = this.em.rep(c.elem), n = values.length, made = this.newArray(c, n, !n || c.grows);
-    const a = this.temp('u32', room ? `${room} > 4 ? arr_new(${c.cid}, ${c.size}, ${KIND[rep]}, 0, ${room}) : ${made}` : made);
+    const n = values.length, { kind, values: all } = this.kindOf(c, values), made = this.newArray(c, n, !n || c.grows, kind);
+    const a = this.temp('u32', room ? `${room} > 4 ? arr_new(${c.cid}, ${c.size}, ${kind}, 0, ${room}) : ${made}` : made);
     this.initMore(c, a);
-    if (n) this.fill(c, a, values);
+    if (n) this.fill(c, a, all);
     return a;
   }
   envRef(i) { const d = this.a.rootEnv(this.av(i)); return this.layout.dynamic(d) ? this.envCode(i) : '0'; }
