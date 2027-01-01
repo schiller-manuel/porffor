@@ -5,7 +5,7 @@ import { canMatch, hasNames } from '../emit/regex.js';
 import { Field, known, LOOKS } from './index.js';
 import { canBeArray } from './tests.js';
 import * as V from './value.js';
-import { effects, iterator, pairs, converts, arr, CUSTOM, refuses } from './effects.js';
+import { effects, iterator, pairs, converts, arr, CUSTOM, refuses, ownThen } from './effects.js';
 import { gives, resultOf, isHost } from './returns.js';
 import { proxied } from './proxies.js';
 import { copies } from './inline.js';
@@ -444,7 +444,7 @@ const RETURNS = [
   [ /^DataView\.prototype\.getBig(Int|Uint)64$/, (a, name) => V.ELEMENTS[name.slice(22) + 'Array']?.av ],
   [ /^BigInt\.as(Int|Uint)N$/, (a, name, thisv, [ bits = UNDEF, x = UNDEF ]) => wrapped(name === 'BigInt.asIntN', bits, x) ],
   [ /^Promise\.resolve$/, () => OBJECT ], // promises are given back
-  [ /^Promise\.prototype\.(then|catch|finally)$/, (a, name, thisv) => a.customizes(thisv, 'species') ? ANY : null ],
+  [ /^Promise\.prototype\.(then|catch|finally)$/, (a, name, thisv) => a.customizes(thisv, 'species') || !name.endsWith('then') && ownThen(a, thisv) ? ANY : null ],
   [ /^\w+Array\.prototype\.(subarray|slice|map|filter|with|toReversed|toSorted)$/, (a, name, thisv, args) => {
     if (/(subarray|slice|map|filter)$/.test(name) && thisv.o.some(o => { const k = a.lookup(o, 'constructor'); return !V.isStatic(k) || k.o[0]?.native !== o.type; })) return ANY;
     const kinds = V.buffers(V.withFlags(thisv, O)); return kinds && V.atLeast(kinds.reduce((r, x) => join(r, objOf(a.host(x))), BOT), /filter$/.test(name) ? 0 : /(subarray|slice)$/.test(name) ? partOf(thisv, args) : thisv.least); } ],

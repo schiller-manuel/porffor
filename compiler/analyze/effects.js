@@ -292,6 +292,8 @@ const promise = (a, i, v = BOT, why = BOT) => {
 };
 // null when not known to be a promise
 const settled = (a, t) => t.f || !t.o.length || !t.o.every(x => x.type === 'Promise') || a.customizes(t, 'species') ? null : t.o.reduce((r, x) => join(r, x.value && !x.leaked ? a.settle(a.read(x.value)) : ANY), BOT);
+// whether catch and finally call a then of the program
+export const ownThen = (a, t) => t.o.some(x => x.type === 'Promise' && a.follows(x));
 // run by a promise, what it throws rejects p
 const later = (a, p, f, args) => {
   const was = a.rejecting;
@@ -330,9 +332,9 @@ export const OTHERS = {
     if (g && g.f !== U) a.write(p.value, later(a, p, g, [ join(why, a.read(a.thrown)) ]));
     return objOf(p);
   },
-  'Promise.prototype.catch': (a, c, i, t, [ g ]) => OTHERS['Promise.prototype.then'](a, c, i, t, [ UNDEF, g ?? UNDEF ]),
+  'Promise.prototype.catch': (a, c, i, t, [ g ]) => ownThen(a, t) ? null : OTHERS['Promise.prototype.then'](a, c, i, t, [ UNDEF, g ?? UNDEF ]),
   'Promise.prototype.finally': (a, c, i, t, [ f ]) => {
-    const v = settled(a, t);
+    const v = ownThen(a, t) ? null : settled(a, t);
     if (!v) return null;
     const p = promise(a, i, v, a.whys(t)), r = f ? later(a, p, f, []) : BOT;
     a.settle(r);
