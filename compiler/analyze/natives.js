@@ -491,6 +491,7 @@ const early = (name, k, thisv, args) => {
   if (args.slice(0, k).some(x => x.f & (O | SYM | BIG)) || name.startsWith('Date.prototype.')) return false; // the time is read first
   if (name === 'Object.hasOwn' && k > 0 && args[0].f & V.NIL) return false; // refused before that
   if (name.startsWith('String.prototype.')) return !thisv.o.length && !(thisv.f & ~S);
+  if (name.startsWith('Number.prototype.')) return !thisv.o.length && !(thisv.f & ~(NUM | NZ));
   if (name.startsWith('Array.prototype.')) return !thisv.f && thisv.o.every(x => x.kind === 'array') && !(k > 0 && /(indexOf|lastIndexOf|includes)$/.test(name));
   return true;
 };

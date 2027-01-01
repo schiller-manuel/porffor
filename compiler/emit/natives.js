@@ -1023,7 +1023,7 @@ const apart = (b, i, name, f, thisv, args) => {
   return own ? bool(out) : box(b.full(i), out);
 };
 export const emitNative = (b, i, name, thisv, args, isNew) => {
-  const how = b.howCalled(i), f = how.general || name.startsWith('String.prototype.') && b.odd(thisv) || isNew && !/^(Array|Object|Date|(Weak)?(Map|Set))$/.test(name) && !(name in ELEMENTS) ? null : table[name];
+  const how = b.howCalled(i), f = how.general || (name.startsWith('String.prototype.') ? b.odd(thisv) : name.startsWith('Number.prototype.') && (thisv.av.o.length || thisv.av.f & ~(NUM | NZ))) || isNew && !/^(Array|Object|Date|(Weak)?(Map|Set))$/.test(name) && !(name in ELEMENTS) ? null : table[name];
   if (f && how.apart && name in ASKS && !isNew) return apart(b, i, name, f, thisv, args);
   const mapped = f ? forTyped(b, i, name, args) : args;
   if (mapped.some(x => isBot(x.av))) { b.line('__builtin_unreachable();'); return b.em.constV(undefined); }
