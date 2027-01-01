@@ -4429,6 +4429,8 @@ static u8* porf_mem;
 #define PORF_NORETURN __attribute__((cold, noinline, noreturn))
 // what hardly any of its calls gets to, see rare.js
 #define PORF_SELDOM PORF_NOINLINE
+// and where they do
+#define PORF_OFTEN(call) call
 #if defined(__x86_64__) && !defined(__SSE4_1__) && !defined(__cplusplus)
 // baseline x86-64 rounds by calling libm
 static inline f64 porf_trunc(f64 d) { return fabs(d) < 4503599627370496.0 ? copysign((f64)(i64)d, d) : d; }

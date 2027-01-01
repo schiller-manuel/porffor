@@ -3,7 +3,8 @@
 // What a function still needs after a call is in registers each function saves for its caller. It does so whenever it runs,
 // also when it gets to none of its calls, and that chains each round of a loop that calls it to the one before. So where all it
 // calls is marked PORF_SELDOM it calls copies that keep all registers: rare_<name>. Helpers and macros that stand in place
-// of their call are copied too, when they get to such a call.
+// of their call are copied too, when they get to such a call. Keeping them costs more than a call does: PORF_OFTEN(call) is for
+// the places that do get to it, as where a new list gets its elements.
 
 const NONE = 0, SELDOM = 1, OFTEN = 2;
 
@@ -59,6 +60,7 @@ export default (text, makers) => {
   const inPlace = d => d.macro || /\binline\b|\bPORF_ALWAYS_INLINE\b/.test(d.head);
   const wayOf = name => {
     if (QUIET.test(name)) return NONE;
+    if (name === 'PORF_OFTEN') return OFTEN;
     let way = known.get(name);
     if (way !== undefined) return way;
     known.set(name, NONE); // while it is looked at

@@ -393,9 +393,9 @@ export default B => {
   // for so many more, which are undefined until they are written
   B.reserve = function (arr, n, room) {
     const c = arr.av.o[0], a = `(u32)${arr.code}`;
-    if (!c || !isTyped(c)) return this.line(`(void)porf_arr_grow(${a}, (u32)PORF_ARR_LEN(${a}) + ${n});`);
+    if (!c || !isTyped(c)) return this.line(`if ((u32)PORF_ARR_LEN(${a}) + ${n} > (u32)PORF_ARR_CAP(${a})) porf_arr_grow(${a}, (u32)PORF_ARR_LEN(${a}) + ${n});`);
     const kind = KIND[this.layout.repOf(this.layout.group(c.elem))];
-    this.line(`if (LEN(${a}) + (u64)${n} + ${room} > CAP(${a})) arr_more(${a}, ${kind}, LEN(${a}), LEN(${a}) + (u64)${n} + ${room});`);
+    this.line(`if (LEN(${a}) + (u64)${n} + ${room} > CAP(${a})) PORF_OFTEN(arr_more(${a}, ${kind}, LEN(${a}), LEN(${a}) + (u64)${n} + ${room}));`);
   };
   // one that gets its elements next
   B.emptyArray = function (av, room) {
@@ -482,9 +482,9 @@ export default B => {
       }
       if (g) {
         b.line('const u32 n = LEN(ta);');
-        b.line(`if ((u64)n + m + tr > CAP(ta)) arr_more(ta, ${KIND[rep]}, n + m, (u64)n + m + tr);`);
+        b.line(`if ((u64)n + m + tr > CAP(ta)) PORF_OFTEN(arr_more(ta, ${KIND[rep]}, n + m, (u64)n + m + tr));`);
         b.line(`const u32 to = ELS(ta), at = to + 8 + n * ${w}; struct G${g.id}* const out = (struct G${g.id}*)P(at, 0);`);
-      } else b.line('const u32 n = (u32)PORF_ARR_LEN(ta), to = porf_arr_grow(ta, n + m), at = to + n * 8; u64* const out = (u64*)P(at, 0);');
+      } else b.line('const u32 n = (u32)PORF_ARR_LEN(ta), to = n + m > (u32)PORF_ARR_CAP(ta) ? porf_arr_grow(ta, n + m) : PORF_ARR_ENT(ta), at = to + n * 8; u64* const out = (u64*)P(at, 0);');
       if (tell) b.line('int ints = 1;');
       if (dense) {
         b.line('u32 k = 0; const u32 cap = (u32)PORF_ARR_CAP(p), have = m < cap ? m : cap;');
