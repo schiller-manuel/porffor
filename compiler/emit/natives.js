@@ -205,32 +205,60 @@ static NOINLINE u64 str_cased(u64 s, int upper) {
   return seen & high ? 0 : STR_B(r, 0);
 }`;
 const FILLED = `
-static void str_fill_up(u8 *out, int wide, u32 n, u64 by) {
+// times this, up to eight bytes are there as often as eight bytes hold
+static const u64 put_again[] = { 0, ${[ 1, 2, 3, 4, 5, 6, 7, 8 ].map(m => `0x${Array.from({ length: Math.ceil(8 / m) }, (_, i) => 1n << BigInt(i * m * 8)).reduce((a, x) => a | x).toString(16)}ull`).join(', ')} };
+// n bytes: m of them again and again. 16 more are written
+static u8 *put_times(u8 *o, const u8 *from, u32 m, u32 n) {
+  u8 *const end = o + n;
+  // later on twice as many each time
+  const u32 first = UNLIKELY(n > 512) && m <= 128 ? 512 - 512 % m : n;
+  u8 *const near = o + first;
+  u8 *at = o;
+  if (m <= 8) {
+    u64 x;
+    memcpy(&x, from, 8);
+    x = (x & ~0ull >> (64 - m * 8)) * put_again[m];
+    if (!(m & (m - 1))) for (; at < near; at += 16) { memcpy(at, &x, 8); memcpy(at + 8, &x, 8); }
+    else for (const u32 step = m == 3 ? 6 : m; at < near; at += step * 2) { memcpy(at, &x, 8); memcpy(at + step, &x, 8); }
+  } else {
+    for (; near - at > m; at += m) put_chars(at, from, m);
+    put_chars(at, from, (u32)(near - at));
+  }
+  for (u32 i = first; i < n; i *= 2) memcpy(o + i, o, n - i < i ? n - i : i);
+  return end;
+}
+// a text again and again, up to n characters
+static u8 *put_filling(u8 *o, u64 by, u32 n, int wide) {
   const u32 m = SLEN(by);
-  if (m == 1 && !wide) { memset(out, SCHARS(by)[0], n); return; }
-  u32 i = m;
-  if (n >= m) put_text(out, by, wide);
-  else for (i = 0; i < n; i++) if (wide) ((u16*)out)[i] = str_unit(by, i); else out[i] = str_unit(by, i);
-  // twice as many each time
-  for (; i < n; i *= 2) porf_copy(out + ((size_t)i << wide), out, (size_t)(n - i < i ? n - i : i) << wide);
+  if (!wide || SWIDE(by)) return put_times(o, SCHARS(by), m << wide, n << wide);
+  put_wider(o, SCHARS(by), n < m ? n : m);
+  return n > m ? put_times(o + m * 2, o, m * 2, (n - m) * 2) : o + n * 2;
 }
 static NOINLINE u64 str_pad(u64 s, double to, u64 by, int start) {
   const u32 n = SLEN(s);
   if (!(to >= n + 1.0) || !SLEN(by)) return s;
-  if (to > 536870888) return 0;
-  const u32 all = to, wide = SWIDE(s & by), r = str_new(all, wide);
-  u8 *const out = MEM + r + 4;
-  put_text(out + (start ? (size_t)(all - n) << wide : 0), s, wide);
-  str_fill_up(out + (start ? 0 : (size_t)n << wide), wide, all - n, by);
-  return STR_B(r, wide);
+  if (to > PORF_STR_MOST) return 0;
+  const u32 all = (u32)to, wide = SWIDE(s & by);
+  u8 *o;
+  u32 p = str_some(all, wide, &o);
+  if (start) o = put_filling(o, by, all - n, wide);
+  o = wide ? put_wide(o, s) : put_short(o, s);
+  if (!start) put_filling(o, by, all - n, wide);
+  if (UNLIKELY(!p)) p = str_kept(all, wide);
+  return STR_B(p, wide);
 }
 static NOINLINE u64 str_repeat(u64 s, double by) {
-  if (by != by || (by > -1 && by < 1)) return EMPTY_B;
-  if (by >= 1 && by < 2) return s;
-  if (!(by > 0 && by * SLEN(s) <= 536870888) || !SLEN(s)) return 0;
-  const u32 n = SLEN(s) * (u32)by, wide = SWIDE(s), r = str_new(n, wide);
-  str_fill_up(MEM + r + 4, wide, n, s);
-  return STR_B(r, wide);
+  const u32 m = SLEN(s), wide = SWIDE(s);
+  if (!(by >= 2 && by * m <= PORF_STR_MOST && m)) {
+    if (by >= 1 && by < (m ? 2 : 1.0 / 0)) return s;
+    return by != by || (by > -1 && by < 1) ? EMPTY_B : 0;
+  }
+  const u32 n = m * (u32)by;
+  u8 *o;
+  u32 p = str_some(n, wide, &o);
+  put_times(o, SCHARS(s), m << wide, n << wide);
+  if (UNLIKELY(!p)) p = str_kept(n, wide);
+  return STR_B(p, wide);
 }`;
 // whether t is in s at a place where there is room for it
 const THERE = `
