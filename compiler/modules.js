@@ -332,6 +332,17 @@ export const patternNames = (node, out) => {
   return out;
 };
 
+// what an assignment, loop or delete writes to isn't read
+const markTargets = node => {
+  switch (node?.type) {
+    case 'MemberExpression': node._target = true; break;
+    case 'ObjectPattern': for (const x of node.properties) markTargets(x.type === 'Property' ? x.value : x.argument); break;
+    case 'ArrayPattern': for (const x of node.elements) markTargets(x); break;
+    case 'AssignmentPattern': markTargets(node.left); break;
+    case 'RestElement': markTargets(node.argument); break;
+  }
+};
+
 const isFunc = node => node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression';
 const exportName = node => node.name ?? node.value;
 
@@ -612,26 +623,118 @@ const cjsExports = (node, out) => {
   return out;
 };
 
-// require used as a value, or module beyond module.exports
-const usesModuleSystem = node => {
-  if (!node || typeof node !== 'object') return false;
-  if (Array.isArray(node)) return node.some(usesModuleSystem);
-  switch (node.type) {
-    case 'Identifier': return node.name === 'require' || node.name === 'module';
-    case 'CallExpression':
-      if (node.callee.type === 'Identifier' && node.callee.name === 'require' && node.arguments.length === 1 && typeof node.arguments[0].value === 'string') return false;
-      break;
-    case 'MemberExpression':
-      if (!node.computed && node.object.type === 'Identifier' && node.object.name === 'module') return node.property.name !== 'exports';
-      return usesModuleSystem(node.object) || (node.computed && usesModuleSystem(node.property));
-    case 'Property':
-    case 'PropertyDefinition':
-    case 'MethodDefinition':
-    case 'AccessorProperty':
-      return (node.computed && usesModuleSystem(node.key)) || usesModuleSystem(node.decorators) || usesModuleSystem(node.value);
+// what node's loader gives a module object besides its exports
+const LOADER_NAMES = new Set([ 'id', 'path', 'parent', 'filename', 'loaded', 'children', 'paths', 'require', 'load', '_compile', 'isPreloading', 'constructor', '__proto__' ]);
+const usesArguments = node => !!node && typeof node === 'object' && (Array.isArray(node) ? node.some(usesArguments) :
+  node.type === 'Identifier' ? node.name === 'arguments' : node.type !== 'FunctionExpression' && node.type !== 'FunctionDeclaration' && Object.keys(node).some(key => usesArguments(node[key])));
+
+// whether cjs code needs node's module system: for require as a value, or a module object which does more than give its exports.
+// umd headers test it, keep it in variables and give it to a function called in place
+const usesModuleSystem = body => {
+  const asks = new Set(), own = new Set();
+  const find = (node, name, to) => qualify(node, new Set([ name ]), x => { to.add(x); return x; });
+  find(body, 'require', asks);
+  find(body, 'module', own);
+  if (asks.size === 0 && own.size === 0) return false;
+
+  const nameOf = x => x.computed ? x.property.value : x.property.name;
+  const gives = x => own.has(x) || (x?.type === 'LogicalExpression' && (gives(x.right) || (x.operator !== '&&' && gives(x.left)))) ||
+    (x?.type === 'ConditionalExpression' && (gives(x.consequent) || gives(x.alternate)));
+  const taker = (call, i) => {
+    const fn = call.callee, param = fn.params[i];
+    return param?.type === 'Identifier' && !fn.params.some((x, j) => j !== i && patternNames(x, []).includes(param.name)) &&
+      !call.arguments.some((x, j) => j < i && x.type === 'SpreadElement') && !usesArguments(fn.params) && !usesArguments(fn.body) ? param : null;
+  };
+  let more = own.size > 0;
+  const follow = (node, scope) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) { for (const x of node) follow(x, scope); return; }
+    if (isFunc(node)) scope = node.body.body ?? node.body;
+    if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && !own.has(node.id) && gives(node.init)) {
+      find(scope, node.id.name, own);
+      more ||= own.has(node.id);
+    }
+    if (node.type === 'CallExpression' && isFunc(node.callee)) for (const [ i, x ] of node.arguments.entries()) {
+      const param = gives(x) && taker(node, i);
+      if (!param || own.has(param)) continue;
+      find([ node.callee.params, node.callee.body ], param.name, own);
+      more = true;
+    }
+    for (const key in node) if (!SKIP_KEYS.has(key)) follow(node[key], scope);
+  };
+  while (more) {
+    more = false;
+    follow(body, body);
   }
-  for (const key in node) if (key !== 'start' && key !== 'end' && usesModuleSystem(node[key])) return true;
-  return false;
+
+  const system = (node, used = true) => {
+    if (!node || typeof node !== 'object') return false;
+    if (Array.isArray(node)) return node.some(x => system(x));
+    switch (node.type) {
+      case 'Identifier': return asks.has(node) || (used && own.has(node));
+      case 'UnaryExpression':
+        if (node.operator === 'typeof' && node.argument.type === 'Identifier') return false;
+        return system(node.argument, node.operator !== '!');
+      case 'LogicalExpression': return system(node.left, used && node.operator !== '&&') || system(node.right, used);
+      case 'IfStatement':
+      case 'ConditionalExpression': return system(node.test, false) || system(node.consequent, used) || system(node.alternate, used);
+      case 'ExpressionStatement': return system(node.expression, false);
+      case 'VariableDeclarator': return own.has(node.id) ? system(node.init, false) : system(node.id) || system(node.init);
+      case 'MemberExpression':
+        if (own.has(node.object) && typeof nameOf(node) === 'string') return LOADER_NAMES.has(nameOf(node));
+        break;
+      case 'TaggedTemplateExpression':
+      case 'CallExpression': {
+        const callee = node.callee ?? node.tag;
+        if (asks.has(callee) && node.arguments?.length === 1 && typeof node.arguments[0].value === 'string') return false;
+        // called as a method it gives itself away
+        if (callee.type === 'MemberExpression' && own.has(callee.object) && nameOf(callee) !== 'exports') return true;
+        if (!node.arguments || !isFunc(callee)) break;
+        return node.arguments.some((x, i) => system(x, !own.has(callee.params[i]))) || callee.params.some(x => !own.has(x) && system(x)) || system(callee.body);
+      }
+    }
+    for (const key in node) if (!SKIP_KEYS.has(key) && system(node[key])) return true;
+    return false;
+  };
+  return system(body);
+};
+
+// lists of declarations and expressions as one statement each
+const splitLists = body => body.flatMap(x => x.type === 'VariableDeclaration' && x.declarations.length > 1 ? x.declarations.map(d => ({ ...x, start: d.start, end: d.end, declarations: [ d ] })) :
+  x.type === 'ExpressionStatement' && x.expression.type === 'SequenceExpression' ? x.expression.expressions.map(y => ({ ...x, start: y.start, end: y.end, expression: y })) : [ x ]);
+// the requires a statement always runs, before anything else that could be noticed
+const firstRequires = statement => {
+  const out = new Set();
+  const run = (list, quiet = false) => list.every(only) && quiet;
+  // whether nothing else happens in it
+  const only = x => {
+    if (x?._required) return !!out.add(x);
+    switch (x?.type) {
+      case undefined: case 'Literal': case 'Identifier': case 'ThisExpression': case 'EmptyStatement':
+      case 'FunctionDeclaration': case 'FunctionExpression': case 'ArrowFunctionExpression': return true;
+      case 'BlockStatement': return run(x.body, true);
+      case 'LabeledStatement': return only(x.body);
+      case 'VariableDeclaration': return x.declarations.every(y => only(y.init) && y.id.type === 'Identifier');
+      case 'ExpressionStatement': case 'ParenthesizedExpression': return only(x.expression);
+      case 'AssignmentExpression':
+        if (x.operator === '=' && x.left.type === 'MemberExpression') return run([ x.left.object, x.left.computed ? x.left.property : null, x.right ]);
+        // a ||= b may leave b out
+        return run([ x.left.type.endsWith('Pattern') ? null : x.left, x.operator.length > 2 ? null : x.right ]);
+      case 'BinaryExpression': return run([ x.left, x.right ]);
+      case 'LogicalExpression': return run([ x.left ]);
+      case 'ConditionalExpression': case 'IfStatement': return run([ x.test ]);
+      case 'UnaryExpression': return run([ x.argument ], [ '!', 'typeof', 'void' ].includes(x.operator));
+      case 'MemberExpression': return run([ x.object, x.computed ? x.property : null ], x.object.type === 'Identifier');
+      case 'ArrayExpression': return run(x.elements, true);
+      case 'SequenceExpression': return run(x.expressions, true);
+      case 'ObjectExpression': return x.properties.every(y => y.type === 'Property' && !y.computed && only(y.value));
+      case 'CallExpression': case 'NewExpression': return run([ x.callee, ...x.arguments ]);
+      case 'ClassDeclaration': case 'ClassExpression': return run([ x.superClass ]);
+    }
+    return false;
+  };
+  only(statement);
+  return out;
 };
 
 const isCreateRequire = x => (x.spec === 'module' || x.spec === 'node:module') && x.name === 'createRequire';
@@ -1059,7 +1162,6 @@ export default (entrySource, entryFile, opts = {}) => {
       mod.cjsExports = cjsExports(mod.body, { names: new Set([ 'default', 'module.exports' ]), reexports: [] });
       // becomes a real Module once the program uses node's module system
       mod.moduleDecl = varDecl('const', 'module', { type: 'ObjectExpression', properties: [ property(ident('exports'), { type: 'ObjectExpression', properties: [] }) ] });
-      mod.moduleDecl.declarations[0].id._plainModule = true;
       // a cjs module's own module variable is the wrapper's parameter: node's loader keeps the module object apart
       const ownModule = varNames(mod.body, []).includes('module') || mod.body.some(x => x.type === 'FunctionDeclaration' && x.id?.name === 'module');
       if (ownModule) {
@@ -1357,7 +1459,8 @@ export default (entrySource, entryFile, opts = {}) => {
     // what an esm module imports, which stays evaluated before it even if it also requires it
     const importDeps = mod.esm ? new Set(mod.deps) : null;
     // cjs using node's module system (past its module/exports decls) requires through it
-    const moduleRuntime = !mod.esm && runtime && !mod.file.startsWith(RUNTIME_ROOT) && usesModuleSystem(mod.body.slice(2)) && dep(mod, { source: literal('node:module') });
+    const wrapped = !mod.esm && runtime && !mod.file.startsWith(RUNTIME_ROOT);
+    const moduleRuntime = wrapped && usesModuleSystem(mod.body.slice(2)) && dep(mod, { source: literal('node:module') });
     const requireLinked = (d, key) => {
       if (!d.file.startsWith(RUNTIME_ROOT)) {
         mod.deps.splice(mod.deps.indexOf(d), 1);
@@ -1438,13 +1541,10 @@ export default (entrySource, entryFile, opts = {}) => {
           if (node.name === '__porffor_entry_file' && mod.file.startsWith(RUNTIME_ROOT)) return literal(entryFile);
           if (node.name === '__porffor_bundle' && mod.file.startsWith(RUNTIME_ROOT)) return ident('#bundle');
           if (node.name === '__porffor_vm_code' && mod.file.startsWith(RUNTIME_ROOT)) return ident('#vmcode');
-          // require as a value and module beyond module.exports need node's module system
-          if (!mod.esm && runtime && !shadowed(node.name)) {
-            if (node.name === 'require' && !map.has('require')) {
-              mod.requireUsed = true;
-              return ident(globalName(mod, 'require'));
-            }
-            if (node.name === 'module' && !node._plainModule) mod.moduleUsed = true;
+          // require as a value needs node's module system
+          if (!mod.esm && runtime && node.name === 'require' && !shadowed('require') && !map.has('require')) {
+            mod.requireUsed = true;
+            return ident(globalName(mod, 'require'));
           }
           // a local binding, which the linker's reachability leaves alone
           if (shadowed(node.name)) {
@@ -1464,11 +1564,11 @@ export default (entrySource, entryFile, opts = {}) => {
           if (path in defines && !shadowed(path.slice(0, path.indexOf('.')))) return parse(`(${defines[path]})`, { module: false }).body[0].expression;
           // ns.name reads the export directly: the namespace object only exists for other uses
           const ns = node.object.type === 'Identifier' && !shadowed(node.object.name) ? map.get(node.object.name)?.ns : null;
-          if (ns && !node.computed) {
+          if (ns && !node.computed && !node._target) {
             const r = resolveExport(ns, node.property.name);
-            if (r) return exportExpr(r);
+            // module.exports() would get module as this
+            if (r && !(r.cjs && r.prop == null && node._called)) return exportExpr(r);
           }
-          if (!node.computed && node.property.name === 'exports' && node.object.type === 'Identifier' && node.object.name === 'module') node.object._plainModule = true;
           // import.meta.resolve needs the module system, so only escaping import.meta or .resolve() gets it
           if (!node.computed && node.object.type === 'MetaProperty' && [ 'url', 'filename', 'dirname', 'main' ].includes(node.property.name)) node.object._plainMeta = true;
           node.object = walk(node.object);
@@ -1477,6 +1577,14 @@ export default (entrySource, entryFile, opts = {}) => {
         }
 
         // a cjs module runs with module.exports as this
+        case 'UnaryExpression': {
+          // node's wrapper always gives them
+          const x = node.argument.name;
+          if (wrapped && !moduleRuntime && node.operator === 'typeof' && node.argument.type === 'Identifier' && !shadowed(x) && (x === 'module' || (x === 'require' && !map.has(x)))) return literal(x === 'module' ? 'object' : 'function');
+          if (node.operator === 'delete') markTargets(node.argument);
+          return walkKeys(node);
+        }
+
         case 'ThisExpression':
           return !mod.esm && !(mod.entry && opts.script) && thisDepth === 0 ? ident(globalName(mod, 'exports')) : node;
 
@@ -1533,6 +1641,7 @@ export default (entrySource, entryFile, opts = {}) => {
 
         case 'CallExpression': {
           vmSource(node);
+          node.callee._called = true;
           // eval of a lone identifier reads that binding, so it links like one (eval('require'))
           const code = node.callee.type === 'Identifier' && node.callee.name === 'eval' && !shadowed('eval') && node.arguments.length === 1 ? constString(node.arguments[0], {}) : null;
           if (code != null && /^\s*[A-Za-z_$][\w$]*\s*$/.test(code)) return walk(ident(code.trim()));
@@ -1550,10 +1659,9 @@ export default (entrySource, entryFile, opts = {}) => {
           const target = node.left ?? node.argument;
           if (target.type === 'Identifier' && imported[target.name] && !shadowed(target.name)) return throwExpr('Assignment to constant variable.', 'TypeError');
           // written, so not folded like a read of process.env.NODE_ENV
-          target._target = true;
+          markTargets(target);
           return walkKeys(node);
         }
-
         case 'Property':
         case 'MethodDefinition':
         case 'PropertyDefinition':
@@ -1617,6 +1725,7 @@ export default (entrySource, entryFile, opts = {}) => {
         case 'ForInStatement':
         case 'ForOfStatement': {
           const head = node.init ?? node.left;
+          markTargets(node.left);
           scoped(head?.type === 'VariableDeclaration' && head.kind !== 'var' ? lexicalNames([ head ], []) : [], () => walkKeys(node));
           return node;
         }
@@ -1635,8 +1744,21 @@ export default (entrySource, entryFile, opts = {}) => {
     const classes = mod.body.filter(x => x.type === 'ClassDeclaration').map(x => [ x, x.id.name ]);
     const createRequire = new Set(mod.imports.filter(isCreateRequire).map(x => x.local));
     const dynamicRequire = mod.esm && mod.imports.some(x => x.spec === 'module' || x.spec === 'node:module') && requiresDynamically(mod.body, createdRequires(mod.body, createRequire, new Set()));
+    if (!mod.esm && /\brequire\b/.test(mod.src)) mod.body = splitLists(mod.body);
+    const n = requireSites.length;
     for (let i = 0; i < mod.body.length; i++) mod.body[i] = walk(mod.body[i]);
-    if (mod.requireUsed || mod.moduleUsed || mod.metaResolve) dep(mod, { source: literal('node:module') });
+    if (requireSites.length > n) {
+      const sites = new Map(requireSites.slice(n));
+      mod.needs = new Map();
+      // a block of `using` stays in one piece
+      if (!mod.esm && !mod.body.some(x => x.kind?.endsWith('using'))) for (const x of mod.body) {
+        const first = Array.from(firstRequires(x));
+        if (first.length > 0) mod.needs.set(x, first.map(site => sites.get(site)));
+        for (const site of first) sites.delete(site);
+      }
+      mod.later = new Set(sites.values());
+    }
+    if (mod.requireUsed || mod.metaResolve) dep(mod, { source: literal('node:module') });
     if (mod.requireUsed || dynamicRequire) {
       for (const x of askedBuiltins(mod.body, runtime)) dep(mod, { source: literal(x) }, true, 'required');
       requireCandidates(mod);
@@ -1735,21 +1857,36 @@ export default (entrySource, entryFile, opts = {}) => {
     }
   }
 
-  // evaluation order: dependencies first
-  const order = [];
-  const visitPost = mod => {
-    if (mod.ordered) return;
-    mod.ordered = true;
-    // a module also required in place stays lazy, else an eager import could order it after its require
-    for (const d of mod.deps) if (cycles.has(d) || (d.required && inPlace(d))) visitDeps(d); else visitPost(d);
-    for (const d of mod.cjsDeps ?? []) if (!mod.deps.includes(d)) visitDeps(d);
-    order.push(mod);
+  // evaluation order like node's: what a module imports runs before it, what a statement requires first right before that statement.
+  // what a function or a branch may have required by then is lazy and runs in place, but its builtins and esm (read statically) before
+  const order = [], runs = new Set(), mayRun = new Set();
+  const isCommon = mod => !mod.esm && !mod.file.startsWith(RUNTIME_ROOT);
+  const reach = mod => {
+    if (mod.ordered || mayRun.has(mod)) return;
+    mayRun.add(mod);
+    for (const d of mod.deps) if (isCommon(d)) reach(d); else visit(d);
+    for (const d of mod.cjsDeps ?? []) reach(d);
   };
-  // modules required in place stay lazy, but their builtins and esm (read statically) are ordered before anything that may run them
-  const visitDeps = mod => {
-    if (mod.depsVisited) return;
-    mod.depsVisited = true;
-    for (const d of [ ...mod.deps, ...(mod.cjsDeps ?? []) ]) if (d.file.startsWith(RUNTIME_ROOT) || d.esm) visitPost(d); else visitDeps(d);
+  const visit = (mod, held = false) => {
+    if (mod.ordered) return;
+    if (mod.required && isCommon(mod) && !mod.entry) reach(mod);
+    if (mayRun.has(mod)) return runs.add(mod);
+    mod.ordered = true;
+    for (const d of mod.deps) visit(d);
+    for (const d of (moduleMod ? mod.cjsDeps : mod.later) ?? []) reach(d);
+    mod.before = new Map();
+    if (!moduleMod) for (const [ x, list ] of mod.needs ?? []) {
+      const before = list.filter(d => !d.ordered && (mayRun.has(d) || visit(d, true)));
+      mod.before.set(x, before.slice(0, before.findLastIndex(d => d.ordered) + 1));
+    }
+    order.push(mod);
+    return held || runs.add(mod);
+  };
+  const declare = mod => {
+    if (mod.ordered) return;
+    mod.ordered = mod.lazy = true;
+    for (const d of [ ...mod.deps, ...(mod.cjsDeps ?? []) ]) declare(d);
+    order.push(mod);
   };
 
   // cjs require() targets are discovered while renaming, so rename in load order first
@@ -1793,7 +1930,7 @@ export default (entrySource, entryFile, opts = {}) => {
           }
           if (r.global) { map.set(imp.local, r.global); continue; }
           if (imp.deferred && imp.name === '*') { map.set(imp.local, dnsName(imp.dep)); continue; }
-          if (r.ns) { map.set(imp.local, r.ns.esm ? { ns: r.ns } : nsName(r.ns)); continue; }
+          if (r.ns) { map.set(imp.local, { ns: r.ns }); continue; }
           // cjs exports are read once after the module ran
           const name = globalName(mod, imp.local);
           map.set(imp.local, name);
@@ -1891,33 +2028,13 @@ export default (entrySource, entryFile, opts = {}) => {
     }
   }
 
-  // modules in require cycles run in place like node, seeing the partial exports of those still running
-  const cycles = new Set(), index = new Map(), low = new Map(), stack = [];
-  const strongConnect = mod => {
-    index.set(mod, index.size);
-    low.set(mod, index.get(mod));
-    stack.push(mod);
-    for (const d of mod.cjsDeps ?? []) {
-      if (!index.has(d)) {
-        strongConnect(d);
-        low.set(mod, Math.min(low.get(mod), low.get(d)));
-      } else if (stack.includes(d)) low.set(mod, Math.min(low.get(mod), index.get(d)));
-    }
-    if (low.get(mod) !== index.get(mod)) return;
-    const component = stack.splice(stack.indexOf(mod));
-    if (component.length > 1 || mod.cjsDeps?.has(mod)) for (const x of component) cycles.add(x);
-  };
-  for (const mod of modules.values()) if (!index.has(mod)) strongConnect(mod);
-  // with node's module system any cjs module is requirable at runtime (#bundle), so it runs where first required
-  const inPlace = d => cycles.has(d) || (moduleMod && !d.esm && !d.file.startsWith(RUNTIME_ROOT));
-  for (const mod of modules.values()) if (mod.cjsDeps) mod.deps = mod.deps.filter(d => mod.importedDeps?.has(d) || !(inPlace(d) && mod.cjsDeps.has(d)));
-  for (const mod of modules.values()) if (mod.cjsDeps) for (const d of mod.cjsDeps) if (inPlace(d)) d.required = true;
-
-  visitPost(entryMod);
+  for (const mod of modules.values()) if (mod.cjsDeps) mod.deps = mod.deps.filter(d => mod.importedDeps?.has(d) || !mod.cjsDeps.has(d));
+  // with node's module system any cjs module is requirable at runtime (#bundle), so what's required at all runs in place
+  if (moduleMod) for (const mod of modules.values()) for (const d of mod.cjsDeps ?? []) if (isCommon(d)) d.required = true;
+  visit(entryMod);
   for (const mod of order) if (mod.linkError) throw Object.assign(new SyntaxError(mod.linkError), { file: mod.file });
   const eagerCount = order.length;
-  for (const mod of modules.values()) if (mod.dynamic || mod.deferred || mod.required) visitPost(mod);
-  for (let i = eagerCount; i < order.length; i++) order[i].lazy = true;
+  for (const mod of modules.values()) if (mod.dynamic || mod.deferred || mod.required || mayRun.has(mod)) declare(mod);
   for (const [ site, d ] of requireSites) if (!d.lazy) site.expressions.shift();
 
   // top-level await anywhere in a lazy module's graph makes its evaluation async
@@ -2068,18 +2185,18 @@ export default (entrySource, entryFile, opts = {}) => {
       stmts.push(x);
     }
 
-    // state: 0 not evaluated, 1 evaluating, 2 threw, 3 evaluated
-    const state = ident(`#state#m${mod.id}`), error = ident(`#error#m${mod.id}`);
+    // state: 0 not evaluated, 1 evaluating, 2 threw, 3 evaluated. a cjs module that threw runs again once it's required again
+    const state = ident(`#state#m${mod.id}`), error = ident(`#error#m${mod.id}`), again = !mod.esm && !mod.dynamic;
     const bin = (operator, left, right) => ({ type: 'BinaryExpression', operator, left, right });
     const isAsync = lazyAsync(mod);
     const evalDeps = lazyDeps(mod);
     const run = mod.linkError ? [ throwNew('SyntaxError', mod.linkError) ] : [ ...evalDeps, ...stmts, assign(state, literal(3)) ];
     const evalFn = { type: 'FunctionDeclaration', id: ident(`#eval#m${mod.id}`), params: [], async: isAsync, generator: false, expression: false, body: { type: 'BlockStatement', body: [
-      { type: 'IfStatement', test: bin('===', state, literal(2)), consequent: { type: 'ThrowStatement', argument: error }, alternate: null },
+      ...(again ? [] : [ { type: 'IfStatement', test: bin('===', state, literal(2)), consequent: { type: 'ThrowStatement', argument: error }, alternate: null } ]),
       { type: 'IfStatement', test: bin('!==', state, literal(0)), consequent: { type: 'ReturnStatement', argument: null }, alternate: null },
       assign(state, literal(1)),
       { type: 'TryStatement', block: { type: 'BlockStatement', body: run }, handler: { type: 'CatchClause', param: ident('#e'), body: { type: 'BlockStatement', body: [
-        assign(state, literal(2)), assign(error, ident('#e')), { type: 'ThrowStatement', argument: ident('#e') }
+        ...(again ? [ assign(state, literal(0)) ] : [ assign(state, literal(2)), assign(error, ident('#e')) ]), { type: 'ThrowStatement', argument: ident('#e') }
       ] } }, finalizer: null }
     ] } };
 
@@ -2090,7 +2207,7 @@ export default (entrySource, entryFile, opts = {}) => {
     ] } };
 
     return [
-      { type: 'VariableDeclaration', kind: 'var', declarations: [ ...names, error.name ].map(x => ({ type: 'VariableDeclarator', id: ident(x), init: null })) },
+      { type: 'VariableDeclaration', kind: 'var', declarations: [ ...names, ...(again ? [] : [ error.name ]) ].map(x => ({ type: 'VariableDeclarator', id: ident(x), init: null })) },
       varDecl('var', state.name, literal(0)),
       ...consts, ...hoisted, evalFn, ...(deferFn ? [ deferFn ] : [])
     ];
@@ -2118,8 +2235,11 @@ export default (entrySource, entryFile, opts = {}) => {
     mod.body = mod.body.filter(x => !isFileC(x));
   }
   const functionsAt = body.length, functions = [];
-  // lazy modules only declare things so go first
-  for (const mod of [ ...order.slice(eagerCount), ...order.slice(0, eagerCount) ]) {
+  const evaluate = mod => {
+    if (!mod.lazy) return write(mod);
+    body.push({ type: 'ExpressionStatement', expression: call(`#eval#m${mod.id}`), _unit: mod.id });
+  };
+  const write = mod => {
     if (mod.nsExpr) {
       const at = mod.body.findLastIndex(x => x.type === 'ClassDeclaration') + 1;
       mod.body.splice(at, 0, assign(ident(nsName(mod)), mod.nsExpr));
@@ -2134,7 +2254,7 @@ export default (entrySource, entryFile, opts = {}) => {
       ...(mod.metaResolve ? [ property(ident('resolve'), call(resolveExport(moduleMod, 'metaResolve').global, [ literal(url) ])) ] : []),
       property(ident('url'), literal(url))
     ] }));
-    const out = mod.lazy ? lazyBody(mod) : [ ...lazyDeps(mod), ...mod.body ];
+    const out = mod.lazy ? lazyBody(mod) : mod.body;
     if (mod.dynamic) {
       const ns = ident(nsName(mod));
       const evalStmts = mod.lazy ? [ { type: 'ExpressionStatement', expression: { type: 'AwaitExpression', argument: call(`#eval#m${mod.id}`) } } ] : [];
@@ -2144,6 +2264,7 @@ export default (entrySource, entryFile, opts = {}) => {
     if (mod.dnsUsed) out.push(assign(ident(dnsName(mod)), namespaceExpr(mod, mod.lazy ? ident(`#defer#m${mod.id}`) : { type: 'ArrowFunctionExpression', params: [], async: false, generator: false, expression: true, body: ident('undefined') })));
     // a script entry stays global code
     for (const x of out) {
+      for (const d of mod.before?.get(x) ?? []) evaluate(d);
       if (mod.entry && opts.script) body.push(x);
         else if (x.type === 'FunctionDeclaration') {
           x._hoistedUnit = mod.id;
@@ -2153,7 +2274,10 @@ export default (entrySource, entryFile, opts = {}) => {
           body.push(x);
         }
     }
-  }
+  };
+  // lazy modules only declare things so go first
+  for (const mod of order.slice(eagerCount)) write(mod);
+  for (const mod of runs) evaluate(mod);
   // all functions are declared before any module runs, so cycles and lazy modules can call later ones
   for (const x of body.splice(functionsAt)) functions.push(x);
   for (const x of functions) body.push(x);
