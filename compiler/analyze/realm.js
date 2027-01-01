@@ -105,7 +105,7 @@ natives['Boolean'] = (it, _, a, nt) => {
   if (nt) throw new Stop('new Boolean');
   return it.truthy(a[0]);
 };
-for (const x of [ 'toString', 'toFixed', 'toPrecision', 'valueOf' ])
+for (const x of [ 'toString', 'toFixed', 'toPrecision', 'toExponential', 'valueOf' ])
   natives['Number.prototype.' + x] = (it, t, a) => {
     if (typeof t !== 'number') throw new Stop('Number method');
     return t[x](...nums(it, a, 1));

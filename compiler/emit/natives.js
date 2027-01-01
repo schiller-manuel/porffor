@@ -60,6 +60,21 @@ const rounding = (fn, round) => (b, i, t, args) => {
   }
   return dbl(`${fn}_f64(${x.code})`, out);
 };
+// a number with so many digits. some: how many when nothing says so
+const inDigits = (name, least, some) => (b, i, t, args, isNew, key) => {
+  const [ n ] = args, number = v => !v.av.o.length && !(v.av.f & ~(NUM | NZ)), call = k => `porf_pack(porf_num_to_${name}(${b.f64(t)}, ${k}))`;
+  if (!number(t)) none();
+  if (missing(n)) return string(some === null ? b.str(t) : call(some));
+  const known = constOf(n.av)?.v;
+  if (known !== undefined) return Number.isInteger(known) && known >= least && known <= 100 ? string(call(known)) : none();
+  if (!number(n) || n.rep !== 'i32') none();
+  const r = b.temp('u64', '0');
+  b.line(`if (LIKELY((u32)${n.code} - ${least} < ${101 - least})) ${r} = ${call(n.code)};`);
+  b.line('else {');
+  b.genericNative(i, key, t, args, false, v => b.line(`${r} = ${b.em.conv(v, 'box')};`));
+  b.line('}');
+  return string(r);
+};
 // BigInt.asIntN and asUintN
 const wrapped = signed => (b, i, t, args) => {
   const [ n, v ] = args, bits = n && Math.trunc(constOf(n.av)?.v);
@@ -563,11 +578,9 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
     b.line('}');
     return string(r);
   },
-  'Number.prototype.toFixed': (b, i, t, args) => {
-    const f = missing(args[0]) ? 0 : constOf(args[0].av)?.v;
-    if (t.av.o.length || t.av.f & ~(NUM | NZ) || !Number.isInteger(f) || f < 0 || f > 100) none();
-    return string(`porf_pack(porf_num_to_fixed(${b.f64(t)}, ${f}))`);
-  },
+  'Number.prototype.toFixed': inDigits('fixed', 0, 0),
+  'Number.prototype.toExponential': inDigits('exponential', 0, -1),
+  'Number.prototype.toPrecision': inDigits('precision', 1, null),
   'Array.isArray': (b, i, t, args, isNew, name) => {
     const v = arg(b, args, 0), arrays = b.arrays(v.av);
     if (!v.av.o.some(isTyped) && (v.av.o.length || v.av.f & O)) none();

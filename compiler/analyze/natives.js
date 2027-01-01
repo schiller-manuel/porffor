@@ -104,7 +104,7 @@ pure['String.fromCodePoint'] = (a, c, i, t, args) => {
   return points.length === 1 && points[0].hi < 65536 ? V.CHARACTER : STRING;
 };
 export const isPoint = x => !(x.f & (D | NAN)) && x.lo >= 0 && x.hi <= 0x10ffff;
-for (const x of [ 'Number.prototype.toString', 'Number.prototype.toFixed', 'Number.prototype.toPrecision', 'Boolean.prototype.toString', 'RegExp.prototype.toString', 'Array.prototype.toString' ]) pure[x] = () => STRING;
+for (const x of [ 'Number.prototype.toString', 'Number.prototype.toFixed', 'Number.prototype.toPrecision', 'Number.prototype.toExponential', 'Boolean.prototype.toString', 'RegExp.prototype.toString', 'Array.prototype.toString' ]) pure[x] = () => STRING;
 pure['Error.prototype.toString'] = (a, c, i, t) => { converts(a, t); return STRING; };
 for (const x of [ 'startsWith', 'endsWith', 'includes' ]) pure['String.prototype.' + x] = () => BOOLEAN;
 pure['String.prototype.localeCompare'] = () => int(-1, 1);

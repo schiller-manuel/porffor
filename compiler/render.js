@@ -6092,22 +6092,6 @@ static int porf_digits_inc(char* s, i32 n) {
   return 1;
 }
 
-// C rounds exact ties to even, JS away from zero
-static i32 porf_num_digits(f64 x, i32 prec, char* digits) {
-  char buf[128];
-  snprintf(buf, sizeof buf, "%.*e", prec - 1, x);
-  i32 e = atoi(strchr(buf, 'e') + 1);
-  const int tie = porf_num_tie(x, prec - 1 - e);
-  if (tie) snprintf(buf, sizeof buf, "%.*e", prec, x);
-  digits[0] = buf[0];
-  memcpy(digits + 1, buf + 2, (size_t)(prec - 1));
-  if (tie && porf_digits_inc(digits, prec)) {
-    digits[0] = '1';
-    e++;
-  }
-  return e;
-}
-
 ${numbersOf(st)}
 ${st}jsval porf_num_to_str(f64 d) {
   if (d > -1e9 && d < 1e9 && (f64)(i32)d == d) {
@@ -6131,6 +6115,60 @@ ${st}jsval porf_num_to_str(f64 d) {
 
   u8 buf[32];
   return porf_bstr_of((const char*)buf, (u32)(porf_num_write(buf, d) - buf));
+}
+
+// x above 0 as a whole number of prec digits, what is in the middle goes up, and where the first one is. 0 when it has to
+// be found another way
+static inline u64 porf_num_rounded(f64 x, i32 prec, i32* e) {
+  u64 m, n, low, none;
+  memcpy(&m, &x, 8);
+  // x is 2^two or a bit more: 10^ten <= x < 2 * 10^(ten + 1)
+  const i32 two = (i32)(m >> 52) - 1023, ten = (two * 78913) >> 18, k = prec - ten;
+  if (prec > 17 || k > 55) return 0;
+  // x * 10^k without what is behind the point: exact, and one or two digits more than asked for
+  if (k < 0) {
+    if (two > 63) return 0;
+    n = (u64)x / porf_tens[-k];
+  } else {
+    const u64* pow = porf_pow10s[k + 342];
+    if (!pow[0]) pow = porf_pow10(k);
+    m = m << 11 | 1ull << 63;
+    n = porf_mul64(m, pow[0], &low);
+    const u64 rest = porf_mul64(m, pow[1], &none);
+    n = (n + (low + rest < low)) >> (62 - two - (k * 217707 >> 16));
+  }
+  const i32 two_more = n >= porf_tens[prec + 1];
+  n = two_more ? (n + 50) / 100 : (n + 5) / 10;
+  const i32 over = n == porf_tens[prec];
+  *e = ten + two_more + over;
+  return over ? porf_tens[prec - 1] : n;
+}
+// C rounds exact ties to even, JS away from zero. digits has room for 128
+static i32 porf_num_digits(f64 x, i32 prec, char* digits) {
+  i32 e;
+  u64 n = porf_num_rounded(x, prec, &e), text[2];
+  if (n) {
+    if (prec > 16) {
+      *digits++ = (char)('0' + n / 10000000000000000);
+      n %= 10000000000000000;
+      prec = 16;
+    }
+    porf_16_digits(n * porf_tens[16 - prec], text, text + 1);
+    memcpy(digits, text, 16);
+    return e;
+  }
+  char buf[128];
+  snprintf(buf, sizeof buf, "%.*e", prec - 1, x);
+  e = atoi(strchr(buf, 'e') + 1);
+  const int tie = porf_num_tie(x, prec - 1 - e);
+  if (tie) snprintf(buf, sizeof buf, "%.*e", prec, x);
+  digits[0] = buf[0];
+  memcpy(digits + 1, buf + 2, (size_t)(prec - 1));
+  if (tie && porf_digits_inc(digits, prec)) {
+    digits[0] = '1';
+    e++;
+  }
+  return e;
 }
 
 ${st}jsval porf_num_to_fixed(f64 d, i32 f) {
@@ -6183,7 +6221,7 @@ ${st}jsval porf_num_to_fixed(f64 d, i32 f) {
 // f < 0: as many digits as needed
 ${st}jsval porf_num_to_exponential(f64 d, i32 f) {
   if (!isfinite(d)) return porf_num_to_str(d);
-  char buf[128], digits[101];
+  char buf[128], digits[128];
   char* p = buf;
   if (d < 0) {
     *p++ = '-';
@@ -6200,9 +6238,14 @@ ${st}jsval porf_num_to_exponential(f64 d, i32 f) {
   return porf_bstr_of(buf, (u32)(p - buf));
 }
 
+static inline char* porf_digits_put(char* p, const char* digits, i32 n) {
+  if (n <= 24) memcpy(p, digits, 24);
+    else memcpy(p, digits, (size_t)n);
+  return p + n;
+}
 ${st}jsval porf_num_to_precision(f64 d, i32 prec) {
   if (!isfinite(d)) return porf_num_to_str(d);
-  char buf[128], digits[100];
+  char buf[160], digits[128];
   char* p = buf;
   if (d < 0) {
     *p++ = '-';
@@ -6213,21 +6256,17 @@ ${st}jsval porf_num_to_precision(f64 d, i32 prec) {
   if (d == 0) memset(digits, '0', (size_t)prec);
     else e = porf_num_digits(d, prec, digits);
   if (e < -6 || e >= prec) p = porf_num_write_exp(p, digits, prec, e);
-  else if (e >= 0) {
-    memcpy(p, digits, (size_t)(e + 1));
-    p += e + 1;
-    if (e + 1 < prec) {
-      *p++ = '.';
-      memcpy(p, digits + e + 1, (size_t)(prec - e - 1));
-      p += prec - e - 1;
-    }
+  else if (e < 0) {
+    memcpy(p, "0.000000", 8);
+    p = porf_digits_put(p + 1 - e, digits, prec);
   } else {
-    *p++ = '0';
-    *p++ = '.';
-    memset(p, '0', (size_t)(-e - 1));
-    p += -e - 1;
-    memcpy(p, digits, (size_t)prec);
-    p += prec;
+    char* const end = porf_digits_put(p, digits, prec);
+    p += e + 1;
+    if (p < end) {
+      *p++ = '.';
+      porf_digits_put(p, digits + e + 1, prec - e - 1);
+      p = end + 1;
+    }
   }
   return porf_bstr_of(buf, (u32)(p - buf));
 }
