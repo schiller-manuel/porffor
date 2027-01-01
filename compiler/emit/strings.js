@@ -1,10 +1,11 @@
 // sums are made at once, growing strings are extended in place
 // such a string is sealed before anything else can see it
 import { ARRAY_B } from './index.js';
-import { AV, STRING, S, I, O, BIG, SYM, NUM, NZ, constOf, isTyped } from '../analyze/value.js';
+import { AV, STRING, S, I, O, BIG, SYM, NUM, NZ, ARGS, constOf, isTyped } from '../analyze/value.js';
 import { addsTo, COPIES } from '../analyze/index.js';
 import { C, num32, piece } from './c.js';
 import { hashOf } from './general.js';
+import { valueRep } from './layout.js';
 import { TYPES } from '../types.js';
 
 const usesOf = i => i.uses.filter(u => u.op !== 'phi' || u.uses.some(x => x !== u));
@@ -32,6 +33,89 @@ const startsAsText = (vals, x, seen = new Set()) => {
   return x.op === 'bin' && x.x === '+' && !isSum(vals, x) ? startsAsText(vals, x.a[0], seen) : (vals[x.id].f & (S | O)) !== 0;
 };
 
+const bytesOf = text => {
+  let s = '';
+  for (const c of text) s += /[\w <>=/.,:;!&()[\]{}|*+'#%-]/.test(c) ? c : `\\${c.charCodeAt(0).toString(8).padStart(3, '0')}`;
+  return `"${s}"`;
+};
+// the parts of a sum are written where they belong, one after the other
+const PARTS = `
+static inline u32 int_len(i64 v) {
+  u64 a = v < 0 ? 0 - (u64)v : (u64)v;
+  u32 n = v < 0;
+  for (; a >> 32; a /= 1000000000) n += 9;
+  return n + porf_digits((u32)a);
+}
+static inline u8 *put_int(u8 *o, i64 v, u32 n) {
+  u64 a = v < 0 ? 0 - (u64)v : (u64)v;
+  u8 *q = o + n;
+  for (; a >= 100; a /= 100) memcpy(q -= 2, &PORF_TWO_DIGITS[a % 100 * 2], 2);
+  if (a >= 10) memcpy(q - 2, &PORF_TWO_DIGITS[a * 2], 2); else q[-1] = (u8)('0' + a);
+  if (v < 0) *o = '-';
+  return o + n;
+}
+static NOINLINE u32 put_num(u8 *o, double d) {
+  if (d > -1e15 && d < 1e15 && (double)(i64)d == d) { const u32 n = int_len((i64)d); put_int(o, (i64)d, n); return n; }
+  if (isfinite(d)) return porf_num_write((char*)o, d);
+  const u32 n = d != d ? 3 : d < 0 ? 9 : 8;
+  memcpy(o, d != d ? "NaN" : d < 0 ? "-Infinity" : "Infinity", n);
+  return n;
+}`;
+// a string that grows in a variable has its room next to it: how many characters fit << 32 | its length,
+// or how many fit in all if they are two bytes wide. 16 more bytes are free after them.
+// without room it is copied before anything is added, as what others have too must not change
+const ROOM = `
+static u64 str_room;
+static inline __attribute__((always_inline)) u64 str_shared(u64 s, u64 *room) { *room = 0; return s; }
+static inline __attribute__((always_inline)) u8 *put_short(u8 *o, u64 s) {
+  const u32 n = SLEN(s);
+  memcpy(o, SCHARS(s), 16);
+  if (UNLIKELY(n > 16)) memcpy(o + 16, SCHARS(s) + 16, n - 16);
+  return o + n;
+}
+static NOINLINE u64 str_more(u64 s, u64 room, u32 n, u64 *parts) {
+  const u32 had = SLEN(s);
+  u32 fits = (u32)room + (u32)(room >> 32);
+  int wide = SWIDE(s);
+  u64 len = had;
+  for (u32 i = 0; i < n; i++) {
+    if (!ISSTR(parts[i])) {
+      if (ISCOUNT(parts[i])) { len += porf_digits((u32)UD(parts[i])); continue; }
+      parts[i] = num_str(UD(parts[i]));
+    }
+    len += SLEN(parts[i]); wide |= SWIDE(parts[i]);
+  }
+  str_room = room;
+  if (len == had) return s;
+  if (len > fits || wide != SWIDE(s)) {
+    const u64 size = ((len + (len < 1u << 28 ? len : 1u << 28) + 16) << wide) + 35;
+    const u32 bytes = size < 0xffffe000u ? (u32)size & ~15u : 0xffffe000u, p = porf_alloc(bytes, wide ? ${TYPES.string} : ${TYPES.bytestring});
+    put_text(MEM + p + 4, s, wide);
+    if (room) porf_gc_free_large((u32)s);
+    s = STR_B(p, wide);
+    fits = (bytes - 20) >> wide;
+  }
+  u8 *o = (u8*)SCHARS(s) + ((size_t)had << wide);
+  for (u32 i = 0; i < n; i++) o = put_text(o, parts[i], wide);
+  SLEN(s) = (u32)len;
+  str_room = wide ? fits : (u64)(fits - (u32)len) << 32 | len;
+  return s;
+}`;
+
+// nothing else is written to a variable between reading it and adding to that
+const untouched = (get, sum) => {
+  const work = [ sum.b ];
+  for (const b of work) {
+    if (b.ins.some(x => x.op === 'setmem' && x.x === get.x && (b !== get.b || x.id > get.id) && (b !== sum.b || x.id < sum.id))) return false;
+    if (b !== get.b) for (const p of b.preds) if (!work.includes(p)) work.push(p);
+  }
+  return true;
+};
+
+// a sum made in place has to be stored at once, reading the old text again would show it with what was added
+const storedNext = (sum, set) => set.b === sum.b && sum.b.ins.slice(sum.b.ins.indexOf(sum) + 1, sum.b.ins.indexOf(set))
+  .every(x => x.op === 'tdz' || /^get(var|mem)$/.test(x.op) && x.uses.every(u => u.op === 'tdz' && !u.uses.length));
+
 // s += x, found for the whole program first as every other read has to know
 export const findAppends = em => {
   const { a, layout } = em;
@@ -40,7 +124,7 @@ export const findAppends = em => {
       if (!c.reach[i.b.id] || i.op !== 'bin' || i.x !== '+') continue;
       const uses = usesOf(i), to = uses[0];
       if (uses.length !== 1) continue;
-      if (!/^set(var|prop|elem)$/.test(to.op) || to.a.at(-1) !== i) continue;
+      if (!/^set(var|prop|elem)$/.test(to.op) || to.a.at(-1) !== i || !storedNext(i, to)) continue;
       const from = uncopied(leftmost(c.vals, i));
       if (from.uses.length !== 1 || from.op !== to.op.replace('set', 'get') || !sameAs(from.a[0], to.a[0])) continue;
       if (to.op === 'setelem') {
@@ -90,6 +174,9 @@ export default (B, E) => {
   B.findSums = function () {
     this.extended = new Set();
     this.growing = new Set();
+    this.spares = new Set();
+    this.tried = new Set(); // variables of a try block with room, what is read of them to add to, and the sums
+    this.tabled = new Set();
     if (!this.c.ssa.ops.has('bin') || this.c.fn.program && this.c.ssa.instrs.length > 4000) return;
     const { vals } = this.v, sums = this.c.ssa.instrs.filter(i => this.v.reach[i.b.id] && this.used.has(i) && !this.isConst(i) && (isSum(vals, i) || this.isMaybe(i)));
     if (!sums.length) return;
@@ -103,6 +190,16 @@ export default (B, E) => {
       if (this.isConst(a) || !(vals[a.id] instanceof AV) || !(vals[a.id].f & (S | O))) continue;
       let base = a;
       while (COPIES.has(base.op)) base = base.a[0];
+      if (base.op === 'getmem') {
+        const to = i.uses[0];
+        let x = i.uses.length === 1 && to.op === 'setmem' && to.x === base.x && a;
+        while (x && x.uses.length === 1 && x !== base) x = x.a[0];
+        if (!x || x.uses.length !== 1 || !this.repeats(i) || this.wideMem(this.c.mem.get(base.x)) || !storedNext(i, to) || !untouched(base, i)) continue;
+        this.extended.add(i);
+        this.spares.add(i);
+        for (const y of [ base.x, base, i ]) this.tried.add(y);
+        continue;
+      }
       if (base.op !== 'phi' && !isSum(vals, base) && !this.isMaybe(base)) continue;
       const names = [ base ];
       for (let k = 0; k < names.length; k++) for (const u of names[k].uses) if (COPIES.has(u.op) && !names.includes(u)) names.push(u);
@@ -126,24 +223,58 @@ export default (B, E) => {
       this.growing.add(x);
       for (const u of x.uses) if (u.op === 'phi' || COPIES.has(u.op)) work.push(u);
     }
+    // one that is a value and its type is found by the table, and so is all it comes from and gets to
+    const from = x => x.op === 'phi' ? x.a.map(this.ropeOf) : chain.has(x) && this.extended.has(x) ? [ this.ropeOf(chain.get(x)) ] : [];
+    for (const x of this.growing) if (this.wide(x)) this.tabled.add(this.ropeOf(x));
+    for (let n = 0; n !== this.tabled.size;) {
+      n = this.tabled.size;
+      for (const x of this.growing) for (const y of from(x)) if (this.growing.has(y) && this.tabled.has(x) !== this.tabled.has(y)) this.tabled.add(x).add(y);
+    }
+    // only what something is added to later has room
+    const bases = [ ...chain.keys() ].flatMap(from);
+    while (bases.length) {
+      const x = bases.pop();
+      if (!this.growing.has(x) || this.spares.has(x) || this.tabled.has(x)) continue;
+      this.spares.add(x);
+      if (x.op === 'phi') bases.push(...from(x));
+    }
   };
+  // a copy that is known to be something else than a string isn't kept as one, one that is a known text is that constant
+  B.spareOf = function (x) { return this.rep(x) !== 'box' || this.isConst(x) ? null : this.tried.has(x = this.ropeOf(x)) && x.op === 'getmem' ? `m${x.x.id}_r` : this.spares.has(x) ? `spare${x.id}` : null; };
+  B.inTable = function (x) { return this.rep(x) === 'box' && this.tabled.has(this.ropeOf(x)); };
   B.isMaybe = function (i) { return maybeSum(this.v.vals, i) && this.rep(i) === 'box'; };
   B.ropeOf = i => { while (COPIES.has(i.op)) i = i.a[0]; return i; };
   B.ropeCopy = function (i) { return COPIES.has(i.op) && this.appendOf(this.ropeOf(i))?.general === true && i.uses.length === 1; };
   B.glanced = function (i) {
-    const at = i.b.ins.indexOf(i);
+    const at = i.b.ins.indexOf(i), still = x => /^(const|tdz)$/.test(x.op) || x.op === 'rt' && x.x.name === 'coercible' || /^(getvar|getmem|env|param|this|refine|getprop|typeof|un|bin|toprim)$/.test(x.op) && !this.acts(x);
     return at !== -1 && i.uses.every(u => {
-      if (u.op === 'tdz') { if (u.uses.length) return false; } else if (u.op === 'getprop' ? u.x !== 'length' : u.op === 'bin' ? !/^[=!]==?$/.test(u.x) || !this.isConst(u.a[0]) && !this.isConst(u.a[1]) : u.op !== 'br' && u.op !== 'typeof' && !(u.op === 'un' && u.x === '!')) return false;
+      if (u.op === 'tdz') { if (u.uses.length) return false; } else if (/^(getelem|callm|rt)$/.test(u.op)) { if (!this.looks(u)) return false; } else if (u.op === 'getprop' ? u.x !== 'length' : u.op === 'bin' ? !/^[=!]==?$/.test(u.x) || !this.isConst(u.a[0]) && !this.isConst(u.a[1]) : u.op !== 'br' && u.op !== 'typeof' && !(u.op === 'un' && u.x === '!')) return false;
       const to = u.b === i.b ? i.b.ins.indexOf(u) : -1;
-      return to > at && i.b.ins.slice(at + 1, to).every(x => /^(const|tdz|getvar|env|param|refine|getprop|typeof|un|bin)$/.test(x.op));
+      return to > at && i.b.ins.slice(at + 1, to).every(still);
     });
   };
-  const LOOKS = new Set([ 'bin', 'un', 'typeof', 'br', 'getprop', 'refine', 'toprim', 'tdz', 'getelem' ]);
+  const LOOKS = new Set([ 'un', 'typeof', 'br', 'refine', 'toprim', 'tdz' ]);
+  const METHODS = new Set([ 'charCodeAt', 'codePointAt', 'charAt', 'at', 'indexOf', 'lastIndexOf', 'includes', 'startsWith', 'endsWith', 'localeCompare' ]);
+  B.looks = function (i) {
+    switch (i.op) {
+      case 'bin': return i.x !== '+' || this.extended.has(i) || isSum(this.v.vals, i) && !i.a.some(x => this.av(x).o.length || this.av(x).f & (O | ARGS));
+      case 'getprop': return i.x === 'length';
+      case 'rt': return i.x.name === 'coercible';
+      case 'setmem': return this.tried.has(i.a[0]);
+      case 'callm': {
+        const o = this.av(i.a[0]);
+        if (!METHODS.has(i.x.key) || o.f !== S || i.a.some(x => this.av(x).o.length || this.av(x).f & (O | ARGS)) || (this.c.general ?? this.c).nodes[i.id]?.outside) return false;
+        const f = this.a.methods(this.v, o, i.x.key)[0][1];
+        return !f.f && f.o.length === 1 && f.o[0].native === `String.prototype.${i.x.key}`;
+      }
+      case 'getelem': return !(this.av(i.a[1]).f & ~(NUM | NZ)) && !this.av(i.a[1]).o.length;
+    }
+    return LOOKS.has(i.op);
+  };
   B.sealed = function (x, code) {
-    if (!this.growing.has(x) || !this.at || LOOKS.has(this.at.op)) return code;
-    const info = this.c.appends?.get(this.at);
-    if (info && !info.general && info.sum === x) return code;
-    return `${this.wide(x) ? 'porf_' : ''}str_seal(${code})`;
+    const spare = this.at && this.spareOf(x);
+    if (!spare && !(this.at && this.inTable(x)) || this.looks(this.at)) return code;
+    return spare ? `str_shared(${code}, &${spare})` : this.seal(code);
   };
   B.seal = function (code) { const v = this.wideCode(code); return v ? `porf_pack(porf_str_seal(${v}))` : `str_seal(${code})`; };
   B.startsAsText = function (i) { return startsAsText(this.v.vals, i); };
@@ -159,29 +290,111 @@ export default (B, E) => {
     this.line('} else {');
     const r = other();
     if (r) this.assign(i, r);
+    if (this.spares.has(i)) this.line(`spare${i.id} = 0;`);
     this.line('}');
   };
+  // constant text, whole numbers, other numbers and strings, with the most characters a number takes
+  B.partsOf = function (parts) {
+    const out = [];
+    for (const p of parts) {
+      const k = constOf(p.av), last = out.at(-1);
+      if (k && typeof k.v !== 'symbol') {
+        if (last?.text) last.text += String(k.v); else if (String(k.v)) out.push({ text: String(k.v) });
+      } else if (p.av.f & ~(NUM | NZ) || p.av.o.length) out.push({ str: this.temp('const u64', this.str(p)) });
+        else if (valueRep(p.av, false) === 'f64') out.push({ num: this.temp('const double', this.f64(p)), most: 25 });
+        else out.push({ int: this.temp('const i64', p.rep === 'i64' ? p.code : p.rep === 'i32' ? this.int32(p) : `(i64)${this.f64(p)}`), most: Math.max(String(p.av.lo).length, String(p.av.hi).length) });
+    }
+    return out;
+  };
+  const LONG = /[^\0-\xff]/;
+  B.boxesOf = function (parts) { return `(u64[]){ ${parts.map(p => p.text ? this.em.str(p.text) : p.str ?? `BD(${p.num ?? `(double)${p.int}`})`).join(', ')} }`; };
+  // with 16 bytes to spare short texts are copied without looking at their length
+  B.putParts = function (parts, spare) {
+    parts.forEach((p, k) => {
+      const n = p.text?.length, end = k === parts.length - 1 && !spare ? '' : ' o +=';
+      if (n === 1) this.line(end ? `*o++ = ${p.text.charCodeAt(0)};` : `*o = ${p.text.charCodeAt(0)};`);
+        else if (n) this.line(`memcpy(o, ${n <= 8 ? bytesOf(p.text) : `SCHARS(${this.em.str(p.text)})`}, ${n});${end && `${end} ${n};`}`);
+        else if (p.str) this.line(spare ? `o = put_short(o, ${p.str});` : `porf_copy(o, SCHARS(${p.str}), SLEN(${p.str}));${end && `${end} SLEN(${p.str});`}`);
+        else if (p.int) this.line(`${end ? 'o = ' : ''}put_int(o, ${p.int}, ${p.len ?? `int_len(${p.int})`});`);
+        else this.line(spare ? `o += put_num(o, ${p.num});` : `porf_copy(o, ${p.chars}, ${p.len});${end && `${end} ${p.len};`}`);
+    });
+  };
+  // room is found by the most it can be, a new string is as long as it has to be
+  B.sizeOf = function (parts, spare) {
+    const known = parts.reduce((n, p) => n + (p.text?.length ?? (spare && p.most) ?? 0), 0);
+    if (!spare) for (const p of parts) if (p.num) {
+      p.chars = 'c' + this.temps++;
+      this.line(`u8 ${p.chars}[32];`);
+      p.len = this.temp('const u32', `put_num(${p.chars}, ${p.num})`);
+    } else if (p.int) p.len = this.temp('const u32', `int_len(${p.int})`);
+    return (spare && parts.filter(p => p.str).length > 1 ? '(u64)' : '') + [ ...known ? [ known ] : [], ...parts.filter(p => !p.text && !(spare && p.most)).map(p => p.str ? `SLEN(${p.str})` : p.len) ].join(' + ');
+  };
   B.sumOf = function (i) {
-    const parts = [], from = [], visit = x => { for (const y of x.a) if (this.folded.has(y)) visit(y); else { from.push(y); parts.push(this.val(y)); } };
+    const list = [], from = [], visit = x => { for (const y of x.a) if (this.folded.has(y)) visit(y); else { from.push(y); list.push(this.val(y)); } };
     visit(i);
-    const info = this.c.appends?.get(i);
+    const info = this.c.appends?.get(i), extra = text => { if (!this.em.extra.some(x => x.text === text)) this.em.extra.push({ text }); };
     if (!this.extended.has(i)) {
-      const list = parts.filter(p => !(p.av.s?.length === 1 && p.av.s[0] === '' && p.av.f === S));
-      if (list.length === 1) {
-        const x = list[0], code = x.av.f === S ? x.code : this.str(x);
-        return { ...x.av.f === S ? x : { rep: 'box' }, av: this.av(i), code: this.growing.has(from[parts.indexOf(x)]) ? this.seal(code) : code };
+      const empty = p => p.av.s?.length === 1 && p.av.s[0] === '' && p.av.f === S;
+      const some = list.filter(p => !empty(p)), shared = p => {
+        const x = from[list.indexOf(p)], spare = this.spareOf(x);
+        if (spare) this.line(`${spare} = 0;`);
+        return this.inTable(x) ? { ...p, code: this.seal(p.code) } : p;
+      };
+      if (some.length === 1) {
+        const x = shared(some[0]);
+        return { ...x.av.f === S ? x : { rep: 'box' }, av: this.av(i), code: x.av.f === S ? x.code : this.str(x) };
       }
-      if (list.length <= 2) return { av: this.av(i), rep: 'box', code: `str_cat(${this.str(list[0] ?? parts[0])}, ${this.str(list[1] ?? parts[1])})` };
-      return { av: this.av(i), rep: 'box', code: `str_join(${list.length}, (u64[]){ ${list.map(p => p.av.f & I && !(p.av.f & ~(NUM | NZ)) && !p.av.o.length && !constOf(p.av) ? this.em.conv(p, 'box') : this.str(p)).join(', ')} })` };
+      const number = p => !(p.av.f & ~(NUM | NZ)) && !p.av.o.length;
+      // what runs once or ends in an error isn't worth more code
+      const seldom = !this.repeats(i) && (this.c.fn.program || this.c.fn.library || i.b.ins.at(-1).op === 'throw');
+      if (some.length < 2 || some.length === 2 && (seldom || !some.some(p => number(p) || constOf(p.av)))) {
+        const [ x, y ] = [ some[0] ?? list[0], some[1] ?? list[1] ].map(shared);
+        return { av: this.av(i), rep: 'box', code: `str_cat(${this.str(x)}, ${this.str(y)})` };
+      }
+      if (seldom) return { av: this.av(i), rep: 'box', code: `str_join(${some.length}, (u64[]){ ${some.map(p => p.av.f & I && number(p) && !constOf(p.av) ? this.em.conv(p, 'box') : this.str(p)).join(', ')} })` };
+      const parts = this.partsOf(some), strs = parts.filter(p => p.str);
+      if (parts.some(p => LONG.test(p.text))) return { av: this.av(i), rep: 'box', code: `str_join(${parts.length}, ${this.boxesOf(parts)})` };
+      extra(PARTS);
+      const t = 'x' + this.temps++;
+      this.line(`u64 ${t};`);
+      const size = this.temp('const u32', this.sizeOf(parts, false));
+      this.line(strs.length ? `if (LIKELY((${strs.map(p => p.str).join(' & ')}) >> 50 & 1${parts.length === strs.length ? ` && ${size}` : ''})) {` : '{');
+      this.line(`const u32 p = str_new(${size}, 0);`);
+      this.line('u8 *o = MEM + p + 4;');
+      this.putParts(parts, false);
+      this.line(`${t} = STR_B(p, 0);`);
+      this.line(strs.length ? `} else ${t} = str_join(${parts.length}, ${this.boxesOf(parts)});` : '}');
+      return { av: this.av(i), rep: 'box', code: t };
     }
-    let s = this.temp('u64', this.str(parts[0]));
-    // it can have grown since it was read
-    if (info) {
-      const g = `g${info.get.id}`;
-      this.line(`if (${g} >> 32) porf_str_unpin(up_obj(${s}), (i32)(${g} >> 32));`);
-      this.line(`if (UNLIKELY(SLEN(${s}) != (u32)${g} && (u32)${g} != 0xffffffffu)) ${s} = str_sub(${s}, 0, (u32)${g});`);
+    const s = this.temp('u64', this.str(list[0]));
+    if (info || this.tabled.has(i)) {
+      const g = info && `g${info.get.id}`;
+      // it can have grown since it was read
+      if (g) this.line(`if (${g} >> 32) porf_str_unpin(up_obj(${s}), (i32)(${g} >> 32));`);
+      if (g) this.line(`if (UNLIKELY(SLEN(${s}) != (u32)${g} && (u32)${g} != 0xffffffffu)) ${s} = str_sub(${s}, 0, (u32)${g});`);
+      for (const p of list.slice(1)) this.line(`${s} = str_append(${s}, ${this.str(p)});`);
+      return { av: this.av(i), rep: 'box', code: s };
     }
-    for (const p of parts.slice(1)) this.line(`${s} = str_append(${s}, ${this.str(p)});`);
+    extra(PARTS);
+    extra(ROOM);
+    const parts = this.partsOf(list.slice(1)), room = this.temp('u64', this.spareOf(from[0]) ?? '0');
+    if (parts.length) {
+      const strs = parts.filter(p => p.str), exact = parts.every(p => !p.most), wide = parts.some(p => LONG.test(p.text));
+      if (!wide) {
+        const size = this.temp('const u64', this.sizeOf(parts, true)), narrow = [ ...parts.length === strs.length ? [ s ] : [], ...strs.map(p => p.str) ].join(' & ');
+        this.line(`if (LIKELY(${strs.length > 1 ? `${room} >> 32 > ${size}` : `${room} > ${size} << 32`}${narrow && ` && (${narrow}) >> 50 & 1`})) {`);
+        this.line(`u8 *o = (u8*)SCHARS(${s}) + (u32)${room};`);
+        this.putParts(parts, true);
+        const n = exact ? size : this.temp('const u64', `(u64)(o - SCHARS(${s})) - (u32)${room}`);
+        this.line(`${room} += ${n} - (${n} << 32);`);
+        this.line(`SLEN(${s}) = (u32)${room};`);
+        this.line('} else {');
+      }
+      this.line(`${s} = str_more(${s}, ${room}, ${parts.length}, ${this.boxesOf(parts)});`);
+      this.line(`${room} = str_room;`);
+      if (!wide) this.line('}');
+    }
+    if (this.spares.has(i)) this.line(`spare${i.id} = ${room};`);
     return { av: this.av(i), rep: 'box', code: s };
   };
 

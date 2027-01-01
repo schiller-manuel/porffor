@@ -626,6 +626,8 @@ export default B => {
       if (env && (x.op === 'env' || !this.layout.dynamic(this.av(x)))) continue;
       if (!env && !CTYPE[this.rep(x)]) continue;
       vars.push([ 'v' + x.id, env ? 'u32' : this.ctype(x) ]);
+      const spare = this.spareOf(x);
+      if (spare) vars.push([ spare, 'u64' ]);
     }
     return vars;
   };
@@ -689,6 +691,7 @@ export default B => {
     for (const [ b, s ] of this.c.mem) if (!isBot(s.av)) {
       if (this.wideMem(s)) { vars.set(`m${b.id}_v`, 'double'); vars.set(`m${b.id}_t`, 'u64'); }
         else vars.set(`m${b.id}`, CTYPE[slotRep(s.av, !!s.nz)]);
+      if (this.tried.has(b)) vars.set(`m${b.id}_r`, 'u64');
     }
     for (const [ i ] of this.c.appends ?? []) if (this.grown(i)) vars.set(`g${i.id}`, 'u64');
     for (const p of this.c.sig.params) vars.set(p.code, 'jsval');

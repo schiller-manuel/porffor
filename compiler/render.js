@@ -1596,7 +1596,7 @@ static __attribute__((noinline, minsize)) void porf_arena_init(void) {
 
 ${st}u32 porf_alloc_slow(u32 bytes);
 ${sti}u32 porf_alloc(u32 bytes, u32 typeId) {
-  const u32 size = (bytes + 7u) & ~7u;
+  const u32 size = (bytes + 15u) & ~15u;
   const u32 p = porf_heap_cur;
   const u32 next = p + size;
   (void)typeId;

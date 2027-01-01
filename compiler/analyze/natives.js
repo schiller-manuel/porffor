@@ -86,6 +86,7 @@ for (const x of [ 'charAt', 'substring', 'substr', 'slice', 'toLowerCase', 'toUp
 for (const x of [ 'String.fromCharCode', 'Number.prototype.toString', 'Number.prototype.toFixed', 'Number.prototype.toPrecision', 'Boolean.prototype.toString', 'RegExp.prototype.toString', 'Array.prototype.toString' ]) pure[x] = () => STRING;
 pure['Error.prototype.toString'] = (a, c, i, t) => { converts(a, t); return STRING; };
 for (const x of [ 'startsWith', 'endsWith', 'includes' ]) pure['String.prototype.' + x] = () => BOOLEAN;
+pure['String.prototype.localeCompare'] = () => int(-1, 1);
 for (const x of [ 'isNaN', 'isFinite', 'Number.isInteger', 'Number.isNaN', 'Number.isFinite' ]) pure[x] = () => BOOLEAN;
 pure['Array.isArray'] = (a, c, i, t, [ x ]) => {
   if (!x) return V.FALSE;
