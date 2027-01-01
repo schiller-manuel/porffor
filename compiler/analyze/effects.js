@@ -193,58 +193,123 @@ const described = (a, i, o, k) => {
   for (const k of [ 'enumerable', 'configurable' ]) put(k, BOOLEAN);
   return objOf(d);
 };
-const promise = (a, i, v) => {
-  const p = a.keyed(`promise at ${i.x.node._site ??= a.site()}${a.within()}`, () => { const p = a.newCls('host', a.clsOf(a.realm.PromisePrototype), 'Promise'); p.type = 'Promise'; p.value = new Slot('promised'); return p; });
-  p.alloc = true;
+// the promise made here
+const promise = (a, i, v = BOT, why = BOT) => {
+  const p = a.keyed(`promise at ${i.x.node._site ??= a.site()}${a.within()}`, () => a.promiseCls());
   a.write(p.value, v);
-  return objOf(p);
+  a.write(p.reason, why);
+  a.promised(p);
+  return p;
 };
 // null when not known to be a promise
 const settled = (a, t) => t.f || !t.o.length || !t.o.every(x => x.type === 'Promise') || a.customizes(t, 'species') ? null : t.o.reduce((r, x) => join(r, x.value && !x.leaked ? a.settle(a.read(x.value)) : ANY), BOT);
-const through = (a, f, v, args) => {
-  if (!f || f.f === U && !f.o.length) return v;
-  const r = calls(a, f, UNDEF, args);
-  if (a.now && !a.frozen) a.looseSlot(a.thrownBy(a.now), true); // what they throw rejects it
-  return f.f & ~O ? join(r, v) : r;
+// run by a promise, what it throws rejects p
+const later = (a, p, f, args) => {
+  const was = a.rejecting;
+  a.rejecting = p.reason;
+  try { return calls(a, f, UNDEF, args); } finally { a.rejecting = was; }
 };
+// whether then goes on with what it got
+const passes = f => !f || f.f || f.o.some(x => x.kind !== 'func' && x.kind !== 'native' && !x.callable);
+// resolve or reject: a function that puts what it gets where takes is
+const settler = (a, i, how, takes) => {
+  const x = a.keyed(`${how} at ${i.x.node._site ??= a.site()}${a.within()}`, () => a.newCls('host', a.clsOf(a.realm.FunctionPrototype), 'bound'));
+  x.type = 'bound';
+  x.callable = x.alloc = true;
+  x.bound ??= { f: new Slot('settles'), self: new Slot('settles'), args: [], takes, settles: how === 'resolve' };
+  return objOf(x);
+};
+const settlers = (a, i, p) => [ settler(a, i, 'resolve', p.value), settler(a, i, 'reject', p.reason) ];
+// what a list given to Promise.all and the like holds, null when it isn't known
+const listed = (a, t, args) => !args.length || args[0].f || !args[0].o.length || !args[0].o.every(x => x.kind === 'array' && known(x) && !a.goneOver(x)) || !isPromise(t) ? null : args[0].o.map(x => { a.expose(x); a.asking(x); return x; });
+const isPromise = t => !t.f && t.o.every(x => x.native === 'Promise');
+const inside = (a, from) => from.reduce((r, x) => join(r, a.read(x.elem)), BOT);
 const same = (a, c, i, t, [ x ]) => { expose(a, x); return x; };
 const asks = (a, c, i, t, args) => { expose(a, t.f === undefined ? null : t, ...args); return BOOLEAN; };
 export const OTHERS = {
   __proto__: null,
   // callbacks run later
-  'Promise.prototype.then': (a, c, i, t, args) => {
+  'Promise.prototype.then': (a, c, i, t, [ f, g ]) => {
     const v = settled(a, t);
     if (!v) return null;
-    a.unknown();
-    let r = V.isBot(v) ? BOT : through(a, args[0], v, [ v ]);
-    if (args.length > 1 && args[1].f !== U) r = join(r, through(a, args[1], BOT, [ ANY ]));
-    return promise(a, i, r);
+    const p = promise(a, i), why = a.whys(t);
+    if (!V.isBot(v)) {
+      if (passes(f)) a.write(p.value, v);
+      if (f) a.write(p.value, later(a, p, f, [ v ]));
+    }
+    if (passes(g)) a.write(p.reason, why);
+    if (g && g.f !== U) a.write(p.value, later(a, p, g, [ join(why, a.read(a.thrown)) ]));
+    return objOf(p);
   },
-  'Promise.prototype.catch': (a, c, i, t, args) => {
+  'Promise.prototype.catch': (a, c, i, t, [ g ]) => OTHERS['Promise.prototype.then'](a, c, i, t, [ UNDEF, g ?? UNDEF ]),
+  'Promise.prototype.finally': (a, c, i, t, [ f ]) => {
     const v = settled(a, t);
     if (!v) return null;
-    a.unknown();
-    return promise(a, i, join(v, through(a, args[0], BOT, [ ANY ])));
-  },
-  'Promise.prototype.finally': (a, c, i, t, args) => {
-    const v = settled(a, t);
-    if (!v) return null;
-    a.unknown();
-    through(a, args[0], BOT, []);
-    return promise(a, i, v);
+    const p = promise(a, i, v, a.whys(t)), r = f ? later(a, p, f, []) : BOT;
+    a.settle(r);
+    a.write(p.reason, a.whys(r));
+    return objOf(p);
   },
   'Promise.all': (a, c, i, t, args) => {
-    if (!args.length || args[0].f || !args[0].o.length || !args[0].o.every(x => x.kind === 'array' && known(x) && !a.goneOver(x)) || t.o.some(x => x.native !== 'Promise')) return null;
-    a.unknown();
-    const all = a.arrayAt(i.x.node, 'made'), one = args[0].o.length === 1 ? args[0].o[0] : null;
+    const from = listed(a, t, args);
+    if (!from) return null;
+    const all = a.arrayAt(i.x.node, 'made'), one = from.length === 1 ? from[0] : null, v = inside(a, from);
     a.expose(all);
     all.elem.of = all;
-    for (const x of args[0].o) { a.expose(x); a.asking(x); a.write(all.elem, a.settle(a.read(x.elem)), true); }
+    a.write(all.elem, a.settle(v), true);
     if (one?.at) {
       if (!all.changed) all.at ??= one.at.map((_, k) => { const s = new Slot('of ' + k); s.part = all.elem; return s; });
       if (all.at) for (let k = 0; k < one.at.length; k++) a.write(all.at[k], a.settle(a.read(one.at[k])));
     } else a.mix(all);
-    return promise(a, i, objOf(all));
+    return objOf(promise(a, i, objOf(all), a.whys(v)));
+  },
+  'Promise.race': (a, c, i, t, args) => {
+    const from = listed(a, t, args);
+    if (!from) return null;
+    const v = inside(a, from);
+    return objOf(promise(a, i, a.settle(v), a.whys(v)));
+  },
+  'Promise.allSettled': (a, c, i, t, args) => {
+    const from = listed(a, t, args);
+    if (!from) return null;
+    const x = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'settled'), l = list(a, i, objOf(x)), v = inside(a, from);
+    a.expose(x);
+    a.writeField(a.field(x, 'status'), V.strings([ 'fulfilled', 'rejected' ]), true);
+    a.writeField(a.field(x, 'value'), a.settle(v), true);
+    a.writeField(a.field(x, 'reason'), join(a.whys(v), a.read(a.thrown)), true);
+    for (const k of [ 'value', 'reason' ]) a.lacks(a.field(x, k));
+    return objOf(promise(a, i, l));
+  },
+  'Promise.resolve': (a, c, i, t, [ v = UNDEF ]) => {
+    if (!isPromise(t) || a.customizes(v, 'species')) return null;
+    // promises are given back
+    const own = v.o.filter(x => x.type === 'Promise'), rest = V.withFlags(v, -1, v.o.filter(x => !own.includes(x)));
+    if (rest.f & O) a.unknown();
+    a.settle(rest);
+    let r = V.withFlags(v, rest.f & O, own);
+    // with a constructor of its own it isn't
+    for (const x of own) { a.asking(x); if (x.leaked) r = join(objOf(x), r); }
+    return V.isBot(rest) ? r : join(r, objOf(promise(a, i, rest)));
+  },
+  'Promise.reject': (a, c, i, t, [ why = UNDEF ]) => isPromise(t) ? objOf(promise(a, i, BOT, why)) : null,
+  'Promise.try': (a, c, i, t, [ f, ...args ]) => {
+    if (!f || !isPromise(t)) return null;
+    const p = promise(a, i);
+    a.write(p.value, later(a, p, f, args));
+    return objOf(p);
+  },
+  'Promise.withResolvers': (a, c, i, t) => {
+    if (!isPromise(t)) return null;
+    const x = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'resolvers'), p = promise(a, i);
+    a.expose(x);
+    [ objOf(p), ...settlers(a, i, p) ].forEach((v, k) => a.writeField(a.field(x, [ 'promise', 'resolve', 'reject' ][k]), v, true));
+    return objOf(x);
+  },
+  Promise: (a, c, i, t, [ f ], isNew) => {
+    if (!isNew || !f) return null;
+    const p = promise(a, i);
+    later(a, p, f, settlers(a, i, p));
+    return objOf(p);
   },
   'Object.assign': (a, c, i, t, args) => {
     const to = args[0];

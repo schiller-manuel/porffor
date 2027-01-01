@@ -318,6 +318,7 @@ export const SPREADS = new Set([ 'Array.prototype.push', 'Array.prototype.unshif
 const RETURNS = [
   [ /^Array\.(of|from)$/, (a, name, thisv) => thisv.f || thisv.o.some(x => x.native !== 'Array') ? ANY : null ],
   [ /^\w+Array\.(of|from)$/, (a, name, thisv) => { const x = name.slice(0, name.indexOf('.')); return isHost(x) && !thisv.f && thisv.o.every(o => o.native === x) ? objOf(a.host(x)) : null; } ],
+  [ /^Promise\.resolve$/, () => OBJECT ], // promises are given back
   [ /^Promise\.prototype\.(then|catch|finally)$/, (a, name, thisv) => a.customizes(thisv, 'species') ? ANY : null ],
   [ /^\w+Array\.prototype\.(subarray|slice|map|filter|with|toReversed|toSorted)$/, (a, name, thisv) => {
     if (/(subarray|slice|map|filter)$/.test(name) && thisv.o.some(o => { const k = a.lookup(o, 'constructor'); return !V.isStatic(k) || k.o[0]?.native !== o.type; })) return ANY;
@@ -357,7 +358,7 @@ export const generalCall = (a, c, i, name, thisv, args, isNew) => {
   if (!isNew && name === 'Function.prototype.call') return a.callBack(thisv, args[0] ?? UNDEF, args.slice(1));
   if (!isNew) reparents(a, name, args);
   const known = !isNew && name === 'Function.prototype.apply' ? a.applyBack(c, i, thisv, args[0] ?? UNDEF, args[1] ?? UNDEF) : !isNew && name === 'Reflect.apply' && args.length > 2 ? a.applyBack(c, i, ...args) :
-    !isNew || name === 'RegExp' || name === 'Array' || ERRORS.includes(name) ? (isNew ? null : holding(a, c, i, name, thisv, args)) ?? effects(a, c, i, name, thisv, args, isNew) : null;
+    !isNew || name === 'RegExp' || name === 'Array' || name === 'Promise' || ERRORS.includes(name) ? (isNew ? null : holding(a, c, i, name, thisv, args)) ?? effects(a, c, i, name, thisv, args, isNew) : null;
   if (known) return known;
   a.callUnknown(STATIC.test(name) ? args : [ thisv, ...args ]);
   if (/^(Object\.(defineProperty|fromEntries)|Reflect\.(defineProperty|set)|Proxy)$/.test(name)) a.renamed(args.length > 1 && name !== 'Proxy' ? args[1] : STRING, args[2] ?? ANY);

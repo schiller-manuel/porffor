@@ -102,7 +102,7 @@ export class Cls {
     this.linked = this.symbols = this.listed = this.named = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.going = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = this.some = this.wraps = undefined;
-    this.how = this.callers = this.callable = this.bound = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.pairsAt = this.more = this.live = this.maker = this.value = this.from = undefined;
+    this.how = this.callers = this.callable = this.bound = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = undefined;
   }
 }
 
@@ -202,6 +202,8 @@ const LANGUAGE = new Set([ ...Object.values(MEMBERS).flat().flatMap(x => x.split
 const isFrom = i => i.op === 'callm' && i.x.key === 'from' && i.a.length === 2;
 export const known = x => !x.leaked && !x.realm && (x.kind === 'object' || x.kind === 'array' || x.kind === 'func' || x.kind === 'regexp' || x.kind === 'error');
 const general = o => (o.f & O) !== 0 || o.o.some(x => !isTyped(x) && !x.realm);
+// one of the language's own objects nothing was added to
+const ordinary = (realm, o) => !o.props.size && o.proto === realm[o.type + 'Prototype'];
 
 // what kind of thing arrays hold, roughly
 const sortOf = av => av.o.length ? av.o.reduce((r, x) => { const k = x.ctor ? x.name : x.kind; return r === '' || k < r ? k : r; }, '') : av.f & S ? 'text' : av.f & NUM ? 'number' : '';
@@ -368,6 +370,9 @@ export class Analysis {
     this.nextClone = 0;
     this.ssas = new Map();
     this.thrown = new Slot('thrown'); // by the runtime
+    this.promises = new Slot('promises');
+    this.rejecting = null; // where what is thrown goes when it rejects a promise
+    this.failing = new Set();
     this.work = [];
     this.loosened = [];
     this.loosening = false;
@@ -450,16 +455,14 @@ export class Analysis {
   clsOf(o) {
     let c = this.byObj.get(o);
     if (c) return c;
-    if (o.list && o.type !== 'Promise') {
-      this.byObj.set(o, c = this.host(o.type));
-      return c;
-    }
     if (o.list) {
-      this.byObj.set(o, c = this.newCls('host', this.clsOf(this.realm.PromisePrototype), 'Promise'));
-      c.type = 'Promise';
-      c.alloc = true;
-      c.value = new Slot('promised');
-      this.write(c.value, this.avOf(o.list.value));
+      const { type } = o, promise = type === 'Promise', plain = ordinary(this.realm, o);
+      this.byObj.set(o, c = promise ? this.promiseCls() : this.host(type, plain ? type : `${type} ${o.id}`, plain));
+      if (promise) { this.promised(c); this.write(c.value, this.avOf(o.list.value)); }
+      if (plain) return c;
+      c.insts.push(o);
+      c.proto = o.proto && this.clsOf(o.proto);
+      this.loosen(c);
       return c;
     }
     const pool = this.pools.get(o);
@@ -624,6 +627,15 @@ export class Analysis {
     return c;
   }
 
+  promiseCls(value = new Slot('promised'), reason = new Slot('reason')) {
+    const p = this.newCls('host', this.clsOf(this.realm.PromisePrototype), 'Promise');
+    p.type = 'Promise';
+    p.alloc = true;
+    p.value = value;
+    p.reason = reason;
+    return p;
+  }
+
   // anything can happen to it from here on
   loosen(c) {
     if (c === this.watched) throw SHARED;
@@ -647,11 +659,12 @@ export class Analysis {
       if (!c.realm) for (const f of c.fields.values()) this.looseSlot(f, c.fn?.cls && f.name === 'prototype');
       if (c.elem) this.mix(c);
       for (const s of [ c.elem, c.extra ]) if (s) this.looseSlot(s);
-      if (c.value) this.looseSlot(c.value, true);
+      if (c.value) { this.looseSlot(c.value, true); this.looseSlot(c.reason, true); }
       if (c.anyAccess) for (const s of [ c.anyAccess.getter, c.anyAccess.setter ]) this.looseSlot(s, true);
       if (c.kept) this.looseSlot(c.kept);
       if (c.gives) this.looseSlot(c.gives, true);
-      if (c.bound) for (const s of [ c.bound.f, c.bound.self, ...c.bound.args ]) this.looseSlot(s, true);
+      if (c.bound?.takes) this.write(c.bound.takes, ANY);
+        else if (c.bound) for (const s of [ c.bound.f, c.bound.self, ...c.bound.args ]) this.looseSlot(s, true);
       if (c.kind === 'host' && c.held) this.looseSlot(c.held);
       if (c.enumerated) for (const n of c.enumerated) this.push(n);
       if (c.askers) for (const n of c.askers) this.push(n);
@@ -1262,7 +1275,8 @@ export class Analysis {
     if (this.frozen) return c;
     if (this.now) {
       c.callers.add(this.now);
-      this.write(this.thrownBy(this.now), this.read(c.thrown));
+      // what async functions throw rejects the promise they give
+      if (!c.fn.async || c.fn.generator) this.write(this.rejecting ?? this.thrownBy(this.now), this.read(c.thrown));
     } else c.rooted = true;
     return c;
   }
@@ -1349,19 +1363,12 @@ export class Analysis {
       for (const s of c.args) this.looseSlot(s, true);
     }
     if (!fn.strict && fn.usesThis && !fn.arrow) { c.sloppy = true; c.wraps = fn.wholeThis; }
-    if (fn.generator) this.looseSlot(c.ret, true);
-    if (fn.async) this.promised();
-    if (fn.generator || fn.async) this.looseSlot(c.thrown, true);
+    if (fn.generator) { this.looseSlot(c.ret, true); this.looseSlot(c.thrown, true); }
     if (!generic || fn.generator || fn.async) this.awake(c);
     return c;
   }
-  // what is thrown can reach a promise, and from there anything
-  promised() {
-    if (this.thrown.leaked || this.frozen) return;
-    this.looseSlot(this.thrown, true);
-    this.looseSlot(this.main.thrown, true);
-    this.unknown();
-  }
+  // the hook for rejections can get it
+  promised(p) { this.write(this.promises, objOf(p)); }
   thrownBy({ c, i }) {
     const mark = c.ssa.ops.has('trypush') && tries(c.ssa).get(i).at(-1);
     return mark ? this.caughtBy(c, mark) : c.thrown;
@@ -1761,7 +1768,6 @@ export class Analysis {
       }
       case 'global': {
         const name = i.x.name ?? i.x;
-        if (name === 'Promise' || name === '__Porffor_setFatalHook') this.promised();
         const g = this.realm.globals, gc = this.clsOf(this.realm.global);
         const f = this.field(gc, name), v = this.read(f);
         if (f.accessor) { this.unknown(); return ANY; }
@@ -2027,6 +2033,7 @@ export class Analysis {
         let r = V.withFlags(v, ~O, []);
         if (v.f & O) { this.unknown(); r = ANY; }
         for (const o of v.o) r = join(r, this.awaited(o));
+        this.write(this.thrownBy({ c, i }), this.whys(v));
         return r;
       }
       case 'yield': case 'yieldstar': this.escape(val(0)); this.unknown(); return isBot(val(0)) ? BOT : ANY;
@@ -2041,7 +2048,6 @@ export class Analysis {
       case 'callm': {
         const o = this.recv(val(0), i);
         if (isBot(o)) return BOT;
-        if ((i.x.key === 'then' || i.x.key === 'catch' || i.x.key === 'finally') && (o.f & O || o.o.some(x => !isTyped(x)))) this.promised();
         const args = i.a.slice(1).map(x => c.vals[x.id]);
         if (args.some(isBot)) return BOT;
         let r = BOT;
@@ -3129,22 +3135,49 @@ export class Analysis {
   awaited(o) {
     if (o.value) return this.settle(this.read(o.value));
     if (o.leaked && !o.realm && o.kind === 'object' || o.kind === 'host') { this.unknown(); return ANY; }
-    const t = this.lookup(o, 'then');
-    if (t.f === U && !t.o.length) return objOf(o, o.single);
+    const none = t => t.f === U && !t.o.length;
+    if (none(this.lookup(o, 'then'))) {
+      // the runtime looks for it too, also where no prototype leads to it
+      if (!none(this.lookup(this.clsOf(this.realm.ObjectPrototype), 'then'))) this.expose(o);
+      return objOf(o, o.single);
+    }
     this.loosen(o);
     this.unknown();
     return ANY;
   }
   settle(v) {
     let r = v.f & O ? ANY : V.withFlags(v, -1, []);
-    for (const o of v.o) r = join(r, o.value ? this.settling?.has(o) ? BOT : this.settleOnce(o) : this.awaited(o));
+    for (const o of v.o) r = join(r, !o.value ? this.awaited(o) : this.follows(o) ? ANY : this.settling?.has(o) ? BOT : this.settleOnce(o));
     return r;
+  }
+  // whether a promise has a then of its own, which gets called when another is resolved with it
+  follows(o) {
+    const t = this.lookup(o, 'then');
+    if (!t.f && t.o.length === 1 && t.o[0].native === 'Promise.prototype.then') return false;
+    this.loosen(o);
+    this.unknown();
+    return true;
   }
   settleOnce(o) {
     this.settling ??= new Set();
     this.settling.add(o);
     const r = this.settle(this.read(o.value));
     this.settling.delete(o);
+    return r;
+  }
+  // what awaiting it can throw: the reasons of promises and of those they were resolved with
+  whys(v) {
+    let r = v.f & O ? ANY : BOT;
+    for (const o of v.o) {
+      if (!o.value) { const t = this.lookup(o, 'then'); if (t.f !== U || t.o.length) r = join(r, ANY); }
+        else if (this.follows(o)) r = ANY;
+        else if (this.failing.has(o)) this.throws('TypeError'); // resolved with itself
+        else {
+          this.failing.add(o);
+          r = join(r, join(this.read(o.reason), this.whys(this.read(o.value))));
+          this.failing.delete(o);
+        }
+    }
     return r;
   }
 
@@ -3280,7 +3313,13 @@ export class Analysis {
         this.unknown();
         return OBJECT;
       }
-      case 'intrinsic': if (i.x.callee.name === '__Porffor_module_namespace' && v[1].o.length === 1 && !v[1].f && known(v[1].o[0])) {
+      case 'intrinsic': if (/^__Porffor_(setFatalHook|promise_setRejectionHook)$/.test(i.x.callee.name)) {
+        // called with what nothing catches, promises can also be made by natives without a model
+        const of = i.x.callee.name === '__Porffor_setFatalHook' ? null : this.read(this.promises), why = of ? this.whys(of) : this.read(this.main.thrown);
+        this.callBack(v[0], UNDEF, [ join(why, this.read(this.thrown)), ...of ? [ join(of, OBJECT) ] : [] ]);
+        return UNDEF;
+      }
+        if (i.x.callee.name === '__Porffor_module_namespace' && v[1].o.length === 1 && !v[1].f && known(v[1].o[0])) {
         // a namespace: names of exports, each with a getter
         const [ from ] = v[1].o, x = this.keyed(`namespace ${c.fn.id} ${i.id}`, () => this.newCls('object', null, 'namespace'));
         x.alloc = true;
@@ -3556,6 +3595,7 @@ export class Analysis {
   }
   callBound(x, args) {
     this.asking(x);
+    if (x.bound.takes) { this.write(x.bound.takes, args[0] ?? UNDEF); if (x.bound.settles) this.settle(args[0] ?? UNDEF); return UNDEF; }
     return this.callBack(this.read(x.bound.f), this.read(x.bound.self), [ ...x.bound.args.map(s => this.read(s)), ...args ]);
   }
   methodOf(c, i, f, recv, args, key) {
@@ -3778,14 +3818,12 @@ export class Analysis {
     if (fn.generator) return OBJECT;
     if (!fn.async) return this.read(t.ret);
     const p = this.keyed('host promise ' + t.id, () => {
-      const p = this.newCls('host', this.clsOf(this.realm.PromisePrototype), 'Promise');
-      p.type = 'Promise';
-      p.value = t.ret;
-      p.alloc = true;
+      const p = this.promiseCls(t.ret, t.thrown);
       p.owner = t;
       return p;
     });
-    if (p.loose) this.looseSlot(t.ret, true);
+    if (p.loose) { this.looseSlot(t.ret, true); this.looseSlot(t.thrown, true); }
+    this.promised(p);
     return objOf(p);
   }
   native(c, i, name, thisv, args, isNew, lits) {
