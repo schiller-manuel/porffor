@@ -762,7 +762,7 @@ export default B => {
         const b = this.temp('u64', em.conv(r, 'box'));
         this.line(`if (ISOBJECT(${b})) {`);
         if (!skip && (r.av.o.length || r.av.f & O)) done(any(b, withFlags(r.av, O)));
-        this.line(`} else if (${b} != JV_UNDEFINED_BITS) { ${this.throwText('TypeError', 'Subclass can only return an object or undefined')} } else {`);
+        this.line(`} else if (${b} != JV_UNDEFINED_BITS) { ${this.throwText('TypeError', 'Derived constructors may only return object or undefined')} } else {`);
         own();
         this.line('}');
         return;
