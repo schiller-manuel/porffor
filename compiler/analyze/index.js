@@ -24,6 +24,11 @@ const addReader = (slot, n) => {
   if (slot.readers === NONE) slot.readers = new Set(); else if (slot.readers.has(n)) return;
   slot.readers.add(n);
 };
+const takeWriters = (slot, from) => {
+  if (!from.writers) return;
+  slot.writers ??= new Set();
+  for (const n of from.writers) slot.writers.add(n);
+};
 // where values flow through in memory
 let slots = null;
 export class Slot {
@@ -1157,7 +1162,7 @@ export class Analysis {
     for (const [ b, s ] of y.vars) {
       const t = this.varSlot(x, b);
       for (const r of s.readers) { addReader(t, r); this.push(r); }
-      if (s.writers) { t.writers ??= new Set(); for (const w of s.writers) t.writers.add(w); }
+      takeWriters(t, s);
       t.written ||= s.written;
       this.write(t, s.av);
     }
@@ -3636,14 +3641,17 @@ export class Analysis {
         if (f.exists !== g.exists || f.absent) this.lacks(g);
         if (f.e === false && f.exists) g.e = false;
         if (f.exists) this.writeField(g, f.av, true);
+        takeWriters(g, f);
       }
       if (x.kind === 'array') {
-        if (x.at && y.at && x.at.length === y.at.length) for (let n = 0; n < x.at.length; n++) this.write(y.at[n], x.at[n].av);
+        if (x.at && y.at && x.at.length === y.at.length) for (let n = 0; n < x.at.length; n++) { this.write(y.at[n], x.at[n].av); takeWriters(y.at[n], x.at[n]); }
           else { this.mix(x); this.mix(y); }
         this.write(y.elem, x.elem.av, true);
+        takeWriters(y.elem, x.elem);
       }
       if (x.extra && !isBot(x.extra.av)) {
         this.write(y.extra ??= Object.assign(new Slot(y.name + '[?]'), { cls: y }), x.extra.av);
+        takeWriters(y.extra, x.extra);
         y.facts &= x.facts;
         y.anyName ||= x.anyName;
         y.anyText ||= x.anyText;

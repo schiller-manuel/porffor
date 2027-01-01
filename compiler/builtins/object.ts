@@ -212,7 +212,15 @@ export const __Object_fromEntries = (iterable: any): object => {
 };
 
 
+// see porf_key_own
+export const __Porffor_object_owns = (obj: any, prop: any): i32 => {
+  let own: i32 = 0;
+  Porffor.c`${own} = porf_key_own(porf_pack(${obj}), porf_pack(${prop}));`;
+  return own;
+};
 export const __Object_prototype_hasOwnProperty = function (this: any, prop: any): boolean {
+  const own: i32 = __Porffor_object_owns(this, prop);
+  if (own != -1) return own == 1;
   const p: any = ecma262.ToPropertyKey(prop);
   if (this == null) throw new TypeError('Argument is nullish, expected object');
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
@@ -245,11 +253,15 @@ export const __Object_prototype_hasOwnProperty = function (this: any, prop: any)
 };
 
 export const __Object_hasOwn = (obj: any, prop: any): boolean => {
+  const own: i32 = __Porffor_object_owns(obj, prop);
+  if (own != -1) return own == 1;
   if (obj == null) throw new TypeError('Argument is nullish, expected object');
   return Porffor.callThis(__Object_prototype_hasOwnProperty, obj, prop);
 };
 
 export const __Porffor_object_in = (obj: any, prop: any): boolean => {
+  const own: i32 = __Porffor_object_owns(obj, prop);
+  if (Porffor.fastAnd(own != -1, own != 2)) return own == 1;
   if (!Porffor.object.isObject(obj)) throw new TypeError("Cannot use 'in' operator to search for a property in a primitive");
   let seen: boolean = false;
   if (Porffor.type(obj) == Porffor.TYPES.object) if (Porffor.IR.ptr(obj) != 0) {
@@ -428,28 +440,36 @@ export const __Object_assign = <T>(target: T, ...sources: any[]): T | NumberObje
     src = __Porffor_object_underlying(src);
     if (Porffor.type(src) == Porffor.TYPES.object) {
       const plain: boolean = Porffor.type(target) == Porffor.TYPES.object;
-      if (plain) if (__Porffor_object_merge(target, src)) continue;
+      if (plain) {
+        if (__Porffor_object_merge(target, src)) continue;
+        if (__Porffor_object_cloneEntries(target, src, false)) continue;
+      }
       const from: i32 = plain ? Porffor.IR.loadU16(target, 6) : 0;
       const had: i32 = plain ? __Porffor_object_size(target) : 0;
       const size: i32 = __Porffor_object_size(src);
-      // indexes go first, wherever they were added
-      let indexed: boolean = false;
-      for (let n: i32 = 1; n < size; n++) {
-        const key: any = __Porffor_object_slotKey(src, n);
-        if (Porffor.type(key) == Porffor.TYPES.bytestring) if (Porffor.IR.loadU8(key, 4) <= 57) if (__Porffor_array_propertyKeyIndex(key) != -1) {
-          indexed = true;
-          break;
-        }
-      }
-      if (indexed) {
-        for (const key of __Porffor_object_ownKeys(src, 0b111)) target[key] = __Porffor_object_get(src, key);
-        continue;
-      }
-
+      // indexes go first and ascend, however they were added
+      let sorted: boolean = true;
+      let last: i32 = -1;
       for (let n: i32 = 0; n < size; n++) {
+        const key: any = __Porffor_object_slotKey(src, n);
+        let index: i32 = -1;
+        if (Porffor.type(key) == Porffor.TYPES.bytestring) if (Porffor.IR.loadU8(key, 4) <= 57) index = __Porffor_array_propertyKeyIndex(key);
+        if (index == -1) last = 2147483647;
+          else if (index < last) {
+            sorted = false;
+            break;
+          } else last = index;
+      }
+      if (!sorted) {
+        for (const key of __Porffor_object_ownKeys(src, 0b111)) target[key] = __Porffor_object_get(src, key);
+      } else for (let n: i32 = 0; n < size; n++) {
         if ((__Porffor_object_slotFlags(src, n) & 0b0100) == 0) continue; // not enumerable
 
-        target[__Porffor_object_slotKey(src, n)] = __Porffor_object_slotRead(src, n, src);
+        const key: any = __Porffor_object_slotKey(src, n);
+        const hash: i32 = __Porffor_object_slotHash(src, n);
+        const value: any = __Porffor_object_slotRead(src, n, src);
+        if (Porffor.fastAnd(plain, hash != 212292208)) __Porffor_object_setStrict_withHash(target, key, value, hash);
+          else target[key] = value;
       }
       if (from != 0) __Porffor_object_mergeLearn(target, src, from, had);
     }
@@ -1149,13 +1169,15 @@ export const __Porffor_object_spread = (dst: object, src: any): object => {
   src = __Porffor_object_underlying(src);
   if (Porffor.type(src) == Porffor.TYPES.object) {
     if (__Porffor_object_merge(dst, src)) return dst;
+    if (__Porffor_object_cloneEntries(dst, src, true)) return dst;
     const from: i32 = Porffor.IR.loadU16(dst, 6);
     const had: i32 = __Porffor_object_size(dst);
     const size: i32 = __Porffor_object_size(src);
     for (let n: i32 = 0; n < size; n++) {
       if ((__Porffor_object_slotFlags(src, n) & 0b0100) == 0) continue; // not enumerable
 
-      Porffor.object.expr.init(dst, __Porffor_object_slotKey(src, n), __Porffor_object_slotRead(src, n, src));
+      const hash: i32 = __Porffor_object_slotHash(src, n);
+      __Porffor_object_initKey(dst, __Porffor_object_slotKey(src, n), __Porffor_object_slotRead(src, n, src), hash, false);
     }
     __Porffor_object_mergeLearn(dst, src, from, had);
   }

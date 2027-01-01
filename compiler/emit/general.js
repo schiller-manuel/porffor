@@ -1,7 +1,7 @@
 // values nothing is known about: quick checks inline, the rest in library functions
 import { ANY, U, O, S, NUM, NZ, OBJECT, STRING, NUMBER, BOOLEAN, LENGTH, constOf } from '../analyze/value.js';
 import { TYPES, TYPE_NAMES, TYPE_FLAGS } from '../types.js';
-import { C, piece, num32, undef, callValue } from './c.js';
+import { C, piece, num32, undef, convert, callValue } from './c.js';
 import { canMatch, textOf } from './regex.js';
 
 const TYPED_ARRAYS = [ 'uint8array', 'int8array', 'uint8clampedarray', 'uint16array', 'int16array', 'uint32array', 'int32array', 'bigint64array', 'biguint64array', 'float16array', 'float32array', 'float64array' ];
@@ -141,6 +141,11 @@ export default (Body, Emitter, typeOfAV) => {
     const c = typeof k !== 'string' && k.av && !k.av.sym && constOf(k.av);
     return c && typeof c.v === 'string' && !/^[\d-]/.test(c.v) ? c.v : k;
   };
+  const isNumber = v => !(v.av.f & ~(NUM | NZ)) && !v.av.o.length;
+  B.boxed = function (v) {
+    const code = this.em.conv(v, 'box');
+    return v.effect || /\x01[FSQ]/.test(code) ? this.temp('u64', code) : code;
+  };
   B.getAny = function (o, k, av = ANY) {
     k = named(k);
     const t = typeOf(o);
@@ -151,7 +156,9 @@ export default (Body, Emitter, typeOfAV) => {
         const site = this.once() ? null : this.link.site(this.f);
         return site ? this.lib('__Porffor_object_get_icSymbol', [ o, k, site ], av) : this.lib('__Porffor_object_get', [ o, k ], av);
       }
-      return this.lib('__Porffor_get_at', [ o, k ], av);
+      if (this.em.main || isNumber(k)) return this.lib('__Porffor_get_at', [ o, k ], av);
+      this.link.include('__Porffor_get_at');
+      return this.result(piece(C.jsval, `porf_key_get(${this.boxed(o)}, ${this.boxed(k)})`), av);
     }
     if (k === 'length') return this.lengthAny(o, t, av);
     if (k === 'size' && (t === TYPES.map || t === TYPES.set)) {
@@ -220,18 +227,25 @@ export default (Body, Emitter, typeOfAV) => {
     if (typeof k !== 'string') {
       const sym = k.av.sym && this.em.symbolKey(k.av.sym);
       if (sym) this.link.demand('Symbol_' + sym);
-      if (sym || !(k.av.f & (NUM | O))) return void this.lib(strict ? '__Porffor_object_setStrict' : '__Porffor_object_set', [ o, k, v ]);
-      if (this.f.loops && (t == null || t === TYPES.array)) {
+      if (sym || this.em.main && !(k.av.f & (NUM | O))) return void this.lib(strict ? '__Porffor_object_setStrict' : '__Porffor_object_set', [ o, k, v ]);
+      const put = (o, k, v) => {
+        const name = strict ? '__Porffor_set_atStrict' : '__Porffor_set_at';
+        if (this.em.main || isNumber(k)) return void this.lib(name, [ o, k, v ]);
+        this.link.include(name);
+        this.line(`porf_key_set${strict ? '_strict' : ''}(${this.boxed(o)}, ${this.boxed(k)}, ${convert(C.jsval, this.arg(v))});`);
+      };
+      if (k.av.f & (NUM | O) && this.f.loops && (t == null || t === TYPES.array)) {
+        if (!this.em.main) o = o.rep === 'jv' ? this.hold(o) : { ...o, rep: 'box', code: this.temp('u64', this.em.conv(o, 'box')) };
         const r = this.hold(o), x = this.hold(v), number = x => (x.rep === 'f64' || x.rep === 'i32' || x.rep === 'i64') && !(x.av.f & ~(NUM | NZ)) && !x.av.o.length;
         const n = number(k) ? null : this.temp('u64', this.em.conv(k, 'box')), at = this.temp('u32', n ? `ISNUM(${n}) ? d2at(UD(${n})) : 4294967295u` : this.elemIndex(k));
         this.line(`if (porf_jv_type(${r.code}) == ${TYPES.array} && ${at} <= 2147483646u && !porf_arr_fixed((u32)${r.code}.val)) porf_arr_set((u32)${r.code}.val, ${at}, ${x.code});`);
         if (number(v)) this.line(`else if (ISBUFFER_J(${r.code}) && typed_put(${r.code}, ${at}, ${x.code}.val)) {}`);
         this.line('else {');
-        this.lib(strict ? '__Porffor_set_atStrict' : '__Porffor_set_at', [ r, n ? { ...k, rep: 'box', code: n } : k, x ]);
+        put(this.em.main ? r : o, n ? { ...k, rep: 'box', code: n } : k, x);
         this.line('}');
         return;
       }
-      return void this.lib(strict ? '__Porffor_set_atStrict' : '__Porffor_set_at', [ o, k, v ]);
+      return put(o, k, v);
     }
     if (k !== '__proto__') this.link.demand(k);
     if (k === 'length' && (t == null || t === TYPES.array)) return void this.lib(strict ? '__Porffor_set_lengthStrict' : '__Porffor_set_length', [ o, v ]);
