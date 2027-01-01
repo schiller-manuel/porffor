@@ -586,7 +586,7 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
     const v = arg(b, args, 0), arrays = b.arrays(v.av);
     if (!v.av.o.some(isTyped) && (v.av.o.length || v.av.f & O)) none();
     const r = b.temp('int', '0');
-    b.split(v, o => b.line(`${r} = ${arrays.length === o.av.o.length ? '1' : arrays.map(c => `CID(${o.code}) == ${c.cid}`).join(' || ') || '0'};`), o => { if (o.av.o.length || o.av.f & O) b.genericNative(i, name, t, [ o ], false, x => b.line(`${r} = ${b.em.conv(x, 'b')};`)); });
+    b.split(v, o => b.line(`${r} = ${b.among(`CID(${o.code})`, arrays, o.av.o)};`), o => { if (o.av.o.length || o.av.f & O) b.genericNative(i, name, t, [ o ], false, x => b.line(`${r} = ${b.em.conv(x, 'b')};`)); });
     return bool(r);
   },
   'Function.prototype.toString': (b, i, t) => {
@@ -895,7 +895,7 @@ export const foundArray = (b, i, av, re, make) => {
   b.line(`if (${a}) {`);
   for (const g of new Set(of)) if (g) {
     const those = re.list.filter((_, k) => of[k] === g), only = those.length < of.length || re.nil;
-    if (only) b.line(`if (${re.nil ? `${re.code} >= 8 && ` : ''}(${those.map(o => `CID(${re.code}) == ${o.cid}`).join(' || ')})) {`);
+    if (only) b.line(`if (${re.nil ? `${re.code} >= 8 && ` : ''}(${b.among(`CID(${re.code})`, those, re.list)})) {`);
     const o = b.temp('u32', `${b.em.allocator(g)}()`), e = b.temp('u32', `ELS(${a})`);
     for (const [ k, n ] of g.names) {
       const f = b.a.field(g, k);

@@ -145,7 +145,9 @@ static inline __attribute__((always_inline)) int ISSTR(u64 x) { return ((x >> 43
 static inline __attribute__((always_inline)) int ISBOOL(u64 x) { return (x >> 43) == (BOOL_B >> 43); }
 static inline __attribute__((always_inline)) int ISNUM(u64 x) { return x < JV_PATTERN || x == JV_ZERO_BITS; }
 static inline __attribute__((always_inline)) int ISNIL(u64 x) { return x == JV_UNDEFINED_BITS || x == NULL_B; }
-static inline __attribute__((always_inline)) int ISOBJECT(u64 x) { const u32 t = (u32)(x >> 43) & 0xFF; return x >= JV_PATTERN && t > ${TYPES.symbol} && x != NULL_B && (t | 0x80) != ${TYPES.bytestring}; }
+// the types are in this order: primitives, functions, null and all other objects. only texts are behind them
+static inline __attribute__((always_inline)) int ISOBJECT(u64 x) { return x >= FUNC_B && x != NULL_B && !ISSTR(x); }
+static inline __attribute__((always_inline)) int ABOVEFUNC(u64 x) { return x >= NULL_B; }
 static inline __attribute__((always_inline)) u64 BREF(u32 r) { return LIKELY(r > 1) ? TYPED_B | r : r ? JV_UNDEFINED_BITS : NULL_B; }
 static inline __attribute__((always_inline)) u32 UREF(u64 x) { return x == JV_UNDEFINED_BITS ? UNDEF : (u32)x; }
 #if defined(__x86_64__)
@@ -177,6 +179,7 @@ static inline __attribute__((always_inline)) int JMAYOBJECT(jsval x) { return po
 static inline __attribute__((always_inline)) int JISNULL(jsval x) { return x.b == NULL_B; }
 static inline __attribute__((always_inline)) int JISNIL(jsval x) { return x.b == JV_UNDEFINED_BITS || x.b == NULL_B; }
 static inline __attribute__((always_inline)) int JISOBJECT(jsval x) { return ISOBJECT(x.b); }
+static inline __attribute__((always_inline)) int JABOVEFUNC(jsval x) { return ABOVEFUNC(x.b); }
 #define JSLEN(x) (*(u32*)(MEM + porf_jv_ptr((x))))
 #define JUD(x) (porf_jv_num((x)))
 // a jsval never has the other zero

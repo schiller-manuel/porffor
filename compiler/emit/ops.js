@@ -134,7 +134,7 @@ export default B => {
       const of = this.variableOf('u64', `io${i.id}`);
       this.line(`${of} = ${this.em.conv(v, 'box')};`);
       obj.code = `(u32)${of}`;
-      this.line(`if (ISTYPED(${of}) && (${to.own.map(x => `CID(${obj.code}) == ${x.cid}`).join(' || ')})) {`);
+      this.line(`if (ISTYPED(${of}) && (${this.among(`CID(${obj.code})`, to.own, v.av.o.filter(isTyped))})) {`);
       call();
       this.line('}');
     }

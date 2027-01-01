@@ -395,6 +395,13 @@ export class Emitter {
   }
 
   needs(text) { if (!this.extra.some(x => x.text === text)) this.extra.push({ text }); }
+  // a table of bits, one for all that need the same
+  bitsOf(words) {
+    const bits = words.map(x => `${x >>> 0}u`).join(','), sets = this.extra.filter(x => x.bits);
+    let x = sets.find(x => x.bits === bits);
+    if (!x) this.extra.push(x = { bits, name: `bits${sets.length}`, text: `static const u32 bits${sets.length}[] = {${bits}};` });
+    return x.name;
+  }
   allocator(c) {
     let f = this.allocs.get(c);
     if (f) return f;
@@ -1605,7 +1612,6 @@ export class Body {
     if (onlyBig(v.av)) return name === 'bigint' ? '1' : '0';
     const { av } = v, x = v.rep === 'x' ? 'JV_UNDEFINED_BITS' : this.em.conv(v, 'box');
     const funcs = av.o.filter(o => isTyped(o) && o.kind === 'func'), typed = av.o.filter(isTyped);
-    const cid = l => l.length === typed.length ? '1' : l.map(c => `CID((u32)${x}) == ${c.cid}`).join(' || ') || '0';
     switch (name) {
       case 'string': return `ISSTR(${x})`;
       case 'number': return `ISNUM(${x})`;
@@ -1614,8 +1620,12 @@ export class Body {
       case 'symbol': return `((${x} >> 43) == (${hex(boxBits(TYPES.symbol))} >> 43))`;
       case 'bigint': return `((${x} >> 43) == (${hex(boxBits(TYPES.bigint))} >> 43))`;
     }
-    const callable = `(ISFUNC(${x})${av.f & O || av.o.some(callsNothing) ? ` || CALLSNOTHING(${x})` : ''}${typed.length ? ` || ISTYPED(${x}) && (${cid(funcs)})` : ''}${av.f & O && this.link.definesKey('Proxy') ? ` || (${x} >> 43) == (PROXY_B >> 43) && ${this.em.callable()}(${x})` : ''})`;
-    return name === 'function' ? callable : `(${x} == NULL_B || ISOBJECT(${x}) && !${callable})`;
+    const odd = [];
+    if (av.f & O || av.o.some(callsNothing)) odd.push(`CALLSNOTHING(${x})`);
+    if (funcs.length) odd.push(`ISTYPED(${x}) && (${this.among(`CID((u32)${x})`, funcs, typed)})`);
+    if (av.f & O && this.link.definesKey('Proxy')) odd.push(`(${x} >> 43) == (PROXY_B >> 43) && ${this.em.callable()}(${x})`);
+    if (name === 'function') return `(${[ ...av.f & O || typed.length < av.o.length ? [ `ISFUNC(${x})` ] : [], ...odd ].join(' || ') || '0'})`;
+    return `(ABOVEFUNC(${x})${av.f & S ? ` && !ISSTR(${x})` : ''}${odd.length ? ` && !(${odd.join(' || ')})` : ''})`;
   }
   binary(i) {
     const type = this.typeTest(i);
@@ -1743,9 +1753,8 @@ export class Body {
       if (v.rep === 'box') this.line(`if (UNLIKELY(!ISTYPED(${v.code}))) ${this.exit(i)}`);
         else if (v.av.f) this.line(`if (UNLIKELY(${code} < 2)) ${this.exit(i)}`);
       if (likely.o.length < v.av.o.length) {
-        const list = likely.o.map(x => x.cid).sort((x, y) => x - y), runs = [];
-        for (const x of list) if (runs.length && runs.at(-1)[1] === x - 1) runs.at(-1)[1] = x; else runs.push([ x, x ]);
-        this.line(`if (UNLIKELY(${runs.map(([ x, y ]) => x === y ? `CID(${code}) != ${x}` : `CID(${code}) - ${x}u > ${y - x}u`).join(' && ')})) ${this.exit(i)}`);
+        const others = v.av.o.filter(x => isTyped(x) && !likely.o.includes(x));
+        if (others.length) this.line(`if (UNLIKELY(${this.among(`CID(${code})`, others, [ ...likely.o, ...others ])})) ${this.exit(i)}`);
       }
       return { av: likely, rep: 'ref', code };
     }
@@ -1870,6 +1879,23 @@ export class Body {
     return { text: 'k' + rep + code, v: { av, rep, code } };
   }
 
+  // whether id is the number of one of these classes, all: those it can be of
+  among(id, these, all) {
+    const list = all.filter(c => c.cid !== undefined).sort((x, y) => x.cid - y.cid), wanted = new Set(these), runs = [];
+    for (const c of list) {
+      const is = wanted.has(c);
+      if (runs.at(-1)?.is === is) runs.at(-1).to = c.cid; else runs.push({ is, from: c.cid, to: c.cid });
+    }
+    const yes = runs.filter(r => r.is), no = runs.filter(r => !r.is);
+    if (!yes.length || !no.length) return no.length ? '0' : '1';
+    const few = yes.length > no.length ? no : yes, not = few === no;
+    if (few.length < 3) return few.map(r => r.from === r.to ? `${id} ${not ? '!=' : '=='} ${r.from}` : r === runs[0] ? `${id} ${not ? '>' : '<='} ${r.to}` : r === runs.at(-1) ? `${id} ${not ? '<' : '>='} ${r.from}` :
+      `${id} - ${r.from}u ${not ? '>' : '<='} ${r.to - r.from}u`).join(not ? ' && ' : ' || ');
+    const last = list.at(-1).cid, from = last < 64 ? 0 : list[0].cid, size = last - from + 1, words = Array(Math.ceil(size / 32)).fill(0), at = from ? `(${id} - ${from}u)` : id;
+    for (const c of list) if (wanted.has(c)) words[c.cid - from >> 5] |= 1 << (c.cid - from & 31);
+    if (size <= 64) return `(0x${((BigInt(words[1] >>> 0) << 32n) | BigInt(words[0] >>> 0)).toString(16)}ull >> ${at} & 1)`;
+    return `(${this.em.bitsOf(words)}[${at} >> 5] >> (${at} & 31) & 1)`;
+  }
   // a switch on the class when there are several
   dispatch(classes, obj, key, fn) {
     const cases = new Map();
@@ -1885,7 +1911,7 @@ export class Body {
     const list = [ ...cases.values() ].sort((x, y) => x.classes.length - y.classes.length), read = this.calleeOf(obj)?.kind, kind = read || `CID(${obj})`;
     if (list.length === 2) {
       const [ x, y ] = list;
-      this.line(`if (${x.classes.map(c => `${kind} == ${c.cid}`).join(' || ')}) {`);
+      this.line(`if (${this.among(kind, x.classes, classes)}) {`);
       fn(x.v, x.classes);
       this.line('} else {');
       fn(y.v, y.classes);
@@ -1942,12 +1968,12 @@ export class Body {
       if (o.av.f || !list.length) this.line(!list.length ? this.throwText('TypeError', text) : `if (UNLIKELY(!ISTYPED(${this.em.conv(o, 'box')}))) ${this.throwText('TypeError', text)}`);
       if (!list.length) return { ...o, av: BOT };
       const code = o.rep === 'ref' ? o.code : `(u32)${o.code}`;
-      if (list.length < o.av.o.length) this.line(`if (UNLIKELY(!(${list.map(x => `CID(${code}) == ${x.cid}`).join(' || ')}))) ${this.throwText('TypeError', text)}`);
+      if (list.length < o.av.o.length) this.line(`if (UNLIKELY(!(${this.among(`CID(${code})`, list, o.av.o)}))) ${this.throwText('TypeError', text)}`);
       return { av: withFlags(o.av, 0, list), rep: 'ref', code };
     }
     this.split(o, t => {
       const list = t.av.o.filter(x => !this.a.owns(x, key));
-      if (list.length) this.line(`if (UNLIKELY(${list.map(x => `CID(${t.code}) == ${x.cid}`).join(' || ')})) ${this.throwText('TypeError', text)}`);
+      if (list.length) this.line(`if (UNLIKELY(${this.among(`CID(${t.code})`, list, t.av.o)})) ${this.throwText('TypeError', text)}`);
     }, r => { if (checks || !(r.av.f & O) && !r.av.o.length) this.privateCheck(r, key); });
     return { ...o, av: withFlags(o.av, O | (o.av.f & NIL), o.av.o.filter(x => !isTyped(x) || this.a.owns(x, key))) };
   }
@@ -2188,7 +2214,7 @@ export class Body {
       };
       if (!objects.length) return array(o, arrays);
       if (!arrays.length) return object(o);
-      this.line(`if (${arrays.map(c => `CID(${o.code}) == ${c.cid}`).join(' || ')}) {`);
+      this.line(`if (${this.among(`CID(${o.code})`, arrays, o.av.o)}) {`);
       array({ ...o, av: withFlags(o.av, 0, arrays) }, arrays);
       this.line('} else {');
       object({ ...o, av: withFlags(o.av, 0, objects) });
@@ -2365,7 +2391,7 @@ export class Body {
       };
       if (!objects.length) return array(arrays);
       if (!arrays.length) return object(objects);
-      this.line(`if (${arrays.map(c => `CID(${o.code}) == ${c.cid}`).join(' || ')}) {`);
+      this.line(`if (${this.among(`CID(${o.code})`, arrays, o.av.o)}) {`);
       array(arrays);
       this.line('} else {');
       object(objects);
@@ -2557,7 +2583,7 @@ export class Body {
     const others = f.av.o.filter(x => !known.includes(x));
     if (!known.length) return this.line(this.throwText('TypeError', 'value is not a function'));
     if (f.av.f || others.some(x => !isTyped(x))) this.line(`if (UNLIKELY(${f.rep === 'ref' ? `${f.code} < 2` : f.rep === 'box' ? known.some(x => !isTyped(x)) ? `(${f.code} >> 43) != (${FUNC_B} >> 43) && !ISTYPED(${f.code})${known.some(callsNothing) ? ` && !CALLSNOTHING(${f.code})` : ''}` : `!ISTYPED(${f.code})` : '1'})) ${this.throwText('TypeError', 'value is not a function')}`);
-    const cids = others.filter(isTyped).map(x => `CID((u32)${f.code}) == ${x.cid}`).join(' || ');
+    const cids = others.some(isTyped) && this.among(`CID((u32)${f.code})`, others.filter(isTyped), f.av.o.filter(isTyped));
     if (cids) this.line(`if (UNLIKELY(${f.rep === 'box' ? `ISTYPED(${f.code}) && (${cids})` : f.av.f ? `${f.code} > 1 && (${cids})` : cids})) ${this.throwText('TypeError', 'value is not a function')}`);
     this.split({ ...f, av: withFlags(f.av, 0, known) }, f => this.dispatch(f.av.o, f.code, c => ({ text: String(c.id), v: c }), c => this.callTarget(i, c, { ...f, av: objOf(c, c.single) }, thisv, args, done, opts)),
       f => {
@@ -2802,8 +2828,7 @@ export class Body {
         });
       });
       const yes = o.av.o.filter((x, n) => is[n]), no = o.av.o.filter((x, n) => !is[n]);
-      const test = !no.length ? '1' : !yes.length ? '0' : no.length < yes.length ? no.map(c => `CID(${o.code}) != ${c.cid}`).join(' && ') : yes.map(c => `CID(${o.code}) == ${c.cid}`).join(' || ');
-      this.assign(i, { av, rep: 'b', code: `(${test})` });
+      this.assign(i, { av, rep: 'b', code: `(${this.among(`CID(${o.code})`, yes, o.av.o)})` });
     }, o => {
       if (!(o.av.f & O) && !o.av.o.length && f.o.length && !f.f && f.o.every(x => x.kind === 'native' || x.kind === 'func')) return this.assign(i, this.em.constV(false));
       const layout = x => { const p = isTyped(x) && this.a.lookup(x, 'prototype'); return p && !p.f && p.o.every(isTyped); };
@@ -3140,7 +3165,7 @@ export class Body {
     this.split(v, o => {
       const fns = o.av.o.filter(x => x.kind === 'func');
       if (!fns.length || fns.length === o.av.o.length) return this.assign(i, str(fns.length ? 'function' : 'object'));
-      this.assign(i, { av, rep: 'box', code: `(${fns.map(c => `CID(${o.code}) == ${c.cid}`).join(' || ')} ? ${this.em.str('function')} : ${this.em.str('object')})` });
+      this.assign(i, { av, rep: 'box', code: `(${this.among(`CID(${o.code})`, fns, o.av.o)} ? ${this.em.str('function')} : ${this.em.str('object')})` });
     }, v => {
       if (v.av.f & O || v.av.o.length) return this.genericTypeof(i, v);
       const x = this.em.conv(v, 'box'), kinds = [ [ NUM, `ISNUM(${x})`, 'number' ], [ S, `ISSTR(${x})`, 'string' ], [ U, `${x} == JV_UNDEFINED_BITS`, 'undefined' ], [ BOOL, `ISBOOL(${x})`, 'boolean' ], [ N, `${x} == NULL_B`, 'object' ],
@@ -3554,7 +3579,7 @@ export const unpacked = (code, av = null) => {
   return code.startsWith('BD((double)') && wrapped(code.slice(2)) ? `porf_box_num${code.slice(2)}` : `${av ? { pk_obj: 'up_obj', pk_num: 'up_num', porf_pack: 'porf_unpack' }[packer(av)] : 'porf_unpack'}(${code})`;
 };
 const tidy = s => s.replace(/\b(?:porf_unpack|up_obj|up_num)\((?:porf_pack|pk_obj|pk_num)\((\w+)\)\)/g, '$1')
-  .replace(/\b(ISSTR|ISNIL|ISOBJECT|ISTYPED|ISNUM|ISBOOL|ISFUNC|SLEN|UD|UDU|box_true)\((?:porf_pack|pk_obj|pk_num)\((\w+)\)\)/g, 'J$1($2)')
+  .replace(/\b(ISSTR|ISNIL|ISOBJECT|ABOVEFUNC|ISTYPED|ISNUM|ISBOOL|ISFUNC|SLEN|UD|UDU|box_true)\((?:porf_pack|pk_obj|pk_num)\((\w+)\)\)/g, 'J$1($2)')
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) (BOOL_B\b|\(BOOL_B \| 1\))(?! \|)/g, (_, x, op, k) => `${op === '==' ? '' : '!'}porf_is_const(${x}, ${TYPES.boolean}, ${k === 'BOOL_B' ? 0 : 1}u)`)
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) JV_UNDEFINED_BITS\b/g, `porf_jv_type($1) $2 ${TYPES.undefined}`)
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) NULL_B\b/g, (_, x, op) => `${op === '==' ? '' : '!'}JISNULL(${x})`)

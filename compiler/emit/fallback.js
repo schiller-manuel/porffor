@@ -251,7 +251,7 @@ export default (Body, Emitter) => {
     // nothing says the program makes such a name, calling the result says so
     const r = this.gen(node, this.full(i)), b = this.temp('u64', this.em.conv(r, 'box')), text = 'Function on a builtin object was looked up by a name made at runtime';
     const swap = this.full(i).f & O || this.full(i).o.some(c => c.some);
-    this.line(`if (UNLIKELY(ISTYPED(${b})) && (${[ ...new Set(hidden.map(c => c.cid ?? 0)) ].map(c => `CID((u32)${b}) == ${c}`).join(' || ')})) ${swap ? `${b} = ${FUNC_B} | \x01R${this.em.unlisted(text).index}\x01;` : this.throwText('TypeError', text)}`);
+    this.line(`if (UNLIKELY(ISTYPED(${b})) && (${this.among(`CID((u32)${b})`, hidden, [ ...hidden, ...this.full(i).o.filter(isTyped) ])})) ${swap ? `${b} = ${FUNC_B} | \x01R${this.em.unlisted(text).index}\x01;` : this.throwText('TypeError', text)}`);
     this.assign(i, { ...r, rep: 'box', code: b });
   };
   B.genericSet = function (i, o, key, v) {
@@ -447,7 +447,7 @@ export default (Body, Emitter) => {
       const [ of, ...more ] = args, none = this.em.constV(undefined);
       const made = { av: OBJECT, rep: 'box', code: this.temp('u64', '0') }, keep = v => this.line(`${made.code} = ${this.em.conv(v, 'box')};`);
       this.split(of, o => {
-        const lists = this.arrays(o.av), list = lists.length === o.av.o.length ? '1' : lists.map(c => `CID(${o.code}) == ${c.cid}`).join(' || ') || '0';
+        const list = this.among(`CID(${o.code})`, this.arrays(o.av), o.av.o);
         keep(this.builtin('__Porffor_proxy_over', [ o, more[0] ?? none, piece(C.i32, `(${list})`) ], OBJECT));
       }, o => make([ o, ...more ], keep));
       return done(made);
@@ -509,7 +509,7 @@ export default (Body, Emitter) => {
   B.callAny = function (i, f, thisv, args, done, opts) {
     this.split(f, f => {
       const fns = f.av.o.filter(x => x.kind === 'func');
-      if (fns.length < f.av.o.length) this.line(`if (${f.av.o.filter(x => x.kind !== 'func').map(c => `CID(${f.code}) == ${c.cid}`).join(' || ')}) ${this.throwText('TypeError', 'value is not a function')}`);
+      if (fns.length < f.av.o.length) this.line(`if (${this.among(`CID(${f.code})`, f.av.o.filter(x => x.kind !== 'func'), f.av.o)}) ${this.throwText('TypeError', 'value is not a function')}`);
       if (fns.length) this.dispatch(fns, f.code, c => ({ text: String(c.id), v: c }), c => this.callTarget(i, c, { ...f, av: objOf(c, c.single) }, thisv, args, done, opts));
     }, f => {
       if (!(f.av.f & O) && !f.av.o.length) return this.line(this.throwText('TypeError', 'value is not a function'));
@@ -656,7 +656,7 @@ export default (Body, Emitter) => {
   B.genericNew = function (i, f, args, done, opts = {}) {
     this.split(f, f => {
       const fns = f.av.o.filter(x => x.kind === 'func' && x.fn.constructs);
-      if (fns.length < f.av.o.length) this.line(`if (${f.av.o.filter(x => !fns.includes(x)).map(c => `CID(${f.code}) == ${c.cid}`).join(' || ')}) ${this.throwText('TypeError', 'value is not a constructor')}`);
+      if (fns.length < f.av.o.length) this.line(`if (${this.among(`CID(${f.code})`, f.av.o.filter(x => !fns.includes(x)), f.av.o)}) ${this.throwText('TypeError', 'value is not a constructor')}`);
       if (fns.length) this.dispatch(fns, f.code, c => ({ text: String(c.id), v: c }), c => this.constructWith(i, c, { ...f, av: objOf(c, c.single) }, args, done, opts));
     }, f => this.finishCall(i, { type: 'NewExpression', callee: this.operand(f), arguments: opts.list ? this.spreadOf(opts.list) : this.operands(args) }, done));
   };
