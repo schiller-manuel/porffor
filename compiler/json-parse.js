@@ -330,7 +330,18 @@ typedef struct {
 static parse_state parse = { parse_stack, parse_stack + PARSE_STACK - PARSE_SPARE, parse_stack };
 static const signed char parse_hexes[] = { ${bytes(hex)} };
 static const u8 parse_escapes[] = { ${bytes(c => ESCAPES[c] ?? 0)} };
-${gc ? 'static void parse_mark(void) { porf_gc_cons_scan_range(parse.base, parse.top); }' : ''}
+// short texts that were given lately, by what is in them. data says the same again and again, and one that is the same in
+// memory too is quicker under a key and takes no room
+#define PARSE_LATELY 1024
+static u32 parse_lately[PARSE_LATELY];
+${gc ? `static u32 parse_gave; // 2: some of them since the last collection, 1: before it
+static void parse_mark(void) { porf_gc_cons_scan_range(parse.base, parse.top); }
+// before a collection frees what nothing has any more. those of a program that parses nothing now aren't looked at twice
+static void parse_forget(void) {
+  if (parse_gave < 2) memset(parse_lately, 0, parse_gave * sizeof parse_lately);
+  else for (u32 i = 0; i < PARSE_LATELY; i++) if (!porf_gc_is_marked_js((f64)parse_lately[i], ${TYPES.bytestring})) parse_lately[i] = 0;
+  parse_gave >>= 1;
+}` : ''}
 static PORF_NOINLINE i64 parse_grow(const u64* v) {
   u64* const was = parse.base;
   const size_t size = (size_t)(parse.limit - was + PARSE_SPARE) * 2;
@@ -415,7 +426,14 @@ static u64 parse_text(const u8* s, u32 n, u64* v) {
 }
 // 2 to 16 characters
 static inline u32 parse_short(const u8* s, u32 n, u64* v) {
-${gc ? `  const u32 i = (n + 3) >> 4;
+  // all of it in two words, without what follows it
+  const u32 last = n < 8 ? 0 : n - 8, shift = n < 8 ? 64 - n * 8 : 0;
+  const u64 x = porf_load8(s) << shift, y = porf_load8(s + last) << shift;
+  u32* const same = &parse_lately[((x ^ (y << 35 | y >> 29) ^ n) * 0x9e3779b97f4a7c15ull) >> 54];
+  const u8* const t = MEM + *same;
+  if (*(const u32*)t == n && ((porf_load8(t + 4) << shift ^ x) | (porf_load8(t + 4 + last) << shift ^ y)) == 0) return *same;
+${gc ? `  parse_gave = 2;
+  const u32 i = (n + 3) >> 4;
   struct porf_gc_window* const w = &porf_gc_active[i];
   const u32 o = w->cur;
   if (__builtin_expect(o + 32 <= w->end, 1)) {
@@ -423,9 +441,9 @@ ${gc ? `  const u32 i = (n + 3) >> 4;
     porf_gc_kinds[o >> 4] = ${TYPES.bytestring};
     memcpy(MEM + o, s - 4, 32);
     *(u32*)(MEM + o) = n;
-    return o;
+    return *same = o;
   }
-` : ''}  return (u32)parse_text(s, n, v);
+` : ''}  return *same = (u32)parse_text(s, n, v);
 }
 #define PARSE_HEX(p) (parse_hexes[(p)[0]] * 4096 | parse_hexes[(p)[1]] * 256 | parse_hexes[(p)[2]] * 16 | parse_hexes[(p)[3]])
 // a text with a character above 255, after n others in out
@@ -709,7 +727,7 @@ static PORF_NOINLINE parse_key* parse_find(const u8* at, parse_key* k, u64* from
   p = parse_space(p + 1);
   parse.p = p;
   if (!to) {
-    if (!key) key = parse_text(s, n, v);
+    if (!key) key = n - 2 < 15 ? ${box(TYPES.bytestring)} | parse_short(s, n, v) : parse_text(s, n, v);
     if (before && (first || count < 64)) {
       const jsval text = porf_unpack(key);
       const i32 hash = ${call('__Porffor_object_hash')}(text);
@@ -900,7 +918,7 @@ static inline int parse_stops(const u8* s) {
 // undefined with the number of an error if it isn't valid
 static PORF_NOINLINE jsval porf_json_parse(jsval text, int sources) {
   const volatile u32 keep = porf_jv_ptr(text);
-  const u32 n = *(const u32*)(MEM + keep), wide = porf_jv_is(text, ${TYPES.string});
+${gc ? '  parse_gave = 2;\n' : ''}  const u32 n = *(const u32*)(MEM + keep), wide = porf_jv_is(text, ${TYPES.string});
   const u8* p = MEM + keep + 4;
   u32 c, i = 0;
   while (c = i < n ? wide ? ((const u16*)p)[i] : p[i] : 0, c == 32 || c == 10 || c == 13 || c == 9) i++;

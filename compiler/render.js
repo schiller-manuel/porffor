@@ -3920,7 +3920,7 @@ static void porf_gc_cons_scan_range(const u64* lo, const u64* hi) {
   }
 }
 
-${parses ? 'static void parse_mark(void);\n' : ''}static void porf_gc_mark_cons_roots(void) {
+${parses ? 'static void parse_mark(void);\nstatic void parse_forget(void);\n' : ''}static void porf_gc_mark_cons_roots(void) {
   const u64* const hi = (const u64*)porf_c_stack_top;
   const u64* lo = porf_gc_stack_from;
   if (lo != NULL) porf_gc_cons_scan_range(porf_gc_regs, porf_gc_regs + 20);
@@ -4328,7 +4328,7 @@ ${tables ? '  porf_gc_replaced.len = 0;\n' : ''}  porf_gc_mark_native_roots();
   porf_gc_drain_mark_queue();
   porf_gc_process_weakmaps();
   porf_gc_drain_mark_queue();
-${tables ? '  porf_gc_follow_replaced();\n' : ''}
+${tables ? '  porf_gc_follow_replaced();\n' : ''}${parses ? '  parse_forget();\n' : ''}
   u64 promoted = 0, live_bytes = 0;
   if (minor) {
     i32 left = 0;
