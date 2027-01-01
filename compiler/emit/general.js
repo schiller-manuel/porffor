@@ -1,5 +1,5 @@
 // values nothing is known about: quick checks inline, the rest in library functions
-import { ANY, U, O, S, NUM, NZ, OBJECT, STRING, NUMBER, BOOLEAN, LENGTH, constOf, constAV, isPlain } from '../analyze/value.js';
+import { ANY, U, O, S, NUM, NZ, NIL, BOOL, OBJECT, STRING, NUMBER, BOOLEAN, LENGTH, constOf, constAV, isPlain } from '../analyze/value.js';
 import { takes } from '../analyze/realm.js';
 import { TYPES, TYPE_NAMES, TYPE_FLAGS } from '../types.js';
 import { C, piece, num32, undef, convert, callValue } from './c.js';
@@ -224,13 +224,23 @@ export default (Body, Emitter, typeOfAV) => {
     if (this.near && this.em.near-- > 0) return this.getNear(o, this.siteKey(key), site.text, av);
     return this.lib('__Porffor_object_get_ic', [ o, piece(C.i32, this.siteKey(key)), site ], av);
   };
+  // in a variable, as it is there
+  B.asObject = function (o) {
+    const isVar = code => /^\w+$/.test(code), v = this.em.conv(o, 'jv'), box = this.em.conv(o, 'box');
+    if (isVar(v)) return { v, of: `porf_jv_ptr(${v})`, low: `porf_jv_low(${v})`, isObject: `porf_jv_is(${v}, ${TYPES.object})` };
+    const b = isVar(box) ? box : this.temp('u64', box);
+    return { b, of: `(u32)${b}`, low: `(u32)${b}`, isObject: `(${b} >> 43) == (NULL_B >> 43)` };
+  };
   // the site asked in place
   B.getNear = function (o, key, site, av) {
     this.link.include('__Porffor_object_get_ic');
-    const isVar = code => /^\w+$/.test(code), v = this.em.conv(o, 'jv'), box = this.em.conv(o, 'box');
-    const b = isVar(v) || isVar(box) ? box : this.temp('u64', box), at = this.temp('u32', '0u');
-    const [ miss, of, low, isObject ] = isVar(v) ? [ `porf_ic_miss(${v}`, `porf_jv_ptr(${v})`, `porf_jv_low(${v})`, `porf_jv_is(${v}, ${TYPES.object})` ] : [ `porf_ic_miss_packed(${b}`, `(u32)${b}`, `(u32)${b}`, `(${b} >> 43) == (NULL_B >> 43)` ];
-    return this.result(piece(C.jsval, `LIKELY(${isObject} && porf_ic_has(${of}, ${site}, &${at})) ? porf_ic_own(${of}, ${at}) : porf_ic_none(${low}, ${at}) ? JV_UNDEFINED : ${miss}, ${key}, (i32)${site})`), av);
+    const { v, b, of, low, isObject } = this.asObject(o), at = this.temp('u32', '0u');
+    return this.result(piece(C.jsval, `LIKELY(${isObject} && porf_ic_has(${of}, ${site}, &${at})) ? porf_ic_own(${of}, ${at}) : porf_ic_none(${low}, ${at}) ? JV_UNDEFINED : ${v ? `porf_ic_miss(${v}` : `porf_ic_miss_packed(${b}`}, ${key}, (i32)${site})`), av);
+  };
+  B.setNear = function (o, key, v, site, strict) {
+    this.link.include('__Porffor_object_set_ic');
+    const to = this.asObject(o), x = this.hold(v).code, at = this.temp('u32', '0u'), may = v.av.o.length || v.av.f & ~(NUM | NZ | BOOL | NIL) ? 1 : 0;
+    this.line(`if (LIKELY(${to.isObject} && porf_ic_has(${to.of}, ${site}, &${at}))) porf_ic_write(${to.of}, ${at}, ${x}, ${may}); else porf_ic_write_far(${to.v ?? `porf_unpack(${to.b})`}, ${key}, ${x}, (i32)${site}, ${strict});`);
   };
   B.pointerOf = function (key) { const [ , seg ] = this.link.string(constOf(key.av).v); return seg === null ? '0u' : `\x01D${seg}\x01`; };
   // see __Porffor_object_icKey
@@ -295,7 +305,8 @@ export default (Body, Emitter, typeOfAV) => {
       this.line('else {');
     }
     const site = (hash !== null || !text) && !this.once() && hasProperties(t) && t !== TYPES.function ? this.link.site(this.f) : null;
-    if (site) this.lib('__Porffor_object_set_ic', [ o, piece(C.i32, this.siteKey(key)), v, site, num32(strict ? 1 : 0) ]);
+    if (site && this.near && this.em.near-- > 0) this.setNear(o, this.siteKey(key), v, site.text, strict ? 1 : 0);
+      else if (site) this.lib('__Porffor_object_set_ic', [ o, piece(C.i32, this.siteKey(key)), v, site, num32(strict ? 1 : 0) ]);
       else if (hash === null) this.lib(set, [ o, key, v ]);
       else this.lib(set + '_withHash', [ o, key, v, num32(hash) ]);
     if (header) this.line('}');

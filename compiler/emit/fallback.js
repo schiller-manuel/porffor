@@ -195,7 +195,7 @@ export default (Body, Emitter) => {
   B.genericElem = function (i, o, k, text = null) {
     const name = nameOf(k);
     if (name !== null) return this.genericGet(i, o, name);
-    if (!(k.av.f & NUM) || !this.used.has(i) || this.known(i) || !this.repeats(i) || isPlain(o.av)) {
+    if (!(k.av.f & NUM) || !this.used.has(i) || this.known(i) || isPlain(o.av) || !this.repeats(i) && !(this.often(i) && this.em.near-- > 0)) {
       if (!text || text.whole && !(k.av.f & ~(NUM | NZ)) && k.rep !== 'box' && !isPlain(o.av)) return this.otherElem(i, o, k, isPlain(o.av));
       this.line(`if (ISSTR(${this.em.conv(o, 'box')}) && ${text.key}) {`);
       text.gives(o);
@@ -260,7 +260,9 @@ export default (Body, Emitter) => {
     if (isPrivate(key) && this.link.proxies()) return this.byProxy(o, o => this.builtinVoid('__Porffor_private_store', [ o, this.em.constV(key), v ]),
       o => this.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(this.operand(o), key), right: this.operand(v) }));
     const at = this.operand(o), base = at.type === 'Value' || at.type === 'Identifier' && at.name === 'globalThis' ? at : { type: 'Value', v: { ...this.gen(at), av: OBJECT, type: typeOfAV(o.av) } };
+    this.near = this.often(i);
     this.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(base, key), right: this.operand(v) });
+    this.near = false;
   };
   B.genericSetElem = function (i, o, k, v) {
     const name = nameOf(k);
