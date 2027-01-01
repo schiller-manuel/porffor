@@ -1800,7 +1800,9 @@ export const __Porffor_object_freezeEntries = (obj: any): void => {
     for (const u8* const end = e + (u32)${size} * 20ull; e < end; e += 20) {
       const u32 h = *(const u32*)e, f = e[16];
       e[16] = (u8)(f & 16u ? f : f & 21u);
-      porf_accessor_keys[h >> 5 & 63] |= 1u << (h & 31);
+      // a write would make the next entry wait for it, and most are marked
+      u32* const marks = &porf_accessor_keys[h >> 5 & 63];
+      if (!(*marks >> (h & 31) & 1u)) *marks |= 1u << (h & 31);
     }
   }`;
 };
