@@ -294,20 +294,10 @@ export const Promise = function (executor: any): Promise {
   if (!new.target) throw new TypeError("Constructor Promise requires 'new'");
   if (typeof executor != 'function') throw new TypeError('Promise executor is not a function');
 
-  const obj: Promise = __Porffor_promise_create();
-  try {
-    let reject: any = undefined;
-    // most only look at the first
-    if (Porffor.fastOr(Porffor.type(executor) != Porffor.TYPES.function, __Porffor_funcLut_takes(executor) > 1)) reject = __Porffor_promise_settler(__Porffor_promise_ownReject, obj);
-    executor(__Porffor_promise_settler(__Porffor_promise_ownResolve, obj), reject);
-  } catch (e) {
-    if (Porffor.IR.loadU8(obj, 14) == 0) {
-      Porffor.IR.storeU8(obj, 14, 1);
-      __ecma262_RejectPromise(obj, e);
-    }
-  }
-
-  return obj;
+  const resolve: any = __Porffor_promise_ownResolve, reject: any = __Porffor_promise_ownReject;
+  let out: Promise;
+  Porffor.c`${out} = porf_promise_made(${executor}, *(u32*)(MEM + porf_jv_ptr(${resolve})), *(u32*)(MEM + porf_jv_ptr(${reject})));`;
+  return out;
 };
 
 export const __Porffor_promise_newCapability = (C: any): any[] => {

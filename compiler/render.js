@@ -42,7 +42,7 @@ const SPLIT_BYTES = 128 * 1024;
 // programs with this many functions compile while they render
 export const STREAM_FUNCS = 2000;
 const INLINE_BYTES = 2048;
-const CALLS = [ 'porf_call_dynamic', 'porf_call_dynamic_arr', 'porf_call_args', 'porf_call_lead', 'porf_invoke', 'porf_async_call_sync', 'porf_coro_start', 'porf_coro_dispatch', 'porf_coro_frame_bytes', 'porf_promise_resolve', 'porf_promise_of', 'porf_promise_of_error', 'porf_promise_then_of', 'porf_promise_catch_of', 'porf_promise_run', 'porf_promise_element', 'porf_promise_combine', 'porf_thk_rel', 'porf_thk_ptr', 'porf_thk_count', 'porf_thk_slow',
+const CALLS = [ 'porf_call_dynamic', 'porf_call_dynamic_arr', 'porf_call_args', 'porf_call_lead', 'porf_invoke', 'porf_async_call_sync', 'porf_coro_start', 'porf_coro_dispatch', 'porf_coro_frame_bytes', 'porf_promise_resolve', 'porf_promise_made', 'porf_promise_of', 'porf_promise_of_error', 'porf_promise_then_of', 'porf_promise_catch_of', 'porf_promise_run', 'porf_promise_element', 'porf_promise_combine', 'porf_thk_rel', 'porf_thk_ptr', 'porf_thk_count', 'porf_thk_slow',
   '__Porffor_coroutine_resume', '__Porffor_coroutine_value', '__Porffor_coroutine_raw', '__Porffor_coroutine_awaiting', '__Porffor_coroutine_setRaw', '__Porffor_coroutine_callee',
   ...Array.from({ length: REGISTERS + 1 }, (_, n) => [ `porf_call${n}`, `porf_call_nonfn${n}` ]).flat() ];
 // matchers of regular expressions take four times as long to compile as other C
@@ -323,6 +323,27 @@ ${st}void porf_promise_resolve(u32 p, jsval v) {
     else ${resolve('v', `porf_box((f64)p, ${TYPES.promise})`)}
 }
 
+${making ? `// new Promise(fn) when fn can be called. resolve and reject: what it gets
+${st}PORF_NOINLINE jsval porf_promise_made(jsval fn, u32 resolve, u32 reject) {
+  const u32 p = porf_promise_new(JV_UNDEFINED_BITS, 0);
+  const i32 depth = porf_try_depth++;
+  if (porf_try_save(porf_try_ensure()[depth]) == 0) {
+    const jsval first = porf_box((f64)porf_fn_new(resolve, p), ${TYPES.function});
+    // most only look at the first
+    const i32 one = porf_jv_type(fn) == ${TYPES.function} && porf_fntakes[*(u32*)(MEM + porf_jv_ptr(fn))] < 2u;
+    porf_call2(fn, JV_UNDEFINED, first, one ? JV_UNDEFINED : porf_box((f64)porf_fn_new(reject, p), ${TYPES.function}));
+    porf_try_depth = depth;
+  } else {
+    porf_try_depth = depth;
+    if (!PORF_PROMISE(p)->resolved) {
+      PORF_PROMISE(p)->resolved = 1;
+      porf_promise_reject(p, porf_pack(porf_exception));
+    }
+  }
+  return porf_box((f64)p, ${TYPES.promise});
+}
+
+` : ''}\
 // what an async function gives back
 ${st}jsval porf_promise_of(jsval v) {
   const i32 simple = ${simpleValue('v')};
@@ -482,7 +503,8 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
     if (needsCoro(f)) usesCoro = true;
     if (isSyncAsync(f)) usesSyncAsync = true;
   }
-  const promiseResolveFunc = funcByName.get('__Porffor_promise_resolve'), combining = funcByName.has('__Porffor_promise_combinator');
+  const promiseResolveFunc = funcByName.get('__Porffor_promise_resolve'), combining = funcByName.has('__Porffor_promise_combinator'), making = funcByName.has('__Porffor_promise_ownResolve');
+  const asksTakes = making || funcByName.has('__Porffor_funcLut_takes');
   // what it does after an await must not get to the caller
   const movesContext = funcByName.has('__Porffor_AsyncLocalStorage_prototype_enterWith');
 
@@ -805,7 +827,7 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
   const preludeOf = () => {
     const prelude = [ RUNTIME_HEAD(prefs, bigints, runtimeSyms, typed) ];
     prelude.push('#include <math.h>\n');
-    if (runtimeSyms.promises) prelude.push(PROMISE_RUNTIME(combining));
+    if (runtimeSyms.promises) prelude.push(PROMISE_RUNTIME(combining, making));
     if (usesCoro) prelude.push(CORO_RUNTIME(runtimeSyms.promises));
     if (runtimeSyms.dates) prelude.push(DATE_RUNTIME);
     if (searches) prelude.push(MATCHER_RUNTIME(x => fnSym(funcByName.get(x))));
@@ -1058,7 +1080,7 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `    ${n < DYN_REGS ? `case ${n
     if (users) parts = rt.keep([ ...outside, ...users.map(x => x.c), ...matching.map(x => x.header + x.impl), ...heavy.map(f => f.header + f.impl) ], parts);
     // hidden: addressed without going through the GOT
     const header = `#ifdef __clang__\n#pragma clang diagnostic ignored "-Wstatic-in-inline"\n#endif\n#ifdef __TINYC__\n#define PORF_HIDDEN\n#else\n#define PORF_HIDDEN __attribute__((visibility("hidden")))\n#endif\n` + rt.header +
-      `PORF_HIDDEN extern const u8 porf_fnflags[];\n${usesSyncAsync ? 'PORF_HIDDEN extern const u8 porf_fnneeds_coro[];\n' : ''}PORF_HIDDEN extern const u16 porf_fnlen[];\n${funcByName.has('__Porffor_funcLut_takes') ? 'PORF_HIDDEN extern const u8 porf_fntakes[];\n' : ''}${funcByName.has('__Porffor_funcLut_makes') ? 'PORF_HIDDEN extern const u8 porf_fnmakes[];\n' : ''}PORF_HIDDEN extern const u32 porf_fnname[];\n` +
+      `PORF_HIDDEN extern const u8 porf_fnflags[];\n${usesSyncAsync ? 'PORF_HIDDEN extern const u8 porf_fnneeds_coro[];\n' : ''}PORF_HIDDEN extern const u16 porf_fnlen[];\n${asksTakes ? 'PORF_HIDDEN extern const u8 porf_fntakes[];\n' : ''}${funcByName.has('__Porffor_funcLut_makes') ? 'PORF_HIDDEN extern const u8 porf_fnmakes[];\n' : ''}PORF_HIDDEN extern const u32 porf_fnname[];\n` +
       linkProtos.join('');
     // take long to compile, so they get files of their own
     const matchers = [];
@@ -1364,7 +1386,7 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `    ${n < DYN_REGS ? `case ${n
   if (usesSyncAsync) link.push(`${st}const u8 porf_fnneeds_coro[] = { ${linkFuncs.map(f => needsCoro(f) ? 1 : 0).join(', ') || '0'} };\n`);
   link.push(`${st}const u16 porf_fnlen[] = { ${linkFuncs.map(f => f.jsLength ?? 0).join(', ') || '0'} };\n`);
   // how many arguments a function can look at
-  if (funcByName.has('__Porffor_funcLut_takes')) link.push(`${st}const u8 porf_fntakes[] = { ${linkFuncs.map(f => dynRegThunk(f) && !hasParam(f, '#argv') ? Math.min(f.params.filter(p => p.name[0] !== '#').length, 255) : 255).join(', ')} };\n`);
+  if (asksTakes) link.push(`${st}const u8 porf_fntakes[] = { ${linkFuncs.map(f => dynRegThunk(f) && !hasParam(f, '#argv') ? Math.min(f.params.filter(p => p.name[0] !== '#').length, 255) : 255).join(', ')} };\n`);
   // constructors that make their object themselves
   if (funcByName.has('__Porffor_funcLut_makes')) link.push(`${st}const u8 porf_fnmakes[] = { ${linkFuncs.map(f => f?.constr && (f.internal || f.bound) ? 1 : 0).join(', ')} };\n`);
   link.push(`${st}const u32 porf_fnname[] = { ${fnNameOff.join(', ') || '0'} };\n`);
@@ -9104,7 +9126,7 @@ static i32 porf_local_zone_id(char* out, i32 cap) {
 `;
 
 // what runs user code or built-ins is in promiseCalls
-const PROMISE_RUNTIME = combining => `static void porf_promise_resolve(u32 p, jsval v);
+const PROMISE_RUNTIME = (combining, making) => `static void porf_promise_resolve(u32 p, jsval v);
 static jsval porf_promise_of(jsval v);
 static jsval porf_promise_of_error(jsval reason);
 static jsbits porf_promise_then_of(u32 p, u32 ok, u32 error);
@@ -9113,6 +9135,7 @@ static u32 porf_promise_run(u32 until);
 ${combining ? `static void porf_promise_element(u32 p, u32 i, jsbits value, u32 state, u32 decides);
 static jsval porf_promise_combine(u32 from, u32 decides);
 ` : ''}\
+${making ? 'static jsval porf_promise_made(jsval fn, u32 resolve, u32 reject);\n' : ''}\
 
 static inline u32 porf_promise_new(jsbits result, u32 state) {
   const u32 p = PORF_SMALL(32u, ${TYPES.promise});

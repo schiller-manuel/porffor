@@ -2,7 +2,7 @@
 import assert from 'node:assert';
 
 const one = Number(JSON.parse('1')), same = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`); };
-const [ hidden ] = JSON.parse('[1]').map(() => ({ call: (f, x) => f(x), keep: [] }));
+const [ hidden ] = JSON.parse('[1]').map(() => ({ call: (f, x) => f(x), keep: [], self(resolve) { resolve(this === undefined); } }));
 const states = async (list, want, what) => same((await Promise.allSettled(list)).map(x => x.status === 'fulfilled' ? [ 'ok', x.value ] : [ 'no', x.reason instanceof Error ? x.reason.constructor.name : x.reason ]), want, what);
 
 const values = async () => {
@@ -92,4 +92,29 @@ const odd = async () => {
   same(unhandled, [ 9 ], 'unhandled');
 };
 
-values().then(thenables).then(later).then(odd).then(() => console.log('ok'), e => { console.log(e); process.exit(1); });
+const executors = async () => {
+  // what runs at once: its this, what it throws, and that a try around it goes on
+  const seen = [], fail = k => { if (k > 0) throw new RangeError('fail ' + k); return k; };
+  let kept, held;
+  const a = new Promise(function (resolve) { seen.push(this === undefined, arguments.length); resolve(one); });
+  const b = new Promise(resolve => { kept = resolve; fail(one); });
+  const c = new Promise((resolve, reject) => { held = reject; resolve(one + 1); fail(one); });
+  const d = new Promise(() => { fail(one + 1); });
+  kept(0);
+  held(0);
+  for (let i = 0; i < 300; i++) {
+    try {
+      new Promise(resolve => { resolve(i); });
+      new Promise(() => { fail(one); }).catch(() => {});
+      fail(i % 3);
+      seen.push(i % 3);
+    } catch (e) { if (i > 294) seen.push(e.message); }
+  }
+  const e = new Promise(resolve => { resolve(new Promise(() => { throw one + 2; })); });
+  const f = new Promise(fail), g = new Promise(hidden.self);
+  same(seen.filter((x, i) => i < 4 || i > 99), [ true, 2, 0, 0, 0, 'fail 1', 'fail 2', 0, 'fail 1', 'fail 2' ], 'executors');
+  await states([ a, b, c, d, e, g ], [ [ 'ok', 1 ], [ 'no', 'RangeError' ], [ 'ok', 2 ], [ 'no', 'RangeError' ], [ 'no', 3 ], [ 'ok', true ] ], 'thrown');
+  assert(await Promise.race([ f, null ]) === null);
+};
+
+values().then(thenables).then(later).then(odd).then(executors).then(() => console.log('ok'), e => { console.log(e); process.exit(1); });

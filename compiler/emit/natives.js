@@ -1080,6 +1080,12 @@ const handler = (b, v) => {
   const x = b.temp('u64', b.em.conv(v, 'box'));
   return v.av.f ? `(ISFUNC(${x}) ? (u32)${x} : 0)` : `(u32)${x}`;
 };
+promises.Promise = (b, i, t, [ f ]) => {
+  if (!f || f.av.f || !f.av.o.length || f.av.o.some(x => x.kind !== 'func' && x.kind !== 'native' && x.type !== 'bound')) none();
+  const own = name => `\x01I${b.link.include('__Porffor_promise_own' + name).index}\x01`;
+  b.link.include('Promise');
+  return box(b.av(i), `porf_pack(porf_promise_made(${b.em.conv(f, 'jv')}, ${own('Resolve')}, ${own('Reject')}))`);
+};
 onPromise('then', (b, [ ok, error ]) => [ handler(b, ok), handler(b, error) ]);
 onPromise('catch', (b, args) => [ b.em.conv(arg(b, args, 0), 'box') ]); // a then of the program gets it as it is
 const ofPromise = f => (b, i, t, args) => {
@@ -1168,7 +1174,7 @@ export const emitNative = (b, i, name, thisv, args, isNew) => {
   if (f && how.apart && name in ASKS && !isNew) return apart(b, i, name, f, thisv, args);
   const mapped = f ? forTyped(b, i, name, args) : args;
   if (mapped.some(x => isBot(x.av))) { b.line('__builtin_unreachable();'); return b.em.constV(undefined); }
-  if (name in promises && !isNew) try { return promises[name](b, i, thisv, args); } catch (e) { if (e !== NONE) throw e; }
+  if (name in promises && isNew === (name === 'Promise')) try { return promises[name](b, i, thisv, args); } catch (e) { if (e !== NONE) throw e; }
   if (name === 'Array' && how.general) return box(b.full(i), anyArray(b, args));
   if (f) {
     try { return f(b, i, thisv, mapped, isNew, name); } catch (e) { if (e !== NONE) throw e; }
