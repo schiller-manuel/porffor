@@ -4590,7 +4590,9 @@ static u32 porf_promise_unhandled_head = 0;
 static u32 porf_promise_unhandled_len = 0;
 static u32 porf_promise_unhandled_cap = 0;
 ` : ''}// bloom filter of key hashes some accessor property was defined for
-static u32 porf_accessor_keys[64], porf_function_prototype;
+static u32 porf_accessor_keys[64];
+// nothing is at 1
+static u32 porf_function_prototype = 1;
 // types with values that have an object for properties
 static u8 porf_own_props[256];
 // by address, most are asked in vain

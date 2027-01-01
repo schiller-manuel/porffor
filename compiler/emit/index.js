@@ -1,5 +1,5 @@
 // writes analyzed functions as C, one per version
-import { litOf, NoClone, suspends, WRAPPED, SOME, slicesArgs, isOwnList } from '../analyze/index.js';
+import { litOf, NoClone, callsNothing, suspends, WRAPPED, SOME, slicesArgs, isOwnList } from '../analyze/index.js';
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst } from './ops.js';
 import { tries } from '../analyze/build.js';
@@ -1504,7 +1504,7 @@ export class Body {
       case 'symbol': return `((${x} >> 43) == (${hex(boxBits(TYPES.symbol))} >> 43))`;
       case 'bigint': return `((${x} >> 43) == (${hex(boxBits(TYPES.bigint))} >> 43))`;
     }
-    const callable = `(ISFUNC(${x})${typed.length ? ` || ISTYPED(${x}) && (${cid(funcs)})` : ''}${av.f & O && this.link.definesKey('Proxy') ? ` || (${x} >> 43) == (PROXY_B >> 43) && ${this.em.callable()}(${x})` : ''})`;
+    const callable = `(ISFUNC(${x})${av.f & O || av.o.some(callsNothing) ? ` || CALLSNOTHING(${x})` : ''}${typed.length ? ` || ISTYPED(${x}) && (${cid(funcs)})` : ''}${av.f & O && this.link.definesKey('Proxy') ? ` || (${x} >> 43) == (PROXY_B >> 43) && ${this.em.callable()}(${x})` : ''})`;
     return name === 'function' ? callable : `(${x} == NULL_B || ISOBJECT(${x}) && !${callable})`;
   }
   binary(i) {
@@ -2351,7 +2351,7 @@ export class Body {
     const known = f.av.o.filter(x => (x.kind === 'func' || x.kind === 'native') && !x.some);
     const others = f.av.o.filter(x => !known.includes(x));
     if (!known.length) return this.line(this.throwText('TypeError', 'value is not a function'));
-    if (f.av.f || others.some(x => !isTyped(x))) this.line(`if (UNLIKELY(${f.rep === 'ref' ? `${f.code} < 2` : f.rep === 'box' ? known.some(x => !isTyped(x)) ? `(${f.code} >> 43) != (${FUNC_B} >> 43) && !ISTYPED(${f.code})` : `!ISTYPED(${f.code})` : '1'})) ${this.throwText('TypeError', 'value is not a function')}`);
+    if (f.av.f || others.some(x => !isTyped(x))) this.line(`if (UNLIKELY(${f.rep === 'ref' ? `${f.code} < 2` : f.rep === 'box' ? known.some(x => !isTyped(x)) ? `(${f.code} >> 43) != (${FUNC_B} >> 43) && !ISTYPED(${f.code})${known.some(callsNothing) ? ` && !CALLSNOTHING(${f.code})` : ''}` : `!ISTYPED(${f.code})` : '1'})) ${this.throwText('TypeError', 'value is not a function')}`);
     const cids = others.filter(isTyped).map(x => `CID((u32)${f.code}) == ${x.cid}`).join(' || ');
     if (cids) this.line(`if (UNLIKELY(${f.rep === 'box' ? `ISTYPED(${f.code}) && (${cids})` : f.av.f ? `${f.code} > 1 && (${cids})` : cids})) ${this.throwText('TypeError', 'value is not a function')}`);
     this.split({ ...f, av: withFlags(f.av, 0, known) }, f => this.dispatch(f.av.o, f.code, c => ({ text: String(c.id), v: c }), c => this.callTarget(i, c, { ...f, av: objOf(c, c.single) }, thisv, args, done, opts)),

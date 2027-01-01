@@ -227,6 +227,8 @@ const LANGUAGE = new Set([ ...Object.values(MEMBERS).flat().flatMap(x => x.split
 const asCall = i => i.x?.node ? i : i.calls ??= { __proto__: i, x: { node: {} } };
 const isFrom = i => i.op === 'callm' && i.x.key === 'from' && i.a.length === 2;
 export const known = x => !x.leaked && !x.realm && (x.kind === 'object' || x.kind === 'array' || x.kind === 'func' || x.kind === 'regexp' || x.kind === 'error');
+// the one function that is made like an object
+export const callsNothing = x => x.native === 'Function.prototype';
 const general = o => (o.f & O) !== 0 || o.o.some(x => !isTyped(x) && !x.realm);
 const receiver = x => x instanceof AV ? x : objOf(x, x.single);
 // one of the language's own objects nothing was added to

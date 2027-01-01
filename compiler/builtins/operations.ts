@@ -87,7 +87,7 @@ export const __Porffor_typeof = (v: any): bytestring => {
     case Porffor.TYPES.bigint: return 'bigint';
     case Porffor.TYPES.proxy: return __Porffor_proxy_typeof(v);
   }
-  return 'object';
+  return typeof v == 'function' ? 'function' : 'object';
 };
 
 // op as in porf_big_op

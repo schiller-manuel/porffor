@@ -358,6 +358,8 @@ static inline __attribute__((always_inline)) int str_is_long(u64 s, u64 t, u32 n
   return ((str_word(s, 0) ^ first) | (str_word(s, n - 8) ^ last)) == 0;
 }
 static inline __attribute__((always_inline)) int ISFUNC(u64 x) { return (x >> 43) == (FUNC_B >> 43); }
+// Function.prototype, an object at runtime: null doesn't count before it is made
+static inline __attribute__((always_inline)) int CALLSNOTHING(u64 x) { return x == (NULL_B | porf_function_prototype); }
 static inline __attribute__((always_inline)) int str_eq(u64 a, u64 b) {
   if (a == b) return 1;
   const u32 n = SLEN(a);
