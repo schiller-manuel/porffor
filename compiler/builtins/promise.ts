@@ -270,21 +270,24 @@ export const __Porffor_promise_createResolvingFunctions = (promise: any): any[] 
   return out;
 };
 
-// those of a new promise, which remembers whether they were used itself
-export const __Porffor_promise_ownResolve = (promise: any): any => {
-  return (value: any): void => {
-    if (Porffor.IR.loadU8(promise, 14) != 0) return;
-    Porffor.IR.storeU8(promise, 14, 1);
-    __Porffor_promise_resolve(value, promise);
-  };
+// those of a new promise, which is where others have their environment and remembers whether they were used
+export const __Porffor_promise_ownResolve = (_env: i32, value: any): void => {
+  const promise: i32 = _env;
+  if (Porffor.IR.loadU8(promise, 14) != 0) return;
+  Porffor.IR.storeU8(promise, 14, 1);
+  Porffor.c`porf_promise_resolve((u32)${promise}, ${value});`;
 };
 
-export const __Porffor_promise_ownReject = (promise: any): any => {
-  return (reason: any): void => {
-    if (Porffor.IR.loadU8(promise, 14) != 0) return;
-    Porffor.IR.storeU8(promise, 14, 1);
-    __ecma262_RejectPromise(promise, reason);
-  };
+export const __Porffor_promise_ownReject = (_env: i32, reason: any): void => {
+  if (Porffor.IR.loadU8(_env, 14) != 0) return;
+  Porffor.IR.storeU8(_env, 14, 1);
+  __ecma262_RejectPromise(Porffor.as(_env, Porffor.TYPES.promise), reason);
+};
+
+export const __Porffor_promise_settler = (code: any, promise: any): any => {
+  let out: any;
+  Porffor.c`${out} = porf_box_ptr(porf_fn_new(*(u32*)(MEM + porf_jv_ptr(${code})), porf_jv_ptr(${promise})), (u32)porf_jv_type(${code}));`;
+  return out;
 };
 
 export const Promise = function (executor: any): Promise {
@@ -293,7 +296,10 @@ export const Promise = function (executor: any): Promise {
 
   const obj: Promise = __Porffor_promise_create();
   try {
-    executor(__Porffor_promise_ownResolve(obj), __Porffor_promise_ownReject(obj));
+    let reject: any = undefined;
+    // most only look at the first
+    if (Porffor.fastOr(Porffor.type(executor) != Porffor.TYPES.function, __Porffor_funcLut_takes(executor) > 1)) reject = __Porffor_promise_settler(__Porffor_promise_ownReject, obj);
+    executor(__Porffor_promise_settler(__Porffor_promise_ownResolve, obj), reject);
   } catch (e) {
     if (Porffor.IR.loadU8(obj, 14) == 0) {
       Porffor.IR.storeU8(obj, 14, 1);
@@ -309,8 +315,8 @@ export const __Porffor_promise_newCapability = (C: any): any[] => {
   if (C === Promise) {
     const obj: Promise = __Porffor_promise_create();
     out[0] = obj;
-    out[1] = __Porffor_promise_ownResolve(obj);
-    out[2] = __Porffor_promise_ownReject(obj);
+    out[1] = __Porffor_promise_settler(__Porffor_promise_ownResolve, obj);
+    out[2] = __Porffor_promise_settler(__Porffor_promise_ownReject, obj);
     return out;
   }
 
@@ -373,14 +379,12 @@ export const __Porffor_promise_resolveWith = (C: any, x: any): any => {
 };
 
 export const __Promise_withResolvers = function (this: any): object {
+  if (this === Promise) {
+    const promise: Promise = __Porffor_promise_create();
+    return { promise, resolve: __Porffor_promise_settler(__Porffor_promise_ownResolve, promise), reject: __Porffor_promise_settler(__Porffor_promise_ownReject, promise) };
+  }
   const cap: any[] = __Porffor_promise_newCapability(this);
-
-  const out: object = Porffor.object.new(3);
-  out.promise = cap[0];
-  out.resolve = cap[1];
-  out.reject = cap[2];
-
-  return out;
+  return { promise: cap[0], resolve: cap[1], reject: cap[2] };
 };
 
 export const __Promise_resolve = function (this: any, value: any): this extends typeof Promise ? Promise : object {

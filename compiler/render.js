@@ -3317,6 +3317,9 @@ static void porf_gc_mark_js_now(f64 value, i32 type) {
   }
   const i32 body = porf_gc_value_body(value, type);
   if (body == 0) return;
+${promises ? `  // what functions have there can be the promise they settle
+  if (type == ${TYPES.__porffor_closureenv} && (u32)body >= porf_heap_base && porf_gc_kinds[porf_gc_gran(body)] == ${TYPES.promise}) type = ${TYPES.promise};
+` : ''}\
   // everything static with a layout is a root
   if (type == ${TYPES.__porffor_typed} || type == ${TYPES.__porffor_closureenv} && (u32)body >= porf_heap_base && porf_gc_kinds[porf_gc_gran(body)] == ${TYPES.__porffor_typed}) {
     if (porf_gc_mark_body(body)) porf_gc_enqueue_mark(body, ${TYPES.__porffor_typed});
