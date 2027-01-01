@@ -729,7 +729,7 @@ static NOINLINE void arr_gaps(u32 a, u32 kind, u32 from, u32 to) {
 ${shifts ? 'static int arr_back(u32 a, u32 kind, i64 at);\n' : ''}static PORF_SELDOM void arr_grow(u32 a, u32 kind, i64 at) {
   if (UNLIKELY(at < 0 || at > ${MAX_LENGTH})) BAD_LENGTH();
   const u32 n = LEN(a), i = (u32)at;
-  if (i >= CAP(a)${shifts ? ' && !arr_back(a, kind, i)' : ''}) arr_more(a, kind, n, i + 1 + (i >> 1) + (i < 32 ? 4 : 16));
+  if (i >= CAP(a)${shifts ? ' && !arr_back(a, kind, i)' : ''}) arr_more(a, kind, n, i + 1 + (i >> 1) + (i ? 16 : 4));
   if (i != n) arr_gaps(a, kind, n, i);
   LEN(a) = i + 1;
 }
