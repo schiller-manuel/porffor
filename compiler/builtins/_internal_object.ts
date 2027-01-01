@@ -2069,13 +2069,11 @@ export const __Porffor_object_icEntry = (obj: i32, p: i32, hash: i32): i32 => {
   return i + 1;
 };
 
-// absent keys of strings and numbers, a bit for each type
-export const __Porffor_object_icTypeBit = (t: i32): i32 => t == Porffor.TYPES.number ? 1 : 2;
+// a bit for each type that lacks the key when it has nothing of its own, asked by porf_ic_miss
 export const __Porffor_object_icAbsentType = (slot: i32, t: i32): void => {
-  if (Porffor.fastAnd(t != Porffor.TYPES.number, t != Porffor.TYPES.bytestring)) return;
-  const rest: i32 = __Porffor_object_icRest(slot);
-  const absent: i32 = Porffor.IR.loadI32(rest, 40);
-  Porffor.IR.storeI32(rest, 40, ((absent >> 2) == icEpoch ? absent : icEpoch << 2) | __Porffor_object_icTypeBit(t));
+  if (Porffor.fastAnd(t != Porffor.TYPES.number, t != Porffor.TYPES.boolean, (t | 0b10000000) != Porffor.TYPES.bytestring, t != Porffor.TYPES.array)) return;
+  Porffor.c`*(u32*)(MEM + (u32)${slot} + PORF_IC_REST + 40u) |= 1u << (${t} & 31);
+  porf_ic_link((u32)${slot}, 0);`;
 };
 
 export const __Porffor_object_icAt = (holder: any, i: i32): i32 => {
@@ -2229,10 +2227,6 @@ export const __Porffor_object_get_icOther = (_obj: any, key: i32, slot: i32): an
             if (Porffor.IR.loadI32(_obj, 0) == 2) return __Porffor_proxy_get(_obj, __Porffor_object_icKey(key), _obj);
             return __Porffor_object_get_icSlow(_obj, __Porffor_object_icKey(key), slot);
           }
-        }
-        if (Porffor.fastOr(type == Porffor.TYPES.bytestring, type == Porffor.TYPES.number)) {
-          const absent: i32 = Porffor.IR.loadI32(__Porffor_object_icRest(slot), 40);
-          if (Porffor.fastAnd((absent >> 2) == icEpoch, (absent & __Porffor_object_icTypeBit(type)) != 0)) return undefined;
         }
         obj = __Porffor_object_icOwn(_obj, type);
         tag = __Porffor_object_icTag(obj, type);
@@ -2554,7 +2548,7 @@ export const __Porffor_object_get_icMiss = (_obj: any, key: any, hash: i32, slot
       __Porffor_object_icFlagChainTo(first, lastProto);
       __Porffor_object_icStoreMega(shapeKey, Porffor.IR.ptr(key), 0, 0, icEpoch);
       __Porffor_object_icStoreProto(slot, shapeKey, 0, 0, icEpoch);
-      __Porffor_object_icAbsentType(slot, Porffor.type(_obj));
+      if (bare) __Porffor_object_icAbsentType(slot, Porffor.type(_obj));
       return undefined;
     }
     lastProto = obj;
