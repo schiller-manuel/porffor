@@ -2,7 +2,7 @@ export default () => [ false, true ].map(strict => {
   const name = strict ? '__Porffor_object_setStrict' : '__Porffor_object_set';
   const fail = message => strict ? `throw new TypeError('${message}');` : 'return value;';
 
-  const proxySet = key => `${strict ? 'if (!' : ''}__Porffor_proxy_set(_obj, ${key}, value, _obj)${strict ? ") throw new TypeError('Cannot assign to read only property of proxy')" : ''};`;
+  const proxySet = (key, proxy = '_obj') => `__Porffor_proxy_put(${proxy}, ${key}, value, _obj, ${strict});`;
 
   // writable data and adds nothing can intercept, dynamic keys can be __proto__
   const fast = dynamic => `    let slot: i32 = __Porffor_object_find(_obj, key, hash);
@@ -32,7 +32,7 @@ ${dynamic ? `    if (hash == 212292208) if (Porffor.strcmp(key, '__proto__')) if
     if (proto != null) {
       if (Porffor.comptime.flag\`hasFunc.Proxy\`) {
         if (Porffor.type(proto) == Porffor.TYPES.proxy) {
-          __Porffor_proxy_set(proto, key, value, _obj);
+          ${proxySet('key', 'proto')}
           return value;
         }
       }
@@ -44,7 +44,7 @@ ${dynamic ? `    if (hash == 212292208) if (Porffor.strcmp(key, '__proto__')) if
         proto = __Porffor_object_getPrototypeWithHidden(proto, Porffor.type(proto));
         if (Porffor.comptime.flag\`hasFunc.Proxy\`) {
           if (Porffor.type(proto) == Porffor.TYPES.proxy) {
-            __Porffor_proxy_set(proto, key, value, _obj);
+            ${proxySet('key', 'proto')}
             return value;
           }
         }
@@ -131,7 +131,7 @@ ${fast(true)}
   }` : ''}
   if (Porffor.comptime.flag\`hasFunc.Proxy\`) {
     if (trueType == Porffor.TYPES.proxy) {
-      ${proxySet('ecma262.ToPropertyKey(key)')}
+      ${proxySet('__Porffor_proxy_key(key)')}
       return value;
     }
   }${strict ? `

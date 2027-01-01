@@ -1,21 +1,43 @@
 // proxies are [ target, handler ] arrays retagged as proxy, revoked = null handler
-export const __Porffor_proxy_target = (proxy: any): any => {
-  const record: any[] = Porffor.as(proxy, Porffor.TYPES.array);
-  return record[0];
-};
+export const __Porffor_proxy_target = (proxy: any): any => Porffor.IR.loadJv(Porffor.IR.loadI32(proxy, 4), 0);
 
 export const __Porffor_proxy_handler = (proxy: any): any => {
-  const record: any[] = Porffor.as(proxy, Porffor.TYPES.array);
-  const handler: any = record[1];
+  const handler: any = Porffor.IR.loadJv(Porffor.IR.loadI32(proxy, 4), 8);
   if (handler == null) throw new TypeError('Cannot perform operation on a revoked proxy');
   return handler;
 };
 
-export const __Porffor_proxy_trap = (handler: any, name: any): any => {
-  const trap: any = handler[name];
+// what a handler has for a trap, read by name so that the reads keep where it was
+export const __Porffor_proxy_trap = (trap: any): any => {
+  if (Porffor.type(trap) == Porffor.TYPES.function) return trap;
   if (trap == null) return undefined;
-  if (Porffor.type(trap) != Porffor.TYPES.function) throw new TypeError('Proxy trap is not a function');
+  if (typeof trap != 'function') throw new TypeError('Proxy trap is not a function');
   return trap;
+};
+
+export const __Porffor_proxy_key = (key: any): any => {
+  if ((Porffor.type(key) | 0b10000000) == Porffor.TYPES.bytestring) return key;
+  if (Porffor.type(key) != Porffor.TYPES.number) return ecma262.ToPropertyKey(key);
+  let text: any = undefined;
+  Porffor.c`${text} = porf_num_to_str(${key}.val);`;
+  return text;
+};
+
+// false when no property target can have at key limits what a trap says: those are configurable, or writable for sure
+export const __Porffor_proxy_limits = (target: any, key: any): boolean => {
+  if (Porffor.type(target) == Porffor.TYPES.array) {
+    if (Porffor.IR.loadI32(target, 12) == 0) return false;
+    if (__Porffor_array_fixed(target as any[]) != 0) return true;
+    if (__Porffor_array_propertyKeyIndex(key) != -1) if (__Porffor_array_has(target as any[], __Porffor_array_propertyKeyIndex(key))) return false;
+    target = __Porffor_object_underlyingIfAny(target);
+  }
+  if (Porffor.type(target) != Porffor.TYPES.object) return true;
+  const shape: i32 = Porffor.IR.loadU16(target, 6);
+  if (shape != 0) if ((__Porffor_object_shapeKind(shape) & 2) == 0) return false;
+  const slot: i32 = __Porffor_object_find(target, key, __Porffor_object_hash(key));
+  if (slot == 0) return false;
+  const flags: i32 = __Porffor_object_slotFlags(target, slot - 1);
+  return Porffor.fastAnd((flags & 0b0010) == 0, (flags & 0b1001) != 0b1000);
 };
 
 export const Proxy = function (target: any, handler: any): Proxy {
@@ -23,21 +45,19 @@ export const Proxy = function (target: any, handler: any): Proxy {
   if (!__Porffor_object_isObject(target)) throw new TypeError('Cannot create proxy with a non-object as target');
   if (!__Porffor_object_isObject(handler)) throw new TypeError('Cannot create proxy with a non-object as handler');
 
-  const record: any[] = Porffor.array.new(2);
-  Porffor.array.fastPush(record, target);
-  Porffor.array.fastPush(record, handler);
-  return Porffor.as(record, Porffor.TYPES.proxy);
+  return Porffor.as([ target, handler ], Porffor.TYPES.proxy);
 };
 
 export const __Proxy_revocable = (target: any, handler: any): object => {
   const proxy: any = new Proxy(target, handler);
-  const out: object = {};
-  out.proxy = proxy;
-  out.revoke = (): void => {
-    const record: any[] = Porffor.as(proxy, Porffor.TYPES.array);
-    record[1] = null;
+  return {
+    proxy,
+    // without a name
+    revoke: (0, (): void => {
+      const record: any[] = Porffor.as(proxy, Porffor.TYPES.array);
+      record[1] = null;
+    })
   };
-  return out;
 };
 
 export const __Porffor_proxy_sameValue = (a: any, b: any): boolean => __Object_is(a, b);
@@ -50,57 +70,89 @@ export const __Porffor_proxy_exports = (proxy: any, key: any): any => {
   return record[2];
 };
 
+export const __Porffor_proxy_checkGet = (target: any, key: any, result: any): void => {
+  const desc: any = __Object_getOwnPropertyDescriptor(target, key);
+  if (desc === undefined || desc.configurable !== false) return;
+  if (__Porffor_proxy_isDataDesc(desc)) {
+    if (desc.writable === false && !__Porffor_proxy_sameValue(result, desc.value)) throw new TypeError('Proxy get trap result differs from a non-writable, non-configurable target property');
+  } else if (desc.get === undefined && result !== undefined) throw new TypeError('Proxy get trap returned a value for a non-configurable accessor without a getter');
+};
+
 export const __Porffor_proxy_get = (proxy: any, key: any, receiver: any): any => {
   const exports: any = __Porffor_proxy_exports(proxy, key);
   if (exports !== undefined) return __Porffor_object_get(exports, key);
 
   const handler: any = __Porffor_proxy_handler(proxy);
   const target: any = __Porffor_proxy_target(proxy);
-  const trap: any = __Porffor_proxy_trap(handler, 'get');
+  const trap: any = __Porffor_proxy_trap(handler.get);
   if (trap === undefined) {
     return __Porffor_object_getWithReceiver(target, key, receiver);
   }
 
-  const result: any = trap.call(handler, target, key, receiver);
-  const desc: any = __Object_getOwnPropertyDescriptor(target, key);
-  if (desc !== undefined && desc.configurable === false) {
-    if (__Porffor_proxy_isDataDesc(desc)) {
-      if (desc.writable === false && !__Porffor_proxy_sameValue(result, desc.value)) throw new TypeError('Proxy get trap result differs from a non-writable, non-configurable target property');
-    } else if (desc.get === undefined && result !== undefined) throw new TypeError('Proxy get trap returned a value for a non-configurable accessor without a getter');
-  }
+  const result: any = Porffor.callThis(trap, handler, target, key, receiver);
+  if (__Porffor_proxy_limits(target, key)) __Porffor_proxy_checkGet(target, key, result);
   return result;
+};
+
+export const __Porffor_proxy_checkSet = (target: any, key: any, value: any): void => {
+  const desc: any = __Object_getOwnPropertyDescriptor(target, key);
+  if (desc === undefined || desc.configurable !== false) return;
+  if (__Porffor_proxy_isDataDesc(desc)) {
+    if (desc.writable === false && !__Porffor_proxy_sameValue(value, desc.value)) throw new TypeError('Proxy set trap succeeded for a non-writable, non-configurable target property');
+  } else if (desc.set === undefined) throw new TypeError('Proxy set trap succeeded for a non-configurable accessor without a setter');
 };
 
 export const __Porffor_proxy_set = (proxy: any, key: any, value: any, receiver: any): boolean => {
   const handler: any = __Porffor_proxy_handler(proxy);
   const target: any = __Porffor_proxy_target(proxy);
-  const trap: any = __Porffor_proxy_trap(handler, 'set');
+  const trap: any = __Porffor_proxy_trap(handler.set);
   if (trap === undefined) {
     return __Porffor_object_setWithReceiver(target, key, value, receiver);
   }
 
-  const ok: boolean = !!trap.call(handler, target, key, value, receiver);
+  const ok: boolean = !!Porffor.callThis(trap, handler, target, key, value, receiver);
   if (!ok) return false;
-  const desc: any = __Object_getOwnPropertyDescriptor(target, key);
-  if (desc !== undefined && desc.configurable === false) {
-    if (__Porffor_proxy_isDataDesc(desc)) {
-      if (desc.writable === false && !__Porffor_proxy_sameValue(value, desc.value)) throw new TypeError('Proxy set trap succeeded for a non-writable, non-configurable target property');
-    } else if (desc.set === undefined) throw new TypeError('Proxy set trap succeeded for a non-configurable accessor without a setter');
-  }
+  if (__Porffor_proxy_limits(target, key)) __Porffor_proxy_checkSet(target, key, value);
   return true;
+};
+
+export const __Porffor_proxy_put = (proxy: any, key: any, value: any, receiver: any, strict: boolean): void => {
+  const ok: boolean = __Porffor_proxy_set(proxy, key, value, receiver);
+  if (Porffor.fastAnd(!ok, strict)) throw new TypeError('Cannot assign to read only property of proxy');
+};
+
+// OrdinarySet's last steps with a proxy as the receiver
+export const __Porffor_proxy_setOwn = (proxy: any, key: any, hash: i32, value: any): boolean => {
+  const handler: any = __Porffor_proxy_handler(proxy);
+  const target: any = __Porffor_proxy_target(proxy);
+  const describe: any = __Porffor_proxy_trap(handler.getOwnPropertyDescriptor);
+  let state: i32 = 0;
+  if (describe === undefined) state = __Porffor_object_ownState(target, key, hash);
+    else {
+      const desc: any = __Porffor_proxy_describe(describe, handler, target, key);
+      if (desc !== undefined) state = desc.writable === true ? 1 : 2;
+    }
+  if (state == 2) return false;
+
+  // the first trap can have revoked it
+  __Porffor_proxy_handler(proxy);
+  const define: any = __Porffor_proxy_trap(handler.defineProperty);
+  if (define === undefined) return __Porffor_object_defineValue(target, key, hash, value, state);
+  if (state == 1) return __Porffor_proxy_define(define, handler, target, key, { value });
+  return __Porffor_proxy_define(define, handler, target, key, { value, writable: true, enumerable: true, configurable: true });
 };
 
 export const __Porffor_proxy_has = (proxy: any, key: any): boolean => {
   const handler: any = __Porffor_proxy_handler(proxy);
   const target: any = __Porffor_proxy_target(proxy);
-  const trap: any = __Porffor_proxy_trap(handler, 'has');
+  const trap: any = __Porffor_proxy_trap(handler.has);
   if (trap === undefined) return key in target;
 
-  const ok: boolean = !!trap.call(handler, target, key);
+  const ok: boolean = !!Porffor.callThis(trap, handler, target, key);
   if (!ok) {
-    const desc: any = __Object_getOwnPropertyDescriptor(target, key);
-    if (desc !== undefined) {
-      if (desc.configurable === false) throw new TypeError('Proxy has trap hid a non-configurable target property');
+    const flags: i32 = __Porffor_object_ownFlags(target, key, __Porffor_object_hash(key));
+    if (flags != -1) {
+      if ((flags & 0b0010) == 0) throw new TypeError('Proxy has trap hid a non-configurable target property');
       if (!__Object_isExtensible(target)) throw new TypeError('Proxy has trap hid a property of a non-extensible target');
     }
   }
@@ -110,14 +162,14 @@ export const __Porffor_proxy_has = (proxy: any, key: any): boolean => {
 export const __Porffor_proxy_delete = (proxy: any, key: any): boolean => {
   const handler: any = __Porffor_proxy_handler(proxy);
   const target: any = __Porffor_proxy_target(proxy);
-  const trap: any = __Porffor_proxy_trap(handler, 'deleteProperty');
+  const trap: any = __Porffor_proxy_trap(handler.deleteProperty);
   if (trap === undefined) return __Porffor_object_delete(target, key);
 
-  const ok: boolean = !!trap.call(handler, target, key);
+  const ok: boolean = !!Porffor.callThis(trap, handler, target, key);
   if (!ok) return false;
-  const desc: any = __Object_getOwnPropertyDescriptor(target, key);
-  if (desc !== undefined) {
-    if (desc.configurable === false) throw new TypeError('Proxy deleteProperty trap removed a non-configurable target property');
+  const flags: i32 = __Porffor_object_ownFlags(target, key, __Porffor_object_hash(key));
+  if (flags != -1) {
+    if ((flags & 0b0010) == 0) throw new TypeError('Proxy deleteProperty trap removed a non-configurable target property');
     if (!__Object_isExtensible(target)) throw new TypeError('Proxy deleteProperty trap removed a property of a non-extensible target');
   }
   return true;
@@ -126,58 +178,92 @@ export const __Porffor_proxy_delete = (proxy: any, key: any): boolean => {
 export const __Porffor_proxy_getOwnPropertyDescriptor = (proxy: any, key: any): any => {
   const handler: any = __Porffor_proxy_handler(proxy);
   const target: any = __Porffor_proxy_target(proxy);
-  const trap: any = __Porffor_proxy_trap(handler, 'getOwnPropertyDescriptor');
+  const trap: any = __Porffor_proxy_trap(handler.getOwnPropertyDescriptor);
   if (trap === undefined) return __Object_getOwnPropertyDescriptor(target, key);
+  return __Porffor_proxy_describe(trap, handler, target, key);
+};
 
-  const result: any = trap.call(handler, target, key);
+export const __Porffor_proxy_describe = (trap: any, handler: any, target: any, key: any): any => {
+  const result: any = Porffor.callThis(trap, handler, target, key);
   if (result !== undefined && !__Porffor_object_isObject(result)) throw new TypeError('Proxy getOwnPropertyDescriptor trap returned neither object nor undefined');
-  const targetDesc: any = __Object_getOwnPropertyDescriptor(target, key);
+
+  // what the target says itself, in full only when it can't change
+  let fixed: any = undefined;
+  let flags: i32 = -1;
+  if (Porffor.type(target) == Porffor.TYPES.proxy) {
+    fixed = __Object_getOwnPropertyDescriptor(target, key);
+    flags = __Porffor_object_descFlags(fixed);
+  } else {
+    flags = __Porffor_object_ownFlags(target, key, __Porffor_object_hash(key));
+    if (flags != -1) if ((flags & 0b0010) == 0) fixed = __Object_getOwnPropertyDescriptor(target, key);
+  }
+
   if (result === undefined) {
-    if (targetDesc === undefined) return undefined;
-    if (targetDesc.configurable === false) throw new TypeError('Proxy getOwnPropertyDescriptor trap hid a non-configurable target property');
+    if (flags == -1) return undefined;
+    if ((flags & 0b0010) == 0) throw new TypeError('Proxy getOwnPropertyDescriptor trap hid a non-configurable target property');
     if (!__Object_isExtensible(target)) throw new TypeError('Proxy getOwnPropertyDescriptor trap hid a property of a non-extensible target');
     return undefined;
   }
 
   // ToPropertyDescriptor + CompletePropertyDescriptor
-  const desc: object = {};
-  const accessor: boolean = Porffor.fastOr('get' in result, 'set' in result);
-  if (accessor) {
-    if (Porffor.fastOr('value' in result, 'writable' in result)) throw new TypeError('Invalid property descriptor. Cannot both specify accessors and a value or writable attribute');
-    desc.get = result.get;
-    desc.set = result.set;
-    if (desc.get !== undefined && Porffor.type(desc.get) != Porffor.TYPES.function) throw new TypeError('Getter must be a function');
-    if (desc.set !== undefined && Porffor.type(desc.set) != Porffor.TYPES.function) throw new TypeError('Setter must be a function');
-  } else {
-    desc.value = result.value;
-    desc.writable = !!result.writable;
-  }
-  desc.enumerable = !!result.enumerable;
-  desc.configurable = !!result.configurable;
-
   const extensible: boolean = __Object_isExtensible(target);
-  if (targetDesc === undefined) {
+  const enumerable: boolean = 'enumerable' in result ? !!result.enumerable : false;
+  const configurable: boolean = 'configurable' in result ? !!result.configurable : false;
+  const hasValue: boolean = 'value' in result;
+  const value: any = hasValue ? result.value : undefined;
+  const hasWritable: boolean = 'writable' in result;
+  const writable: boolean = hasWritable ? !!result.writable : false;
+  const hasGet: boolean = 'get' in result;
+  const get: any = hasGet ? result.get : undefined;
+  if (get !== undefined) if (typeof get != 'function') throw new TypeError('Getter must be a function');
+  const hasSet: boolean = 'set' in result;
+  const set: any = hasSet ? result.set : undefined;
+  if (set !== undefined) if (typeof set != 'function') throw new TypeError('Setter must be a function');
+  const accessor: boolean = Porffor.fastOr(hasGet, hasSet);
+  if (Porffor.fastAnd(accessor, Porffor.fastOr(hasValue, hasWritable))) throw new TypeError('Invalid property descriptor. Cannot both specify accessors and a value or writable attribute');
+
+  if (flags == -1) {
     if (!extensible) throw new TypeError('Proxy getOwnPropertyDescriptor trap reported a new property on a non-extensible target');
-    if (!desc.configurable) throw new TypeError('Proxy getOwnPropertyDescriptor trap reported a non-configurable property that does not exist on the target');
-  } else if (!desc.configurable) {
-    if (targetDesc.configurable !== false) throw new TypeError('Proxy getOwnPropertyDescriptor trap reported a configurable target property as non-configurable');
-    if (Porffor.fastAnd(!accessor, desc.writable === false, targetDesc.writable === true)) throw new TypeError('Proxy getOwnPropertyDescriptor trap reported a writable target property as non-writable');
-  }
-  return desc;
+    if (!configurable) throw new TypeError('Proxy getOwnPropertyDescriptor trap reported a non-configurable property that does not exist on the target');
+  } else if ((flags & 0b0010) == 0) {
+    let same: boolean = Porffor.fastAnd(!configurable, enumerable == ((flags & 0b0100) != 0), accessor == ((flags & 1) != 0));
+    if (same) {
+      if (accessor) same = fixed.get === get && fixed.set === set;
+        else if ((flags & 0b1000) == 0) same = !writable && __Porffor_proxy_sameValue(value, fixed.value);
+    }
+    if (!same) throw new TypeError('Proxy getOwnPropertyDescriptor trap reported something else than a non-configurable target property');
+    if (Porffor.fastAnd(!accessor, !writable, (flags & 0b1000) != 0)) throw new TypeError('Proxy getOwnPropertyDescriptor trap reported a writable target property as non-writable');
+  } else if (!configurable) throw new TypeError('Proxy getOwnPropertyDescriptor trap reported a configurable target property as non-configurable');
+
+  if (accessor) return { get, set, enumerable, configurable };
+  return { value, writable, enumerable, configurable };
+};
+
+// see __Porffor_object_ownFlags
+export const __Porffor_proxy_ownFlags = (proxy: any, key: any): i32 => {
+  const handler: any = __Porffor_proxy_handler(proxy);
+  const target: any = __Porffor_proxy_target(proxy);
+  const trap: any = __Porffor_proxy_trap(handler.getOwnPropertyDescriptor);
+  if (trap === undefined) return __Porffor_object_ownFlags(target, key, __Porffor_object_hash(key));
+  return __Porffor_object_descFlags(__Porffor_proxy_describe(trap, handler, target, key));
 };
 
 export const __Porffor_proxy_defineProperty = (proxy: any, key: any, desc: any): boolean => {
   const handler: any = __Porffor_proxy_handler(proxy);
   const target: any = __Porffor_proxy_target(proxy);
-  const trap: any = __Porffor_proxy_trap(handler, 'defineProperty');
+  const trap: any = __Porffor_proxy_trap(handler.defineProperty);
   if (trap === undefined) return __Reflect_defineProperty(target, key, desc);
+  return __Porffor_proxy_define(trap, handler, target, key, desc);
+};
 
-  const ok: boolean = !!trap.call(handler, target, key, desc);
+export const __Porffor_proxy_define = (trap: any, handler: any, target: any, key: any, desc: any): boolean => {
+  const ok: boolean = !!Porffor.callThis(trap, handler, target, key, desc);
   if (!ok) return false;
   const targetDesc: any = __Object_getOwnPropertyDescriptor(target, key);
+  const extensible: boolean = __Object_isExtensible(target);
   const settingConfigFalse: boolean = Porffor.fastAnd('configurable' in desc, !desc.configurable);
   if (targetDesc === undefined) {
-    if (!__Object_isExtensible(target)) throw new TypeError('Proxy defineProperty trap added a property to a non-extensible target');
+    if (!extensible) throw new TypeError('Proxy defineProperty trap added a property to a non-extensible target');
     if (settingConfigFalse) throw new TypeError('Proxy defineProperty trap defined a non-configurable property that does not exist on the target');
   } else {
     if (Porffor.fastAnd(settingConfigFalse, targetDesc.configurable === true)) throw new TypeError('Proxy defineProperty trap defined a configurable target property as non-configurable');
@@ -189,49 +275,65 @@ export const __Porffor_proxy_defineProperty = (proxy: any, key: any, desc: any):
 export const __Porffor_proxy_ownKeys = (proxy: any): any[] => {
   const handler: any = __Porffor_proxy_handler(proxy);
   const target: any = __Porffor_proxy_target(proxy);
-  const trap: any = __Porffor_proxy_trap(handler, 'ownKeys');
+  const trap: any = __Porffor_proxy_trap(handler.ownKeys);
   if (trap === undefined) return __Reflect_ownKeys(target);
 
-  const result: any = trap.call(handler, target);
+  const result: any = Porffor.callThis(trap, handler, target);
   if (!__Porffor_object_isObject(result)) throw new TypeError('Proxy ownKeys trap result is not an object');
   const len: number = __Porffor_array_lengthOf(result);
   const keys: any[] = Porffor.array.new(4);
-  const seen: Set = new Set();
+  let seen: any = undefined;
   for (let i: number = 0; i < len; i++) {
     const key: any = result[i];
     const t: i32 = Porffor.type(key);
     if (Porffor.fastAnd(t != Porffor.TYPES.string, t != Porffor.TYPES.bytestring, t != Porffor.TYPES.symbol)) throw new TypeError('Proxy ownKeys trap result must contain only strings and symbols');
-    if (seen.has(key)) throw new TypeError('Proxy ownKeys trap result contains duplicate entries');
-    seen.add(key);
+    if (i == 8) {
+      seen = new Set();
+      for (let j: i32 = 0; j < 8; j++) seen.add(keys[j]);
+    }
+    if (__Porffor_proxy_listed(keys, seen, key)) throw new TypeError('Proxy ownKeys trap result contains duplicate entries');
+    if (i >= 8) seen.add(key);
     Porffor.array.fastPush(keys, key);
   }
 
   const extensible: boolean = __Object_isExtensible(target);
+  // nothing it has to list
+  if (Porffor.fastAnd(extensible, Porffor.type(target) == Porffor.TYPES.object)) {
+    const shape: i32 = Porffor.IR.loadU16(target, 6);
+    if (shape != 0) if ((__Porffor_object_shapeKind(shape) & 2) == 0) return keys;
+  }
+
   const targetKeys: any[] = __Reflect_ownKeys(target);
   let uncheckedCount: i32 = keys.length;
   for (let i: i32 = 0; i < targetKeys.length; i++) {
     const key: any = targetKeys[i];
-    const desc: any = __Object_getOwnPropertyDescriptor(target, key);
-    const present: boolean = seen.has(key);
-    if (Porffor.fastAnd(desc !== undefined, desc.configurable === false)) {
-      if (!present) throw new TypeError('Proxy ownKeys trap result must include all non-configurable target keys');
-      uncheckedCount--;
-    } else if (!extensible) {
-      if (!present) throw new TypeError('Proxy ownKeys trap result must include all keys of a non-extensible target');
-      uncheckedCount--;
+    const flags: i32 = __Porffor_object_ownFlags(target, key, __Porffor_object_hash(key));
+    const fixed: boolean = Porffor.fastAnd(flags != -1, (flags & 0b0010) == 0);
+    if (Porffor.fastAnd(extensible, !fixed)) continue;
+    if (!__Porffor_proxy_listed(keys, seen, key)) {
+      if (fixed) throw new TypeError('Proxy ownKeys trap result must include all non-configurable target keys');
+      throw new TypeError('Proxy ownKeys trap result must include all keys of a non-extensible target');
     }
+    uncheckedCount--;
   }
   if (Porffor.fastAnd(!extensible, uncheckedCount != 0)) throw new TypeError('Proxy ownKeys trap result must not add keys to a non-extensible target');
   return keys;
 };
 
+// seen: a set of the keys when there are more than a few
+export const __Porffor_proxy_listed = (keys: any[], seen: any, key: any): boolean => {
+  if (seen !== undefined) return seen.has(key);
+  for (let i: i32 = 0; i < keys.length; i++) if (keys[i] === key) return true;
+  return false;
+};
+
 export const __Porffor_proxy_getPrototypeOf = (proxy: any): any => {
   const handler: any = __Porffor_proxy_handler(proxy);
   const target: any = __Porffor_proxy_target(proxy);
-  const trap: any = __Porffor_proxy_trap(handler, 'getPrototypeOf');
+  const trap: any = __Porffor_proxy_trap(handler.getPrototypeOf);
   if (trap === undefined) return __Object_getPrototypeOf(target);
 
-  const proto: any = trap.call(handler, target);
+  const proto: any = Porffor.callThis(trap, handler, target);
   if (!__Porffor_object_isObjectOrNull(proto)) throw new TypeError('Proxy getPrototypeOf trap returned neither object nor null');
   if (__Object_isExtensible(target)) return proto;
   if (!__Porffor_proxy_sameValue(proto, __Object_getPrototypeOf(target))) throw new TypeError('Proxy getPrototypeOf trap result differs from the prototype of a non-extensible target');
@@ -241,10 +343,10 @@ export const __Porffor_proxy_getPrototypeOf = (proxy: any): any => {
 export const __Porffor_proxy_setPrototypeOf = (proxy: any, proto: any): boolean => {
   const handler: any = __Porffor_proxy_handler(proxy);
   const target: any = __Porffor_proxy_target(proxy);
-  const trap: any = __Porffor_proxy_trap(handler, 'setPrototypeOf');
+  const trap: any = __Porffor_proxy_trap(handler.setPrototypeOf);
   if (trap === undefined) return __Reflect_setPrototypeOf(target, proto);
 
-  const ok: boolean = !!trap.call(handler, target, proto);
+  const ok: boolean = !!Porffor.callThis(trap, handler, target, proto);
   if (!ok) return false;
   if (__Object_isExtensible(target)) return true;
   if (!__Porffor_proxy_sameValue(proto, __Object_getPrototypeOf(target))) throw new TypeError('Proxy setPrototypeOf trap changed the prototype of a non-extensible target');
@@ -254,10 +356,10 @@ export const __Porffor_proxy_setPrototypeOf = (proxy: any, proto: any): boolean 
 export const __Porffor_proxy_isExtensible = (proxy: any): boolean => {
   const handler: any = __Porffor_proxy_handler(proxy);
   const target: any = __Porffor_proxy_target(proxy);
-  const trap: any = __Porffor_proxy_trap(handler, 'isExtensible');
+  const trap: any = __Porffor_proxy_trap(handler.isExtensible);
   if (trap === undefined) return __Object_isExtensible(target);
 
-  const ok: boolean = !!trap.call(handler, target);
+  const ok: boolean = !!Porffor.callThis(trap, handler, target);
   if (ok != __Object_isExtensible(target)) throw new TypeError('Proxy isExtensible trap result differs from the target');
   return ok;
 };
@@ -265,10 +367,10 @@ export const __Porffor_proxy_isExtensible = (proxy: any): boolean => {
 export const __Porffor_proxy_preventExtensions = (proxy: any): boolean => {
   const handler: any = __Porffor_proxy_handler(proxy);
   const target: any = __Porffor_proxy_target(proxy);
-  const trap: any = __Porffor_proxy_trap(handler, 'preventExtensions');
+  const trap: any = __Porffor_proxy_trap(handler.preventExtensions);
   if (trap === undefined) return __Reflect_preventExtensions(target);
 
-  const ok: boolean = !!trap.call(handler, target);
+  const ok: boolean = !!Porffor.callThis(trap, handler, target);
   if (Porffor.fastAnd(ok, __Object_isExtensible(target))) throw new TypeError('Proxy preventExtensions trap reported success for an extensible target');
   return ok;
 };
@@ -294,15 +396,15 @@ export const __Porffor_proxy_call = (proxy: any, thisArg: any, newTarget: any, .
 
   if (Porffor.type(newTarget) != Porffor.TYPES.undefined) {
     if (!__ecma262_IsConstructor(target)) throw new TypeError('proxy target is not a constructor');
-    const trap: any = __Porffor_proxy_trap(handler, 'construct');
+    const trap: any = __Porffor_proxy_trap(handler.construct);
     if (trap === undefined) return Porffor.call(target, args, null, newTarget);
 
-    const result: any = trap.call(handler, target, args, newTarget);
+    const result: any = Porffor.callThis(trap, handler, target, args, newTarget);
     if (!__Porffor_object_isObject(result)) throw new TypeError('proxy [[Construct]] must return an object');
     return result;
   }
 
-  const trap: any = __Porffor_proxy_trap(handler, 'apply');
+  const trap: any = __Porffor_proxy_trap(handler.apply);
   if (trap === undefined) return Porffor.call(target, args, thisArg, null);
-  return trap.call(handler, target, thisArg, args);
+  return Porffor.callThis(trap, handler, target, thisArg, args);
 };

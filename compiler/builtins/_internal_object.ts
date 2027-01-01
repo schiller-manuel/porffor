@@ -311,7 +311,8 @@ export const __Porffor_object_shapeTransition = (shape: i32, key: any, hash: i32
     slot = (slot + 1) & (shapeHashCap - 1);
   }
 
-  if (shapeCount >= 65535) return 0;
+  // a site's empty words would fit higher ones, see porf_ic_word
+  if (shapeCount >= 65528) return 0;
   // a key whose hash the shape already has makes a dictionary, shapes can't tell them apart
   if (Porffor.fastAnd(shape != 2, shape != 3)) if (__Porffor_object_shapeFind(shape, hash) != 0) return 0;
   // capped so Object.create(obj) can't exhaust shapes
@@ -347,6 +348,7 @@ export const __Porffor_object_shapeTransition = (shape: i32, key: any, hash: i32
     let kind: i32 = Porffor.IR.loadU8(parent, 22);
     if (__Porffor_array_propertyKeyIndex(key) != -1) kind |= 1;
     if (flags != 0b1110) kind |= 2;
+    if ((flags & 0b10000) == 0) if ((flags & ((flags & 0b0001) ? 0b0010 : 0b1010)) != 0) kind |= 8;
     Porffor.IR.storeU8(node, 22, kind);
 
     // append to the parent's descriptors while they end at it, else copy its prefix
@@ -1007,15 +1009,14 @@ export const __Porffor_underlyingRebuild = (): void => {
 
 export const __Porffor_object_underlyingPtr = (_obj: any): i32 => {
   const objType: i32 = Porffor.type(_obj);
-  // arrays cache their underlying object in header slot 12
+  // arrays and functions hold theirs
   if (objType == Porffor.TYPES.array) return Porffor.IR.loadI32(_obj, 12);
+  if (objType == Porffor.TYPES.function) return Porffor.IR.loadI32(_obj, 8);
   if (underlyingStore == 0) return 0;
-  if (Porffor.type(_obj) != Porffor.TYPES.function) {
-    let seen: i32 = 0;
-    const ptr: i32 = Porffor.IR.ptr(_obj);
-    Porffor.c`${seen} = porf_underlying_seen[((u32)${ptr} >> 4 ^ (u32)${ptr} >> 17) & 8191u];`;
-    if (seen == 0) return 0;
-  }
+  let seen: i32 = 0;
+  const ptr: i32 = Porffor.IR.ptr(_obj);
+  Porffor.c`${seen} = porf_underlying_seen[((u32)${ptr} >> 4 ^ (u32)${ptr} >> 17) & 8191u];`;
+  if (seen == 0) return 0;
   if (Porffor.IR.loadI32(underlyingStore, 0) == 0) return 0;
   if (underlyingBuckets == 0) __Porffor_underlyingRebuild();
 
@@ -1050,6 +1051,9 @@ export const __Porffor_object_underlyingToRead = (_obj: any, t: i32): any => {
   )) return __Porffor_object_underlying(_obj);
   return __Porffor_object_underlyingIfAny(_obj);
 };
+
+// enough to read all but lastIndex, which is looked at before
+export const __Porffor_object_regexOwn = (_obj: any): any => Porffor.IR.loadU8(_obj, 20) == 0 ? null : __Porffor_object_underlying(_obj);
 
 export const __Porffor_object_underlyingIfAny = (_obj: any): any => {
   const objType: i32 = Porffor.type(_obj);
@@ -1138,20 +1142,56 @@ export const __Porffor_object_underlyingOfArray = (arr: any): any => {
   return underlying;
 };
 
+// published before anything else can allocate
+export const __Porffor_object_underlyingOfFunction = (func: any, underlying: any): any => {
+  Porffor.IR.storeI32(func, 8, Porffor.IR.ptr(underlying));
+  Porffor.IR.gcBarrier(func, Porffor.TYPES.function);
+  __Porffor_object_fastAdd(underlying, 'length', __Porffor_funcLut_length(func), 0b0010);
+  __Porffor_object_fastAdd(underlying, 'name', __Porffor_funcLut_name(func), 0b0010);
+
+  if (Porffor.comptime.flag`hasFunc.__Porffor_function_isBound`) {
+    if (__Porffor_function_isBound(func)) underlyingBound = 1;
+  }
+  if (underlyingBound != 0) underlyingBound = 0;
+    else if (ecma262.IsConstructor(func)) { // constructor
+    const proto: object = __Porffor_object_new(1);
+    __Porffor_object_fastAdd(underlying, 'prototype', proto, (__Porffor_funcLut_flags(func) & 0b10000) != 0 ? 0 : 0b1000);
+    __Porffor_object_fastAdd(proto, 'constructor', func, 0b1010);
+  } else {
+    if (Porffor.comptime.flag`hasType.__porffor_generator`) {
+      if (__Porffor_funcLut_coroKind(func) == 2) {
+        Porffor.object.setPrototype(underlying, __Porffor_GeneratorFunction_prototype);
+        const proto: object = __Porffor_object_new(0);
+        Porffor.object.setPrototype(proto, __Porffor_Generator_prototype);
+        __Porffor_object_fastAdd(underlying, 'prototype', proto, 0b1000);
+      }
+    }
+    if (Porffor.comptime.flag`hasType.__porffor_asyncgenerator`) {
+      if (__Porffor_funcLut_coroKind(func) == 4) {
+        Porffor.object.setPrototype(underlying, __Porffor_AsyncGeneratorFunction_prototype);
+        const proto: object = __Porffor_object_new(0);
+        Porffor.object.setPrototype(proto, __Porffor_AsyncGenerator_prototype);
+        __Porffor_object_fastAdd(underlying, 'prototype', proto, 0b1000);
+      }
+    }
+  }
+  return underlying;
+};
+
 export const __Porffor_object_underlying = (_obj: any): any => {
   const objType: i32 = Porffor.type(_obj);
   if (objType == Porffor.TYPES.object) return _obj;
 
   if (objType > 0x05) {
-    if (objType == Porffor.TYPES.array) {
-      const cached: i32 = Porffor.IR.loadI32(_obj, 12);
+    if (Porffor.fastOr(objType == Porffor.TYPES.array, objType == Porffor.TYPES.function)) {
+      const cached: i32 = __Porffor_object_underlyingPtr(_obj);
       if (cached != 0) return cached as object;
 
-      // the collector reaches these through their array, only static ones need the store
-      const arrPtr: i32 = Porffor.IR.ptr(_obj);
+      // the collector reaches these through their array or function, only static ones need the store
+      const objPtr: i32 = Porffor.IR.ptr(_obj);
       let onHeap: i32 = 0;
-      Porffor.c`${onHeap} = porf_heap_base != 0 && (u32)${arrPtr} >= porf_heap_base;`;
-      if (onHeap != 0) return __Porffor_object_underlyingOfArray(_obj);
+      Porffor.c`${onHeap} = porf_heap_base != 0 && (u32)${objPtr} >= porf_heap_base;`;
+      if (onHeap != 0) return objType == Porffor.TYPES.array ? __Porffor_object_underlyingOfArray(_obj) : __Porffor_object_underlyingOfFunction(_obj, __Porffor_object_new(4));
     }
 
     if (underlyingStore == 0) {
@@ -1219,37 +1259,7 @@ export const __Porffor_object_underlying = (_obj: any): any => {
     Porffor.IR.storeI32(base, 8, underlying);
     Porffor.IR.storeU8(base, 12, objType);
 
-    if (objType == Porffor.TYPES.function) {
-      __Porffor_object_fastAdd(underlying, 'length', __Porffor_funcLut_length(obj), 0b0010);
-      __Porffor_object_fastAdd(underlying, 'name', __Porffor_funcLut_name(obj), 0b0010);
-
-      if (Porffor.comptime.flag`hasFunc.__Porffor_function_isBound`) {
-        if (__Porffor_function_isBound(_obj)) underlyingBound = 1;
-      }
-      if (underlyingBound != 0) underlyingBound = 0;
-        else if (ecma262.IsConstructor(_obj)) { // constructor
-        const proto: object = __Porffor_object_new(1);
-        __Porffor_object_fastAdd(underlying, 'prototype', proto, (__Porffor_funcLut_flags(_obj) & 0b10000) != 0 ? 0 : 0b1000);
-        __Porffor_object_fastAdd(proto, 'constructor', _obj, 0b1010);
-      } else {
-        if (Porffor.comptime.flag`hasType.__porffor_generator`) {
-          if (__Porffor_funcLut_coroKind(_obj) == 2) {
-            Porffor.object.setPrototype(underlying, __Porffor_GeneratorFunction_prototype);
-            const proto: object = __Porffor_object_new(0);
-            Porffor.object.setPrototype(proto, __Porffor_Generator_prototype);
-            __Porffor_object_fastAdd(underlying, 'prototype', proto, 0b1000);
-          }
-        }
-        if (Porffor.comptime.flag`hasType.__porffor_asyncgenerator`) {
-          if (__Porffor_funcLut_coroKind(_obj) == 4) {
-            Porffor.object.setPrototype(underlying, __Porffor_AsyncGeneratorFunction_prototype);
-            const proto: object = __Porffor_object_new(0);
-            Porffor.object.setPrototype(proto, __Porffor_AsyncGenerator_prototype);
-            __Porffor_object_fastAdd(underlying, 'prototype', proto, 0b1000);
-          }
-        }
-      }
-    }
+    if (objType == Porffor.TYPES.function) __Porffor_object_underlyingOfFunction(obj, underlying);
 
     if (Porffor.fastAnd(objType >= Porffor.TYPES.error, objType <= Porffor.TYPES.suppressederror)) {
       // the message slot is the own message property, if any
@@ -1361,8 +1371,8 @@ export const __Porffor_object_isInextensible = (obj: any): boolean => {
     if (Porffor.type(obj) == Porffor.TYPES.proxy) return !__Porffor_proxy_isExtensible(obj);
   }
   if (Porffor.type(obj) != Porffor.TYPES.object) {
-    obj = __Porffor_object_underlying(obj);
-    if (Porffor.type(obj) != Porffor.TYPES.object) return false;
+    obj = __Porffor_object_underlyingToRead(obj, Porffor.type(obj));
+    if (Porffor.fastOr(Porffor.type(obj) != Porffor.TYPES.object, Porffor.IR.ptr(obj) == 0)) return false;
   }
 
   return (Porffor.IR.loadU8(obj, 4) & 0b0001) != 0;
@@ -1564,6 +1574,28 @@ export const __Porffor_object_overrideAllFlags = (obj: any, overrideOr: i32, ove
   }
 };
 
+// shapes stay, so what one becomes is known the second time
+export const __Porffor_object_freezeKnown = (obj: any): boolean => {
+  const from: i32 = Porffor.IR.loadU16(obj, 6);
+  let to: i32 = 0;
+  Porffor.c`{
+    const porf_merge* const e = &porf_merges[(${from} * 31) & 127];
+    if (e->from == ${from} && e->source == 0 && e->state == 3) ${to} = e->to;
+  }`;
+  if (to == 0) return false;
+  __Porffor_object_icInvalidate(obj);
+  Porffor.IR.storeU8(obj, 4, Porffor.IR.loadU8(obj, 4) | 0b0001);
+  Porffor.IR.storeU16(obj, 6, to);
+  return true;
+};
+
+export const __Porffor_object_freezeLearn = (from: i32, to: i32): void => {
+  if (Porffor.fastAnd(from != 0, to != 0)) Porffor.c`{
+    porf_merge* const e = &porf_merges[(${from} * 31) & 127];
+    e->from = (u16)${from}; e->source = 0; e->to = (u16)${to}; e->state = 3;
+  }`;
+};
+
 export const __Porffor_object_checkAllFlags = (obj: any, dataAnd: i32, accessorAnd: i32, dataExpected: i32, accessorExpected: i32): boolean => {
   if (Porffor.type(obj) != Porffor.TYPES.object) {
     obj = __Porffor_object_underlying(obj);
@@ -1668,25 +1700,9 @@ export const __Porffor_object_entryIs = (entryPtr: i32, target: any): boolean =>
 };
 
 export const __Porffor_array_propertyKeyIndex = (key: any): i32 => {
-  const keyType: i32 = Porffor.type(key);
-  if (Porffor.fastAnd(keyType != Porffor.TYPES.string, keyType != Porffor.TYPES.bytestring)) return -1;
-
-  const len: i32 = key.length;
-  if (len == 0) return -1;
-
-  let digit: i32 = key.charCodeAt(0) - 48;
-  if (Porffor.fastOr(digit < 0, digit > 9)) return -1;
-  if (Porffor.fastAnd(len > 1, digit == 0)) return -1;
-
-  let out: i32 = digit;
-  for (let i: i32 = 1; i < len; i++) {
-    digit = key.charCodeAt(i) - 48;
-    if (Porffor.fastOr(digit < 0, digit > 9)) return -1;
-    if (Porffor.fastOr(out > 214748364, Porffor.fastAnd(out == 214748364, digit > 6))) return -1;
-
-    out = out * 10 + digit;
-  }
-
+  let out: i32 = -1;
+  if (Porffor.type(key) == Porffor.TYPES.bytestring) Porffor.c`${out} = porf_text_index((u32)${key}.val, 0);`;
+    else if (Porffor.type(key) == Porffor.TYPES.string) Porffor.c`${out} = porf_text_index((u32)${key}.val, 1);`;
   return out;
 };
 
@@ -1783,13 +1799,16 @@ export const __Porffor_object_get = (_obj: any, key: any): any => {
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (trueType == Porffor.TYPES.proxy) return __Porffor_proxy_get(_obj, ecma262.ToPropertyKey(key), _obj);
   }
-  if (trueType == Porffor.TYPES.regexp) if (__Porffor_object_regexLiKey(_obj, key)) return Porffor.IR.loadI32(_obj, 8);
   if (trueType == Porffor.TYPES.object) {
     if (Porffor.IR.ptr(obj) == 0) throw new TypeError('Cannot get property of null');
   } else {
     if (trueType == Porffor.TYPES.undefined) throw new TypeError('Cannot get property of null');
     if (Porffor.fastAnd(Porffor.type(key) == Porffor.TYPES.number, trueType >= Porffor.TYPES.uint8clampedarray, trueType <= Porffor.TYPES.float64array)) return __Porffor_typedArray_getIndex(_obj, key);
-    obj = (trueType | 0b10000000) == Porffor.TYPES.bytestring ? null : __Porffor_object_underlyingToRead(obj, trueType);
+    if (trueType == Porffor.TYPES.regexp) {
+      key = ecma262.ToPropertyKey(key);
+      if (__Porffor_object_regexLiKey(_obj, key)) return Porffor.IR.loadI32(_obj, 8);
+      obj = __Porffor_object_regexOwn(_obj);
+    } else obj = (trueType | 0b10000000) == Porffor.TYPES.bytestring ? null : __Porffor_object_underlyingToRead(obj, trueType);
   }
 
   key = ecma262.ToPropertyKey(key);
@@ -1822,24 +1841,52 @@ export const __Porffor_object_get = (_obj: any, key: any): any => {
   return __Porffor_object_getWith(_obj, obj, key, hash, seen ? 2 : 1);
 };
 
-// [[Get]] with a receiver
+// whether key is an element or the length of an array or a text, which aren't among their other properties
+export const __Porffor_object_ownElement = (obj: any, key: any): boolean => {
+  if (Porffor.type(obj) == Porffor.TYPES.stringobject) return __Porffor_string_ownGet(obj, key) !== undefined;
+  if (Porffor.type(obj) != Porffor.TYPES.array) return false;
+  const index: i32 = __Porffor_array_propertyKeyIndex(key);
+  if (index != -1) return __Porffor_array_has(obj as any[], index);
+  return __Porffor_array_isLengthKey(key);
+};
+
+// [[Get]] with a receiver, only getters see it
 export const __Porffor_object_getWithReceiver = (obj: any, key: any, receiver: any): any => {
+  let seen: boolean = false;
+  if (Porffor.type(obj) == Porffor.TYPES.object) {
+    const entryPtr: i32 = __Porffor_object_knownEntry(obj, key);
+    if (entryPtr != 0) if ((Porffor.IR.loadU8(entryPtr, 16) & 0b0001) == 0) return __Porffor_object_readValue(entryPtr);
+    const at: i32 = __Porffor_object_keyIndex(obj, key);
+    if (at > 0) return __Porffor_object_slotRead(obj, (at & 0xffff) - 1, receiver);
+    seen = at == 0;
+    if (seen) if (__Porffor_object_knownAbsent(obj)) return undefined;
+  } else if (Porffor.type(obj) == Porffor.TYPES.array) {
+    if (__Porffor_object_owns(obj, key) == 1) return obj[key];
+  }
+
   key = ecma262.ToPropertyKey(key);
   const hash: i32 = __Porffor_object_hash(key);
+  // null throws below
+  let plain: boolean = obj != null && hash != 212292208; // __proto__
   let proto: any = obj;
   while (proto != null) {
     if (Porffor.comptime.flag`hasFunc.Proxy`) {
       if (Porffor.type(proto) == Porffor.TYPES.proxy) return __Porffor_proxy_get(proto, key, receiver);
     }
 
-    const holder: any = __Porffor_object_underlying(proto);
-    const slot: i32 = __Porffor_object_find(holder, key, hash);
-    if (slot != 0) {
-      if ((__Porffor_object_slotFlags(holder, slot - 1) & 0b0001) == 0) break;
-
-      const get: Function = __Porffor_object_slotGetter(holder, slot - 1);
-      if (Porffor.IR.ptr(get) == 0) return undefined;
-      return Porffor.callThis(get, receiver);
+    if (Porffor.type(proto) == Porffor.TYPES.object) {
+      const slot: i32 = __Porffor_object_find(proto, key, hash);
+      if (slot != 0) return __Porffor_object_slotRead(proto, slot - 1, receiver);
+    } else {
+      if (__Porffor_object_ownElement(proto, key)) return proto[key];
+      // values of its own can be elsewhere
+      plain = false;
+      const holder: any = __Porffor_object_underlyingToRead(proto, Porffor.type(proto));
+      const slot: i32 = holder == null ? 0 : __Porffor_object_find(holder, key, hash);
+      if (slot != 0) {
+        if ((__Porffor_object_slotFlags(holder, slot - 1) & 0b0001) == 0) break;
+        return __Porffor_object_slotRead(holder, slot - 1, receiver);
+      }
     }
 
     const next: any = __Porffor_object_getPrototypeWithHidden(proto, Porffor.type(proto));
@@ -1847,15 +1894,17 @@ export const __Porffor_object_getWithReceiver = (obj: any, key: any, receiver: a
     proto = next;
   }
 
-  return obj[key];
+  if (!plain) return obj[key];
+  if (seen) __Porffor_object_learnAbsent(obj, key);
+  return undefined;
 };
 
 // per-site get caches, 16 words, empty words 0 (dictionaries never cache):
-//  0-7: own data hits, direct mapped by shape & 7, each (shape << 16) | slot index
-//  8-11, 12-15: prototype hits [receiver shape, holder (0: absent), (holder shape << 16) | holder slot index, epoch]
-//   holder shape only for data slots of shaped holders, epoch -1 for the receiver's own prototype, else icEpoch
+//  0-7: own data hits, direct mapped by shape & 7, see porf_ic_word
+//  8-11, 12-15: other hits [receiver shape, holder (0: absent), (holder shape << 16) | 0x8000 for accessors | holder slot index, epoch]
+//   (0xffff << 16) | index for dictionaries, epoch -1 for the receiver's own prototype (-4: accessors there), -2 for its own accessors and data too far for a word, else icEpoch
 // past them: the key's hash, then where a dictionary had the key
-// icMega: shared misses, the same 4 words (epoch -2: own, -3: own data) then the key pointer
+// icMega: shared misses, the same 4 words (epoch -3: own data, its porf_ic_word and index) then the key pointer
 let icMega: i32 = 0;
 
 export const __Porffor_object_icMegaAt = (shape: i32, key: i32): i32 => {
@@ -1864,10 +1913,19 @@ export const __Porffor_object_icMegaAt = (shape: i32, key: i32): i32 => {
   return icMega + at * 20;
 };
 
+export const __Porffor_object_icIndex = (at: i32): i32 => (at >> 16) == -1 ? at & 0xffff : at & 0x7fff;
+
+export const __Porffor_object_icStoreOwn = (slot: i32, shape: i32, shapeKey: i32, key: any, i: i32): void => {
+  let word: i32 = 0;
+  Porffor.c`${word} = (i32)porf_ic_word((u32)${shape}, (u32)${i});`;
+  Porffor.IR.storeI32(slot + (shape & 7) * 4, 0, word);
+  __Porffor_object_icStoreMega(shapeKey, Porffor.IR.ptr(key), word, i, -3);
+};
+
 // a cached read's slot index + 1 in its holder (p + 4, else obj for own), -1 when absent, 0 when stale
 export const __Porffor_object_icEntry = (obj: i32, p: i32, hash: i32): i32 => {
   const holder: i32 = Porffor.IR.loadI32(p, 4);
-  const i: i32 = Porffor.IR.loadI32(p, 8) & 0xffff;
+  const i: i32 = __Porffor_object_icIndex(Porffor.IR.loadI32(p, 8));
   const epoch: i32 = Porffor.IR.loadI32(p, 12);
   const proto: i32 = Porffor.IR.loadI32(obj, 8);
   if (epoch < 0) {
@@ -1895,76 +1953,175 @@ export const __Porffor_object_icAbsentType = (slot: i32, t: i32): void => {
   Porffor.IR.storeI32(slot, 72, ((absent >> 2) == icEpoch ? absent : icEpoch << 2) | __Porffor_object_icTypeBit(t));
 };
 
-// small enough to need no saved registers
+export const __Porffor_object_icAt = (holder: any, i: i32): i32 => {
+  const shape: i32 = Porffor.IR.loadU16(holder, 6);
+  // no shape has that number
+  if (shape == 0) return 0xffff0000 | i;
+  return (shape << 16) | ((__Porffor_object_slotFlags(holder, i) & 0b0001) << 15) | i;
+};
+
+// plain objects without a hit in words 0-7, small enough to need no saved registers
 export const __Porffor_object_get_ic = (_obj: any, key: i32, slot: i32): any => {
-  if (Porffor.type(_obj) == Porffor.TYPES.object) {
-    Porffor.c`const u8* const m = MEM + (u32)${_obj}.val;
-    const u32 shape = *(const u16*)(m + 6);
-    if (shape != 0) {
-      u32* const s = (u32*)(MEM + (u32)${slot});
-      const u32* const p = s + (s[8] == shape ? 8 : 12);
-      const u32 proto = *(const u32*)(m + 8), epoch = (u32)${icEpoch};
-      const u8* from = 0;
-      u32 i = 0, absent = 0;
-      if (p[0] == shape) {
-        if (p[3] == ~0u && p[2] > 0xffffu) {
-          if ((proto == p[1] || proto == 0) && *(const u16*)(MEM + p[1] + 6) == p[2] >> 16) {
-            from = MEM + p[1];
-            i = p[2] & 0xffffu;
-          }
-        } else absent = p[1] == 0 && p[3] == epoch;
-      } else if (${icMega} != 0) {
+  Porffor.c`const u8* const m = MEM + (u32)${_obj}.val;
+  const u32 shape = *(const u16*)(m + 6);
+  if (shape != 0) {
+    u32* const s = (u32*)(MEM + (u32)${slot});
+    const u32* p = s + (s[8] == shape ? 8 : 12);
+    const u8* from = 0;
+    u32 i = 0, hit = 1;
+    if (UNLIKELY(p[0] != shape)) {
+      hit = 0;
+      if (${icMega} != 0) {
         // placed as icMegaAt does
         const u32* const e = (const u32*)(MEM + (u32)${icMega} + ((((u32)${key} >> 2) * 0x9e3779b1u ^ shape * 0x85ebca6bu) >> 20) * 20ull);
-        if (e[0] == shape && e[4] == (u32)${key}) {
+        if (e[0] == shape && e[4] == ((u32)${key} & ~1u)) {
           if (e[3] == (u32)-3) {
             from = m;
             i = e[2];
-            s[shape & 7u] = shape << 16 | i;
-          } else absent = e[1] == 0 && e[3] == epoch && p[3] == epoch;
+            s[shape & 7u] = e[1];
+          } else if (p[3] >= (u32)${icEpoch}) {
+            p = e;
+            hit = 1;
+          }
         }
       }
-      if (from) {
-        const u8* const v = MEM + *(const u32*)(from + 12);
-        return porf_box(*(const f64*)(v + 8 + (i & ~7u) + i * 8ull), v[i + (i & ~7u) * 8ull]);
-      }
-      if (absent && (proto == 0 || MEM[proto + 4] & 16u)) return JV_UNDEFINED;
-    }`;
-
-    if (Porffor.IR.loadU16(_obj, 6) == 0) {
-      // null has no size
-      const at: i32 = Porffor.IR.loadI32(slot, 68);
-      const entryPtr: i32 = Porffor.IR.loadI32(_obj, 12) + at * 20;
-      if (at < Porffor.IR.loadI32(_obj, 0)) if (Porffor.fastAnd(Porffor.IR.loadI32(entryPtr, 4) == key, Porffor.IR.loadU8(entryPtr, 18) == Porffor.TYPES.bytestring, (Porffor.IR.loadU8(entryPtr, 16) & 0b0001) == 0))
-        return __Porffor_object_readValue(entryPtr);
     }
-  } else if (Porffor.fastOr(Porffor.type(_obj) == Porffor.TYPES.bytestring, Porffor.type(_obj) == Porffor.TYPES.number)) {
-    const absent: i32 = Porffor.IR.loadI32(slot, 72);
-    if (Porffor.fastAnd((absent >> 2) == icEpoch, (absent & __Porffor_object_icTypeBit(Porffor.type(_obj))) != 0)) return undefined;
-  }
+    if (hit) {
+      const u32 at = p[2], proto = *(const u32*)(m + 8);
+      if (p[3] == ~0u) {
+        if ((proto == p[1] || proto == 0) && *(const u16*)(MEM + p[1] + 6) == at >> 16) {
+          from = MEM + p[1];
+          i = at & 0xffffu;
+        }
+      } else if (p[3] == (u32)${icEpoch} && (proto == 0 || MEM[proto + 4] & 16u)) {
+        if (p[1] == 0) return JV_UNDEFINED;
+        if (*(const u16*)(MEM + p[1] + 6) == at >> 16 && !(at & 0x8000u)) {
+          from = MEM + p[1];
+          i = at & 0xffffu;
+        }
+      } else if (UNLIKELY(p[3] == (u32)-2) && !(at & 0x8000u)) {
+        from = m;
+        i = at & 0xffffu;
+      }
+    }
+    if (from) {
+      const u8* const v = MEM + *(const u32*)(from + 12);
+      return porf_box(*(const f64*)(v + 8 + (i & ~7u) + i * 8ull), v[i + (i & ~7u) * 8ull]);
+    }
+  }`;
 
-  return __Porffor_object_get_icSlow(_obj, Porffor.as(key, Porffor.TYPES.bytestring), slot);
+  if (Porffor.IR.loadU16(_obj, 6) == 0) {
+    // null has no size
+    const at: i32 = Porffor.IR.loadI32(slot, 68);
+    const entryPtr: i32 = Porffor.IR.loadI32(_obj, 12) + at * 20;
+    // text at the same address is the same key
+    if (at < Porffor.IR.loadI32(_obj, 0)) if (Porffor.IR.loadI32(entryPtr, 4) == key) if ((Porffor.IR.loadU8(entryPtr, 16) & 0b0001) == 0)
+      return __Porffor_object_readValue(entryPtr);
+  }
+  return __Porffor_object_get_icOther(_obj, key, slot);
 };
 
-export const __Porffor_object_get_icSymbol = (_obj: any, key: any, slot: i32): any => {
-  if (Porffor.type(_obj) == Porffor.TYPES.object) {
-    Porffor.c`const u8* const m = MEM + (u32)${_obj}.val;
-    const u32 shape = *(const u16*)(m + 6);
-    const u32* const s = (const u32*)(MEM + (u32)${slot});
-    const u32 own = s[shape & 7u];
-    if (shape != 0 && own >> 16 == shape) {
-      const u32 i = own & 0xffffu, g = i & ~7u;
-      const u8* const v = MEM + *(const u32*)(m + 12);
-      return porf_box(*(const f64*)(v + 8 + g + i * 8ull), v[i + g * 8ull]);
-    }`;
+// a site has the address of its key, odd for symbols
+export const __Porffor_object_icKey = (key: i32): any => {
+  if (Porffor.comptime.flag`hasType.symbol`) {
+    if (key & 1) return Porffor.as(key - 1, Porffor.TYPES.symbol);
   }
-  return __Porffor_object_get_icSlow(_obj, key, slot);
+  return Porffor.as(key, Porffor.TYPES.bytestring);
+};
+
+// functions, types without properties of their own, and getters
+export const __Porffor_object_get_icOther = (_obj: any, key: i32, slot: i32): any => {
+  const type: i32 = Porffor.type(_obj);
+  // where a shape, prototype and values are, 0 has none
+  let obj: i32 = 0;
+  let tag: i32 = 0;
+  if (type == Porffor.TYPES.object) obj = Porffor.IR.ptr(_obj);
+    else {
+      if (type == Porffor.TYPES.function) {
+        obj = Porffor.IR.loadI32(_obj, 8);
+        tag = 0x10000;
+      } else if (type == Porffor.TYPES.array) {
+        obj = Porffor.IR.loadI32(_obj, 12);
+        tag = obj == 0 ? 0x20000 | type : 0x30000;
+      }
+
+      if (obj != 0) Porffor.c`u32 at;
+      if (porf_ic_has((u32)${obj}, (u32)${slot}, &at)) return porf_ic_own((u32)${obj}, at);`;
+        else if (tag == 0) {
+          if (Porffor.comptime.flag`hasFunc.Proxy`) {
+            if (type == Porffor.TYPES.proxy) if (Porffor.IR.loadI32(_obj, 0) == 2) return __Porffor_proxy_get(_obj, __Porffor_object_icKey(key), _obj);
+          }
+          if (Porffor.fastOr(type == Porffor.TYPES.bytestring, type == Porffor.TYPES.number)) {
+            const absent: i32 = Porffor.IR.loadI32(slot, 72);
+            if (Porffor.fastAnd((absent >> 2) == icEpoch, (absent & __Porffor_object_icTypeBit(type)) != 0)) return undefined;
+          }
+
+          let own: i32 = 0;
+          Porffor.c`${own} = porf_own_props[${type}];`;
+          if (own == 0) tag = 0x20000 | type;
+        }
+    }
+
+  let get: i32 = 0;
+  Porffor.c`const u8* const m = MEM + (u32)${obj};
+    const u32 shape = *(const u16*)(m + 6), id = shape | (u32)${tag};
+    if (id & 0xffffu) {
+      u32* const s = (u32*)(MEM + (u32)${slot});
+      const u8* from = 0;
+      u32 at = 0;
+      u32* p = s + (s[8] == id ? 8 : 12);
+      if (${icMega} != 0 && p[0] != id) {
+        // placed as icMegaAt does
+        const u32* const e = (const u32*)(MEM + (u32)${icMega} + ((((u32)${key} >> 2) * 0x9e3779b1u ^ id * 0x85ebca6bu) >> 20) * 20ull);
+        if (e[0] == id && e[4] == ((u32)${key} & ~1u)) {
+          if (e[3] == (u32)-3) {
+            from = m;
+            at = 0x10000u | e[2];
+            s[shape & 7u] = e[1];
+          } else {
+            if (s[8] == 0) p = s + 8;
+            memcpy(p, e, 16);
+          }
+        }
+      }
+      if (p[0] == id) {
+        const u32 proto = *(const u32*)(m + 8), holder = p[1], epoch = p[3];
+        at = p[2];
+        if (epoch == (u32)-2) from = m;
+          else if (epoch >= (u32)-4 ? proto == holder || proto == 0 : epoch == (u32)${icEpoch} && (proto == 0 || MEM[proto + 4] & 16u)) {
+            if (holder == 0) return JV_UNDEFINED;
+            from = MEM + holder;
+          }
+        if (from && *(const u16*)(from + 6) != at >> 16) from = 0;
+      }
+      if (from) {
+        const u32 i = at & 0x7fffu;
+        const u8* const v = MEM + *(const u32*)(from + 12);
+        const u8* const value = v + 8 + (i & ~7u) + i * 8ull;
+        if ((at & 0x8000u) == 0) return porf_box(*(const f64*)value, v[i + (i & ~7u) * 8ull]);
+        ${get} = *(const i32*)value;
+        if (${get} == 0) return JV_UNDEFINED;
+      }
+    }`;
+  if (get != 0) return Porffor.callThis(Porffor.as(get, Porffor.TYPES.function), _obj);
+
+  if (tag == 0x10000) {
+    // a dictionary, those nothing asked yet have no size
+    const at: i32 = Porffor.IR.loadI32(slot, 68);
+    const entryPtr: i32 = Porffor.IR.loadI32(obj, 12) + at * 20;
+    if (Porffor.fastAnd(Porffor.IR.loadU16(obj, 6) == 0, at < Porffor.IR.loadI32(obj, 0)))
+      if (Porffor.IR.loadI32(entryPtr, 4) == key) if ((Porffor.IR.loadU8(entryPtr, 16) & 0b0001) == 0)
+        return __Porffor_object_readValue(entryPtr);
+  }
+
+  return __Porffor_object_get_icSlow(_obj, __Porffor_object_icKey(key), slot);
 };
 
 // primitives, and arrays and collections without properties of their own
 export const __Porffor_object_icBare = (_obj: any, t: i32): boolean => {
   if (Porffor.fastOr(t == Porffor.TYPES.number, t == Porffor.TYPES.boolean, (t | 0b10000000) == Porffor.TYPES.bytestring)) return true;
   if (t == Porffor.TYPES.array) return Porffor.IR.loadI32(_obj, 12) == 0;
+  if (t == Porffor.TYPES.regexp) return Porffor.IR.loadU8(_obj, 20) == 0;
   // not types that materialize own props, see underlyingToRead
   if (Porffor.fastOr(
     Porffor.fastAnd(t >= Porffor.TYPES.date, t <= Porffor.TYPES.dataview),
@@ -1990,6 +2147,7 @@ export const __Porffor_object_get_icSlow = (_obj: any, key: any, slot: i32): any
       _obj = exports;
     }
   }
+  if (Porffor.type(_obj) == Porffor.TYPES.regexp) if (__Porffor_object_regexLiKey(_obj, key)) return Porffor.IR.loadI32(_obj, 8);
   let hash: i32 = Porffor.IR.loadI32(slot, 64);
   if (hash == 0) hash = __Porffor_object_icHash(key, slot);
   let obj: i32 = 0;
@@ -2007,7 +2165,7 @@ export const __Porffor_object_get_icSlow = (_obj: any, key: any, slot: i32): any
           __Porffor_object_icAbsentType(slot, Porffor.type(_obj));
           return undefined;
         }
-        return __Porffor_object_slotRead(Porffor.as(holder, Porffor.TYPES.object), Porffor.IR.loadI32(p, 8) & 0xffff, _obj);
+        return __Porffor_object_slotRead(Porffor.as(holder, Porffor.TYPES.object), __Porffor_object_icIndex(Porffor.IR.loadI32(p, 8)), _obj);
       }
       if (icMega != 0) {
         const p: i32 = __Porffor_object_icMegaAt(shapeKey, Porffor.IR.ptr(key));
@@ -2017,7 +2175,7 @@ export const __Porffor_object_get_icSlow = (_obj: any, key: any, slot: i32): any
             __Porffor_object_icAbsentType(slot, Porffor.type(_obj));
             return undefined;
           }
-          return __Porffor_object_slotRead(Porffor.as(holder, Porffor.TYPES.object), Porffor.IR.loadI32(p, 8) & 0xffff, _obj);
+          return __Porffor_object_slotRead(Porffor.as(holder, Porffor.TYPES.object), __Porffor_object_icIndex(Porffor.IR.loadI32(p, 8)), _obj);
         }
       }
     }
@@ -2026,10 +2184,10 @@ export const __Porffor_object_get_icSlow = (_obj: any, key: any, slot: i32): any
     const shape: i32 = Porffor.IR.loadU16(obj, 6);
     if (shape == 0) {
       const at: i32 = Porffor.IR.loadI32(slot, 68);
-      if (at < Porffor.IR.loadI32(obj, 0)) if (Porffor.type(key) == Porffor.TYPES.bytestring) {
+      if (at < Porffor.IR.loadI32(obj, 0)) {
         const entryPtr: i32 = Porffor.IR.loadI32(obj, 12) + at * 20;
-        if (Porffor.fastAnd(Porffor.IR.loadI32(entryPtr, 0) == hash, Porffor.IR.loadU8(entryPtr, 18) == Porffor.TYPES.bytestring, (Porffor.IR.loadU8(entryPtr, 16) & 0b0001) == 0))
-          if (Porffor.fastOr(Porffor.IR.loadI32(entryPtr, 4) == Porffor.IR.ptr(key), Porffor.strcmp(key, Porffor.as(Porffor.IR.loadI32(entryPtr, 4), Porffor.TYPES.bytestring)))) {
+        if (Porffor.fastAnd(Porffor.IR.loadI32(entryPtr, 0) == hash, Porffor.IR.loadU8(entryPtr, 18) == Porffor.type(key), (Porffor.IR.loadU8(entryPtr, 16) & 0b0001) == 0))
+          if (Porffor.IR.loadI32(entryPtr, 4) == Porffor.IR.ptr(key) || Porffor.type(key) == Porffor.TYPES.bytestring && Porffor.strcmp(key, Porffor.as(Porffor.IR.loadI32(entryPtr, 4), Porffor.TYPES.bytestring))) {
             // the site's static key is as good, its address is enough next time
             Porffor.IR.storeI32(entryPtr, 4, Porffor.IR.ptr(key));
             return __Porffor_object_readValue(entryPtr);
@@ -2037,20 +2195,12 @@ export const __Porffor_object_get_icSlow = (_obj: any, key: any, slot: i32): any
       }
     } else {
       const values: i32 = Porffor.IR.loadI32(obj, 12);
-      if (tag != 0) {
-        const own: i32 = Porffor.IR.loadI32(slot + (shape & 7) * 4, 0);
-        if (((own >> 16) & 0xffff) == shape) {
-          const i: i32 = own & 0xffff;
-          return Porffor.as(Porffor.IR.loadF64(__Porffor_object_valueAt(values, i), 0), Porffor.IR.loadU8(__Porffor_object_typeAt(values, i), 0));
-        }
-      }
-
       const shapeKey: i32 = shape | tag;
       for (let p: i32 = slot + 32; p < slot + 64; p += 16) {
         if (Porffor.IR.loadI32(p, 0) != shapeKey) continue;
 
         // the receiver's own prototype, still of the shape holding a data value there
-        const holder: i32 = Porffor.IR.loadI32(p, 4);
+        let holder: i32 = Porffor.IR.loadI32(p, 4);
         const at: i32 = Porffor.IR.loadI32(p, 8);
         if (Porffor.fastAnd(Porffor.IR.loadI32(p, 12) == -1, at > 0xffff, Porffor.fastOr(holder == Porffor.IR.loadI32(obj, 8), Porffor.IR.loadI32(obj, 8) == 0))) {
           if (Porffor.IR.loadU16(holder, 6) == ((at >> 16) & 0xffff)) {
@@ -2062,6 +2212,7 @@ export const __Porffor_object_get_icSlow = (_obj: any, key: any, slot: i32): any
 
         const found: i32 = __Porffor_object_icEntry(obj, p, hash);
         if (found == -1) return undefined;
+        if (Porffor.IR.loadI32(p, 12) == -2) holder = obj;
         if (found != 0) return __Porffor_object_slotRead(Porffor.as(holder, Porffor.TYPES.object), found - 1, _obj);
         break;
       }
@@ -2072,7 +2223,7 @@ export const __Porffor_object_get_icSlow = (_obj: any, key: any, slot: i32): any
           const epoch: i32 = Porffor.IR.loadI32(p, 12);
           if (epoch == -3) {
             const idx: i32 = Porffor.IR.loadI32(p, 8);
-            Porffor.IR.storeI32(slot + (shape & 7) * 4, 0, (shape << 16) | idx);
+            Porffor.IR.storeI32(slot + (shape & 7) * 4, 0, Porffor.IR.loadI32(p, 4));
             return Porffor.as(Porffor.IR.loadF64(__Porffor_object_valueAt(values, idx), 0), Porffor.IR.loadU8(__Porffor_object_typeAt(values, idx), 0));
           }
           let holder: i32 = Porffor.IR.loadI32(p, 4);
@@ -2086,10 +2237,8 @@ export const __Porffor_object_get_icSlow = (_obj: any, key: any, slot: i32): any
           const i: i32 = __Porffor_object_icEntry(obj, p, hash);
           if (i != 0) {
             // warm this site too
-            if (epoch == -2) {
-              holder = obj;
-              if ((__Porffor_object_slotFlags(Porffor.as(obj, Porffor.TYPES.object), i - 1) & 0b0001) == 0) Porffor.IR.storeI32(slot + (shape & 7) * 4, 0, (shape << 16) | (i - 1));
-            } else __Porffor_object_icStoreProto(slot, shapeKey, holder, Porffor.IR.loadI32(p, 8), epoch);
+            __Porffor_object_icStoreProto(slot, shapeKey, holder, Porffor.IR.loadI32(p, 8), epoch);
+            if (epoch == -2) holder = obj;
             if (i == -1) return undefined;
             return __Porffor_object_slotRead(Porffor.as(holder, Porffor.TYPES.object), i - 1, _obj);
           }
@@ -2102,7 +2251,8 @@ export const __Porffor_object_get_icSlow = (_obj: any, key: any, slot: i32): any
       for (let n: i32 = 0; n < 8; n++) {
         const word: i32 = Porffor.IR.loadI32(slot + n * 4, 0);
         if (word == 0) continue;
-        const i: i32 = word & 0xffff;
+        let i: i32 = 0;
+        Porffor.c`${i} = (i32)porf_ic_index((u32)${word});`;
         if (i >= size) continue;
         const d: i32 = desc + 8 + i * 12;
         if (Porffor.fastAnd(Porffor.IR.loadI32(d, 0) == hash, (Porffor.IR.loadU8(d, 8) & 0b0001) == 0)) {
@@ -2111,8 +2261,7 @@ export const __Porffor_object_get_icSlow = (_obj: any, key: any, slot: i32): any
             if (Porffor.fastOr(Porffor.IR.loadU8(d, 9) == Porffor.TYPES.symbol, Porffor.type(key) == Porffor.TYPES.symbol)) break;
             if (!Porffor.strcmp(key, Porffor.as(Porffor.IR.loadI32(d, 4), Porffor.IR.loadU8(d, 9)))) break;
           }
-          Porffor.IR.storeI32(slot + (shape & 7) * 4, 0, (shape << 16) | i);
-          __Porffor_object_icStoreMega(shapeKey, Porffor.IR.ptr(key), 0, i, -3);
+          __Porffor_object_icStoreOwn(slot, shape, shapeKey, key, i);
           return Porffor.as(Porffor.IR.loadF64(__Porffor_object_valueAt(values, i), 0), Porffor.IR.loadU8(__Porffor_object_typeAt(values, i), 0));
         }
       }
@@ -2129,36 +2278,54 @@ export const __Porffor_object_get_icMiss = (_obj: any, key: any, hash: i32, slot
     o = __Porffor_object_underlying(_obj);
     tag = 0x10000;
   } else if (Porffor.type(_obj) != Porffor.TYPES.object) {
-    if (Porffor.fastOr(!__Porffor_object_icBare(_obj, Porffor.type(_obj)), __Porffor_array_isLengthKey(key))) return __Porffor_object_get_withHash(_obj, key, hash);
-    if (__Porffor_array_propertyKeyIndex(key) != -1) return __Porffor_object_get_withHash(_obj, key, hash);
+    let props: i32 = 0;
+    if (Porffor.type(_obj) == Porffor.TYPES.array) props = Porffor.IR.loadI32(_obj, 12);
+    if (Porffor.fastOr(__Porffor_array_isLengthKey(key), __Porffor_array_propertyKeyIndex(key) != -1)) return __Porffor_object_get_withHash(_obj, key, hash);
+    if (props == 0) if (!__Porffor_object_icBare(_obj, Porffor.type(_obj))) return __Porffor_object_get_withHash(_obj, key, hash);
     if (Porffor.fastAnd(Porffor.type(_obj) >= Porffor.TYPES.uint8clampedarray, Porffor.type(_obj) <= Porffor.TYPES.float64array))
       if (Porffor.type(__Porffor_typedArray_numericKey(key)) == Porffor.TYPES.number) return __Porffor_object_get_withHash(_obj, key, hash);
     tag = 0x20000 | Porffor.type(_obj);
+    if (props != 0) {
+      o = Porffor.as(props, Porffor.TYPES.object);
+      tag = 0x30000;
+    }
   } else if (Porffor.IR.ptr(_obj) == 0) return __Porffor_object_get_withHash(_obj, key, hash);
 
   let shape: i32 = 0;
-  if (tag <= 0x10000) shape = Porffor.IR.loadU16(o, 6);
+  const bare: boolean = (tag >> 16) == 2;
+  if (!bare) shape = Porffor.IR.loadU16(o, 6);
   const shapeKey: i32 = shape | tag;
   let own: i32 = 0;
-  if (tag <= 0x10000) own = __Porffor_object_find(o, key, hash);
+  if (!bare) own = __Porffor_object_find(o, key, hash);
   if (own != 0) {
     if (shape != 0) {
-      const isData: boolean = (__Porffor_object_slotFlags(o, own - 1) & 0b0001) == 0;
-      if (isData) Porffor.IR.storeI32(slot + (shape & 7) * 4, 0, (shape << 16) | (own - 1));
-      __Porffor_object_icStoreMega(shapeKey, Porffor.IR.ptr(key), 0, own - 1, isData ? -3 : -2);
+      if (Porffor.fastAnd((__Porffor_object_slotFlags(o, own - 1) & 0b0001) == 0, own <= 227)) {
+        __Porffor_object_icStoreOwn(slot, shape, shapeKey, key, own - 1);
+      } else {
+        const at: i32 = __Porffor_object_icAt(o, own - 1);
+        __Porffor_object_icStoreMega(shapeKey, Porffor.IR.ptr(key), 0, at, -2);
+        __Porffor_object_icStoreProto(slot, shapeKey, 0, at, -2);
+      }
     } else Porffor.IR.storeI32(slot, 68, own - 1);
     return __Porffor_object_slotRead(o, own - 1, _obj);
   }
 
   // own miss: walk the chain, flagging it, and cache where the key was found
-  if (Porffor.fastAnd(shape == 0, tag <= 0x10000)) return __Porffor_object_get_withHash(_obj, key, hash);
+  if (Porffor.fastAnd(shape == 0, !bare)) {
+    let lacks: i32 = 0;
+    if (tag == 0) Porffor.c`${lacks} = porf_chain_lacks(MEM + (u32)${o}.val, (u32)${hash});`;
+    return lacks ? undefined : __Porffor_object_get_withHash(_obj, key, hash);
+  }
   let obj: any = undefined;
-  if (tag > 0x10000) obj = __Porffor_object_underlying(__Porffor_object_getHiddenPrototype(Porffor.type(_obj)));
-    else if (tag != 0) obj = __Porffor_object_getPrototypeWithHidden(_obj, Porffor.TYPES.function);
+  if (tag == 0x10000) obj = __Porffor_object_getPrototypeWithHidden(_obj, Porffor.TYPES.function);
     else {
-      const protoType: i32 = Porffor.IR.loadU8(_obj, 5);
-      if (protoType == Porffor.TYPES.undefined) obj = __Object_prototype;
-        else if (protoType == Porffor.TYPES.object) obj = Porffor.as(Porffor.IR.loadI32(_obj, 8), Porffor.TYPES.object);
+      let protoType: i32 = Porffor.TYPES.undefined;
+      if (!bare) protoType = Porffor.IR.loadU8(o, 5);
+      if (protoType == Porffor.TYPES.object) obj = Porffor.as(Porffor.IR.loadI32(o, 8), Porffor.TYPES.object);
+        else if (protoType == Porffor.TYPES.undefined) {
+          if (tag == 0) obj = __Object_prototype;
+            else obj = __Porffor_object_underlying(__Porffor_object_getHiddenPrototype(Porffor.type(_obj)));
+        }
     }
   if (Porffor.fastOr(Porffor.type(obj) != Porffor.TYPES.object, Porffor.IR.ptr(obj) == 0)) return __Porffor_object_get_withHash(_obj, key, hash);
 
@@ -2170,13 +2337,12 @@ export const __Porffor_object_get_icMiss = (_obj: any, key: any, hash: i32, slot
       // too far into a dictionary for a cached index
       if (found > 65535) return __Porffor_object_slotRead(obj, found - 1, _obj);
       let epoch: i32 = -1;
-      if (Porffor.fastOr(tag > 0x10000, Porffor.IR.ptr(obj) != Porffor.IR.ptr(first))) {
+      if (Porffor.fastOr(bare, Porffor.IR.ptr(obj) != Porffor.IR.ptr(first))) {
         __Porffor_object_icFlagChainTo(first, obj);
         epoch = icEpoch;
       }
-      let at: i32 = found - 1;
-      const holderShape: i32 = Porffor.IR.loadU16(obj, 6);
-      if (Porffor.fastAnd(holderShape != 0, (__Porffor_object_slotFlags(obj, found - 1) & 0b0001) == 0)) at |= holderShape << 16;
+      const at: i32 = __Porffor_object_icAt(obj, found - 1);
+      if (Porffor.fastAnd(epoch == -1, (at >> 16) != -1, (at & 0x8000) != 0)) epoch = -4;
       __Porffor_object_icStoreMega(shapeKey, Porffor.IR.ptr(key), Porffor.IR.ptr(obj), at, epoch);
       __Porffor_object_icStoreProto(slot, shapeKey, Porffor.IR.ptr(obj), at, epoch);
       return __Porffor_object_slotRead(obj, found - 1, _obj);
@@ -2189,6 +2355,7 @@ export const __Porffor_object_get_icMiss = (_obj: any, key: any, hash: i32, slot
       __Porffor_object_icFlagChainTo(first, lastProto);
       __Porffor_object_icStoreMega(shapeKey, Porffor.IR.ptr(key), 0, 0, icEpoch);
       __Porffor_object_icStoreProto(slot, shapeKey, 0, 0, icEpoch);
+      __Porffor_object_icAbsentType(slot, Porffor.type(_obj));
       return undefined;
     }
     lastProto = obj;
@@ -2208,7 +2375,7 @@ export const __Porffor_object_icFlagChainTo = (obj: any, holder: any): void => {
 };
 
 export const __Porffor_object_in_ic = (_obj: any, key: i32, slot: i32): boolean => {
-  const k: any = Porffor.as(key, Porffor.TYPES.bytestring);
+  const k: any = __Porffor_object_icKey(key);
   if (Porffor.type(_obj) == Porffor.TYPES.object) if (Porffor.IR.ptr(_obj) != 0) {
     const obj: i32 = Porffor.IR.ptr(_obj);
     const shape: i32 = Porffor.IR.loadU16(obj, 6);
@@ -2300,7 +2467,7 @@ export const __Porffor_object_get_withHash = (_obj: any, key: any, hash: i32): a
     if (trueType == Porffor.TYPES.regexp) if (__Porffor_object_regexLiKey(_obj, key)) return Porffor.IR.loadI32(_obj, 8);
     // own elements are not in the underlying object
     if (Porffor.fastOr(trueType == Porffor.TYPES.array, __Porffor_object_isStringType(trueType), Porffor.fastAnd(trueType >= Porffor.TYPES.uint8clampedarray, trueType <= Porffor.TYPES.float64array))) return __Porffor_object_get(_obj, key);
-    obj = __Porffor_object_underlyingToRead(obj, trueType);
+    obj = trueType == Porffor.TYPES.regexp ? __Porffor_object_regexOwn(_obj) : __Porffor_object_underlyingToRead(obj, trueType);
   }
 
   return __Porffor_object_getWith(_obj, obj, key, hash, 0);
@@ -2340,6 +2507,65 @@ export const __Porffor_object_setIndexProto = (_obj: any, key: any, hash: i32, v
   return false;
 };
 
+// what OrdinarySet asks its receiver: 0 no such property, 1 a writable value, 2 anything else
+export const __Porffor_object_ownState = (obj: any, key: any, hash: i32): i32 => {
+  const flags: i32 = __Porffor_object_ownFlags(obj, key, hash);
+  if (flags == -1) return 0;
+  return (flags & 0b1001) == 0b1000 ? 1 : 2;
+};
+
+// what obj's own property key is: 1 accessor, 2 configurable, 4 enumerable, 8 writable, -1 when there is none
+export const __Porffor_object_ownFlags = (obj: any, key: any, hash: i32): i32 => {
+  if (Porffor.type(obj) == Porffor.TYPES.object) {
+    const slot: i32 = __Porffor_object_find(obj, key, hash);
+    return slot == 0 ? -1 : __Porffor_object_slotFlags(obj, slot - 1);
+  }
+  if (Porffor.type(obj) == Porffor.TYPES.array) if (Porffor.IR.loadI32(obj, 12) == 0) {
+    const index: i32 = __Porffor_array_propertyKeyIndex(key);
+    if (index != -1) return __Porffor_array_has(obj as any[], index) ? 0b1110 : -1;
+    return __Porffor_array_isLengthKey(key) ? 0b1000 : -1;
+  }
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (Porffor.type(obj) == Porffor.TYPES.proxy) return __Porffor_proxy_ownFlags(obj, key);
+  }
+  return __Porffor_object_descFlags(__Reflect_getOwnPropertyDescriptor(obj, key));
+};
+
+export const __Porffor_object_descFlags = (desc: any): i32 => {
+  if (desc === undefined) return -1;
+  let flags: i32 = 0;
+  if ('get' in desc) flags = 1;
+    else if (desc.writable) flags = 0b1000;
+  if (desc.configurable) flags |= 0b0010;
+  if (desc.enumerable) flags |= 0b0100;
+  return flags;
+};
+
+// then its [[DefineOwnProperty]]: a new value (state 1), or a new property
+export const __Porffor_object_defineValue = (obj: any, key: any, hash: i32, value: any, state: i32): boolean => {
+  if (Porffor.type(obj) == Porffor.TYPES.object) {
+    let slot: i32 = __Porffor_object_find(obj, key, hash);
+    if (Porffor.fastAnd(slot == 0, state == 0)) if (!__Porffor_object_isInextensible(obj)) slot = __Porffor_object_add(obj, key, hash, 0b1110) + 1;
+    if (slot != 0) if ((__Porffor_object_slotFlags(obj, slot - 1) & 0b1001) == 0b1000) {
+      __Porffor_object_slotWrite(obj, slot - 1, value);
+      return true;
+    }
+  }
+  if (Porffor.type(obj) == Porffor.TYPES.array) if (Porffor.IR.loadI32(obj, 12) == 0) {
+    const index: i32 = __Porffor_array_propertyKeyIndex(key);
+    if (index != -1) {
+      (obj as any[])[index] = value;
+      return true;
+    }
+    if (__Porffor_array_isLengthKey(key)) {
+      __Porffor_array_setLengthValue(obj as any[], value, false);
+      return true;
+    }
+  }
+  if (state == 1) return __Reflect_defineProperty(obj, key, { value });
+  return __Reflect_defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true });
+};
+
 // OrdinarySet with a receiver
 export const __Porffor_object_setWithReceiver = (obj: any, key: any, value: any, receiver: any): boolean => {
   key = ecma262.ToPropertyKey(key);
@@ -2350,9 +2576,21 @@ export const __Porffor_object_setWithReceiver = (obj: any, key: any, value: any,
       if (Porffor.type(proto) == Porffor.TYPES.proxy) return __Porffor_proxy_set(proto, key, value, receiver);
     }
 
-    if (Porffor.type(proto) == Porffor.TYPES.stringobject) if (__Porffor_string_ownGet(proto, key) !== undefined) return false;
-    const holder: any = __Porffor_object_underlying(proto);
-    const slot: i32 = __Porffor_object_find(holder, key, hash);
+    let holder: any = proto;
+    if (Porffor.type(proto) != Porffor.TYPES.object) {
+      if (Porffor.type(proto) == Porffor.TYPES.stringobject) if (__Porffor_string_ownGet(proto, key) !== undefined) return false;
+      if (Porffor.type(proto) == Porffor.TYPES.array) {
+        const index: i32 = __Porffor_array_propertyKeyIndex(key);
+        if (index != -1) {
+          if (__Porffor_array_has(proto as any[], index)) {
+            if (__Porffor_array_fixed(proto as any[]) == 2) return false;
+            break;
+          }
+        } else if (Porffor.IR.loadI32(proto, 12) == 0) if (__Porffor_array_isLengthKey(key)) break;
+      }
+      holder = __Porffor_object_underlyingToRead(proto, Porffor.type(proto));
+    }
+    const slot: i32 = holder == null ? 0 : __Porffor_object_find(holder, key, hash);
     if (slot != 0) {
       const tail: i32 = __Porffor_object_slotFlags(holder, slot - 1);
       if ((tail & 0b0001) == 0) {
@@ -2372,13 +2610,11 @@ export const __Porffor_object_setWithReceiver = (obj: any, key: any, value: any,
   }
 
   if (!Porffor.object.isObject(receiver)) return false;
-  const existing: any = __Reflect_getOwnPropertyDescriptor(receiver, key);
-  if (existing !== undefined) {
-    if (existing.writable !== true) return false;
-    return __Reflect_defineProperty(receiver, key, { value });
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (Porffor.type(receiver) == Porffor.TYPES.proxy) return __Porffor_proxy_setOwn(receiver, key, hash, value);
   }
-
-  return __Reflect_defineProperty(receiver, key, { value, writable: true, enumerable: true, configurable: true });
+  const state: i32 = __Porffor_object_ownState(receiver, key, hash);
+  return state != 2 && __Porffor_object_defineValue(receiver, key, hash, value, state);
 };
 
 // per-site set caches, 14 words, empty words 0:
@@ -2422,8 +2658,36 @@ export const __Porffor_object_set_ic = (_obj: any, key: i32, value: any, slot: i
   return __Porffor_object_set_icRest(_obj, key, value, slot, strict);
 };
 
+export const __Porffor_object_set_icArray = (_obj: any, key: any, value: any, slot: i32): boolean => {
+  const props: any = Porffor.as(Porffor.IR.loadI32(_obj, 12), Porffor.TYPES.object);
+  const shape: i32 = Porffor.IR.loadU16(props, 6);
+  if (shape == 0) return false;
+  let own: i32 = Porffor.IR.loadI32(slot + (shape & 7) * 4, 0);
+  if (((own >> 16) & 0xffff) != shape) {
+    const at: i32 = __Porffor_object_find(props, key, __Porffor_object_icHash(key, slot));
+    if (at < 2) return false;
+    if ((__Porffor_object_slotFlags(props, at - 1) & 0b1001) != 0b1000) return false;
+    own = (shape << 16) | (at - 1);
+    Porffor.IR.storeI32(slot + (shape & 7) * 4, 0, own);
+  }
+
+  const i: i32 = own & 0xffff;
+  const values: i32 = Porffor.IR.loadI32(props, 12);
+  Porffor.IR.storeF64(__Porffor_object_valueAt(values, i), 0, value);
+  Porffor.IR.storeU8(__Porffor_object_typeAt(values, i), 0, Porffor.type(value));
+  Porffor.IR.gcBarrierValue(props, Porffor.TYPES.object, value);
+  return true;
+};
+
 export const __Porffor_object_set_icRest = (_obj: any, key: i32, value: any, slot: i32, strict: i32): any => {
-  const k: any = Porffor.as(key, Porffor.TYPES.bytestring);
+  const k: any = __Porffor_object_icKey(key);
+  if (Porffor.type(_obj) == Porffor.TYPES.array) if (Porffor.IR.loadI32(_obj, 12) != 0) if (__Porffor_object_set_icArray(_obj, k, value, slot)) return value;
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (Porffor.type(_obj) == Porffor.TYPES.proxy) {
+      __Porffor_proxy_put(_obj, k, value, _obj, strict != 0);
+      return value;
+    }
+  }
   let hash: i32 = Porffor.IR.loadI32(slot, 64);
   if (hash == 0) hash = __Porffor_object_icHash(k, slot);
   return __Porffor_object_set_icMiss(_obj, k, value, hash, slot, strict);

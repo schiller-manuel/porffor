@@ -125,8 +125,8 @@ static inline __attribute__((always_inline)) int JISNIL(jsval x) { return x.type
 static inline __attribute__((always_inline)) int JISOBJECT(jsval x) { return x.type > ${TYPES.symbol} && (x.type | 0x80) != ${TYPES.bytestring} && !(x.type == ${TYPES.object} && x.val == 0); }
 #define JSLEN(x) (*(u32*)(MEM + (u32)(x).val))
 #define JUD(x) ((x).val)
-// out of line, asked at very many places
-#define Jbox_true(x) porf_truthy_call(x)
+// everything but texts has its answer in the value, NaN is no number above 0
+static inline __attribute__((always_inline)) int Jbox_true(jsval x) { return (x.type & 0x7f) != ${TYPES.string} ? fabs(x.val) > 0 : porf_truthy_call(x); }
 static inline __attribute__((always_inline)) double UDU(u64 x) { return x == JV_UNDEFINED_BITS ? UNDEF_D : UD(x); }
 
 // integers that are sometimes undefined or another number
