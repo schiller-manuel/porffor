@@ -1462,8 +1462,14 @@ static NOINLINE u32 str_split(u64 s, u64 sep, u32 cid, u32 size) {
   return m == 1 || (m == 2 && c != d) ? str_split_at(s, c, d, m, cid, size) : str_split_far(s, sep, c, d, m, cid, size);
 }
 
-static inline __attribute__((always_inline)) double js_max(double a, double b) { return a != a || b != b ? NAN : a > b || (a == b && !signbit(a)) ? a : b; }
-static inline __attribute__((always_inline)) double js_min(double a, double b) { return a != a || b != b ? NAN : a < b || (a == b && signbit(a)) ? a : b; }
+// arm64 has just these
+#if defined(__aarch64__) && !defined(__TINYC__)
+#define MOST(op, c) if (!__builtin_constant_p(a) || !__builtin_constant_p(b)) { __asm__(op " %d0, %d0, %d1" : "+w"(a) : "w"(b)); return a; } return c;
+#else
+#define MOST(op, c) return c;
+#endif
+static inline __attribute__((always_inline)) double js_max(double a, double b) { MOST("fmax", a != a || b != b ? NAN : a > b || (a == b && !signbit(a)) ? a : b) }
+static inline __attribute__((always_inline)) double js_min(double a, double b) { MOST("fmin", a != a || b != b ? NAN : a < b || (a == b && signbit(a)) ? a : b) }
 static inline __attribute__((always_inline)) double js_mod(double a, double b) { return porf_mod(a, b); }
 static double js_power(double x, double y) {
   if (y != y) return NAN;

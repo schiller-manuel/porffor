@@ -38,6 +38,17 @@ same(Math.max(any(true), any(false)), 1, 'max(true, false)');
 same(Math.max(any([ 4 ]), any(3)), 4, 'max([4], 3)');
 same(Math.max(any('x'), any(3)), NaN, "max('x', 3)");
 same(Math.max(any(3)), 3, 'max(3)');
+// pairs nobody knows before, also a NaN with bits of its own
+const special = new Float64Array([ 0, -0, 1, -1, Infinity, -Infinity, 5e-324, NaN, 0 ]), kept = [ 'x' ];
+new Uint32Array(special.buffer).set([ 5, 0xfffc4000 ], 16);
+const most = (a, b) => a !== a || b !== b ? NaN : a > b || a === b && !Object.is(a, -0) ? a : b;
+for (const a of special) for (const b of special) {
+  kept.push(Math.max(a, b), Math.min(a, b));
+  same(kept.pop(), -most(-a, -b), `min(${a}, ${b})`);
+  same(kept.pop(), most(a, b), `max(${a}, ${b})`);
+  same(Math.max(a, 0, b), most(most(a, 0), b), `max(${a}, 0, ${b})`);
+  same(Math.min(-0, a, b), -most(0, most(-a, -b)), `min(-0, ${a}, ${b})`);
+}
 same(Math.max(any('3')), 3, "max('3')");
 same(Math.min(any(-0)), -0, 'min(-0)');
 same(Math.max(), -Infinity, 'max()');
