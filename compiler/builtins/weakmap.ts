@@ -1,5 +1,4 @@
-// map container with keys restricted to objects/symbols (identity hash), the gc
-// sweep tombstones dead keys via a C mirror of __Porffor_hashIdentity - keep in sync
+// map container with keys restricted to objects/symbols, the gc sweep tombstones dead keys
 
 export const __WeakMap_prototype_has = function (this: WeakMap, key: any): boolean {
   if (!Porffor.object.isObjectOrSymbol(key)) return false;
@@ -26,8 +25,7 @@ export const __WeakMap_prototype_delete = function (this: WeakMap, key: any): bo
 export const WeakMap = function (iterable: any): WeakMap {
   if (!new.target) throw new TypeError("Constructor WeakMap requires 'new'");
 
-  const out: WeakMap = __Porffor_hashtableNew(true);
-  Porffor.IR.gcBarrier(out, Porffor.TYPES.weakmap);
+  const out: WeakMap = __Porffor_hashtableNew(Porffor.TYPES.weakmap);
 
   if (iterable != null) for (const x of iterable) {
     if (!Porffor.object.isObject(x)) throw new TypeError('Iterator contains non-object');

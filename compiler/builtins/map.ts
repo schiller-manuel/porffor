@@ -21,11 +21,7 @@ export const __Map_prototype_set = function (this: Map, key: any, value: any): t
 };
 
 export const __Map_prototype_delete = function (this: Map, key: any): boolean {
-  const index: i32 = __Porffor_hashtableLookup(this, key);
-  if (index == -1) return false;
-
-  __Porffor_hashtableTombstone(this, key, index);
-  return true;
+  return __Porffor_hashtableDelete(this, key);
 };
 
 export const __Map_prototype_clear = function (this: Map): void {
@@ -53,8 +49,7 @@ export const __Map_prototype_forEach = function (this: Map, callbackFn: any, thi
 export const Map = function (iterable: any): Map {
   if (!new.target) throw new TypeError("Constructor Map requires 'new'");
 
-  const out: Map = __Porffor_hashtableNew(true);
-  Porffor.IR.gcBarrier(out, Porffor.TYPES.map);
+  const out: Map = __Porffor_hashtableNew(Porffor.TYPES.map);
 
   if (iterable != null) {
     // a subclass's adder is looked up on its prototype
