@@ -4,7 +4,7 @@ import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst, isIter, onlyLooks } from './ops.js';
 import { tries } from '../analyze/build.js';
 import { ELEMENTS, C_TYPES, holdsBigs, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, onlyBig, isBot, isTyped, isPrivate, isSymbolName, symbolName, keyText, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, mayTrue, mayFalse, UINT32 } from '../analyze/value.js';
-import { valueRep, slotRep, argRep, SIZE, CTYPE, isWord } from './layout.js';
+import { valueRep, slotRep, argRep, fromList, EACH, CTYPE, isWord } from './layout.js';
 import specialize, { intish } from '../analyze/specialize.js';
 import { TYPES } from '../types.js';
 import { C, packedList } from './c.js';
@@ -44,7 +44,7 @@ import numbers from './numbers.js';
 import unread from './unread.js';
 import choices from './choices.js';
 
-export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL4', i64: 'EL8', f64: 'EL8', ti: 'EL8', bi: 'EL8', bu: 'EL8' };
+export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL1', tb: 'EL1', i64: 'EL8', f64: 'EL8', ti: 'EL8', bi: 'EL8', bu: 'EL8' };
 const IRT = { __proto__: null, b: C.i32, i32: C.i32, ref: C.u32, i64: C.i64, f64: C.f64, ti: C.u64, big: C.u64, bi: C.i64, bu: C.u64, box: C.u64, slice: 'slice' };
 const f64 = new Float64Array(1), bits64 = new BigUint64Array(f64.buffer);
 export const FUNC_B = hex(boxBits(TYPES.function)), ARRAY_B = hex(boxBits(TYPES.array));
@@ -154,10 +154,11 @@ class Image {
   }
   // of arrays that have none yet
   elements(list, rep) {
-    const e = this.alloc(8 + list.length * SIZE[rep]);
+    const e = this.alloc(8 + list.length * EACH[rep]);
     this.set(e, (ELS_TAG | EL[rep] | (rep === 'ti' && list.every(isInt32) ? INTS : 0) | (list.includes(HOLE) ? GAPS : 0)) >>> 0);
     this.set(e + 4, list.length);
-    list.forEach((v, i) => this.put(e + 8 + i * SIZE[rep], v, rep));
+    if (EACH[rep] === 1) list.forEach((v, i) => { this.words[e + 8 + i >> 2] |= (v === true ? 1 : v === false || rep === 'b' ? 0 : v === HOLE ? 3 : 2) << (i & 3) * 8; });
+      else list.forEach((v, i) => this.put(e + 8 + i * EACH[rep], v, rep));
     return e;
   }
   valueOf(av) { const k = constOf(av); return k ? k.v : av.sym ? av.sym : av.inst ?? av.o[0].single; }
@@ -279,6 +280,7 @@ export class Emitter {
     const v = k.v;
     switch (rep) {
       case 'b': return v ? '1' : '0';
+      case 'tb': return v === undefined ? '2' : v ? '1' : '0';
       case 'ref': return v === null ? '0u' : '1u';
       case 'big': { const w = wordOf(v); return w === null ? `PORF_BIG_AT(IMG + ${this.image.big(v)})` : hex(w); }
       case 'bi': return BigInt.asIntN(64, v) === -(2n ** 63n) ? '(-9223372036854775807ll-1)' : `${BigInt.asIntN(64, v)}ll`;
@@ -344,7 +346,7 @@ export class Emitter {
       const k = constOf(av);
       if (!k) return this.literal(av, to);
       const n = typeof k.v === 'number';
-      if (to === 'box' || to === 'ref' && k.v == null || (to === 'f64' || to === 'ti') && (n || k.v === undefined) || /^i/.test(to) && Number.isInteger(k.v) || to === 'b' && typeof k.v === 'boolean') return this.literal(av, to);
+      if (to === 'box' || to === 'ref' && k.v == null || (to === 'f64' || to === 'ti') && (n || k.v === undefined) || /^i/.test(to) && Number.isInteger(k.v) || to === 'b' && typeof k.v === 'boolean' || to === 'tb') return this.literal(av, to);
     }
     if (rep === to) {
       // a NaN from arithmetic could look like undefined
@@ -393,6 +395,7 @@ export class Emitter {
       case 'b':
         if (rep === 'box') return `(int)(u32)${code}`;
         return '0';
+      case 'tb': return rep === 'b' ? code : rep === 'box' ? `BT(${code})` : '2';
     }
     throw new Error(`${rep} to ${to}`);
   }
@@ -639,7 +642,7 @@ export class Emitter {
       seg: image.seg, types: Array.from({ length: last.cid }, (_, i) => types[i] ?? '{0}'), slots: slots.length ? slots : [ 0 ], roots: [ 0, ...image.roots ], used: this.link.types, shifts: this.shifts,
       tables: regexps.done.size ? regexps.tables() : null, matchers: regexps.text, extra: [ ...this.extra.map(x => x.text), ...regexps.listed.size ? [ regexps.lookup() ] : [] ].join('\n')
     });
-    return { text, matchers: this.regexps.text, kinds: new Map(groups.map(g => [ g.id, CTYPE[layout.repOf(g)] ])), makers: this.makers, shifts: this.shifts, frames: this.frames, walking: this.walking, asking: this.asking, defining: this.defining, slices: this.extra.some(x => x.slices) };
+    return { text, matchers: this.regexps.text, kinds: new Map(groups.map(g => [ g.id, layout.ctypeOf(g) ])), makers: this.makers, shifts: this.shifts, frames: this.frames, walking: this.walking, asking: this.asking, defining: this.defining, slices: this.extra.some(x => x.slices) };
   }
 }
 
@@ -2159,7 +2162,7 @@ export class Body {
       if (arrays.length && arrays.length === o.av.o.length && !o.av.f) {
         const g = this.layout.group(arrays[0].elem), rep = this.layout.repOf(g);
         const at = this.index(this.val(i.a[1])), e = arrays.reduce((r, x) => join(r, x.elem.av), BOT);
-        return this.assign(i, { av: e, rep, code: view ? `((struct G${g.id}*)(${view.p} + (i64)(${at}) * ${SIZE[rep]}))->v` : `M(G${g.id}, ELS(${this.em.conv(o, 'ref')}), 8 + (i64)(${at}) * ${SIZE[rep]})` });
+        return this.assign(i, fromList(e, rep, view ? `((struct G${g.id}*)(${view.p} + (i64)(${at}) * ${EACH[rep]}))->v` : `M(G${g.id}, ELS(${this.em.conv(o, 'ref')}), 8 + (i64)(${at}) * ${EACH[rep]})`));
       }
     }
     if (view && this.used.has(i) && !this.known(i)) {
@@ -2167,15 +2170,15 @@ export class Body {
       const e = arrays.reduce((r, x) => join(r, x.elem.av), BOT);
       if (!isBot(e)) {
         const at = this.temp('i64', this.index(this.val(i.a[1])));
-        const load = `((struct G${g.id}*)(${view.p} + ${at} * ${SIZE[rep]}))->v`;
+        const load = `((struct G${g.id}*)(${view.p} + ${at} * ${EACH[rep]}))->v`;
         if (this.clean) {
           const ints = view.m && this.fast && this.v.checks.has(i);
           if (!this.safe.has(i)) this.line(`if (UNLIKELY((u64)${at} >= ${this.most(view)})) ${this.fall(i)}`);
-          this.assign(i, ints ? { av: this.av(i), ...this.rep(i) === 'ti' ? { rep, code: load } : { rep: 'i32', code: `(int)${load}` } } : { av: e, rep, code: load });
+          this.assign(i, ints ? { av: this.av(i), ...this.rep(i) === 'ti' ? { rep, code: load } : { rep: 'i32', code: `(int)${load}` } } : fromList(e, rep, load));
           return;
         }
         this.line(`if (LIKELY((u64)${at} < ${view.n})) {`);
-        this.assign(i, { av: e, rep, code: load });
+        this.assign(i, fromList(e, rep, load));
         this.line('} else {');
         if (this.checked(i)) this.line(this.exit(i));
           // negative numbers can name other properties
@@ -2315,7 +2318,7 @@ export class Body {
     const slot = arrays[0].elem, g = this.layout.group(slot), rep = this.layout.repOf(g);
     const e = arrays.reduce((r, x) => join(r, x.elem.av), BOT);
     const at = this.temp('i64', this.index(k));
-    const load = { av: e, rep, code: `M(G${g.id}, ELS(${o.code}), 8 + ${at} * ${SIZE[rep]})` };
+    const load = fromList(e, rep, `M(G${g.id}, ELS(${o.code}), 8 + ${at} * ${EACH[rep]})`);
     const extra = arrays.some(x => !isBot(x.extra.av)) && (k.av.f & ~(I | NZ) || k.av.lo < 0);
     if (this.fast && this.v.checks.has(i)) {
       this.line(`if (UNLIKELY((u64)${at} >= LEN(${o.code}))) ${this.exit(i)}`);
@@ -2399,10 +2402,10 @@ export class Body {
       }
       this.line(`if (LIKELY((u64)${at} < ${view.n})) {`);
     } else if (!given && !this.safe.has(i)) this.line(`if (UNLIKELY((u64)${at} >= ${this.most(view)})) ${this.fall(i)}`);
-    this.line(`((struct G${g.id}*)(${view.p} + ${at} * ${SIZE[rep]}))->v = ${value()};`);
+    this.line(`((struct G${g.id}*)(${view.p} + ${at} * ${EACH[rep]}))->v = ${value()};`);
     const els = `(u32)(${view.p} - 8 - (char*)MEM)`;
     this.notInts(rep, v, s, els);
-    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBA(${this.val(i.a[0]).code}, ${els}, 8 + (u32)${at} * ${SIZE[rep]});`);
+    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBA(${this.val(i.a[0]).code}, ${els}, 8 + (u32)${at} * ${EACH[rep]});`);
     if (this.clean || given) return;
     this.line('} else {');
     this.anysetelem(i);
@@ -2421,13 +2424,13 @@ export class Body {
   hasIndex(o, k, done) {
     const at = this.temp('i64', this.index(k));
     this.dispatch(o.av.o, o.code, ({ elem }) => {
-      const { av } = elem, rep = this.em.rep(elem), x = `M(G${this.layout.group(elem).id}, ELS(${o.code}), 8 + ${at} * ${SIZE[rep]})`;
-      const gap = av.f & U && rep !== 'b' && rep !== 'i32' && rep !== 'x' ? ` && !(${this.isUndefined(av, rep, rep === 'f64' ? `BD(${x})` : x)}ELKIND(ELS(${o.code})) & GAPS)` : '';
+      const { av } = elem, rep = this.em.rep(elem), x = `M(G${this.layout.group(elem).id}, ELS(${o.code}), 8 + ${at} * ${EACH[rep]})`;
+      const gap = rep === 'tb' ? ` && ${x} != 3` : av.f & U && rep !== 'b' && rep !== 'i32' && rep !== 'x' ? ` && !(${this.isUndefined(av, rep, rep === 'f64' ? `BD(${x})` : x)}ELKIND(ELS(${o.code})) & GAPS)` : '';
       return { text: gap, v: gap };
     }, gap => done({ av: BOOLEAN, rep: 'b', code: `((u64)${at} < LEN(${o.code})${gap})` }));
   }
   notInts(rep, v, code, els) {
-    if (v.av.f & U && rep !== 'b' && rep !== 'i32') this.line(`if (${this.isUndefined(v.av, rep, rep === 'f64' ? `BD(${code})` : code)}ELKIND(${els}) & GAPS) ELKIND(${els}) &= ~GAPS;`);
+    if (v.av.f & U && EACH[rep] > 1 && rep !== 'i32') this.line(`if (${this.isUndefined(v.av, rep, rep === 'f64' ? `BD(${code})` : code)}ELKIND(${els}) & GAPS) ELKIND(${els}) &= ~GAPS;`);
     const not = v.rep === 'i64' && /^\w+$/.test(v.code) ? `${v.code} != (int)${v.code}` : `!ISI(${code})`;
     if (rep === 'ti' && !this.whole(v.av)) this.line(`if (${v.av.f & I ? `${not} && ` : ''}ELKIND(${els}) & INTS) ELKIND(${els}) &= ~INTS;`);
   }
@@ -2483,7 +2486,7 @@ export class Body {
       if (again) this.line(again.slice(1));
       return `LEN(${obj})`;
     }
-    const { n, p, c } = view, g = this.layout.group(arrays[0].elem), rep = this.layout.repOf(g), size = SIZE[rep];
+    const { n, p, c } = view, g = this.layout.group(arrays[0].elem), rep = this.layout.repOf(g), size = EACH[rep];
     const end = `((struct G${g.id}*)(${p} + (u64)${n} * ${size}))->v`, reload = `${p} = P(ELS(${obj}), 8); ${c} = CAP_ALONE(${obj});`;
     this.line('{');
     if (rep === 'ti' && v.rep === 'i64' && !this.whole(v.av)) {
@@ -2514,11 +2517,11 @@ export class Body {
         this.line(`if (UNLIKELY((u64)${at} >= LEN(${obj}))) ${i && !this.entries && this.often(i) && !this.viewOf(i) ? `{ if (LIKELY(${at} == LEN(${obj}) && ${at} < CAP_ALONE(${obj}))) ${longer} else ${grow}${again} }` : again ? `{ ${grow}${again} }` : grow}`);
       }
     const e = this.temp('u32', `ELS(${obj})`);
-    this.line(`M(${this.em.struct(slot)}, ${e}, 8 + ${at} * ${SIZE[rep]}) = ${s};`);
+    this.line(`M(${this.em.struct(slot)}, ${e}, 8 + ${at} * ${EACH[rep]}) = ${s};`);
     // also after growing: the C compiler sees a counter then, and keeps it in a register
     if (append) this.line(longer);
     this.notInts(rep, v, s, e);
-    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBA(${obj}, ${e}, 8 + (u32)${at} * ${SIZE[rep]});`);
+    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBA(${obj}, ${e}, 8 + (u32)${at} * ${EACH[rep]});`);
     this.line('}');
   }
 
@@ -2686,7 +2689,7 @@ export class Body {
     if (list.av.f === ARGS) { const v = this.argAt(k); return this.c.any ? { ...v, code: this.temp('u64', v.code) } : v; }
     const arrays = this.arrays(list.av), g = this.layout.group(arrays[0].elem), rep = this.layout.repOf(g), to = slotRep(av);
     const e = arrays.reduce((r, x) => join(r, x.elem.av), arrays[0].elem.av), none = em.conv(em.constV(undefined), to, av);
-    return { av, rep: to, code: isBot(e) ? none : this.temp(CTYPE[to], `LEN(${list.code}) > ${k} ? ${em.conv({ av: e, rep, code: `M(G${g.id}, ELS(${list.code}), ${8 + k * SIZE[rep]})` }, to, av)} : ${none}`) };
+    return { av, rep: to, code: isBot(e) ? none : this.temp(CTYPE[to], `LEN(${list.code}) > ${k} ? ${em.conv(fromList(e, rep, `M(G${g.id}, ELS(${list.code}), ${8 + k * EACH[rep]})`), to, av)} : ${none}`) };
   }
 
   call(i) {
@@ -3188,12 +3191,12 @@ export class Body {
     const made = this.kindOf(c, values);
     this.line(`${to} = ${more ? `arr_new(${c.cid}, ${c.size}, ${made.kind}, ${n}, ${n} + ${more})` : this.newArray(c, n, undefined, made.kind, filled)};`);
     this.initMore(c, to);
-    if (n >= 32 && this.allKnown(all)) this.line(`memcpy(P(ELS(${to}), 8), P(IMG + ${em.image.elements(values.map(v => em.image.valueOf(v.av)), rep)}, 8), ${n * SIZE[rep]});`);
+    if (n >= 32 && this.allKnown(all)) this.line(`memcpy(P(ELS(${to}), 8), P(IMG + ${em.image.elements(values.map(v => em.image.valueOf(v.av)), rep)}, 8), ${n * EACH[rep]});`);
     else if (n) this.fill(c, to, made.values);
   }
   fill(c, arr, values) {
     const e = this.temp('u32', `ELS(${arr})`);
-    values.forEach((v, k) => this.store(c.elem, e, 8 + k * SIZE[this.em.rep(c.elem)], v, values.length <= 64, arr));
+    values.forEach((v, k) => this.store(c.elem, e, 8 + k * EACH[this.em.rep(c.elem)], v, values.length <= 64, arr));
   }
   // also says whether all are int32, as far as that is soon told
   kindOf(c, values) {
@@ -3204,7 +3207,7 @@ export class Body {
   }
   // the size of one with its elements in the same block, if they are
   blockOf(c, n, grows = c.grows || c.resized, filled = false) {
-    const w = SIZE[this.em.rep(c.elem)], size = 24 + (filled || grows ? Math.max(n + (n >> 1) + 1, filled ? 12 : 40 / w) : n) * w + 15 & ~15;
+    const w = EACH[this.em.rep(c.elem)], size = 24 + (filled || grows ? Math.max(n + (n >> 1) + 1, filled ? 12 : 40 / w) : n) * w + 15 & ~15;
     return c.size === 16 && size <= 160 ? size : 0;
   }
   newArray(c, n, grows, kind = KIND[this.em.rep(c.elem)], filled = false) {

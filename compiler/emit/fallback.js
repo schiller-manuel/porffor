@@ -1,7 +1,7 @@
 // operations the analysis knows too little about, as syntax over values that exist
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { LENGTH, AV, ARGS, U, S, I, NZ, O, BIG, SYM, BOOL, NUM, NIL, ANY, OBJECT, STRING, NUMBER, BOOLEAN, PRIMITIVE, join, constAV, constOf, isBot, isTyped, hasPrototype, isPlain, isPrivate, isSymbolName, symbolOf, symbolName, withFlags, objOf, isStatic, buffers, TDZ, canBe } from '../analyze/value.js';
-import { valueRep, SIZE, CTYPE } from './layout.js';
+import { valueRep, fromList, EACH, CTYPE } from './layout.js';
 import { TYPES } from '../types.js';
 import { C, piece, num32 } from './c.js';
 import { single } from '../library/annotations.js';
@@ -546,7 +546,7 @@ export default (Body, Emitter) => {
       const { em } = this, { elem } = this.arrays(l.av)[0], g = this.layout.group(elem), rep = this.layout.repOf(g);
       fn([ ...lead, ...all.map((av, k) => {
         const to = valueRep(av, g.nz);
-        return { av, rep: to, code: this.layout.isConst(av) ? em.literal(av, to) : this.temp(CTYPE[to], em.conv({ av: elem.av, rep, code: `M(G${g.id}, ELS(${l.code}), ${8 + k * SIZE[rep]})` }, to, av)) };
+        return { av, rep: to, code: this.layout.isConst(av) ? em.literal(av, to) : this.temp(CTYPE[to], em.conv(fromList(elem.av, rep, `M(G${g.id}, ELS(${l.code}), ${8 + k * EACH[rep]})`), to, av)) };
       }) ]);
     }, l => fn([], this.plainList({ ...l, lead, over, made, copy, id, e })));
   };
@@ -790,7 +790,7 @@ export default (Body, Emitter) => {
     first.forEach(f);
     if (!n) return;
     this.line(`for (u32 ${k} = ${from}; ${k} < ${n}; ${k}++) {`);
-    f({ av: e, rep, code: c ? `M(G${g.id}, ELS(${a}), 8 + ${k} * ${SIZE[rep]})` : `arr_bits((u32)${list.code}, ${k})` });
+    f(fromList(e, rep, c ? `M(G${g.id}, ELS(${a}), 8 + ${k} * ${EACH[rep]})` : `arr_bits((u32)${list.code}, ${k})`));
     end();
   };
   B.listFrom = function (cls, list, from) {
@@ -1063,7 +1063,7 @@ export default (Body, Emitter) => {
     const at = this.keyPlace(k);
     if (at) return { av: this.av(k), rep: 'box', i: k, index: at, code: this.made.get(k) ?? this.indexText(at) };
     const list = this.val(k.a[0]), g = this.layout.group(list.av.o[0].elem), rep = this.layout.repOf(g);
-    return { av: this.av(k), rep, i: k, code: `M(G${g.id}, ELS(${this.em.conv(list, 'ref')}), 8 + (i64)(${this.index(this.val(k.a[1]))}) * ${SIZE[rep]})` };
+    return { av: this.av(k), rep, i: k, code: `M(G${g.id}, ELS(${this.em.conv(list, 'ref')}), 8 + (i64)(${this.index(this.val(k.a[1]))}) * ${EACH[rep]})` };
   };
   B.loopAt = function (list, o, k) { return `(u32)${this.em.loopAt()}((u32)${o}, fi${list.id}, (u32)${this.em.conv(k, 'box')})`; };
   // where the value of an entry of a dictionary is, 0 when it isn't the one whose key was listed
@@ -1227,12 +1227,13 @@ export default (Body, Emitter) => {
       b.line('switch (CID(o)) {');
       for (const c of layout.types) if (this.asked.has(c)) {
         const names = c.kind === 'array' ? [ 'length' ] : [ ...c.fields.values() ].filter(f => f.exists && !isPrivate(f.name) && !isSymbolName(f.name)).map(f => f.name);
-        const more = c.more ? layout.group(c.more).off : 0, k = `${c.kind === 'array'} ${more} ${JSON.stringify(names)}`, l = sets.get(k);
-        if (l) l.classes.push(c.cid); else sets.set(k, { classes: [ c.cid ], names, more, array: c.kind === 'array' });
+        const array = c.kind === 'array', bytes = array && layout.repOf(layout.group(c.elem)) === 'tb';
+        const more = c.more ? layout.group(c.more).off : 0, k = `${array} ${bytes} ${more} ${JSON.stringify(names)}`, l = sets.get(k);
+        if (l) l.classes.push(c.cid); else sets.set(k, { classes: [ c.cid ], names, more, array, bytes });
       }
-      for (const { classes, names, more, array } of sets.values()) {
+      for (const { classes, names, more, array, bytes } of sets.values()) {
         b.line(`${classes.map(x => `case ${x}:`).join(' ')} {`);
-        if (array) b.line(`const i64 at = d2idx(ISNUM(tk) ? UD(tk) : key_num(tk)); if (at >= 0 && (ISNUM(tk) || str_eq(num_str((double)at), s))) return 2 | (at < LEN(o) && (!(ELKIND(ELS(o)) & GAPS) || ${this.typedGet({ o: layout.types.filter(c => c.kind === 'array' && this.asked.has(c)) })}(to, tk) != JV_UNDEFINED_BITS));`);
+        if (array) b.line(`const i64 at = d2idx(ISNUM(tk) ? UD(tk) : key_num(tk)); if (at >= 0 && (ISNUM(tk) || str_eq(num_str((double)at), s))) return 2 | (at < LEN(o) && ${bytes ? 'M(Any_u8, ELS(o), 8 + at) != 3' : `(!(ELKIND(ELS(o)) & GAPS) || ${this.typedGet({ o: layout.types.filter(c => c.kind === 'array' && this.asked.has(c)) })}(to, tk) != JV_UNDEFINED_BITS)`});`);
         if (names.length) b.line(`switch (${this.nameOf()}(s)) { ${names.map(x => `case ${this.nameId(x)}:`).join(' ')} return 1; }`);
         b.line(more ? `more = ${more}; break;` : 'return 0;');
         b.line('}');
@@ -1323,7 +1324,7 @@ export default (Body, Emitter) => {
       b.line('for (;;) switch (CID(o)) {');
       // classes that are read alike share a case
       const shared = new Map(), protos = new Map();
-      const any = text => text.replace(/\bM\(G(\d+), /g, (_, n) => `M(Any_${CTYPE[layout.repOf(layout.groups[+n])]}, `);
+      const any = text => text.replace(/\bM\(G(\d+), /g, (_, n) => `M(Any_${layout.ctypeOf(layout.groups[+n])}, `);
       const add = (c, lines) => { const k = any(lines.join('\n')), l = shared.get(k); if (l) l.push(c.cid); else shared.set(k, [ c.cid ]); };
       const field = (c, f) => b.source(c, f.name, 'o').v;
       const up = c => {
@@ -1339,7 +1340,7 @@ export default (Body, Emitter) => {
         if (c.kind === 'array') {
           const g = layout.group(c.elem), rep = layout.repOf(g);
           line(`const i64 at = d2idx(ISNUM(tk) ? UD(tk) : key_num(tk));`);
-          line(`if (at >= 0 && (ISNUM(tk) || str_eq(num_str((double)at), s))) return at < LEN(o) ? ${isBot(c.elem.av) ? 'JV_UNDEFINED_BITS' : this.conv({ av: c.elem.av, rep, code: `M(G${g.id}, ELS(o), 8 + at * ${SIZE[rep]})` }, 'box')} : JV_UNDEFINED_BITS;`);
+          line(`if (at >= 0 && (ISNUM(tk) || str_eq(num_str((double)at), s))) return at < LEN(o) ? ${isBot(c.elem.av) ? 'JV_UNDEFINED_BITS' : this.conv(fromList(c.elem.av, rep, `M(G${g.id}, ELS(o), 8 + at * ${EACH[rep]})`), 'box')} : JV_UNDEFINED_BITS;`);
           list.push([ 'length', 'BD((double)LEN(o))' ]);
         } else for (const f of c.fields.values()) if (f.exists && !f.accessor) {
           const v = field(c, f);
@@ -1532,7 +1533,7 @@ export default (Body, Emitter) => {
         if (c.kind === 'array') {
           const g = layout.group(c.elem), rep = layout.repOf(g);
           b.line('for (u32 i = 0; i < LEN(o); i++) {');
-          b.line(`const u64 x = ${isBot(c.elem.av) ? 'JV_UNDEFINED_BITS' : `${self}(${this.conv({ av: c.elem.av, rep, code: `M(G${g.id}, ELS(o), 8 + i * ${SIZE[rep]})` }, 'box')})`};`);
+          b.line(`const u64 x = ${isBot(c.elem.av) ? 'JV_UNDEFINED_BITS' : `${self}(${this.conv(fromList(c.elem.av, rep, `M(G${g.id}, ELS(o), 8 + i * ${EACH[rep]})`), 'box')})`};`);
           b.genVoid(callOf(member(b.operand({ av: OBJECT, rep: 'box', code: 'r' }), 'push'), [ b.operand({ av: ANY, rep: 'box', code: 'x' }) ]));
           b.line('}');
           if (c.match) for (const [ key, v ] of [ [ 'index', b.source(c, 'index', 'o').v ], [ 'input', b.source(c, 'input', 'o').v ], [ 'groups', { av: ANY, rep: 'box', code: `${self}(${this.conv(b.source(c, 'groups', 'o').v, 'box')})` } ] ])

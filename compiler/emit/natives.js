@@ -1,6 +1,6 @@
 import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, BOOL, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, BIGINT, LENGTH, TIME, ELEMENTS, TYPED, join, constOf, onlyBig, isBot, isTyped, int, withFlags, objOf, bigint, endsOf } from '../analyze/value.js';
 import { hintOf, turns, regexOf, groupsAt, isDate, isPoint, asked, ASKS } from '../analyze/natives.js';
-import { valueRep, isWord, SIZE, CTYPE } from './layout.js';
+import { valueRep, isWord, fromList, EACH, CTYPE } from './layout.js';
 import { hex, boxBits } from './heap.js';
 import { C, piece, num32 } from './c.js';
 import { KIND, ARRAY_B } from './index.js';
@@ -659,13 +659,13 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
   },
   'Array.prototype.pop': (b, i, t) => {
     const a = arr(b, t), av = join(a.elem, UNDEF), rep = valueRep(av), view = b.resizing(i), again = b.resize(i);
-    const n = b.temp('u32', view ? view.n : `LEN(${a.code})`), G = b.em.struct(a.slot), size = SIZE[a.rep];
+    const n = b.temp('u32', view ? view.n : `LEN(${a.code})`), G = b.em.struct(a.slot), size = EACH[a.rep];
     const at = view ? `(${view.p} + (i64)((i32)${n} - 1) * ${size})` : b.temp('u32', `ELS(${a.code}) + (${n} - 1) * ${size}`);
-    const last = { av: a.elem, rep: a.rep, code: view ? `((struct ${G}*)${at})->v` : `M(${G}, ${at}, 8)` };
-    const less = `LEN(${a.code}) = ${view ? `${view.n} = ` : ''}${n} - 1;${a.rep === 'ref' || a.rep === 'box' ? ` ${last.code} = ${b.em.conv(b.em.constV(undefined), a.rep)};` : ''}${again}`;
+    const place = view ? `((struct ${G}*)${at})->v` : `M(${G}, ${at}, 8)`, last = fromList(a.elem, a.rep, place);
+    const less = `LEN(${a.code}) = ${view ? `${view.n} = ` : ''}${n} - 1;${a.rep === 'ref' || a.rep === 'box' ? ` ${place} = ${b.em.conv(b.em.constV(undefined), a.rep)};` : ''}${again}`;
     if (wanted(b, i, a)) {
       b.line(`if (UNLIKELY(!${n})) ${b.exit(i)}`);
-      const v = b.temp(CTYPE[a.rep], last.code);
+      const v = b.temp(CTYPE[last.rep], last.code);
       b.line(less);
       return { ...last, code: v };
     }
@@ -676,10 +676,10 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
   'Array.prototype.shift': (b, i, t) => {
     const a = arr(b, t), av = join(a.elem, UNDEF), rep = valueRep(av), view = b.resizing(i), again = b.resize(i, true), n = b.temp('u32', view ? view.n : `LEN(${a.code})`);
     (b.em.main ?? b.em).shifts = true;
-    const first = { av: a.elem, rep: a.rep, code: `M(${b.em.struct(a.slot)}, ELS(${a.code}), 8)` };
+    const first = fromList(a.elem, a.rep, `M(${b.em.struct(a.slot)}, ELS(${a.code}), 8)`);
     if (wanted(b, i, a)) {
       b.line(`if (UNLIKELY(!${n})) ${b.exit(i)}`);
-      const v = b.temp(CTYPE[a.rep], first.code);
+      const v = b.temp(CTYPE[first.rep], first.code);
       b.line(`arr_shift(${a.code}, ${a.kind});${again}`);
       return { ...first, code: v };
     }
@@ -705,7 +705,7 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
     b.line(`for (u32 ${k} = 0; ${k} < ${n}; ${k}++) {`);
     b.line(`if (${k}) ${s} = str_append(${s}, ${sep});`);
     if (codes) b.line(`if (${k} >= LEN(${a.code})) continue;`);
-    const x = b.temp('u64', b.em.conv({ av: a.elem, rep: a.rep, code: `M(${b.em.struct(a.slot)}, ELS(${a.code}), 8 + ${k} * ${SIZE[a.rep]})` }, 'box'));
+    const x = b.temp('u64', b.em.conv(fromList(a.elem, a.rep, `M(${b.em.struct(a.slot)}, ELS(${a.code}), 8 + ${k} * ${EACH[a.rep]})`), 'box'));
     b.line(`if (!ISNIL(${x})) ${s} = str_append(${s}, ${a.elem.o.length || a.elem.f & (O | BIG | SYM) ? `${b.em.typedStr()}(${x})` : `box_str(${x})`});`);
     b.line('}');
     if (nested) b.line('porf_join_leave(); }');
@@ -1069,7 +1069,7 @@ for (const x of TYPED) table[x] = (b, i, t, [ list ]) => {
   if (r.rep !== 'box') return r;
   const from = b.temp('u32', `ELS(${a.code})`), to = b.temp('u32', `BUFELS((u32)${r.code})`);
   b.line(`for (u32 ${k} = 0; ${k} < ${n}; ${k}++) {`);
-  b.line(`M(El_${c}, ${to}, (i64)${k} * ${size}) = ${b.stored(x, { av: a.elem, rep: a.rep, code: `M(${b.em.struct(a.slot)}, ${from}, 8 + (i64)${k} * ${SIZE[a.rep]})` })};`);
+  b.line(`M(El_${c}, ${to}, (i64)${k} * ${size}) = ${b.stored(x, fromList(a.elem, a.rep, `M(${b.em.struct(a.slot)}, ${from}, 8 + (i64)${k} * ${EACH[a.rep]})`))};`);
   b.line('}');
   return r;
 };

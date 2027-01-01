@@ -1,6 +1,6 @@
 import { AV, ARGS, BOT, U, S, NUM, NZ, O, SYM, TDZ, NIL, ANY, UNDEF, OBJECT, STRING, BOOLEAN, NULL, LENGTH, ELEMENTS, join, constOf, isBot, isTyped, isWalked, withFlags, objOf, symbolName } from '../analyze/value.js';
 import { goesOver } from '../analyze/index.js';
-import { argRep, valueRep, isWord, SIZE, CTYPE } from './layout.js';
+import { argRep, valueRep, isWord, fromList, EACH, CTYPE } from './layout.js';
 import { declared, doubles, isInt, single } from '../library/annotations.js';
 import { known, repOf } from './intrinsics.js';
 import { TYPES } from '../types.js';
@@ -249,9 +249,9 @@ export default B => {
     });
     if (parts.length > 1) this.line('}');
   };
-  B.elemOf = function (it, at) {
+  B.elemOf = function (it, at, code = null) {
     const l = this.arrays(it.av), g = this.layout.group(l[0].elem), rep = this.layout.repOf(g);
-    return { av: l.reduce((r, x) => join(r, x.elem.av), BOT), rep, code: it.view ? `((struct G${g.id}*)(${it.view.p} + (i64)${at} * ${SIZE[rep]}))->v` : `M(G${g.id}, ELS((u32)${it.of}), 8 + ${at} * ${SIZE[rep]})` };
+    return fromList(l.reduce((r, x) => join(r, x.elem.av), BOT), rep, code ?? (it.view ? `((struct G${g.id}*)(${it.view.p} + (i64)${at} * ${EACH[rep]}))->v` : `M(G${g.id}, ELS((u32)${it.of}), 8 + ${at} * ${EACH[rep]})`));
   };
   B.elemIn = function (it, type, at) {
     const { c, size } = ELEMENTS[type];
@@ -507,14 +507,14 @@ export default B => {
     this.line('}');
   };
   B.more = function (arr, it, kind) {
-    const { em, layout } = this, c = arr.av.o[0], g = c && isTyped(c) ? layout.group(c.elem) : null, rep = g ? layout.repOf(g) : 'box', w = SIZE[rep];
+    const { em, layout } = this, c = arr.av.o[0], g = c && isTyped(c) ? layout.group(c.elem) : null, rep = g ? layout.repOf(g) : 'box', w = EACH[rep];
     const type = it.k.own[kind - 4], table = kind > 3 && !(type in ELEMENTS), keys = it.how === 'keys' && !table, to = { ...arr, code: 'ta' };
     // v: the one at k, of n in e
     let n = count('ts', kind, type), v = any('e[k]'), e = 'const u64* const e = (const u64*)(MEM + PORF_ARR_ENT(p));', from = '';
     if (keys) { v = { av: LENGTH, rep: 'i32', code: '(i32)k' }; e = ''; }
       else if (kind === 0) {
         from = layout.group(this.arrays(it.av)[0].elem).id;
-        v = { ...this.elemOf(it, 0), code: 'e[k].v' }; e = `const struct G${from}* const e = (const struct G${from}*)P(ELS(p), 8);`;
+        v = this.elemOf(it, 0, 'e[k].v'); e = `const struct G${from}* const e = (const struct G${from}*)P(ELS(p), 8);`;
       } else if (kind === 2) { v = any('STR_B(porf_char_str(SCHARS(ts)[k]), 0)', STRING); e = ''; }
       else if (table) {
         const first = it.how === 'keys' || type === 'Set';

@@ -6,7 +6,7 @@ import { ELEMENTS, C_TYPES, MAX_LENGTH } from '../analyze/value.js';
 const INT_TAG = 0xFFF9;
 // a NaN no arithmetic makes
 export const UNDEF_NUM = 0xFFFA000000000001n;
-export const EL = { __proto__: null, b: 1, i32: 1, ref: 2, i64: 3, f64: 3, ti: 3, bi: 3, bu: 3, box: 4 };
+export const EL = { __proto__: null, b: 5, tb: 5, i32: 1, ref: 2, i64: 3, f64: 3, ti: 3, bi: 3, bu: 3, box: 4 };
 export const ELS_TAG = 0x80000000;
 export const INTS = 0x20000;
 export const GAPS = 0x10000;
@@ -24,7 +24,7 @@ export const PUSH_SUM = `static PORF_COLD void arr_push_sum(u32 a, i64 x) {
 }`;
 
 const few = (head, alloc) => `static inline ${head} {
-  const u32 cap = (size - 24) / (kind == EL4 || kind == ELREF ? 4 : 8), a = ${alloc}, e = a + 16;
+  const u32 cap = (size - 24) / EL_SIZE(kind), a = ${alloc}, e = a + 16;
   SETCID(a, cid); LEN(a) = len; CAP(a) = cap; ELS(a) = e;
   M(Raw, e, 0) = ELS_TAG | INSIDE | kind | (kind == EL8 && !len ? INTS : 0);
   els_clear(e, kind, cap);
@@ -99,7 +99,7 @@ static inline int __builtin_mul_overflow(i64 a, i64 b, i64* r) { const double d 
 #endif
 struct MAY_ALIAS Raw { u32 v; };
 struct MAY_ALIAS Raw8 { u64 v; };
-${[ 'int', 'u32', 'i64', 'double', 'u64', 'jsval' ].map(x => `struct MAY_ALIAS Any_${x} { ${x} v; };`).join('\n')}
+${[ 'int', 'u32', 'i64', 'double', 'u64', 'jsval', '_Bool', 'u8' ].map(x => `struct MAY_ALIAS Any_${x} { ${x} v; };`).join('\n')}
 // views of different kinds can be of the same bytes
 struct BufLen { i32 v; };
 struct BufAt { u32 v; };
@@ -115,7 +115,8 @@ ${Object.values(ELEMENTS).map(({ c }) => c).filter((c, i, l) => l.indexOf(c) ===
 #define CAP_ALONE(o) M(Cap volatile, o, 8)
 #define ELS(a) M(Els, a, 12)
 #define ELKIND(e) M(Kind, e, 0)
-enum { EL4 = 1, ELREF = 2, EL8 = 3, ELBOX = 4 };
+enum { EL4 = 1, ELREF = 2, EL8 = 3, ELBOX = 4, EL1 = 5 };
+#define EL_SIZE(kind) ((kind) == EL1 ? 1u : (kind) == EL4 || (kind) == ELREF ? 4u : 8u)
 #define ELS_TAG ${ELS_TAG}u
 #define INTS ${INTS}u // all are tagged integers
 #define GAPS ${GAPS}u // undefined ones were never set. dropped once undefined is stored
@@ -150,6 +151,9 @@ static inline __attribute__((always_inline)) int ISOBJECT(u64 x) { return x >= F
 static inline __attribute__((always_inline)) int ABOVEFUNC(u64 x) { return x >= NULL_B; }
 static inline __attribute__((always_inline)) u64 BREF(u32 r) { return LIKELY(r > 1) ? TYPED_B | r : r ? JV_UNDEFINED_BITS : NULL_B; }
 static inline __attribute__((always_inline)) u32 UREF(u64 x) { return x == JV_UNDEFINED_BITS ? UNDEF : (u32)x; }
+// what is in lists of booleans and undefined
+static inline __attribute__((always_inline)) u64 TB(u32 x) { return x > 1 ? JV_UNDEFINED_BITS : BOOL_B | x; }
+static inline __attribute__((always_inline)) u32 BT(u64 x) { return x == JV_UNDEFINED_BITS ? 2 : x & 1; }
 #if defined(__x86_64__)
 #define FREG "x"
 #else
@@ -977,7 +981,7 @@ ${Array.from({ length: 17 }, (_, i) => `    case ${17 - i}: M(Raw8, p, ${(17 - i
 }
 static u32 els_new(u32 kind, u32 cap) {
   if (cap > 0x1FFFFFFFu) BAD_LENGTH();
-  const u32 p = ALLOC((8 + cap * (kind == EL4 || kind == ELREF ? 4 : 8) + 7) & ~7u);
+  const u32 p = ALLOC((8 + cap * EL_SIZE(kind) + 7) & ~7u);
   M(Raw, p, 0) = ELS_TAG | kind;
   els_clear(p, kind, cap);
   return p;
@@ -986,7 +990,7 @@ static u32 els_new(u32 kind, u32 cap) {
 ${few('u32 arr_few(u32 cid, u32 kind, u32 len, u32 size)', 'ALLOC(size)')}
 // size: more than four words when it has properties
 static NOINLINE u32 arr_far(u32 cid, u32 size, u32 kind, u32 len, u32 cap) {
-  if (size == 16 && cap <= (kind == EL4 || kind == ELREF ? 32 : 16)) return arr_few(cid, kind, len, (24 + cap * (kind == EL4 || kind == ELREF ? 4 : 8) + 15) & ~15u);
+  if (size == 16 && (u64)cap * EL_SIZE(kind) <= 128) return arr_few(cid, kind, len, (24 + cap * EL_SIZE(kind) + 15) & ~15u);
   const u32 a = ALLOC(size);
   M(Raw, a, 0) = ELS_TAG | EL8; // so far nothing the collector has to look at
   const u32 e = els_new(kind, cap);
@@ -1005,7 +1009,7 @@ static NOINLINE u32 arr_far(u32 cid, u32 size, u32 kind, u32 len, u32 cap) {
 #define ONE_BY_ONE(x) __asm__("" : "+r"(x))
 #endif
 static inline __attribute__((always_inline)) u32 arr_small(u32 cid, u32 kind, u32 len, u32 cap) {
-  const u32 by = kind == EL4 || kind == ELREF ? 2 : 3, bytes = (24 + (cap << by) + 15) & ~15u, room = (bytes - 24) >> by;
+  const u32 by = kind == EL1 ? 0 : kind == EL4 || kind == ELREF ? 2 : 3, bytes = (24 + (cap << by) + 15) & ~15u, room = (bytes - 24) >> by;
   const u32 a = LIKELY(cap <= 128u >> by) ? alloc_left(bytes, ${TYPES.__porffor_typed}) : 0, e = a + 16;
   if (UNLIKELY(!a)) return arr_far(cid, 16, kind, len, cap);
   SETCID(a, cid); LEN(a) = len; CAP(a) = room; ELS(a) = e;
@@ -1017,11 +1021,12 @@ static inline __attribute__((always_inline)) u32 arr_small(u32 cid, u32 kind, u3
   }
   return a;
 }
-${Object.entries({ EL4: 'EL4', ELREF: 'ELREF', ELBOX: 'ELBOX', EL8: 'EL8', INTS: 'EL8 | INTS' }).map(([ name, kind ]) => `static NOINLINE u32 arr_new_${name}(u32 cid, u32 len, u32 cap) { return arr_small(cid, ${kind}, len, cap); }`).join('\n')}
+${Object.entries({ EL1: 'EL1', EL4: 'EL4', ELREF: 'ELREF', ELBOX: 'ELBOX', EL8: 'EL8', INTS: 'EL8 | INTS' }).map(([ name, kind ]) => `static NOINLINE u32 arr_new_${name}(u32 cid, u32 len, u32 cap) { return arr_small(cid, ${kind}, len, cap); }`).join('\n')}
 // kind: EL8 may have its mark that all are integers. without elements they are
 static inline __attribute__((always_inline)) u32 arr_new(u32 cid, u32 size, u32 kind, u32 len, u32 cap) {
   if (size != 16) return arr_far(cid, size, kind, len, cap);
   switch (kind) {
+    case EL1: return arr_new_EL1(cid, len, cap);
     case EL4: return arr_new_EL4(cid, len, cap);
     case ELREF: return arr_new_ELREF(cid, len, cap);
     case ELBOX: return arr_new_ELBOX(cid, len, cap);
@@ -1036,7 +1041,7 @@ static void arr_clear(u32 a, u32 kind, u32 from, u32 to) {
 // the caller writes those from the end to that one before anything else is allocated
 static PORF_SELDOM void arr_more(u32 a, u32 kind, u32 to, u64 cap) {
   if (cap > 0x1FFFFFFEu) BAD_LENGTH();
-  const u32 w = kind == EL4 || kind == ELREF ? 4 : 8, n = LEN(a), old = ELS(a), size = (8 + (u32)cap * w + 7) & ~7u, e = ALLOC(size);
+  const u32 w = EL_SIZE(kind), n = LEN(a), old = ELS(a), size = (8 + (u32)cap * w + 7) & ~7u, e = ALLOC(size);
   M(Raw, e, 0) = M(Raw, old, 0) & ~(ASKED | MOVED | INSIDE);
   if (n) memcpy(P(e, 8), P(old, 8), (size_t)n * w);
   LEN(e) = CAP(a) = (porf_gc_alloc_size(e, size) - 8) / w;
@@ -1047,6 +1052,7 @@ static PORF_SELDOM void arr_more(u32 a, u32 kind, u32 to, u64 cap) {
 static NOINLINE void arr_gaps(u32 a, u32 kind, u32 from, u32 to) {
   const u32 e = ELS(a);
   if (kind == EL8) for (u32 i = from; i < to; i++) M(Raw8, e, 8 + i * 8) = UNDEF_N;
+    else if (kind == EL1) memset(P(e, 8 + from), 3, to - from);
   M(Raw, e, 0) = (M(Raw, e, 0) & ~INTS) | GAPS;
 }
 ${shifts ? 'static int arr_back(u32 a, u32 kind, i64 at);\n' : ''}static PORF_SELDOM void arr_grow(u32 a, u32 kind, i64 at) {
@@ -1088,14 +1094,14 @@ static u32 arr_slice(u32 a, u32 cid, u32 size, u32 kind, double from, double to)
   if (from < 0) from = from + n < 0 ? 0 : from + n;
   if (to < 0) to += n;
   if (to > n) to = n;
-  const u32 m = to > from ? (u32)(to - from) : 0, w = kind == EL4 || kind == ELREF ? 4 : 8;
+  const u32 m = to > from ? (u32)(to - from) : 0, w = EL_SIZE(kind);
   const u32 r = arr_new(cid, size, kind, m, m), e = ELS(r);
   memcpy(P(e, 8), P(ELS(a), 8 + (u32)from * w), (size_t)m * w);
   if (m) M(Raw, e, 0) = (M(Raw, ELS(a), 0) & ~(ASKED | MOVED | INSIDE)) | (M(Raw, e, 0) & INSIDE);
   return r;
 }
 ${shifts ? `static NOINLINE void arr_front(u32 a, u32 kind) {
-  const u32 w = kind == EL4 || kind == ELREF ? 4 : 8;
+  const u32 w = EL_SIZE(kind);
 #if PORF_GC_ENABLED
   if (ELS(a) < porf_heap_base || M(Raw, ELS(a), 0) & INSIDE) arr_more(a, kind, LEN(a), LEN(a));
   // the collector looks at all from there on
@@ -1108,7 +1114,9 @@ ${shifts ? `static NOINLINE void arr_front(u32 a, u32 kind) {
   M(Raw8, e, w) = (u64)e << 32 | M(Raw, e, 0) | MOVED;
 }
 static inline __attribute__((always_inline)) void arr_shift(u32 a, u32 kind) {
-  const u32 w = kind == EL4 || kind == ELREF ? 4 : 8, e = ELS(a);
+  const u32 w = EL_SIZE(kind), e = ELS(a);
+  // there is no room for a start between bytes
+  if (kind == EL1) { const u32 n = --LEN(a); memmove(P(e, 8), P(e, 9), n); return; }
   const u64 h = M(Raw8, e, 0);
   if (LIKELY((u32)h & MOVED)) {
     const u32 b = h >> 32;
@@ -1119,7 +1127,7 @@ static inline __attribute__((always_inline)) void arr_shift(u32 a, u32 kind) {
 }
 // to the start of the block again when as much as half of them is free there
 static int arr_back(u32 a, u32 kind, i64 at) {
-  const u32 e = ELS(a), h = M(Raw, e, 0), n = LEN(a), w = kind == EL4 || kind == ELREF ? 4 : 8;
+  const u32 e = ELS(a), h = M(Raw, e, 0), n = LEN(a), w = EL_SIZE(kind);
   if (!(h & MOVED)) return 0;
   const u32 b = LEN(e), gone = (e - b) / w, cap = CAP(a) + gone;
   if (at >= cap || gone < n / 2) return 0;
