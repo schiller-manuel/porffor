@@ -54,10 +54,7 @@ export const __Porffor_iterator_closeObject = (obj: any): void => {
 };
 
 export const __Porffor_iterator_result = (value: any, done: boolean): object => {
-  const out: object = {};
-  out.value = value;
-  out.done = done;
-  return out;
+  return { value, done };
 };
 
 export const __Porffor_iterator_setIgnoringProto = (obj: any, home: any, key: any, value: any): void => {
@@ -490,24 +487,11 @@ export const __Porffor_WrapForValidIterator_prototype_return = function (this: a
 };
 
 
-// builtin iterators step in place: [ source, index, done, 0, prev, depth, kind (1 keys, 2 values, 3 entries), keys the index is for ]
+// builtin iterators step in place
 export const __Porffor_iterator_inPlaceRecord = (iter: any, kind: i32): any[] => {
-  let spare: i32 = 0;
-  Porffor.c`${spare} = porf_iter_spare; porf_iter_spare = 0;`;
-  const rec: any[] = spare != 0 ? Porffor.as(spare, Porffor.TYPES.array) : Porffor.array.new(8);
-  rec[0] = iter;
-  rec[1] = 0;
-  rec[2] = false;
-  rec[3] = 0;
-  rec[4] = undefined;
-  rec[5] = undefined;
-  rec[6] = kind;
-  const t: i32 = Porffor.type(iter);
-  if (Porffor.fastOr(t == Porffor.TYPES.set, t == Porffor.TYPES.map)) {
-    rec[1] = Porffor.IR.loadI32(iter, 20);
-    rec[7] = Porffor.IR.loadI32(iter, 0) as any[];
-  }
-  return rec;
+  let rec: i32 = 0;
+  Porffor.c`${rec} = (i32)porf_iter_record(${iter}, ${kind});`;
+  return Porffor.as(rec, Porffor.TYPES.array);
 };
 
 // CreateArrayIterator works on any object, array-likes are not copied
@@ -570,7 +554,11 @@ export const __Porffor_iterator_inPlaceValue = (rec: any[]): any => {
 export const __Porffor_iterator_inPlaceNext = (iter: any, type: i32): object => {
   if (Porffor.type(iter) != type) throw new TypeError('Iterator next called on incompatible receiver');
   const rec: any[] = Porffor.as(iter, Porffor.TYPES.array);
-  const value: any = __Porffor_iterator_inPlaceValue(rec);
+  let value: any = undefined;
+  let done: i32 = 0;
+  Porffor.c`{ jsbits got; ${done} = porf_iter_step(porf_jv_ptr(${rec}), &got); ${value} = porf_unpack(got); }`;
+  if (done >= 0) return __Porffor_iterator_result(value, done != 0);
+  value = __Porffor_iterator_inPlaceValue(rec);
   return __Porffor_iterator_result(value, rec[2]);
 };
 

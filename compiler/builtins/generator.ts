@@ -57,8 +57,7 @@ export const __Porffor_iterator_get = (obj: any): any[] => {
     return __Porffor_iterator_new(iter, iter.next, 1);
   }
 
-  if (Porffor.fastOr(t == Porffor.TYPES.set, t == Porffor.TYPES.map)) return __Porffor_iterator_inPlaceRecord(obj, 0);
-  return __Porffor_iterator_new(obj, 0, 0);
+  return __Porffor_iterator_inPlaceRecord(obj, 0);
 };
 
 // async generators with an underlying object may have own next/return/throw

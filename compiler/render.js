@@ -5363,10 +5363,7 @@ ${st}void porf_iter_unlink(void) {
 // nothing has the record any more
 ${st}void porf_iter_done(u32 rec) {
   porf_iter_unlink();
-  if (PORF_ARR_LEN(rec) != 8) return;
-  const jsbits* r = (const jsbits*)(MEM + PORF_ARR_ENT(rec));
-  const i32 of = porf_jv_type(porf_unpack(r[0]));
-  if ((of == ${TYPES.set} || of == ${TYPES.map}) && porf_jv_val(porf_unpack(r[3])) == 0.0) porf_iter_spare = rec;
+  if (porf_jv_val(porf_unpack(((const jsbits*)(MEM + PORF_ARR_ENT(rec)))[3])) == 0.0) porf_iter_spare = rec;
 }
 
 PORF_CC jsval ${iterClose}(jsval);
@@ -5438,35 +5435,62 @@ ${st}u32 porf_arr_of(u32 n, const jsval* v) {
 ${sti}i32 porf_strict_eq(jsval a, jsval b);
 ${st}i32 porf_strict_eq_call(jsval a, jsval b);
 ${st}PORF_NOINLINE i32 porf_str_eq(jsval a, jsval b);
-// 0 at the end and for everything else, see __Porffor_iterator_step
-${st}int porf_table_step(u32 rec, jsbits* out) {
+// [ source, index, done, 0, prev, depth, kind (1 keys, 2 values, 3 entries), keys the index is for ]
+${st}u32 porf_iter_record(jsval of, i32 kind) {
+  const u32 spare = porf_iter_spare, table = porf_jv_is(of, ${TYPES.set}) || porf_jv_is(of, ${TYPES.map}) ? porf_jv_ptr(of) : 0;
+  const u32 a = spare ? spare : PORF_ROOM(80u) ? PORF_SMALL(80u, ${TYPES.array}) : porf_alloc(80u, ${TYPES.array});
+  porf_iter_spare = 0;
+  PORF_ARR_LEN(a) = table ? 8 : 7; PORF_ARR_ENT(a) = a + 16; PORF_ARR_CAP(a) = 8; PORF_ARR_UNDERLYING(a) = 0;
+  jsbits* r = (jsbits*)(MEM + a + 16);
+  r[0] = porf_arr_pack(of);
+  r[1] = table ? porf_arr_pack(porf_box_num((f64)*(i32*)(MEM + table + 20))) : JV_ZERO_BITS;
+  r[2] = porf_pack(porf_box(0.0, ${TYPES.boolean}));
+  r[3] = JV_ZERO_BITS;
+  r[4] = r[5] = JV_UNDEFINED_BITS;
+  r[6] = porf_arr_pack(porf_box_num((f64)kind));
+  r[7] = table ? porf_pack(porf_box((f64)*(u32*)(MEM + table), ${TYPES.array})) : 0;
+  if (spare) porf_gc_card_fast(a);
+  return a;
+}
+// 0 with a value, 1 at the end, -1 for what only __Porffor_iterator_step can do
+${st}int porf_iter_step(u32 rec, jsbits* out) {
   jsbits* r = (jsbits*)(MEM + PORF_ARR_ENT(rec));
-  if (porf_jv_val(porf_unpack(r[2])) != 0.0) return 0;
+  jsbits* const outer = r;
+  const jsbits done = porf_pack(porf_box(1.0, ${TYPES.boolean}));
   const f64 through = porf_jv_val(porf_unpack(r[3]));
+  *out = JV_UNDEFINED_BITS;
+  if (r[2] == done) return 1;
   if (through == 4.0) {
     rec = porf_jv_ptr(porf_unpack(r[0]));
-    if (PORF_ARR_LEN(rec) < 8) return 0;
     r = (jsbits*)(MEM + PORF_ARR_ENT(rec));
-    // done, also when more was added since
-    if (porf_jv_val(porf_unpack(r[2])) != 0.0) return 0;
-  } else if (through != 0.0 || PORF_ARR_LEN(rec) < 8) return 0;
+    // also when more was added since
+    if (r[2] == done) return outer[2] = done, 1;
+  } else if (through != 0.0) return -1;
   const jsval of = porf_unpack(r[0]);
-  if (!porf_jv_is(of, ${TYPES.set}) && !porf_jv_is(of, ${TYPES.map})) return 0;
+  const int list = porf_jv_is(of, ${TYPES.array}), map = porf_jv_is(of, ${TYPES.map});
+  if (!list && !map && !porf_jv_is(of, ${TYPES.set})) return -1;
   const i32 kind = (i32)porf_jv_val(porf_unpack(r[6]));
-  const u32 table = porf_jv_ptr(of), keys = *(u32*)(MEM + table);
-  if ((u32)porf_jv_num(porf_unpack(r[7])) != keys) return 0;
-  const jsbits* list = (const jsbits*)(MEM + PORF_ARR_ENT(keys));
-  const u32 n = (u32)PORF_ARR_LEN(keys);
   u32 i = (u32)porf_jv_num(porf_unpack(r[1]));
-  while (i < n && list[i] == ~0ull) i++;
-  if (i >= n) return 0;
+  jsval both[2];
+  if (list) {
+    const u32 a = porf_jv_ptr(of);
+    if (i >= (u32)PORF_ARR_LEN(a)) return outer[2] = r[2] = done, 1;
+    const jsbits v = i < (u32)PORF_ARR_CAP(a) ? ((const jsbits*)(MEM + PORF_ARR_ENT(a)))[i] : 0;
+    if (v == 0 || (v & PORF_ROPE_BITS) == PORF_ROPE_BITS) return -1;
+    both[0] = porf_box_num((f64)i); both[1] = porf_unpack(v);
+  } else {
+    const u32 table = porf_jv_ptr(of), keys = *(u32*)(MEM + table);
+    if (porf_jv_ptr(porf_unpack(r[7])) != keys) return -1;
+    const jsbits* k = (const jsbits*)(MEM + PORF_ARR_ENT(keys));
+    const u32 n = (u32)PORF_ARR_LEN(keys);
+    while (i < n && k[i] == ~0ull) i++;
+    if (i >= n) return outer[2] = r[2] = done, 1;
+    both[0] = porf_unpack(k[i]);
+    both[1] = !map ? both[0] : porf_unpack(((const jsbits*)(MEM + PORF_ARR_ENT(*(u32*)(MEM + table + 4))))[i]);
+  }
   r[1] = porf_pack(porf_box_num((f64)(i + 1)));
-  const jsbits key = list[i], value = porf_jv_is(of, ${TYPES.set}) ? key : ((const jsbits*)(MEM + PORF_ARR_ENT(*(u32*)(MEM + table + 4))))[i];
-  if (kind == 1 || porf_jv_is(of, ${TYPES.set}) && kind != 3) { *out = key; return 1; }
-  if (kind == 2) { *out = value; return 1; }
-  const jsval both[2] = { porf_unpack(key), porf_unpack(value) };
-  *out = porf_pack(porf_box(porf_arr_of(2, both), ${TYPES.array}));
-  return 1;
+  *out = kind == 3 || kind == 0 && map ? porf_pack(porf_box(porf_arr_of(2, both), ${TYPES.array})) : porf_arr_pack(both[kind != 1]);
+  return 0;
 }
 // patterns a finite automaton can do: no lookaround, backreferences or counted groups
 // next holds the row to go to per char and for the end
