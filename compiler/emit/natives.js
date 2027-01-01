@@ -647,6 +647,7 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
     re.last('0');
     return ref(b.av(i), `rx_all(${re.fn}, ${s}, ${c.cid}, ${c.size}, ${KIND[b.em.rep(c.elem)]})`);
   },
+  'String.prototype.matchAll': (b, i, t, args) => b.startFinding(i, t, args[0]),
   'String.prototype.search': (b, i, t, args) => {
     const re = regex(b, args[0], false, '(?:)');
     return i32(`(${ran(re, lookedAt(b, t, re), 0)} ? rx_cap[0] : -1)`, int(-1, 2 ** 30));
@@ -687,7 +688,7 @@ for (const x of [ 'slice', 'substring', 'substr' ]) table['String.prototype.' + 
 table['Array.prototype.toString'] = (b, i, t) => table['Array.prototype.join'](b, i, t, []);
 
 // none: what undefined and null are as a pattern. split looks everywhere, also with y
-const regex = (b, v, caps, none_ = null, split = false) => {
+export const regex = (b, v, caps, none_ = null, split = false) => {
   const code = b.temp('u32', b.em.conv(v, 'ref')), list = v.av.o;
   if (v.av.f & ~(U | N) || !list.every(isTyped)) none();
   const nil = v.av.f !== 0;
@@ -775,7 +776,7 @@ export const finding = {
   'text.put': (b, [ s, from, to, v ]) => { text(b); return { rep: 'box', code: `tx_swap(${b.str(s)}, ${b.index(from)}, ${b.index(to)}, ${b.str(v)})`, effect: true }; }
 };
 // where it looks: a text or a part of one
-const byPoint = re => re.state && re.list.some(o => regexOf(o).flags.includes('u'));
+export const byPoint = re => re.state && re.list.some(o => regexOf(o).flags.includes('u'));
 const lookedAt = (b, v, re, whole) => {
   if (v.slice && !whole && !byPoint(re)) return { slice: v.slice, n: v.slice + '.n' };
   const s = b.temp('u64', b.str(v));
@@ -788,7 +789,7 @@ const match = (b, re, on) => {
   re.last(`(${ok} ? rx_cap[1] : 0)`);
   return ok;
 };
-const groupsAsked = (b, i) => b.used.has(i) && (!b.hit(i) || b.hit(i).groups.some(k => k));
+export const groupsAsked = (b, i) => b.used.has(i) && (!b.hit(i) || b.hit(i).groups.some(k => k));
 const PART = `
 static NOINLINE u32 rx_array_at(slice v, u32 cid, u32 size, u32 kind, u32 n) {
   const int first = rx_cap[0];
@@ -801,10 +802,13 @@ const matchResult = (b, i, re, v) => {
   const on = lookedAt(b, v, re, b.used.has(i) && b.keepsInput(i)), ok = match(b, re, on);
   if (!b.used.has(i)) return b.em.constV(null);
   if (b.hit(i)) return b.madeHit(i, ok, on, re);
-  const c = madeAt(b, i, 'match'), rest = `${c.cid}, ${c.size}, ${KIND[b.em.rep(c.elem)]}, ${re.groups}`;
   if (on.slice) extra(b, PART);
-  const made = `(${ok} ? ${on.slice ? `rx_array_at(${on.slice}, ${rest})` : `rx_array(${on.s}, ${rest})`} : 0u)`;
-  if (!c.groups.stored) return ref(b.av(i), made);
+  return foundArray(b, i, b.av(i), re, rest => `(${ok} ? ${on.slice ? `rx_array_at(${on.slice}, ${rest})` : `rx_array(${on.s}, ${rest})`} : 0u)`);
+};
+// what the call i just found as an array, or 0. make: calls what makes it
+export const foundArray = (b, i, av, re, make) => {
+  const c = madeAt(b, i, 'match'), made = make(`${c.cid}, ${c.size}, ${KIND[b.em.rep(c.elem)]}, ${re.groups}`);
+  if (!c.groups.stored) return ref(av, made);
   const a = b.temp('u32', made), of = re.list.map(o => { const { source, flags } = regexOf(o), { names } = canMatch(source, flags); return names.size ? groupsAt(b.a, i, names) : null; });
   b.line(`if (${a}) {`);
   for (const g of new Set(of)) if (g) {
@@ -819,7 +823,7 @@ const matchResult = (b, i, re, v) => {
     if (only) b.line('}');
   }
   b.line('}');
-  return ref(b.av(i), a);
+  return ref(av, a);
 };
 for (const x in math1) table[x] = (b, i, t, args) => dbl(`${math1[x]}(${b.f64(arg(b, args, 0))})`);
 for (const [ name, op ] of [ [ 'Math.max', '>' ], [ 'Math.min', '<' ] ]) table[name] = (b, i, t, args) => {

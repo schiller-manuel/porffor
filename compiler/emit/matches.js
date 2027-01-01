@@ -2,9 +2,18 @@
 // no text for null, 1 for undefined
 import { AV, S, U, N, NIL, UNDEF, STRING, LENGTH, join, constOf, isTyped, withFlags } from '../analyze/value.js';
 import { regexOf } from '../analyze/natives.js';
+import { regex, byPoint, groupsAsked, foundArray } from './natives.js';
 
 const GROUP = `
 static inline __attribute__((always_inline)) u64 hit_text(u64 s, i32 from, i32 to) { return from < 0 ? JV_UNDEFINED_BITS : str_sub(s, from, to); }`;
+// where matchAll is
+const WALK = `
+struct rx_walk { u64 s; u32 at, code; };
+static inline __attribute__((always_inline)) int rx_next(struct rx_walk *g, rx_fn f) {
+  if (g->at > SLEN(g->s) || !f(g->s, g->at)) return 1;
+  g->at = rx_cap[1] + (rx_cap[1] == rx_cap[0]);
+  return 0;
+}`;
 
 const passes = i => i.op === 'phi' || i.op === 'refine';
 const isNil = av => av instanceof AV && !(av.f & ~NIL) && !av.o.length;
@@ -14,6 +23,8 @@ const areGroups = av => av instanceof AV && av.o.length > 0 && av.o.every(o => o
 const takesGroups = i => i.op === 'getprop' && i.x === 'groups';
 // the group a name stands for, undefined when that depends on the expression
 const numberOf = (av, name) => { const l = new Set(av.o.map(o => o.names.get(name))); return l.size === 1 ? [ ...l ][0] : undefined; };
+// what gives one match after the other
+const isNext = i => i.op === 'rt' && i.x.name === 'itervalue';
 // what a call looks for a match in
 const subject = i => i.a[/^(exec|test)$/.test(i.x.key) ? 1 : 0];
 
@@ -29,6 +40,8 @@ export default B => {
     const native = `${exec ? 'RegExp' : 'String'}.prototype.${key}`;
     return b.a.methods(b.v, on, key).every(([ , f ]) => !f.f && f.o.length === 1 && f.o[0].native === native) ? list : null;
   };
+  // whether an array pattern does nothing but take the elements
+  const onlyTakes = g => g.x.name === 'getiter' && g.uses.every(y => y.op === 'rt' && (y.x.name === 'iterclose' || y.x.name === 'iternext' && y.x.at < 100));
   // the group a use asks for, null when it only asks whether there is a match, undefined when it does something else
   const asks = (b, u, x) => {
     const k = u.op === 'getelem' && constOf(b.av(u.a[1]))?.v;
@@ -49,6 +62,7 @@ export default B => {
   };
   const decide = (b, i) => {
     const { fn, ssa } = b.c, both = b.slow ? [ b, b.slow ] : [ b ], all = new Set([ i ]), read = new Map(), made = [], props = new Set();
+    const reads = (k, u) => read.set(k, (read.get(k) ?? new Set()).add(u));
     const refuse = () => { for (const x of all) b.hits.set(x, null); return null; };
     if (fn.async || fn.generator || b.inPieces()) return refuse();
     // the general version goes on with what the fast one has
@@ -60,6 +74,9 @@ export default B => {
       if (x.op === 'callm') {
         if (!GIVES.test(x.x.key) || !finds(v, x)) return refuse();
         made.push(x);
+      } else if (isNext(x)) {
+        if (!v.findsAll(x.a[0].a[0])) return refuse();
+        made.push(x);
       } else if (passes(x)) {
         for (const y of x.op === 'phi' ? x.a.filter((y, n) => v.v.edges[x.b.first + n]) : [ x.a[0] ]) if (!v.isConst(y)) all.add(y); else if (!isNil(v.av(y))) return refuse();
       } else if (takesGroups(x)) {
@@ -69,10 +86,14 @@ export default B => {
       for (const u of x.uses) {
         if (!v.v.reach[u.b.id] || !v.used.has(u) || u.op === 'refine' && u.a[0] !== x) continue;
         if (passes(u) || !groups && takesGroups(u)) { if (!v.isConst(u)) all.add(u); continue; }
+        if (u.op === 'rt' && !groups && onlyTakes(u)) {
+          for (const y of u.uses) if (y.x.name === 'iternext' && v.used.has(y)) reads(y.x.at, y);
+          continue;
+        }
         const k = asks(v, u, x);
         if (k === undefined) return refuse();
         if (u.op === 'getprop' && !groups) props.add(u.x);
-        if (k !== null) read.set(k, (read.get(k) ?? new Set()).add(u));
+        if (k !== null) reads(k, u);
       }
     }
     if (!made.length) return refuse();
@@ -82,11 +103,11 @@ export default B => {
     // when all else about the function is known
     r.settle = () => {
       r.settle = null;
-      const isText = u => both.some(v => v.spares && v.used.has(u) && !v.sliced(u) && (u.op === 'getelem' || v.namesGroup(u)));
+      const isText = u => both.some(v => v.spares && v.used.has(u) && !v.sliced(u) && (u.op === 'getelem' || u.op === 'rt' || v.namesGroup(u)));
       // a text made more than once is kept. what changes after a setjmp isn't sure to be seen behind the longjmp
       r.again = ssa.ops.has('trypush') ? [] : [ ...read ].filter(([ , l ]) => { const texts = [ ...l ].filter(isText); return texts.length > 1 || texts.some(u => depth(u) > least); }).map(([ k ]) => k);
       // the places are those in the whole text, index isn't
-      r.part = props.has('index') && made.some(x => both.some(v => v.spares ? v.sliced(subject(x)) : v.cutsLater(subject(x))));
+      r.part = props.has('index') && made.some(x => x.op === 'callm' && both.some(v => v.spares ? v.sliced(subject(x)) : v.cutsLater(subject(x))));
       r.type = `struct hit${groups.length}${r.again.length ? '_' + r.again.length : ''}${r.part ? '_at' : ''}`;
       const text = `${r.type} { u64 s;${groups.length ? ` i32 at[${groups.length * 2}];` : ''}${r.again.length ? ` u64 texts[${r.again.length}];` : ''}${r.part ? ' i32 start;' : ''} };`;
       if (!b.em.extra.some(x => x.text === text)) b.em.extra.push({ text });
@@ -96,7 +117,7 @@ export default B => {
   };
   // those that get to each other are all places or none is
   const found = (b, i) => {
-    if (i.op !== 'callm' && !passes(i) && !takesGroups(i) || !b.used) return null;
+    if (i.op !== 'callm' && !passes(i) && !takesGroups(i) && !isNext(i) || !b.used) return null;
     const known = b.hits.get(i);
     return known === undefined ? decide(b, i) : known;
   };
@@ -132,9 +153,51 @@ export default B => {
     again.forEach((k, n) => this.line(`${v}.texts[${n}] = 0;`));
     return { av: this.av(i), rep: 'ref', code: '0u', hit: v };
   };
-  B.ofHit = function (i) {
-    const { groups, again, part } = this.hit(i.a[0]), v = this.hitAt(i.a[0]), named = this.namesGroup(i);
-    this.receiver(i);
+  // a call of matchAll whose matches are looked for one by one where they are used
+  B.findsAll = function (i) {
+    const av = this.av(i);
+    return i.op === 'callm' && av instanceof AV && !av.f && !!av.o[0]?.finds && !this.isGeneral(i);
+  };
+  // the variables it has for that, see placed()
+  B.findingAt = function (i) {
+    const later = this.neededLater(), inside = !!this.c.steps && (later.has(i) || later.has(i.uses[0]));
+    if (!this.em.extra.some(x => x.text === WALK)) this.em.extra.push({ text: WALK });
+    return { finds: i, name: `${inside ? 'tF->' : ''}G${i.id}`, type: 'struct rx_walk', inside, whole: false, kept: false, steps: { states: 0, order: -1 } };
+  };
+  const walk = (b, i) => {
+    const p = b.placed(i);
+    if (!p?.finds) throw new Error('nothing goes over what matchAll finds');
+    return p.inside ? p.name : b.variableOf(p.type, p.name);
+  };
+  const lookedFor = (b, i, caps) => regex(b, { av: b.av(i.a[1]), rep: 'ref', code: walk(b, i) + '.code' }, caps);
+  B.startFinding = function (i, t, v) {
+    const g = walk(this, i), re = regex(this, v, false), s = this.temp('u64', this.str(t));
+    // at 0 where nothing else is ever stored
+    const at = constOf(v.av.o.map(o => this.a.field(o, 'lastIndex').av).reduce((r, x) => join(r, x))) ? '0' : byPoint(re) ? `rx_whole(${s}, ${re.last()})` : re.last();
+    this.line(`${g}.s = ${s}; ${g}.at = ${at}; ${g}.code = ${re.code};`);
+    return { av: this.av(i), rep: 'x', code: '' };
+  };
+  // whether there is none any more
+  B.findNext = function (i) {
+    const [ u ] = i.uses, only = u.op === 'rt' && u.x.name === 'getiter' && u.uses.every(x => /^iter(step|value|close)$/.test(x.x.name));
+    // the general version goes on with what the fast one found
+    const caps = only ? u.uses.some(x => x.x.name === 'itervalue' && (groupsAsked(this, x) || this.slow && groupsAsked(this.slow, x))) : true;
+    return `rx_next(&${walk(this, i)}, ${lookedFor(this, i, caps).fn})`;
+  };
+  // value: the instruction that takes it, if it is one
+  B.foundOne = function (i, value = null) {
+    const re = lookedFor(this, i, true), s = walk(this, i) + '.s';
+    if (value && this.hit(value)) return this.madeHit(value, '1', { s }, re);
+    return foundArray(this, i, this.av(i).o[0].gives.av, re, rest => `rx_array(${s}, ${rest})`);
+  };
+  // the match an array pattern takes groups of
+  B.hitTaken = function (g) {
+    const [ x ] = g.a;
+    return !this.isConst(x) && this.hit(x) ? x : null;
+  };
+  B.ofHit = function (i, of = i.a[0]) {
+    const { groups, again, part } = this.hit(of), v = this.hitAt(of), named = this.namesGroup(i);
+    if (i.op !== 'rt') this.receiver(i);
     // a comparison asks for the type itself, and the general version may need it where the fast one ends
     const reads = u => this.used.has(u) || u.op === 'typeof' && u.uses.some(reads);
     if (this.known(i) || !this.checked(i) && !this.handed.has(i) && !i.uses.some(reads)) return;
@@ -144,7 +207,7 @@ export default B => {
       const at = `${v}.at[${groups.indexOf(0) * 2}]`;
       return this.assign(i, { av: LENGTH, rep: 'i32', code: part ? `(${at} - ${v}.start)` : at });
     }
-    const k = named ? numberOf(this.av(i.a[0]), i.x) : constOf(this.av(i.a[1])).v, n = groups.indexOf(k), at = `${v}.at[${n * 2}]`;
+    const k = named ? numberOf(this.av(of), i.x) : i.op === 'rt' ? i.x.at : constOf(this.av(i.a[1])).v, n = groups.indexOf(k), at = `${v}.at[${n * 2}]`;
     if (this.sliced(i)) return this.assign(i, { av: STRING, rep: 'box', code: this.withSlices(`slice_text(slice_between(${v}.s, ${at}, ${v}.at[${n * 2 + 1}]))`) });
     const sure = !(this.av(i).f & U) && !this.checked(i), code = `${sure ? 'str_sub' : 'hit_text'}(${v}.s, ${at}, ${v}.at[${n * 2 + 1}])`, kept = again.includes(k) && `${v}.texts[${again.indexOf(k)}]`;
     if (!sure && !this.em.extra.some(x => x.text === GROUP)) this.em.extra.push({ text: GROUP });

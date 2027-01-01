@@ -741,7 +741,7 @@ export class Body {
     const av = this.av(i);
     if (!(av instanceof AV)) return 'env';
     if (i.t) { const r = repOf(i.t); if (r) return r; }
-    if (this.used && av.o.length === 1 && av.o[0].sent && this.placed(i)) return 'x';
+    if (this.used && av.o.length === 1 && (av.o[0].sent || av.o[0].finds) && this.placed(i)) return 'x';
     if (this.low(i)) return 'i32';
     const r = this.fullRep(i);
     return r === 'big' && this.isLow(i) ? 'bu' : r;
@@ -3335,6 +3335,8 @@ export class Body {
     for (const [ i, rep ] of this.results ?? []) out.push(`${CTYPE[rep]} r${i.id};`);
     for (const [ i ] of this.c.appends ?? []) if (this.grown(i)) out.push(`u64 g${i.id} = 0;`);
     for (const [ n, t ] of this.moreVars ?? []) out.push(/^(struct|union) /.test(t) ? `${t} ${n};` : `${t} ${n} = ${t === 'jsval' ? 'JV_UNDEFINED' : 0};`);
+    // a loop over matches goes on where it was after an exception
+    if (this.tries) for (const p of this.places?.values() ?? []) if (p?.finds && this.moreVars?.has(p.name)) out.push(`PORF_IN_MEMORY(${p.name});`);
     return out.join(' ');
   }
   // whether its code ends up in several functions

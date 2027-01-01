@@ -112,7 +112,7 @@ export class Cls {
     this.protoSlot = null; // for prototypes only known at runtime
     this.owner = null; // the class or version it is only there for
     // all are set here so objects have one shape
-    this.linked = this.symbols = this.listed = this.grouped = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.shorter = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.strayed = this.going = this.calling = this.nameRead = this.rewrites = this.unleashed = false;
+    this.linked = this.symbols = this.listed = this.grouped = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.shorter = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.finds = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.strayed = this.going = this.calling = this.nameRead = this.rewrites = this.unleashed = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.groups = this.names = this.deleted = this.marks = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = this.some = this.wraps = undefined;
     this.how = this.direct = this.callers = this.callable = this.bound = this.heir = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = this.turned = undefined;
@@ -3914,13 +3914,18 @@ export class Analysis {
       }
     return how === 'entries' ? pairs(this, node, key, value) : how === 'keys' ? key : value;
   }
-  // keys(), values() and entries() only the loop, pattern, spread or Array.from right after goes over: that needs no iterator
-  walks(c, i, o) {
-    const { key } = i.x, [ u ] = i.uses;
-    if (key !== 'keys' && key !== 'values' && key !== 'entries' || i.a.length > 1 || i.uses.length !== 1 || u.a.at(-1) !== i) return false;
+  // whether only one loop, pattern, spread or Array.from goes over what a call gives, soon: the one right after it
+  onlyWalked(c, i, soon = true) {
+    const [ u ] = i.uses;
+    if (i.uses.length !== 1 || u.a.at(-1) !== i) return false;
     if (u.op === 'rt' ? u.x.name !== 'getiter' && u.x.name !== 'pushall' : !isFrom(u) || this.node(c.general ?? c, u).all === false) return false;
     const { ins } = i.b, next = ins[ins.indexOf(i) + 1];
-    if (next !== u && (next.op !== 'array' || next !== u.a[0] || ins[ins.indexOf(next) + 1] !== u)) return false;
+    return !soon || next === u || next.op === 'array' && next === u.a[0] && ins[ins.indexOf(next) + 1] === u;
+  }
+  // keys(), values() and entries() like that need no iterator
+  walks(c, i, o) {
+    const { key } = i.x;
+    if (key !== 'keys' && key !== 'values' && key !== 'entries' || i.a.length > 1 || !this.onlyWalked(c, i)) return false;
     return !(o.f & ~NIL) && o.o.length > 0 && o.o.every(x => {
       if (!V.isWalked(x)) return false;
       const f = this.lookup(x, key);

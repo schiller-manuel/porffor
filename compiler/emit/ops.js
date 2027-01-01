@@ -157,7 +157,7 @@ export default B => {
       const then = [ first, it.n ? '' : `${it.at}++;` ].filter(Boolean).join(' ');
       this.line(`${t} = ${at} >= ${over};${then && ` if (!${t}) ${first ? `{ ${then} }` : then}`}`);
     };
-    if (it.place) { this.line(`const int ${t} = ${it.place.step};`); return t; }
+    if (it.place) { this.line(`const int ${t} = ${it.place.finds ? this.findNext(it.place.finds) : it.place.step};`); return t; }
     if (it.av.f === ARGS) { this.line(`int ${t} = ${at} >= ${this.countOf(it)};${it.n ? '' : ` if (!${t}) ${it.at}++;`}`); return t; }
     this.line(`int ${t};`);
     const parts = [];
@@ -215,6 +215,7 @@ export default B => {
   };
   // ints: all are integers there, which is what's expected
   B.iterValue = function (it, done, ints = null) {
+    if (it.place?.finds) return done(this.foundOne(it.place.finds));
     if (it.place) return isBot(it.place.value.av) ? this.line('__builtin_unreachable();') : done(it.place.value);
     const at = it.n ?? `(${it.at} - 1)`;
     if (it.av.f === ARGS) return this.anyArgAt(at, done);
@@ -271,6 +272,7 @@ export default B => {
   B.iterQuiet = function (i) {
     const g = i.x.name === 'getiter' ? i : i.a[0];
     if (g.x.name !== 'getiter' || i.x.name === 'iterrest') return false;
+    if (this.findsAll(g.a[0])) return true;
     const { array, record } = this.goesOver(g);
     return !array && !record;
   };
@@ -295,7 +297,8 @@ export default B => {
   // the variables of one, with those for what its last step gave while that's still used
   B.openVars = function (g, e) {
     if (g.op !== 'rt') return [ this.placed(g) ].map(p => [ p.type, p.name ]);
-    const it = this.iterFor(g), vars = [], counts = this.counts(g) && g.uses.some(u => u.x.name === 'iterstep');
+    const it = this.iterFor(g), vars = [], counts = this.counts(g) && g.uses.some(u => u.x.name === 'iterstep'), match = this.hitTaken(g);
+    if (match) return [ [ this.hit(match).type, this.hitAt(match) ] ];
     if (it.place) return [ [ it.place.type, it.place.name ] ];
     if (it.av.f === ARGS) return counts ? vars : [ [ 'u32', it.at ] ];
     const { typed, array, str, own, record } = it.k, tables = own.some(isTable);
@@ -322,6 +325,8 @@ export default B => {
     const place = g.op === 'rt' ? this.slow.iterFor(g).place : this.placed(g);
     if (place) return [ [ 'u64', `(uintptr_t)&${place.name}` ] ];
     const it = this.iterFor(g), to = this.slow.iterFor(g);
+    const match = this.slow.hitTaken(g);
+    if (match) return [ [ 'u64', `(uintptr_t)&${this.hitOf(match, this.hit(match).type)}` ] ];
     // kinds only this one can tell
     for (const x of it.k.own) if (!to.k.own.includes(x)) to.k.own.push(x);
     const has = name => this.moreVars?.has(name) ? name : '0';
@@ -519,6 +524,7 @@ export default B => {
       case 'getiter': {
         const [ x ] = i.a, walked = this.folded.has(x);
         if (this.folded.has(i) || this.placed(x)) return;
+        if (this.hitTaken(i)) return this.av(x).f ? this.line(`if (UNLIKELY(${this.hitAt(x)}.s < 2)) ${this.throwText('TypeError', 'value is not iterable')}`) : undefined;
         const from = walked ? this.receiver(x) : this.open(i, v(0));
         if (!this.placed(i)) this.iterStart(i.id, from, walked ? x.x.key : null);
         return;
@@ -530,11 +536,15 @@ export default B => {
       }
       case 'itervalue': {
         if (skip || this.folded.has(i)) return;
-        const it = this.iterOf(i), ints = this.clean && it.view?.m && this.fast && this.v.checks.has(i);
+        const it = this.iterOf(i);
+        if (it.place?.finds) return done(this.foundOne(it.place.finds, i));
+        const ints = this.clean && it.view?.m && this.fast && this.v.checks.has(i);
         if (ints && !this.clean.steady) this.line(`if (UNLIKELY(${it.n} >= ${it.view.m})) ${this.fall(i)}`);
         return this.iterValue(it, done, ints ? this.av(i) : null);
       }
       case 'iternext': {
+        const match = this.hitTaken(i.a[0]);
+        if (match) return this.ofHit(i, match);
         const it = this.iterOf(i);
         if (it.pair) return skip ? undefined : done(it.pair[i.x.at] ?? em.constV(undefined));
         if (it.av.f === ARGS) return skip ? undefined : done(this.argAt(i.x.at));
@@ -851,6 +861,7 @@ export default B => {
     return p;
   };
   B.place = function (i) {
+    if (this.findsAll(i)) return this.findingAt(i);
     const made = !/^call/.test(i.op), u = made ? i : i.uses[0], from = made && goesOver(i);
     const to = made && !isBot(this.av(from)) ? this.a.opens(this.v, i, this.av(from)) : null, av = made ? to?.av : this.av(i), g = av && av.o[0];
     if (!av || !made && (u.b !== i.b || goesOver(u) !== i && !this.a.takesAll(this.v, u))) return null;
