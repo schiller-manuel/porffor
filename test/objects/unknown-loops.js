@@ -84,6 +84,17 @@ const loops = {
     }
     return s;
   },
+  // whoever asks for the type expects others too
+  asks({ things }) {
+    let s = 0, n = 0, last;
+    for (let i = 0; i < things.length; i++) {
+      const t = things[i];
+      if (typeof t.x === 'number') { s += t.x; last = t.x; } else if (typeof t.x === 'string') n += t.x.length;
+      if (typeof t.y !== 'number') n += 16; else { t.y = s; s -= t.y * t.m; }
+      if (typeof t.at === 'object' && t.at) n += t.at.p;
+    }
+    return [ s, n, last ];
+  },
   // one thing for all rounds
   sums({ things, view, other }) {
     for (const t of things) { view.total += t.x * view.scale; view.x = Math.max(view.x, t.y); other.total -= view.total; other.x = t.at; }

@@ -74,6 +74,9 @@ export default B => {
   // whether what i gives has to be a number for what comes after. where the program asks for the type itself it expects others too
   const wants = (b, i, depth = 4) => isNumber(b.av(i)) || depth > 0 && i.uses.some(u => b.used.has(u) && (isCopy(u) ? (u.op !== 'refine' || u.x !== 'string' && !isNumber(b.av(u))) && wants(b, u, depth - 1) :
     b.travels.has(u) || sums(b, u) || u.op === 'un' && u.x !== '!' || maths(b, u) || element(b, u) && u.a[1] === i && isKey(b.av(u.a[0]), b.av(i))));
+  // whether the program asks for the type of what i gives, or whether it's this one. typeof isn't used itself then
+  const asksType = (b, u, name = null) => u.op === 'typeof' && u.uses.some(x => { const is = b.used.has(x) && b.typeTest(x); return is && (!name || is.name === name); });
+  const asksForNumber = (b, i) => i.uses.some(u => asksType(b, u, 'number') || u.op === 'refine' && b.used.has(u) && b.rep(u) === 'f64' && isNumber(b.av(u)));
   // whether i is one in the plain copy
   const numeric = (b, i) => {
     while (isCopy(i) && !isNumber(b.av(i))) i = i.a[0];
@@ -85,7 +88,10 @@ export default B => {
     element(b, i) ? [ i.a[1], ...i.op === 'setelem' && numeric(b, i.a[2]) ? [ i.a[2] ] : [] ] : i.op === 'setprop' && isOdd(b, i.a[0]) && numeric(b, i.a[1]) ? [ i.a[1] ] : [];
 
   // whether all that's done in the loop with what i gives is to look into it: as a list, as an object
-  const only = (b, i, looks) => i.uses.every(u => !b.used.has(u) && !/^set/.test(u.op) || u.a[0] === i && u.a.lastIndexOf(i) === 0 && looks(u)) && b.plain.get(i.b).set.has(i.uses[0]?.b);
+  const only = (b, i, looks) => {
+    const uses = i.uses.filter(u => b.used.has(u) || /^set/.test(u.op) || asksType(b, u));
+    return uses.length > 0 && uses.every(u => u.a[0] === i && u.a.lastIndexOf(i) === 0 && looks(u)) && b.plain.get(i.b).set.has(uses[0].b);
+  };
   const onlyList = (b, i) => only(b, i, u => element(b, u) || walk(b, u) || property(b, u) && u.x === 'length');
   const onlyObject = (b, i) => only(b, i, u => field(b, u));
 
@@ -295,7 +301,7 @@ export default B => {
     // those that are needed at the start of another loop are there as what they are as well
     const travels = new Map(blocks.flatMap(b => b.phis.filter(p => this.travels.has(p)).map(p => [ p, !headers.some(h => h !== b && (this.liveIn[h.id].has(p) || this.handed.has(p) && this.slow.liveIn[h.id].has(p))) ])));
     for (const p of travels.keys()) this.variableOf('double', travelling(p).code);
-    this.plainly = { region, views, tests, zones, outs, headers, travels, block: null, leave: null, numbers: new Map(), places: new Map(), lists: new Map(), objects: new Map(), rooms: new Map(), rows: new Map(), sures: new Map(), made: new Set(), taken: new Map(), retaken: new Map(), lives: new Map(), ways: new Map() };
+    this.plainly = { region, views, tests, zones, outs, headers, travels, block: null, leave: null, numbers: new Map(), asked: new Map(), places: new Map(), lists: new Map(), objects: new Map(), rooms: new Map(), rows: new Map(), sures: new Map(), made: new Set(), taken: new Map(), retaken: new Map(), lives: new Map(), ways: new Map() };
     for (const b of headers) {
       this.line(`Lr${b.id}:;`);
       let s = `{ ${rounds ? `if (${rounds.since} > pw${name} + ${HELPED}) pw${name} = 0; pv${name} = ${rounds.at}; ` : ''}pt${name} = pl${name} = pw${name}; pw${name} = pt${name} < 16 ? pt${name} * 2 + 1 : 31; `;
@@ -326,7 +332,7 @@ export default B => {
   // what was read further up in it has to be the same
   B.before = function (region, b) {
     const { plainly, lines } = this, { block, leave } = plainly, out = this.lines = [];
-    for (const facts of [ plainly.numbers, plainly.places, plainly.lists, plainly.objects, plainly.rooms, plainly.rows, plainly.sures ]) for (const [ key, all ] of facts) facts.set(key, all.filter(x => x.set !== region.set));
+    for (const facts of [ plainly.numbers, plainly.asked, plainly.places, plainly.lists, plainly.objects, plainly.rooms, plainly.rows, plainly.sures ]) for (const [ key, all ] of facts) facts.set(key, all.filter(x => x.set !== region.set));
     plainly.block = region.header;
     const late = b.phis.filter(p => plainly.travels.get(p)).map(p => `v${p.id} = ${this.em.conv(travelling(p), this.wide(p) ? 'jv' : 'box')}; `).join('');
     plainly.leave = { set: region.set, to: b, text: late ? `{ ${late}goto Lo${b.id}; }` : `goto Lo${b.id};`, all: region.steady.all, asks: region.steady.asks };
@@ -459,9 +465,9 @@ export default B => {
   B.asNumber = function (i, x) {
     const v = this.val(x);
     if (v.rep !== 'box' && v.rep !== 'jv' || !isLoose(this, x)) return v;
-    const d = this.variableOf('double', 'nd' + x.id), r = { av: NUMBER, rep: 'f64', i: x, code: d };
+    const d = this.variableOf('double', 'nd' + x.id), r = { av: NUMBER, rep: 'f64', i: x, code: d }, asked = recall(this, 'asked', x);
     this.em.needs(NUMBERS);
-    this.line(`${d} = DB(${this.em.conv(v, 'box')}); PLAIN_NUMBER(${d}, ${this.fall(i)})`);
+    this.line(asked ? `if (UNLIKELY(!${asked.is})) PLAIN_LOOK_NUMBER(${d}, ${this.fall(i)})` : `${d} = DB(${this.em.conv(v, 'box')}); PLAIN_NUMBER(${d}, ${this.fall(i)})`);
     keep(this, 'numbers', x, { v: r });
     return r;
   };
@@ -489,11 +495,15 @@ export default B => {
       b.line(`${b.rep(i) === 'box' ? `${d} = DB(${code}); ` : ''}${recall(b, 'sures', place) ? '' : `PLAIN_${entry ? 'ENTRY' : 'NUMBER'}(${d}, ${b.fall(to)})`}`);
       gives(b, i, { av: NUMBER, rep: 'f64', code: d });
     } else {
-      const x = b.temp('u64', code), list = onlyList(b, i), object = !list && onlyObject(b, i);
+      const x = b.temp('u64', code), list = onlyList(b, i), object = !list && onlyObject(b, i), fixed = entry && b.plainly.leave && b.steadies.get(b.plainly.region.header).lists > 0;
+      // what the program asks for is found out first: most numbers say so with their square, and need none of the other questions
+      const asked = !list && !object && !fixed && asksForNumber(b, i) ? { is: b.variableOf('int', 'nn' + i.id), d: b.variableOf('double', 'nd' + i.id) } : null;
+      if (asked) { b.em.needs(NUMBERS); b.line(`${asked.d} = DB(${x}); ${asked.is} = !PLAIN_ODD(${asked.d});`); }
       if (list || object) b.line(`if (UNLIKELY((${x} >> 43) != (${list ? ARRAY_B : 'NULL_B'} >> 43))) ${b.fall(to)}`);
-        else if (entry) b.line(`if (UNLIKELY(!${x} || (${x} & (JV_PATTERN | 1ull << 42)) == (JV_PATTERN | 1ull << 42)${b.plainly.leave && b.steadies.get(b.plainly.region.header).lists ? ` || ISNUM(${x})` : ''})) ${b.fall(to)}`);
+        else if (entry) b.line(`if (${asked ? `!${asked.is} && ` : ''}UNLIKELY(!${x} || (${x} & (JV_PATTERN | 1ull << 42)) == (JV_PATTERN | 1ull << 42)${fixed ? ` || ISNUM(${x})` : ''})) ${b.fall(to)}`);
       b.assign(i, { av: b.full(i), rep: 'box', code: x });
       if (list || object) keep(b, list ? 'lists' : 'objects', i, {});
+      if (asked) keep(b, 'asked', i, asked);
     }
     keep(b, 'places', place, readBy(b, i));
   };
@@ -740,12 +750,15 @@ export default B => {
         return true;
       }
       case 'refine': case 'tdz': {
-        const v = recall(this, 'numbers', i.a[0])?.v;
+        const v = recall(this, 'numbers', i.a[0])?.v, asked = i.op === 'refine' && this.rep(i) === 'f64' && isNumber(this.av(i)) && recall(this, 'asked', i.a[0]);
+        if (asked) { this.assign(i, { av: this.av(i), rep: 'f64', code: `(${asked.is} ? ${asked.d} : UD(${this.em.conv(this.val(i.a[0]), 'box')}))` }); return true; }
         if (!v || this.rep(i) !== 'box' || !(this.av(i).f & NUM)) return false;
         gives(this, i, v);
         return true;
       }
       case 'bin': {
+        const type = this.typeTest(i), asked = type?.name === 'number' && recall(this, 'asked', type.x);
+        if (asked) { this.assign(i, { av: this.av(i), rep: 'b', code: `${i.x[0] === '!' ? '!' : ''}(${asked.is} || ISNUM(${this.em.conv(this.val(type.x), 'box')}))` }); return true; }
         if (!sums(this, i) || !i.a.some(x => isLoose(this, x))) return false;
         for (const x of i.a) this.asNumber(i, x);
         const r = this.binary(i);

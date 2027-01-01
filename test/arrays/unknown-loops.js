@@ -115,6 +115,14 @@ const loops = {
     for (let i = 0; i < list.length; i++) { h = (h << 5) - h + list[i] | 0; h ^= ~list[i] >>> at[i % 3]; h = -h % 1e6; }
     return h;
   },
+  // whoever asks for the type expects others too
+  asks({ list, rows, texts }) {
+    let s = 0, n = 0, last;
+    for (let i = 0; i < list.length; i++) if (typeof list[i] === 'number') s += list[i]; else n++;
+    for (const row of rows) for (let i = 0; i < row.length; i++) { const v = row[i]; if (typeof v !== 'number') { n += 16; continue; } s += v * row[0]; last = v; }
+    for (let i = 0; i < texts.length; i++) { const v = texts[i]; n += typeof v === 'string' ? v.length : typeof v === 'number' ? v : 100; }
+    return [ s, n, last ];
+  },
   lengths({ rows, things }) {
     let n = 0;
     for (let i = 0; i < rows.length; i++) { n += rows[i].length; for (let j = 0; j < things.length; j++) n += things[j].list.length * rows[i].length; }
