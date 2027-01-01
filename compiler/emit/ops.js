@@ -126,7 +126,7 @@ export default B => {
   // what i goes over itself, without the objects whose iterators the program calls
   B.itself = function (i, v) { const av = this.a.overOf(this.v, i, v.av); return av === v.av ? v : { ...v, av }; };
   // what i iterates: the value, or what its own iterator makes
-  B.over = function (i, v) { const to = this.a.opens(this.v, i, v.av); return to ? { av: to.av, rep: isBot(to.av) ? 'x' : 'box', code: `io${i.id}`, i } : v; };
+  B.over = function (i, v) { const to = this.a.opens(this.v, i, v.av); return to ? { av: to.av, rep: isBot(to.av) ? 'x' : 'box', code: `io${i.id}`, i, opened: to.all ? '1' : `ib${i.id}` } : v; };
   B.open = function (i, v) {
     const to = this.a.opens(this.v, i, v.av);
     if (!to) return v;
@@ -136,14 +136,20 @@ export default B => {
       obj.code = this.em.conv({ ...v, av: obj.av }, 'ref');
       call();
     } else {
-      const of = this.variableOf('u64', `io${i.id}`);
-      this.line(`${of} = ${this.em.conv(v, 'box')};`);
+      const of = this.variableOf('u64', `io${i.id}`), opened = this.variableOf('int', `ib${i.id}`);
+      this.line(`${of} = ${this.em.conv(v, 'box')}; ${opened} = 0;`);
       obj.code = `(u32)${of}`;
       this.line(`if (ISTYPED(${of}) && (${this.among(`CID(${obj.code})`, to.own, v.av.o.filter(isTyped))})) {`);
       call();
+      this.line(`${opened} = 1;`);
       this.line('}');
     }
     return this.over(i, v);
+  };
+  // the record for what goes over v. an iterator that was made already is only asked for next, not for an iterator
+  B.iterRecord = function ({ opened }, b) {
+    const direct = opened && `${this.em.iterDirect()}(${b})`;
+    return opened === '1' ? direct : opened ? `${opened} ? ${direct} : ${this.em.iterOpen()}(${b})` : `${this.em.iterOpen()}(${b})`;
   };
   B.iterStart = function (id, v, how = null, loop = false) {
     const it = this.iterOn(id, v.av, how, loop, v.t), { typed, array, str, own, bare, record } = it.k, b = it.of, some = own.map((x, n) => [ x, 4 + n ]), only = sole(it.k), table = own.includes('Table');
@@ -158,7 +164,7 @@ export default B => {
         this.line(list.map(([ t, k ]) => `if (${t}) ${it.kind} = ${k}; else`).join(' ') + ' {');
         if (!record) this.line(this.throwText('TypeError', 'value is not iterable'));
           else {
-            this.line(`${it.kind} = 3; ${it.of} = ${this.em.iterOpen()}(${b});`);
+            this.line(`${it.kind} = 3; ${it.of} = ${this.iterRecord(v, b)};`);
             this.link.include('__Porffor_iterator_close');
           }
         this.line('}');
@@ -1064,7 +1070,15 @@ export default B => {
       }
       case 'yieldstar': {
         const id = i.id, rec = this.variableOf('u64', `yr${id}`), received = this.variableOf('u64', `yv${id}`), mode = this.variableOf('int', `ym${id}`), value = this.variableOf('u64', `yo${id}`);
-        this.line(`${rec} = ${this.builtin(fn.async ? '__Porffor_iterator_getAsync' : '__Porffor_iterator_get', [ fn.async ? this.val(i.a[0]) : this.open(i, this.val(i.a[0])) ]).code}; ${received} = JV_UNDEFINED_BITS; ${mode} = 0;`);
+        const from = fn.async ? this.val(i.a[0]) : this.open(i, this.val(i.a[0])), start = how => this.line(`${rec} = ${this.builtin('__Porffor_iterator_' + how, [ from ]).code};`);
+        if (from.opened && from.opened !== '1') {
+          this.line(`if (${from.opened}) {`);
+          start('direct');
+          this.line('} else {');
+          start('get');
+          this.line('}');
+        } else start(fn.async ? 'getAsync' : from.opened ? 'direct' : 'get');
+        this.line(`${received} = JV_UNDEFINED_BITS; ${mode} = 0;`);
         this.line(`Ly${id}:;`);
         const md = piece(C.i32, mode);
         if (fn.async) {
@@ -1189,6 +1203,9 @@ export default B => {
         if (this.link.ownArrayIterator()) this.link.include('__Porffor_array_iteratorPatched');
         b.line(`const u64 r = ${b.builtin('__Porffor_iterator_get', [ any('tv') ]).code}; porf_iter_link(porf_unpack(r)); return r;`);
       });
+    },
+    iterDirect() {
+      return this.helper('#iter_direct', [ { name: '#v', type: C.u64 } ], C.u64, b => b.line(`const u64 r = ${b.builtin('__Porffor_iterator_direct', [ any('tv') ]).code}; porf_iter_link(porf_unpack(r)); return r;`));
     },
     // an element that is not there can be in the array's object or its prototypes
     iterHole() {
