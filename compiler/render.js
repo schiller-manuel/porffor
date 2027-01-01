@@ -6272,15 +6272,37 @@ static char* porf_str_cstr(jsval s, char* small, u32 cap) {
   return buf;
 }
 
+// a power of two as the radix rounds once: behind the first 58 bits digits only tell whether the rest is 0.
+// others add as many digits as 32 bits hold at a time, like v8, whose compilers make one step of it on arm
 static f64 porf_digits_radix(const char* q, i32 radix, const char** end) {
+  const i32 shift = radix & (radix - 1) ? 0 : __builtin_ctz(radix);
+  u64 bits = 0;
+  i32 more = 0;
   f64 n = 0;
+  u32 part = 0, by = 1;
+  while (*q == '0') q++;
   for (;; q++) {
     const i32 v = *q >= '0' && *q <= '9' ? *q - '0' : (*q | 32) >= 'a' && (*q | 32) <= 'z' ? (*q | 32) - 'a' + 10 : 36;
-    if (v >= radix) break;
-    n = n * radix + v;
+    if (v >= radix || by * (u32)radix > 0xffffffffu / 36) {
+#ifdef __aarch64__
+      n = fma(n, by, part);
+#else
+      n = n * by + part;
+#endif
+      if (v >= radix) break;
+      part = 0;
+      by = 1;
+    }
+    if (!shift) {
+      part = part * (u32)radix + (u32)v;
+      by *= (u32)radix;
+    } else if (bits >> 58) {
+      bits |= v != 0;
+      if (more < 2048) more += shift;
+    } else bits = bits << shift | (u64)v;
   }
   *end = q;
-  return n;
+  return shift ? ldexp((f64)bits, more) : n;
 }
 
 // up to 19 digits and a power of ten a double holds exactly: rounds once, like strtod. whole: nothing may follow
