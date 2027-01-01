@@ -493,13 +493,13 @@ static PORF_LEAF u8 *put_wide_digits(u8 *o, u32 v) {
   put_wider(o, digits, n);
   return o + n * 2;
 }
-static u8 *put_wide(u8 *o, u64 x) {
-  if (!ISSTR(x)) return put_wide_digits(o, (u32)UD(x));
+static inline __attribute__((always_inline)) u8 *put_wide_text(u8 *o, u64 x) {
   const u32 n = SLEN(x);
   if (SWIDE(x)) return put_chars(o, SCHARS(x), n * 2);
   put_wider(o, SCHARS(x), n);
   return o + n * 2;
 }
+static u8 *put_wide(u8 *o, u64 x) { return ISSTR(x) ? put_wide_text(o, x) : put_wide_digits(o, (u32)UD(x)); }
 static u64 str_join(u32 n, u64 *parts) {
   u64 len = 0;
   int wide = 0;
