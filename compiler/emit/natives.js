@@ -655,6 +655,7 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
   'String.prototype.replace': replaced,
   'String.prototype.replaceAll': replaced,
   'String.prototype.split': (b, i, t, args) => {
+    if (b.used.has(i) && b.hit(i)) return b.madeParts(i, t, args[0]);
     const c = madeAt(b, i, 'split'), s = b.temp('u64', b.str(t)), kind = KIND[b.em.rep(c.elem)];
     const whole = () => b.typedArray(c, [ string(s) ]);
     if (missing(args[0])) return ref(objOf(c), whole());

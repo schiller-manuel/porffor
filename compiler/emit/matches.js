@@ -1,5 +1,5 @@
 // what exec and match find stays in the text while nothing keeps the array: the text and the places of the groups that are asked for.
-// no text for null, 1 for undefined
+// no text for null, 1 for undefined. so do the parts split makes
 import { AV, S, U, N, NIL, UNDEF, STRING, LENGTH, join, constOf, isTyped, withFlags } from '../analyze/value.js';
 import { regexOf } from '../analyze/natives.js';
 import { regex, byPoint, groupsAsked, foundArray } from './natives.js';
@@ -15,6 +15,55 @@ static inline __attribute__((always_inline)) int rx_next(struct rx_walk *g, rx_f
   return 0;
 }`;
 
+// where the first n parts are, -1 for those that aren't there. gives how many there are, it looks for no more than `most`
+const PARTS = `
+static inline __attribute__((always_inline)) u32 cut_parts_in(u64 s, u32 from, u32 to, u64 by, i32 *at, u32 n, u32 most, int wide) {
+  const u32 m = SLEN(by), c = str_unit(by, 0), d = m > 1 ? str_unit(by, 1) : 0, step = wide ? 4 : BYTES;
+  u32 k = 0;
+  if (wide || (c | d) < 256) for (u32 i = from, none = 0; i < to; i += step) {
+    const u8 *p = SCHARS(s) + ((size_t)i << wide);
+    u64 x = wide ? unit_marks(p, c, 1) : byte_marks(p, c) & FIRSTS;
+    if (m > 1) x &= wide ? unit_marks(p + 2, d, 1) : byte_marks(p + 1, d);
+    if (x) none = 0; else if (++none == 4) i = str_skip(s, i, to, c) - step;
+    for (; x; x &= x - 1) {
+      const u32 a = i + (u32)__builtin_ctzll(x) / (64 / step);
+      if (a >= to) break;
+      if (m > 1 && (a < from || a + m > to || !str_has(s, by, a))) continue;
+      if (k < n) { at[k * 2] = from; at[k * 2 + 1] = a; }
+      from = a + m;
+      if (++k == most) return k;
+    }
+  }
+  if (k < n) { at[k * 2] = from; at[k * 2 + 1] = to; }
+  for (u32 i = ++k; i < n; i++) at[i * 2] = -1;
+  return k;
+}
+static NOINLINE u32 cut_parts(u64 s, u32 from, u32 to, u64 by, i32 *at, u32 n, u32 most) {
+  if (SLEN(by)) return SWIDE(s) ? cut_parts_in(s, from, to, by, at, n, most, 1) : cut_parts_in(s, from, to, by, at, n, most, 0);
+  for (u32 k = 0; k < n; k++) { at[k * 2] = k < to - from ? (i32)(from + k) : -1; at[k * 2 + 1] = from + k + 1; }
+  return to - from;
+}`;
+const RX_PARTS = `
+static NOINLINE u32 rx_parts(rx_fn f, u64 s, i32 *at, u32 n, u32 most) {
+  const u32 to = SLEN(s);
+  u32 k = 0, from = 0;
+  if (to || !f(s, 0)) {
+    for (u32 i = 0; i < to && f(s, i);) {
+      const u32 a = rx_cap[0], b = rx_cap[1];
+      i = a == b ? b + 1 : b;
+      if (a >= to) break;
+      if (a == b && b == from) continue;
+      if (k < n) { at[k * 2] = from; at[k * 2 + 1] = a; }
+      from = b;
+      if (++k == most) return k;
+    }
+    if (k < n) { at[k * 2] = from; at[k * 2 + 1] = to; }
+    k++;
+  }
+  for (u32 i = k; i < n; i++) at[i * 2] = -1;
+  return k;
+}`;
+
 const passes = i => i.op === 'phi' || i.op === 'refine';
 const isNil = av => av instanceof AV && !(av.f & ~NIL) && !av.o.length;
 const GIVES = /^(exec|match)$/;
@@ -25,6 +74,8 @@ const takesGroups = i => i.op === 'getprop' && i.x === 'groups';
 const numberOf = (av, name) => { const l = new Set(av.o.map(o => o.names.get(name))); return l.size === 1 ? [ ...l ][0] : undefined; };
 // what gives one match after the other
 const isNext = i => i.op === 'rt' && i.x.name === 'itervalue';
+const isSplit = i => i.op === 'callm' && i.x.key === 'split';
+const textOnly = av => av instanceof AV && av.f === S && !av.o.length;
 // what a call looks for a match in
 const subject = i => i.a[/^(exec|test)$/.test(i.x.key) ? 1 : 0];
 
@@ -40,10 +91,17 @@ export default B => {
     const native = `${exec ? 'RegExp' : 'String'}.prototype.${key}`;
     return b.a.methods(b.v, on, key).every(([ , f ]) => !f.f && f.o.length === 1 && f.o[0].native === native) ? list : null;
   };
+  // whether a call of split surely cuts a text, at a text or where an expression without groups matches
+  const cuts = (b, i) => {
+    if (!isSplit(i) || i.a.length !== 2 || b.isGeneral(i) || (b.c.general ?? b.c).nodes[i.id]?.outside) return false;
+    const on = withFlags(b.av(i.a[0]), ~NIL), by = b.av(i.a[1]);
+    if (!textOnly(on) || !textOnly(by) && (by.f || !by.o.length || !by.o.every(o => o.kind === 'regexp' && isTyped(o) && (o.single ?? o).source !== undefined && b.em.regexps.groups(regexOf(o).source, regexOf(o).flags) === 1))) return false;
+    return b.a.methods(b.v, on, 'split').every(([ , f ]) => !f.f && f.o.length === 1 && f.o[0].native === 'String.prototype.split');
+  };
   // whether an array pattern does nothing but take the elements
-  const onlyTakes = g => g.x.name === 'getiter' && g.uses.every(y => y.op === 'rt' && (y.x.name === 'iterclose' || y.x.name === 'iternext' && y.x.at < 100));
-  // the group a use asks for, null when it only asks whether there is a match, undefined when it does something else
-  const asks = (b, u, x) => {
+  const onlyTakes = (g, most) => g.x.name === 'getiter' && g.uses.every(y => y.op === 'rt' && (y.x.name === 'iterclose' || y.x.name === 'iternext' && y.x.at < most));
+  // the group or part a use asks for, null when it asks for none, undefined when it does something else
+  const asks = (b, u, x, split, most) => {
     const k = u.op === 'getelem' && constOf(b.av(u.a[1]))?.v;
     switch (u.op) {
       case 'br': return null;
@@ -56,8 +114,8 @@ export default B => {
       case 'getprop':
         if (b.isGeneral(u)) return undefined;
         if (areGroups(b.av(x))) return numberOf(b.av(x), u.x);
-        return u.x === 'index' ? 0 : u.x === 'input' ? null : undefined;
-      case 'getelem': return u.a[0] === x && !areGroups(b.av(x)) && !b.isGeneral(u) && !b.appendOf(u) && Number.isInteger(k) && k >= 0 && k < 100 ? k : undefined;
+        return u.x === 'length' ? null : split ? undefined : u.x === 'index' ? 0 : u.x === 'input' ? null : undefined;
+      case 'getelem': return u.a[0] === x && !areGroups(b.av(x)) && !b.isGeneral(u) && !b.appendOf(u) && Number.isInteger(k) && k >= 0 && k < most ? k : undefined;
     }
   };
   const decide = (b, i) => {
@@ -69,10 +127,10 @@ export default B => {
     for (const x of all) for (const v of both) {
       if (b.hits.get(x) === null) return refuse();
       if (!v.v.reach[x.b.id] || !v.used.has(x) || v.isConst(x)) continue;
-      const av = v.av(x), groups = areGroups(av);
-      if (!(av instanceof AV) || x.t || v.checked(x) || av.f & ~NIL || !groups && !av.o.every(o => o.match && isTyped(o))) return refuse();
+      const av = v.av(x), groups = areGroups(av), split = !groups && av instanceof AV && av.o.length > 0 && !av.o[0].match, most = split ? 16 : 100;
+      if (!(av instanceof AV) || x.t || v.checked(x) || av.f & ~NIL || !groups && !av.o.every(o => o.match === av.o[0].match && isTyped(o))) return refuse();
       if (x.op === 'callm') {
-        if (!GIVES.test(x.x.key) || !finds(v, x)) return refuse();
+        if (split ? !cuts(v, x) : !GIVES.test(x.x.key) || !finds(v, x)) return refuse();
         made.push(x);
       } else if (isNext(x)) {
         if (!v.findsAll(x.a[0].a[0])) return refuse();
@@ -86,11 +144,11 @@ export default B => {
       for (const u of x.uses) {
         if (!v.v.reach[u.b.id] || !v.used.has(u) || u.op === 'refine' && u.a[0] !== x) continue;
         if (passes(u) || !groups && takesGroups(u)) { if (!v.isConst(u)) all.add(u); continue; }
-        if (u.op === 'rt' && !groups && onlyTakes(u)) {
+        if (u.op === 'rt' && !groups && onlyTakes(u, most)) {
           for (const y of u.uses) if (y.x.name === 'iternext' && v.used.has(y)) reads(y.x.at, y);
           continue;
         }
-        const k = asks(v, u, x);
+        const k = asks(v, u, x, split, most);
         if (k === undefined) return refuse();
         if (u.op === 'getprop' && !groups) props.add(u.x);
         if (k !== null) reads(k, u);
@@ -99,7 +157,9 @@ export default B => {
     if (!made.length) return refuse();
     if (!b.loops) b.findLoops();
     const depth = x => b.depths[x.b.id] ?? 0, least = Math.min(...made.map(depth));
-    const groups = [ ...read.keys() ].sort((x, y) => x - y), r = { groups, input: props.has('input'), part: false, again: null, type: null, settle: null };
+    // of parts there are places for all up to the last one asked for
+    const groups = made.some(isSplit) ? Array.from({ length: Math.max(-1, ...read.keys()) + 1 }, (_, k) => k) : [ ...read.keys() ].sort((x, y) => x - y);
+    const r = { groups, input: props.has('input'), count: props.has('length'), part: false, again: null, type: null, settle: null };
     // when all else about the function is known
     r.settle = () => {
       r.settle = null;
@@ -108,8 +168,8 @@ export default B => {
       r.again = ssa.ops.has('trypush') ? [] : [ ...read ].filter(([ , l ]) => { const texts = [ ...l ].filter(isText); return texts.length > 1 || texts.some(u => depth(u) > least); }).map(([ k ]) => k);
       // the places are those in the whole text, index isn't
       r.part = props.has('index') && made.some(x => x.op === 'callm' && both.some(v => v.spares ? v.sliced(subject(x)) : v.cutsLater(subject(x))));
-      r.type = `struct hit${groups.length}${r.again.length ? '_' + r.again.length : ''}${r.part ? '_at' : ''}`;
-      const text = `${r.type} { u64 s;${groups.length ? ` i32 at[${groups.length * 2}];` : ''}${r.again.length ? ` u64 texts[${r.again.length}];` : ''}${r.part ? ' i32 start;' : ''} };`;
+      r.type = `struct hit${groups.length}${r.again.length ? '_' + r.again.length : ''}${r.part ? '_at' : ''}${r.count ? '_n' : ''}`;
+      const text = `${r.type} { u64 s;${groups.length ? ` i32 at[${groups.length * 2}];` : ''}${r.again.length ? ` u64 texts[${r.again.length}];` : ''}${r.part ? ' i32 start;' : ''}${r.count ? ' i32 count;' : ''} };`;
       if (!b.em.extra.some(x => x.text === text)) b.em.extra.push({ text });
     };
     for (const x of all) b.hits.set(x, r);
@@ -142,7 +202,7 @@ export default B => {
     return !!list && !list.some(r => /[gy]/.test(r.flags) && r.flags.includes('u')) && !(GIVES.test(i.x.key) && this.used.has(i) && this.keepsInput(i));
   };
   B.madeHit = function (i, ok, { s, slice }, re) {
-    const { groups, again, part } = this.hit(i), v = 'v' + i.id, counts = re.counts, least = Math.min(...counts), start = slice ? slice + '.at' : '0';
+    const { groups, again, part, count } = this.hit(i), v = 'v' + i.id, counts = re.counts, least = Math.min(...counts), start = slice ? slice + '.at' : '0';
     this.line(`${v}.s = ${ok} ? ${slice ? slice + '.s' : s} : 0;`);
     if (part) this.line(`${v}.start = ${start};`);
     groups.forEach((k, n) => {
@@ -150,9 +210,23 @@ export default B => {
       const there = !slice ? from : k ? `(${from} < 0 ? -1 : (i32)${start} + ${from})` : `(i32)${start} + ${from}`;
       this.line(k < Math.max(...counts) ? `${at(0)} = ${k < least ? there : `${k} < ${re.groups} ? ${there} : -1`}; ${at(1)} = ${slice ? `(i32)${start} + ` : ''}${to};` : `${at(0)} = -1;`);
     });
+    if (count) this.line(`${v}.count = ${re.groups};`);
     again.forEach((k, n) => this.line(`${v}.texts[${n}] = 0;`));
     return { av: this.av(i), rep: 'ref', code: '0u', hit: v };
   };
+  // where the parts of the text t are
+  B.madeParts = function (i, t, by) {
+    const { groups: { length: n }, again, count } = this.hit(i), v = 'v' + i.id, re = by.av.o.length ? regex(this, by, false, null, true) : null, part = t.slice, finds = re && !re.text;
+    const s = part ? part + '.s' : this.temp('u64', this.str(t)), at = `${n ? v + '.at' : '0'}, ${n}, ${count ? '-1' : n}`;
+    const text = finds ? RX_PARTS : PARTS;
+    if (!this.em.extra.some(x => x.text === text)) this.em.extra.push({ text });
+    this.line(`${v}.s = ${s};`);
+    if (n || count) this.line(`${count ? v + '.count = ' : ''}${finds ? `rx_parts(${re.fn}, ${s}, ${at})` : `cut_parts(${s}, ${part ? `${part}.at, ${part}.at + ${part}.n` : `0, SLEN(${s})`}, ${this.str(re ? re.text : by)}, ${at})`};`);
+    again.forEach((k, n) => this.line(`${v}.texts[${n}] = 0;`));
+    return { av: this.av(i), rep: 'ref', code: '0u', hit: v };
+  };
+  // cuts x and needs no text of its own for that
+  B.cutsIn = function (i, x) { return isSplit(i) && i.a[0] === x && textOnly(this.av(i.a[1])) && !!found(this, i); };
   // a call of matchAll whose matches are looked for one by one where they are used
   B.findsAll = function (i) {
     const av = this.av(i);
@@ -204,6 +278,7 @@ export default B => {
     if (i.op === 'getprop' && !named) {
       if (i.x === 'groups') return;
       if (i.x === 'input') return this.assign(i, { av: STRING, rep: 'box', code: v + '.s' });
+      if (i.x === 'length') return this.assign(i, { av: LENGTH, rep: 'i32', code: v + '.count' });
       const at = `${v}.at[${groups.indexOf(0) * 2}]`;
       return this.assign(i, { av: LENGTH, rep: 'i32', code: part ? `(${at} - ${v}.start)` : at });
     }

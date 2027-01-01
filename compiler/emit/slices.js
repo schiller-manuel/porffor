@@ -167,7 +167,7 @@ export default (B, E) => {
       case 'getprop': return i.x === 'length';
       case 'getelem': return i.a[0] === x && i.a[1] !== x && only(this.av(i.a[1]), NUM | NZ) && !this.isGeneral(i);
       case 'callm': {
-        if (LOOKS_FOR.test(i.x.key) && this.findsIn(i, x)) return true;
+        if (LOOKS_FOR.test(i.x.key) && this.findsIn(i, x) || this.cutsIn(i, x)) return true;
         if (i.a[0] !== x) return this.givesPart(i, x);
         if (i.a.includes(x, 1) || this.isGeneral(i)) return false;
         const text = /^(startsWith|endsWith|includes|indexOf)$/.test(i.x.key);
