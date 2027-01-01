@@ -71,8 +71,8 @@ export default B => {
     return g?.x.name === 'getiter' && isOdd(b, from) && isOpen(b.av(from), 'array') && !b.folded.has(g) && !b.folded.has(from) && !b.placed(g) && !b.placed(from) && !b.hitTaken(g) && !b.mixed(g) &&
       !b.link.ownArrayIterator() && !b.a.opens(b.v, g, b.av(from)) && g.uses.some(u => u.x.name === 'iterstep') ? g : null;
   };
-  // whether what i gives has to be a number for what comes after
-  const wants = (b, i, depth = 4) => isNumber(b.av(i)) || depth > 0 && i.uses.some(u => b.used.has(u) && (isCopy(u) ? (u.op === 'toprim' || u.x !== 'string') && wants(b, u, depth - 1) :
+  // whether what i gives has to be a number for what comes after. where the program asks for the type itself it expects others too
+  const wants = (b, i, depth = 4) => isNumber(b.av(i)) || depth > 0 && i.uses.some(u => b.used.has(u) && (isCopy(u) ? (u.op !== 'refine' || u.x !== 'string' && !isNumber(b.av(u))) && wants(b, u, depth - 1) :
     sums(b, u) || u.op === 'un' && u.x !== '!' || maths(b, u) || element(b, u) && u.a[1] === i && isKey(b.av(u.a[0]), b.av(i))));
   // whether i is one in the plain copy
   const numeric = (b, i) => {

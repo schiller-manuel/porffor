@@ -49,6 +49,8 @@ const sums = (c, i, seen) => {
 };
 const computed = (c, i, depth = 0) => depth < 5 && i.uses.some(u => {
   if (!c.vals[u.id]) return false;
+  // where the program asks for the type itself it expects others too, and knows it from there on
+  if (u.op === 'refine' && !mixed(c.vals[u.id])) return false;
   if (u.op === 'toprim' || u.op === 'refine') return computed(c, u, depth + 1);
   if (u.op === 'bin' && u.x === '+') return sums(c, u.a[u.a[0] === i ? 1 : 0], new Set([ i, u ]));
   // +x asks once and has a number from there on, an assumption asks as often
