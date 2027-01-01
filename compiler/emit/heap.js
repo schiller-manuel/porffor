@@ -23,8 +23,8 @@ export const PUSH_SUM = `static PORF_COLD void arr_push_sum(u32 a, i64 x) {
   LEN(a) = n + 1;
 }`;
 
-const few = (head, alloc, none = '') => `static inline ${head} {
-  const u32 cap = (size - 24) / (kind == EL4 || kind == ELREF ? 4 : 8), a = ${alloc}, e = a + 16;${none}
+const few = (head, alloc) => `static inline ${head} {
+  const u32 cap = (size - 24) / (kind == EL4 || kind == ELREF ? 4 : 8), a = ${alloc}, e = a + 16;
   SETCID(a, cid); LEN(a) = len; CAP(a) = cap; ELS(a) = e;
   M(Raw, e, 0) = ELS_TAG | INSIDE | kind | (kind == EL8 && !len ? INTS : 0);
   els_clear(e, kind, cap);
@@ -984,8 +984,8 @@ static u32 els_new(u32 kind, u32 cap) {
 }
 // with its elements in one block of that size
 ${few('u32 arr_few(u32 cid, u32 kind, u32 len, u32 size)', 'ALLOC(size)')}
-${few('u32 arr_left(u32 cid, u32 kind, u32 len, u32 size)', `alloc_left(size, ${TYPES.__porffor_typed})`, '\n  if (UNLIKELY(!a)) return 0;')}
-static NOINLINE u32 arr_large(u32 cid, u32 size, u32 kind, u32 len, u32 cap) {
+// size: more than four words when it has properties
+static NOINLINE u32 arr_far(u32 cid, u32 size, u32 kind, u32 len, u32 cap) {
   if (size == 16 && cap <= (kind == EL4 || kind == ELREF ? 32 : 16)) return arr_few(cid, kind, len, (24 + cap * (kind == EL4 || kind == ELREF ? 4 : 8) + 15) & ~15u);
   const u32 a = ALLOC(size);
   M(Raw, a, 0) = ELS_TAG | EL8; // so far nothing the collector has to look at
@@ -998,13 +998,35 @@ static NOINLINE u32 arr_large(u32 cid, u32 size, u32 kind, u32 len, u32 cap) {
 #endif
   return a;
 }
-// size: more than four words when it has properties. where the next block is there already this makes no calls
-static u32 arr_new(u32 cid, u32 size, u32 kind, u32 len, u32 cap) {
-  if (LIKELY(size == 16 && cap <= (kind == EL4 || kind == ELREF ? 32 : 16))) {
-    const u32 a = arr_left(cid, kind, len, (24 + cap * (kind == EL4 || kind == ELREF ? 4 : 8) + 15) & ~15u);
-    if (LIKELY(a)) return a;
+// for loops with few rounds: clang writes ways for many of them
+#ifdef __TINYC__
+#define ONE_BY_ONE(x) ((void)0)
+#else
+#define ONE_BY_ONE(x) __asm__("" : "+r"(x))
+#endif
+static inline __attribute__((always_inline)) u32 arr_small(u32 cid, u32 kind, u32 len, u32 cap) {
+  const u32 by = kind == EL4 || kind == ELREF ? 2 : 3, bytes = (24 + (cap << by) + 15) & ~15u, room = (bytes - 24) >> by;
+  const u32 a = LIKELY(cap <= 128u >> by) ? alloc_left(bytes, ${TYPES.__porffor_typed}) : 0, e = a + 16;
+  if (UNLIKELY(!a)) return arr_far(cid, 16, kind, len, cap);
+  SETCID(a, cid); LEN(a) = len; CAP(a) = room; ELS(a) = e;
+  M(Raw, e, 0) = ELS_TAG | INSIDE | kind; LEN(e) = room;
+  if (kind == ELREF || kind == ELBOX) {
+    const u64 x = kind == ELREF ? (u64)UNDEF << 32 | UNDEF : JV_UNDEFINED_BITS;
+    M(Raw8, a, 24) = x;
+    for (u32 at = a + 32, end = a + bytes; at < end; at += 16) { ONE_BY_ONE(at); M(Raw8, at, 0) = x; M(Raw8, at, 8) = x; }
   }
-  return arr_large(cid, size, kind, len, cap);
+  return a;
+}
+${Object.entries({ EL4: 'EL4', ELREF: 'ELREF', ELBOX: 'ELBOX', EL8: 'EL8', INTS: 'EL8 | INTS' }).map(([ name, kind ]) => `static NOINLINE u32 arr_new_${name}(u32 cid, u32 len, u32 cap) { return arr_small(cid, ${kind}, len, cap); }`).join('\n')}
+// kind: EL8 may have its mark that all are integers. without elements they are
+static inline __attribute__((always_inline)) u32 arr_new(u32 cid, u32 size, u32 kind, u32 len, u32 cap) {
+  if (size != 16) return arr_far(cid, size, kind, len, cap);
+  switch (kind) {
+    case EL4: return arr_new_EL4(cid, len, cap);
+    case ELREF: return arr_new_ELREF(cid, len, cap);
+    case ELBOX: return arr_new_ELBOX(cid, len, cap);
+    default: return kind & INTS || !len ? arr_new_INTS(cid, len, cap) : arr_new_EL8(cid, len, cap);
+  }
 }
 static void arr_clear(u32 a, u32 kind, u32 from, u32 to) {
   const u32 e = ELS(a);
