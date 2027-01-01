@@ -7597,6 +7597,7 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_ic_get(jsval o, i32 key, i32 slot) {
     const u32 known = porf_ic_ask(porf_jv_ptr(o), (u32)slot, &at);
     if (__builtin_expect(known >= PORF_IC_OWN, 1)) return porf_ic_own(porf_jv_ptr(o), at);
     if (known >= PORF_IC_ABSENT) return JV_UNDEFINED;
+    if (known >= PORF_IC_PROTO) return porf_ic_own(*(const u32*)(MEM + porf_jv_ptr(o) + 8u), at);
   }
   PORF_TAIL(porf_ic_get, porf_ic_miss(o, key, slot));
 }
@@ -7618,6 +7619,7 @@ ${st}PORF_LEAF jsval rare_porf_ic_get(jsval o, i32 key, i32 slot) {
     const u32 known = porf_ic_ask(porf_jv_ptr(o), (u32)slot, &at);
     if (__builtin_expect(known >= PORF_IC_OWN, 1)) return porf_ic_own(porf_jv_ptr(o), at);
     if (known >= PORF_IC_ABSENT) return JV_UNDEFINED;
+    if (known >= PORF_IC_PROTO) return porf_ic_own(*(const u32*)(MEM + porf_jv_ptr(o) + 8u), at);
     if (porf_ic_knows(porf_jv_ptr(o), key, slot, &v)) return v;
   } else if (porf_ic_knows_type(o, slot, &v)) return v;
   return porf_ic_rest(o, key, slot);
