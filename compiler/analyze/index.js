@@ -2698,7 +2698,7 @@ export class Analysis {
   refined(c, i, v) {
     const val = n => c.vals[i.a[n].id];
     if (i.x === 'index') return V.int(0, Math.min(this.read(this.lengths).hi, 2 ** 31 - 1) - 1);
-    if (i.x === 'own') return isBot(val(1)) ? BOT : V.withFlags(v, 0, c.nodes[i.a[1].id].own);
+    if (i.x === 'own') { const n = c.nodes[i.a[1].id]; return isBot(val(1)) ? BOT : n ? V.withFlags(v, 0, n.own) : v; }
     if (i.x === 'object') return V.withFlags(v, O, v.o);
     if (i.x === 'instanceof' || i.x === '!instanceof') {
       const f = val(1);
@@ -4155,23 +4155,24 @@ export class Analysis {
     }
     if (isBot(made)) return later;
     for (const x of made.o) this.asking(x);
-    return !(made.f & O) && made.o.length > 0 && made.o.every(x => {
+    return !(made.f & O) && made.o.every(x => {
       if (!isTyped(x) || x.gives) return false;
       const end = this.lookup(x, 'return');
       return !end.o.length && !(end.f & ~U);
     });
   }
   // what tells whether the loop i goes over such an object, null when it can't
-  tellsOwn(i) { return i.op === 'rt' && i.x.name === 'getiter' && i.a.length > 1 ? i.a[1] : null; }
+  tellsOwn(i) { return i.op === 'rt' && (i.x.name === 'getiter' ? i.a[1] : i.x.name === 'pushall' && i.a[2]) || null; }
   // what i goes over itself. an object is left out until it's known what it is
   overOf(c, i, v) {
     const is = this.tellsOwn(i), n = is && c.nodes[is.id];
     return n?.own && v.o.some(x => n.own.includes(x) || !n.of.includes(x)) ? V.withFlags(v, -1, v.o.filter(x => !n.own.includes(x) && n.of.includes(x))) : v;
   }
-  // the function is built again with the calls that going over such an object is
+  // the function is built again with the calls that going over such an object is. what a call spreads is a list then, also of a generator
   renews(c, i, v) {
-    const { node } = i.x, { part } = c.fn;
-    if (!node || i.a.length > 1 || this.frozen || !(part ? this.ssaOf(part) : c.ssa).kept || node._owns === undefined && !v.o.some(x => this.ownSteps(c, i, v, x))) return false;
+    const { part } = c.fn, rt = i.op === 'rt', node = rt ? i.x.node : i.x.node.arguments?.at(-1);
+    if (!node || this.tellsOwn(i) || this.frozen || !(part ? this.ssaOf(part) : c.ssa).kept) return false;
+    if (node._owns === undefined && !v.o.some(x => this.ownSteps(c, i, v, x, !rt)) && (rt || !this.opens(c, i, v))) return false;
     node._owns = this.ITERATOR;
     this.renewing.add(part ?? c.fn);
     return true;
@@ -4359,7 +4360,14 @@ export class Analysis {
       case 'revoke': return;
       case 'gap': if (v[1].o.some(x => x.holed)) for (const x of v[0].o) { x.holed = true; this.expose(x); } return;
       case 'pushhole': for (const x of v[0].o) this.loosen(x); return; // elements written as missing stay missing
-      case 'pushall': { const e = this.iterated(this.opens(c, i, v[1])?.av ?? v[1], undefined, c); for (const x of v[0].o) this.write(x.elem, e); return; }
+      case 'pushall': {
+        if (this.renews(c, i, v[1])) return;
+        const from = this.overOf(c, i, v[1]);
+        if (isBot(from)) return;
+        const e = this.iterated(this.opens(c, i, from)?.av ?? from, undefined, c);
+        for (const x of v[0].o) this.write(x.elem, e);
+        return;
+      }
       case 'restargs': {
         if (c.argc !== null || c.any) return V.ARGUMENTS;
         const cls = this.arrayAt(i.x.node);
@@ -5069,7 +5077,7 @@ export class Analysis {
   // what a call that spreads a list passes
   passed(c, i) {
     const at = LISTS[i.op], list = c.vals[i.a[at].id], first = i.a.slice(at + 1), lead = first.map(x => c.vals[x.id]), lits = first.map(litOf);
-    if (isBot(list) || lead.some(isBot)) return null;
+    if (isBot(list) || lead.some(isBot) || i.x.over && this.renews(c, i, list)) return null;
     const e = i.x.over ? this.iterated(list, undefined, c) : BOT;
     // going over it can need the object
     if (list.f === ARGS && (c.argc === null ? !c.any : c.fn.argsObject)) return null;

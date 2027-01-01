@@ -483,13 +483,14 @@ export default (fn, body, rootScope, g = null, keeps = () => false) => {
         return;
       }
       case 'ArrayPattern': {
-        const it = rt('getiter', [ v ]);
+        const own = p._owns ? opened(p, v) : null, it = rt('getiter', own ? [ v, own.is ] : [ v ], lib ? null : { node: p });
+        if (own) write(own.ended, constant(false));
         targets.push({ kind: 'iter', it, envs: envs.length });
         for (const [ at, x ] of p.elements.entries()) {
-          if (!x) rt('iternext', [ it ], { at });
-            else if (x.type === 'RestElement') {
-              place(x.argument, () => rt('iterrest', [ it ], { at }), binds);
-            } else place(x, () => rt('iternext', [ it ], { at }), binds);
+          const next = () => rt('iternext', [ it ], { at }), rest = () => rt('iterrest', [ it ], { at });
+          if (!x) own ? taken(own, next) : next();
+            else if (x.type === 'RestElement') place(x.argument, own ? () => taken(own, rest, x) : rest, binds);
+            else place(x, own ? () => taken(own, next) : next, binds);
         }
         targets.pop();
         if (p.elements.at(-1)?.type !== 'RestElement') rt('iterclose', [ it ]);
@@ -524,10 +525,10 @@ export default (fn, body, rootScope, g = null, keeps = () => false) => {
     if (n === -1) n = list.length;
     // what comes first is made before the array, so that has room for it
     const first = exprs(list.slice(0, n), true), from = n < list.length ? expr(list[n].argument) : null, arr = emit('array', first, node);
-    if (from) rt('pushall', [ arr, from ]);
+    if (from) pushAll(arr, from, list[n]);
     for (const x of list.slice(n + 1)) {
       if (!x) rt('pushhole', [ arr ]);
-        else if (x.type === 'SpreadElement') rt('pushall', [ arr, expr(x.argument) ]);
+        else if (x.type === 'SpreadElement') pushAll(arr, expr(x.argument), x);
         else rt('push', [ arr, expr(x) ]);
     }
     return arr;
@@ -537,6 +538,7 @@ export default (fn, body, rootScope, g = null, keeps = () => false) => {
     const n = list.findIndex(x => x.type === 'SpreadElement');
     if (lib || n !== list.length - 1) return { over: false, made: true, args: [ arrayOf(list, node) ] };
     const lead = exprs(list.slice(0, n));
+    if (list[n]._owns) return { over: false, made: true, args: [ arrayOf(list.slice(n), node), ...lead ] };
     return { over: !own, args: [ expr(list[n].argument), ...lead ] };
   };
 
@@ -1216,31 +1218,68 @@ export default (fn, body, rootScope, g = null, keeps = () => false) => {
   };
   // going over an object with an iterator of the program are the calls the language defines. is: whether it is one
   const opened = (node, o) => {
-    const calls = node._calls ??= Array.from({ length: 2 }, () => ({ type: 'CallExpression', callee: null, arguments: null })), it = {}, next = {}, own = block(), other = block(), both = block();
-    const is = rt('own', [ o ], { node });
+    const it = {}, next = {}, own = block(), other = block(), both = block(), is = rt('own', [ o ], { node });
     write(it, undef());
     write(next, undef());
     branch(is, own, other);
     start(own);
-    const x = object(emit('callm', [ emit('refine', [ o, is ], 'own') ], { key: node._owns, node: calls[0], first: null }), 'Result of the Symbol.iterator method is not an object');
-    write(it, x);
-    write(next, emit('getprop', [ x ], 'next'));
+    const x = begun(node, o, is);
+    write(it, x.it);
+    write(next, x.next);
     jump(both);
     start(other); jump(both);
     seal(both); start(both);
-    return { is, it: read(it), next: read(next), node: calls[1] };
+    return { ...x, is, it: read(it), next: read(next), ended: {} };
   };
   const object = (v, otherwise) => { rt('isobject', [ v ], { otherwise }); return emit('refine', [ v ], 'object'); };
-  // its next element, other: where those of others come from
-  const element = ({ is, it, next, node }, other, end) => {
-    const own = block(), done = block(), on = block();
-    branch(is, own, other);
-    start(own);
-    const x = object(emit('call', [ next, it ], { node }), 'Iterator result is not an object');
+  const begun = (node, o, is) => {
+    const calls = node._calls ??= Array.from({ length: 2 }, () => ({ type: 'CallExpression', callee: null, arguments: null }));
+    const it = object(emit('callm', [ emit('refine', [ o, is ], 'own') ], { key: node._owns, node: calls[0], first: null }), 'Result of the Symbol.iterator method is not an object');
+    return { it, next: emit('getprop', [ it ], 'next'), node: calls[1] };
+  };
+  const element = ({ it, next, node }, end) => {
+    const done = block(), on = block(), x = object(emit('call', [ next, it ], { node }), 'Iterator result is not an object');
     branch(emit('getprop', [ x ], 'done'), done, on);
     start(done); jump(end);
     start(on);
     return emit('getprop', [ x ], 'value');
+  };
+  const pushAll = (arr, v, node) => {
+    if (!node._owns) return rt('pushall', [ arr, v ], lib ? null : { node });
+    const own = block(), other = block(), end = block(), is = rt('own', [ v ], { node });
+    branch(is, own, other);
+    start(other); rt('pushall', [ arr, v, is ], { node }); jump(end);
+    start(own); pushEach(arr, begun(node, v, is), end);
+    seal(end); start(end);
+  };
+  const pushEach = (arr, own, end) => {
+    const head = block();
+    jump(head); start(head);
+    rt('push', [ arr, element(own, end) ]);
+    jump(head);
+    seal(head);
+  };
+  // what a pattern takes from it, other: from those of others, rest: where it takes all that is left
+  const taken = (own, other, rest = null) => {
+    const x = {}, mine = block(), others = block(), ended = block(), more = block(), none = block(), end = block();
+    branch(own.is, mine, others);
+    start(others); write(x, other()); jump(end);
+    start(mine);
+    const arr = rest && emit('array', [], rest);
+    branch(read(own.ended), ended, more);
+    start(ended); jump(none);
+    start(more);
+    if (rest) pushEach(arr, own, none); else {
+      const last = block();
+      write(x, element(own, last));
+      jump(end);
+      seal(last); start(last);
+      write(own.ended, constant(true));
+      jump(none);
+    }
+    seal(none); start(none); write(x, arr ?? undef()); jump(end);
+    seal(end); start(end);
+    return read(x);
   };
   const loopBody = (node, labels, cont, end) => {
     targets.push({ kind: 'loop', labels, cont, end });
@@ -1413,8 +1452,10 @@ export default (fn, body, rootScope, g = null, keeps = () => false) => {
           if (!wait) write(n, constant(0));
           jump(head); start(head);
           if (own) {
-            const other = block();
-            write(x, element(own, other, end));
+            const mine = block(), other = block();
+            branch(own.is, mine, other);
+            start(mine);
+            write(x, element(own, end));
             jump(both);
             start(other);
           }
@@ -1631,7 +1672,7 @@ export default (fn, body, rootScope, g = null, keeps = () => false) => {
   const ssa = finish(blocks, guards, read, unset);
   if (!lib && ssa.ops.has('bin')) exactly(ssa);
   if ((!lib || g) && ssa.ops.has('br') && (ssa.ops.has('getelem') || ssa.ops.has('getprop') || ssa.ops.has('getvar'))) rereads(ssa);
-  ssa.kept = !lib && ssa.instrs.some(i => i.op === 'rt' && i.x.name === 'getiter' && i.x.node) && keeps();
+  ssa.kept = !lib && ssa.instrs.some(i => i.op === 'rt' ? (i.x.name === 'getiter' || i.x.name === 'pushall') && i.x.node : i.x?.over) && keeps();
   // inline c looks at what its variables are given
   if (!lib && !ssa.ops.has('rawc')) {
     tests(fn);

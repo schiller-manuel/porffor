@@ -408,6 +408,8 @@ export default B => {
     let single = 0;
     for (const x of i.uses) if (x !== u && x.op === 'rt' && x.a[0] === i && x.x.name.startsWith('push')) {
       if (x.x.name !== 'pushall') { single++; continue; }
+      const own = this.a.tellsOwn(x);
+      if (own && constOf(this.av(own))?.v !== false) continue;
       const how = this.folded.has(x.a[1]) ? x.a[1].x.key : null, from = how ? x.a[1].a[0] : x.a[1];
       if (from.b === i.b ? ins.indexOf(from) < at : this.dominates(from.b, i.b)) parts.push(this.countOf(this.val(from), how));
     }
@@ -715,7 +717,7 @@ export default B => {
       case 'pushall': {
         const [ a, x ] = i.a, walked = this.folded.has(x);
         // the first makes room for all
-        return this.appendAll(i.id, v(0), walked ? this.receiver(x) : this.open(i, v(1)), walked ? x.x.key : null, a.a.length || i.b.ins[i.b.ins.indexOf(a) + 1] !== i ? 0 : this.roomOf(a, i));
+        return this.appendAll(i.id, v(0), walked ? this.receiver(x) : this.open(i, this.itself(i, v(1))), walked ? x.x.key : null, a.a.length || i.b.ins[i.b.ins.indexOf(a) + 1] !== i ? 0 : this.roomOf(a, i));
       }
       case 'restargs': return skip || this.c.argc !== null || this.c.any ? undefined : done(this.listGiven('rest', this.av(i)));
       case 'coercible': {

@@ -200,7 +200,7 @@ export default (Body, Emitter) => {
           const f = av(u.a[1]);
           return u.a[1] === x || f.f !== 0 || !f.o.every(y => y.kind === 'func' && !a.has(y, a.HAS_INSTANCE));
         }
-        case 'rt': return !onlyLooks(u) && !(a.tellsOwn(u) && isBot(av(u))) && !(u.x.name === 'ctorret' && u.a[0] !== x && !(av(u.a[0]).f & ~U) && !av(u.a[0]).o.length && of.get(u) === g);
+        case 'rt': return !onlyLooks(u) && !(u.x.name === 'getiter' && a.tellsOwn(u) && isBot(av(u))) && !(u.x.name === 'ctorret' && u.a[0] !== x && !(av(u.a[0]).f & ~U) && !av(u.a[0]).o.length && of.get(u) === g);
         case 'defprop': case 'defmethod': return of.get(u.a[1]) === g;
         case 'getprop': case 'setprop': return !!c.appends?.has(u) || of.get(u.a[1]) === g || !passes(u, g);
         case 'call': case 'callm': case 'new': case 'super': return !!c.appends?.has(u) || u.op !== 'callm' && u.a[0] === x || through(u) && u.a[0] === x || !passes(u, g);
