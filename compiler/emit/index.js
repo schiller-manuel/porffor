@@ -395,7 +395,7 @@ export class Emitter {
       if (has('newtarget') || has('super') || has('superspread')) slot(c.newt, '#n', 'newt');
       if (fn.usesThis || fn.kind === 'derived') slot(c.thisv, '#t', 'this');
       if (c.argcs) p.push({ name: '#argc', rep: 'i32', kind: 'argc' });
-      const n = fn.rest ?? c.args.length;
+      const n = c.argc === null ? fn.rest ?? c.args.length : c.args.length;
       for (let k = 0; k < n; k++) slot(c.args[k], '#a' + k, 'arg', k);
       if (fn.rest !== null && this.restOf(c)) p.push({ name: '#rest', rep: isTyped(this.restOf(c)) ? 'ref' : 'box', kind: 'rest' });
       if (c.all) p.push({ name: '#all', rep: 'box', kind: 'all' });
@@ -1555,7 +1555,7 @@ export class Body {
     return { ...o, av: withFlags(o.av, O | (o.av.f & NIL), o.av.o.filter(x => !isTyped(x) || this.a.owns(x, key))) };
   }
   restProp(i, o, key) {
-    if (o.av.f === ARGS && !o.av.o.length) return this.assign(i, this.c.argcs ? { av: LENGTH, rep: 'i32', code: 'targc' } : this.em.constV(this.c.argc));
+    if (o.av.f === ARGS && !o.av.o.length) return this.assign(i, this.c.argcs ? { av: LENGTH, rep: 'i32', code: 'targc' } : this.em.constV(this.c.list.length));
     const plain = !(o.av.f & O) && !o.av.o.length;
     const skip = !this.used.has(i) || this.known(i);
     if (plain && skip) return;
@@ -1811,14 +1811,20 @@ export class Body {
   }
   argument(i, k) {
     if (!this.used.has(i) || this.known(i)) return;
-    const n = this.c.argc, at = constOf(k.av);
-    const get = x => this.param('arg', this.c.args[x]);
-    if (at) return this.assign(i, at.v >= 0 && at.v < n ? get(+at.v) : this.em.constV(undefined));
-    const t = this.temp('i64', this.index(k));
-    this.line(`switch (${t}) {`);
-    for (let x = 0; x < n; x++) { this.line(`case ${x}: {`); this.assign(i, get(x)); this.line('break; }'); }
+    const at = constOf(k.av);
+    if (at) return this.assign(i, this.argAt(at.v));
+    this.anyArgAt(this.temp('i64', this.index(k)), v => this.assign(i, v), !this.sure(i));
+  }
+  // what the function was given at a place of its list
+  argAt(n) {
+    const s = typeof n === 'number' ? this.c.list[n] : undefined;
+    return s ? this.param('arg', s) : this.em.constV(undefined);
+  }
+  anyArgAt(at, done, past) {
+    this.line(`switch (${at}) {`);
+    this.c.list.forEach((s, n) => { this.line(`case ${n}: {`); done(this.param('arg', s)); this.line('break; }'); });
     this.line('default: {');
-    this.missing(i);
+    if (past) done(this.em.constV(undefined)); else this.line('__builtin_unreachable();');
     this.line('} }');
   }
   setelem(i) {
@@ -1974,21 +1980,21 @@ export class Body {
           return;
         }
       }
+      if (opts.list) return this.nativeList(i, x.native, fv, thisv, opts.list, done, opts.isNew);
       args = (args.length > takes(x.native) ? args.slice(0, takes(x.native)) : args);
-      const own = opts.list ? null : x.native === 'Function.prototype.bind' ? a.binderFor(this.c, i, thisv.av, args.map(x => x.av)) : a.library(this.c, i, x.native, thisv.av, args.map(x => x.av), !!opts.isNew);
+      const own = x.native === 'Function.prototype.bind' ? a.binderFor(this.c, i, thisv.av, args.map(x => x.av)) : a.library(this.c, i, x.native, thisv.av, args.map(x => x.av), !!opts.isNew);
       if (own) return this.callTarget(i, own, em.constV(undefined), thisv, args, done);
       if (x.native === 'Function.prototype.call') return this.callValue(i, thisv, args[0] ?? em.constV(undefined), args.slice(1), done);
       if (x.native === 'Function.prototype.apply') {
-        const list = args[1];
-        if (!list || list.av.f === ARGS && !this.c.argcs || !list.av.f && !list.av.o.length || !(list.av.f & ~NIL) && !list.av.o.length) return this.callValue(i, thisv, args[0] ?? em.constV(undefined), list ? this.spread(list, thisv.av) : [], done);
-        return this.callList(i, thisv, args[0], this.applied(list), done);
+        const self = args[0] ?? em.constV(undefined), list = args[1];
+        return !list || !(list.av.f & ~NIL) && !list.av.o.length ? this.callValue(i, thisv, self, [], done) : this.callList(i, thisv, self, this.applied(list), done);
       }
       return done(emitNative(this, i, x.native, thisv, args, !!opts.isNew));
     }
     if (x.kind !== 'func') { this.line(this.throwText('TypeError', 'value is not a function')); return; }
-    if (opts.list) args = this.spread(opts.list, objOf(x));
+    if (opts.list) args = this.spread(opts.list, x.fn);
     if (!opts.isNew && !opts.isSuper && x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) { this.line(this.throwText('TypeError', `Class constructor ${x.fn.jsName} cannot be invoked without 'new'`)); return; }
-    const t = this.versionOf(x, thisv, args, i);
+    const t = opts.list && !isTyped(x) && (this.c.general ?? this.c).nodes[i.id]?.blind ? a.cloneFor(x, ANY, 0, null, true) : this.versionOf(x, thisv, args, i, opts.list ? null : args.length);
     if (t.fn.async || t.fn.generator) return this.callCoroutine(t, fv, thisv, args, done, opts);
     if (this.often(i)) t.often = true;
     if (!t.sig) t.given = args.map(x => x.rep === 'box' && !this.wideCode(x.code));
@@ -2000,10 +2006,10 @@ export class Body {
         case 'env': return env();
         case 'self': return em.conv(fv, p.rep, p.slot?.av ?? null);
         case 'newt': return em.conv(opts.newt ?? em.constV(undefined), p.rep, p.slot?.av ?? null);
-        case 'argc': return !opts.list ? String(args.length) : opts.list.plain ? `PORF_ARR_LEN((u32)${opts.list.code})` : opts.list.av.f === ARGS ? this.c.argcs ? 'targc' : String(this.c.argc) : `(int)LEN(${em.conv(opts.list, 'ref')})`;
+        case 'argc': return String(args.length);
         case 'rest': {
           const to = sig.generic ? null : em.restOf(t);
-          return opts.list ? this.listFrom(to, opts.list, t.fn.rest) : this.restArray(to, args.slice(t.fn.rest));
+          return opts.list ? this.listFrom(to, t.all ? { ...opts.list, kept: true } : opts.list, t.fn.rest) : this.restArray(to, args.slice(t.fn.rest));
         }
         case 'all': return opts.list ? this.listFrom(null, opts.list, 0) : this.boxArray(args);
         case 'this': {
@@ -2043,19 +2049,18 @@ export class Body {
     this.split({ ...f, av: withFlags(f.av, 0, known) }, f => this.dispatch(f.av.o, f.code, c => ({ text: String(c.id), v: c }), c => this.callTarget(i, c, { ...f, av: objOf(c, c.single) }, thisv, args, done, opts)),
       f => this.callTarget(i, f.av.o[0], f, thisv, args, done, opts));
   }
-  spread(v, f) {
-    if (v?.plain) return this.a.manyArgs(f, ANY).map((e, k) => ({ av: e, rep: 'box', code: `porf_pack(${this.temp('jsval', `porf_arr_get((u32)${v.code}, ${k})`)})` }));
-    if (!v || !v.av.o.length && v.av.f !== ARGS) return [];
-    if (v.av.f === ARGS) return this.c.args.slice(0, this.c.argc).map(s => this.param('arg', s));
-    const arrays = this.arrays(v.av), g = this.layout.group(arrays[0].elem), rep = this.layout.repOf(g);
-    const any = arrays.reduce((r, x) => join(r, x.elem.av), BOT), e = join(any, UNDEF), out = [];
-    const n = this.a.manyArgs(f, e).length;
-    const arep = slotRep(e), code = this.em.conv(v, 'ref');
-    for (let k = 0; k < n; k++) {
-      const t = this.temp(CTYPE[arep], `LEN(${code}) > ${k} ? ${this.em.conv({ av: any, rep, code: `M(G${g.id}, ELS(${code}), ${8 + k * SIZE[rep]})` }, arep, e)} : ${this.em.conv(this.em.constV(undefined), arep, e)}`);
-      out.push({ av: e, rep: arep, code: t });
-    }
-    return out;
+  // what a function gets of a list with any length, those without a name only have their type
+  spread(list, fn) {
+    const { lead, given = lead } = list, n = +(fn.rest ?? fn.node.params.length);
+    return this.a.manyArgs(fn, given.map(x => x.av), list.e).map((av, k) => given[k] ?? (k < n ? this.nthOf(list, k - lead.length, av) : { av, rep: 'x', code: '' }));
+  }
+  nthOf(list, k, av) {
+    const { em } = this;
+    if (list.plain) return { av, rep: 'box', code: `porf_pack(${this.temp('jsval', `porf_arr_get((u32)${list.code}, ${k})`)})` };
+    if (list.av.f === ARGS) return this.argAt(k);
+    const arrays = this.arrays(list.av), g = this.layout.group(arrays[0].elem), rep = this.layout.repOf(g), to = slotRep(av);
+    const e = arrays.reduce((r, x) => join(r, x.elem.av), arrays[0].elem.av), none = em.conv(em.constV(undefined), to, av);
+    return { av, rep: to, code: isBot(e) ? none : this.temp(CTYPE[to], `LEN(${list.code}) > ${k} ? ${em.conv({ av: e, rep, code: `M(G${g.id}, ELS(${list.code}), ${8 + k * SIZE[rep]})` }, to, av)} : ${none}`) };
   }
 
   call(i) {
@@ -2130,16 +2135,16 @@ export class Body {
       this.callValue(i, v.f, { av, rep: 'ref', code: o.code }, args, done);
     });
   }
-  construct(i) {
-    const f = this.val(i.a[0]), args = this.args(i, 1);
+  construct(i, args = this.args(i, 1), opts = {}) {
+    const f = this.val(i.a[0]);
     const done = v => this.assign(i, v);
-    if (f.av.f & O || f.av.o.some(x => x.kind !== 'func' && x.kind !== 'native') || f.av.o.filter(x => !isTyped(x)).length > 1) return this.genericNew(i, f, args, done);
+    if (f.av.f & O || f.av.o.some(x => x.kind !== 'func' && x.kind !== 'native') || f.av.o.filter(x => !isTyped(x)).length > 1) return this.genericNew(i, f, args, done, opts);
     if (f.av.f) this.line(`if (UNLIKELY(${f.rep === 'ref' ? `${f.code} < 2` : f.rep === 'box' ? `!ISOBJECT(${f.code})` : '1'})) ${this.throwText('TypeError', 'value is not a constructor')}`);
     if (!f.av.o.length) return;
     const one = (x, f) => {
-      if (x.kind === 'native') return this.callTarget(i, x, f, this.em.constV(undefined), args, done, { isNew: true });
+      if (x.kind === 'native') return this.callTarget(i, x, f, this.em.constV(undefined), args, done, { ...opts, isNew: true });
       if (!x.fn.constructs) return this.line(this.throwText('TypeError', 'value is not a constructor'));
-      this.constructWith(i, x, f, args, done);
+      this.constructWith(i, x, f, args, done, opts);
     };
     this.split({ ...f, av: withFlags(f.av, 0) }, f => this.dispatch(f.av.o, f.code, c => ({ text: String(c.id), v: c }), x => one(x, { ...f, av: objOf(x, x.single) })), f => one(f.av.o[0], f));
   }

@@ -407,7 +407,7 @@ export default (fn, body, rootScope) => {
         for (const [ at, x ] of p.elements.entries()) {
           if (!x) rt('iternext', [ it ], { at });
             else if (x.type === 'RestElement') {
-              place(x.argument, () => rt('iterrest', [ it ]), binds);
+              place(x.argument, () => rt('iterrest', [ it ], { at }), binds);
             } else place(x, () => rt('iternext', [ it ], { at }), binds);
         }
         targets.pop();
@@ -450,6 +450,13 @@ export default (fn, body, rootScope) => {
         else rt('push', [ arr, expr(x) ]);
     }
     return arr;
+  };
+  // the list a call spreads and the arguments before it. over: when the call has to iterate it
+  const spreadOf = (list, node, own = false) => {
+    const n = list.findIndex(x => x.type === 'SpreadElement');
+    if (lib || n !== list.length - 1) return { over: false, args: [ arrayOf(list, node) ] };
+    const lead = exprs(list.slice(0, n));
+    return { over: !own, args: [ expr(list[n].argument), ...lead ] };
   };
 
   const klass = (node, name) => {
@@ -534,8 +541,9 @@ export default (fn, body, rootScope) => {
     const parent = rt('protoget', [ readBinding(_class) ]);
     const target = nt ? readBinding(nt) : emit('newtarget');
     // super() in an arrow function has no object yet
+    const list = !nt && spreads(node.arguments) ? spreadOf(node.arguments, node, node._whole) : null;
     const self = nt ? emit('callm', [ emit('global', [], 'Reflect'), parent, arrayOf(node.arguments, node), target ], { key: 'construct', node }) :
-      spreads(node.arguments) ? emit('superspread', [ parent, target, node._whole ? expr(node.arguments[0].argument) : arrayOf(node.arguments, node) ], node) : emit('super', [ parent, target, ...exprs(node.arguments) ], node);
+      list ? emit('superspread', [ parent, target, ...list.args ], { node, over: list.over }) : emit('super', [ parent, target, ...exprs(node.arguments) ], node);
     rt('thisonce', [ readBinding(_this) ]);
     writeBinding(_this, self);
     if (cls._fieldsBinding) emit('call', [ readBinding(cls._fieldsBinding), self ], { node: cls._fields });
@@ -550,7 +558,11 @@ export default (fn, body, rootScope) => {
   const internal = (node, c) => {
     if (!isIntrinsic(c)) return null;
     const path = c.type === 'MemberExpression' ? pathOf(c) : c.name.slice(10).replace('_', '.'), args = node.arguments;
-    if (spreads(args)) return path === 'callThis' ? emit('callspread', [ expr(args[0]), expr(args[1]), arrayOf(args.slice(2), node) ], { node }) : null;
+    if (spreads(args)) {
+      if (path !== 'callThis') return null;
+      const f = expr(args[0]), self = expr(args[1]), list = spreadOf(args.slice(2), node, true);
+      return emit('callspread', [ f, self, ...list.args ], { node, over: list.over });
+    }
     if (c.type !== 'MemberExpression' && !isBuiltin(path)) return null;
     if (path === 'callThis' || path === 'invoke') return emit('call', exprs(args), { node });
     if (path === 'get') return emit('intrinsic', [ expr(args[0]) ], { path, key: args[1].value });
@@ -876,12 +888,12 @@ export default (fn, body, rootScope) => {
         }
         const [ f, thisv ] = callee(c);
         optional(node, f);
-        if (spread) return emit('callspread', [ f, thisv, arrayOf(node.arguments, node) ], { node });
+        if (spread) { const list = spreadOf(node.arguments, node); return emit('callspread', [ f, thisv, ...list.args ], { node, over: list.over }); }
         return comes(emit('call', [ f, thisv, ...exprs(node.arguments) ], { node }), node);
       }
       case 'NewExpression': {
         const f = expr(node.callee);
-        if (spreads(node.arguments)) return emit('newspread', [ f, arrayOf(node.arguments, node) ], { node });
+        if (spreads(node.arguments)) { const list = spreadOf(node.arguments, node); return emit('newspread', [ f, ...list.args ], { node, over: list.over }); }
         return emit('new', [ f, ...exprs(node.arguments) ], { node });
       }
       case 'MetaProperty':

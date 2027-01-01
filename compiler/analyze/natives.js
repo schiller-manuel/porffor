@@ -307,6 +307,14 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
   for (const [ name, f ] of all) heap[name] = f;
 }
 for (const x of ERRORS) heap[x] = (a, c, i, t, args) => effects(a, c, i, x, t, args);
+// of a list, others are left to the library
+for (const x in V.ELEMENTS) heap[x] = (a, c, i, t, args, isNew) => {
+  if (!isNew || args.length !== 1 || args[0].f || !args[0].o.length || args[0].o.some(y => y.kind !== 'array')) bail();
+  const e = elems(a, args[0]);
+  if (e.f & (O | BIG | SYM) || e.o.length || a.above.length) bail();
+  if (x[0] === 'F') a.sees();
+  return objOf(a.host(x));
+};
 
 export const hintOf = (name, k) => /^Number\.is/.test(name) ? null : k > 0 && /^(String|Array)\.prototype\.(indexOf|lastIndexOf|includes|startsWith|endsWith|fill)$/.test(name) ? 'number' : /^Math\.|^Number|charCodeAt|charAt|substr|String.prototype.slice|isNaN|isFinite|fromCharCode|^Date\.(UTC|prototype\.set)/.test(name) ? 'number' :
   /^Array\.prototype\.(slice|splice|flat|with|at)$/.test(name) && k < (/slice?$/.test(name) ? 2 : 1) ? 'number' : name === 'Array.prototype.join' && k === 0 ||
@@ -358,7 +366,7 @@ export const generalCall = (a, c, i, name, thisv, args, isNew) => {
   if (!isNew && name === 'Function.prototype.call') return a.callBack(thisv, args[0] ?? UNDEF, args.slice(1));
   if (!isNew) reparents(a, name, args);
   const known = !isNew && name === 'Function.prototype.apply' ? a.applyBack(c, i, thisv, args[0] ?? UNDEF, args[1] ?? UNDEF) : !isNew && name === 'Reflect.apply' && args.length > 2 ? a.applyBack(c, i, ...args) :
-    !isNew || name === 'RegExp' || name === 'Array' || name === 'Promise' || ERRORS.includes(name) ? (isNew ? null : holding(a, c, i, name, thisv, args)) ?? effects(a, c, i, name, thisv, args, isNew) : null;
+    !isNew || name === 'RegExp' || name === 'Array' || name === 'Promise' || name in V.ELEMENTS || ERRORS.includes(name) ? (isNew ? null : holding(a, c, i, name, thisv, args)) ?? effects(a, c, i, name, thisv, args, isNew) : null;
   if (known) return known;
   a.callUnknown(STATIC.test(name) ? args : [ thisv, ...args ]);
   if (/^(Object\.(defineProperty|fromEntries)|Reflect\.(defineProperty|set)|Proxy)$/.test(name)) a.renamed(args.length > 1 && name !== 'Proxy' ? args[1] : STRING, args[2] ?? ANY);

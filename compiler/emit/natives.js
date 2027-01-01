@@ -1,4 +1,4 @@
-import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, LENGTH, TIME, join, constOf, isBot, isTyped, int, withFlags, objOf } from '../analyze/value.js';
+import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, LENGTH, TIME, ELEMENTS, join, constOf, isBot, isTyped, int, withFlags, objOf } from '../analyze/value.js';
 import { hintOf, turns, regexOf, isDate } from '../analyze/natives.js';
 import { valueRep, SIZE, CTYPE } from './layout.js';
 import { KIND } from './index.js';
@@ -529,9 +529,21 @@ table.Date = (b, i, t, args, isNew) => {
 };
 for (const [ x, f ] of [ [ 'String.prototype.toString', S ], [ 'String.prototype.valueOf', S ], [ 'Number.prototype.valueOf', I | D | NAN | NZ ], [ 'Boolean.prototype.valueOf', T | F ] ]) table[x] = (b, i, t) => t.av.o.length || t.av.f & ~f ? none() : t;
 for (const x of [ 'error', 'warn', 'info', 'debug' ]) table['console.' + x] = table['console.log'];
+// made by the library, filled here
+for (const x in ELEMENTS) table[x] = (b, i, t, [ list ]) => {
+  const a = arr(b, list), { c, size } = ELEMENTS[x], n = b.temp('u32', `LEN(${a.code})`), k = 'x' + b.temps++;
+  let r = b.em.constV(undefined);
+  b.genericNative(i, x, r, [ i32(n) ], true, v => { r = box(v.av, b.temp('u64', b.em.conv(v, 'box'))); });
+  if (r.rep !== 'box') return r;
+  const from = b.temp('u32', `ELS(${a.code})`), to = b.temp('u32', `BUFELS((u32)${r.code})`);
+  b.line(`for (u32 ${k} = 0; ${k} < ${n}; ${k}++) {`);
+  b.line(`M(El_${c}, ${to}, (i64)${k} * ${size}) = ${b.stored(x, { av: a.elem, rep: a.rep, code: `M(${b.em.struct(a.slot)}, ${from}, 8 + (i64)${k} * ${SIZE[a.rep]})` })};`);
+  b.line('}');
+  return r;
+};
 
 export const emitNative = (b, i, name, thisv, args, isNew) => {
-  const f = b.isGeneral(i) && !b.converting || name.startsWith('String.prototype.') && b.odd(thisv) || isNew && !/^(Array|Object|Date)$/.test(name) ? null : table[name];
+  const f = b.isGeneral(i) && !b.converting || name.startsWith('String.prototype.') && b.odd(thisv) || isNew && !/^(Array|Object|Date)$/.test(name) && !(name in ELEMENTS) ? null : table[name];
   const mapped = f ? args.map((x, k) => (x.av.o.length || x.av.f & O) && hintOf(name, k) ? b.primitive(i, x, hintOf(name, k)) : x) : args;
   if (mapped.some(x => isBot(x.av))) { b.line('__builtin_unreachable();'); return b.em.constV(undefined); }
   if (f) {

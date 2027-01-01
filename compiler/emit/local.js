@@ -25,8 +25,8 @@ export default (Body, Emitter) => {
   const sizeOf = av => Math.max(...av.o.map(c => c.size));
   const lends = (l, t, k) => l.takes && (k === OUT ? l.gives === OUT : !l.keeps.has(k) && (k === 'this' || l.plain && k < (t.fn.rest ?? Infinity)));
   // the version of x a call goes to
-  const version = (a, x, thisv, args) => {
-    try { return a.cloneFor(x, thisv, args.length, args.map(y => y.lit ?? null), false, args.map(y => y.av)); } catch (e) {
+  const version = (a, x, thisv, args, argc = args.length) => {
+    try { return a.cloneFor(x, thisv, argc, args.map(y => y.lit ?? null), false, args.map(y => y.av)); } catch (e) {
       if (!(e instanceof NoClone)) throw e;
       return null;
     }
@@ -42,7 +42,7 @@ export default (Body, Emitter) => {
     const read = (i, seen = new Set()) => !seen.has(i) && !!seen.add(i) && uses(i).some(u => u.op !== 'phi' || read(u, seen));
 
     // the versions u calls, null when something else can be called
-    const list = n => u => u.a.slice(n).map(x => ({ av: av(x), lit: litOf(x) })), own = () => c.args.slice(0, c.argc).map(s => ({ av: s.av }));
+    const list = n => u => u.a.slice(n).map(x => ({ av: av(x), lit: litOf(x) })), own = () => c.list.map(s => ({ av: s.av }));
     const isArguments = x => av(x).f === ARGS && !av(x).o.length;
     const through = u => u.op === 'callm' && (u.x.key === 'call' || u.x.key === 'apply') && u.a.length > 1 && !av(u.a[0]).f && av(u.a[0]).o.every(x => {
       const { f, o } = x.kind === 'func' ? a.lookup(x, u.x.key) : ANY;
@@ -54,7 +54,7 @@ export default (Body, Emitter) => {
       const to = (f, thisv, args) => !a.callsAny(f) && f.o.every(x => {
         if (x.kind !== 'func') return false;
         if (isNew ? !x.fn.constructs : x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) return !isNew;
-        const t = version(a, x, thisv, args);
+        const t = args.of ? version(a, x, thisv, args.of(x.fn), null) : version(a, x, thisv, args);
         if (t) all.push(t);
         return t !== null;
       });
@@ -85,7 +85,10 @@ export default (Body, Emitter) => {
             return cls !== null && isTyped(cls) && to(o, objOf(cls), list(1)(u));
           }
           case 'super': return to(o, withFlags(c.thisv.av, 0), list(2)(u));
-          case 'superspread': return isArguments(u.a[2]) && to(o, withFlags(c.thisv.av, 0), own());
+          case 'superspread': {
+            const l = a.passed(c, u), given = ({ args, lits }) => args.map((av, n) => ({ av, lit: lits[n] }));
+            return l !== null && to(o, withFlags(c.thisv.av, 0), l.of ? { of: fn => given(l.of(fn)) } : given(l));
+          }
         }
         return false;
       };
@@ -120,7 +123,7 @@ export default (Body, Emitter) => {
       if (keys.has(key)) add(keys.get(key), i); else keys.set(key, start(i, key));
       if (!ok) kept.add(keys.get(key));
     };
-    const some = !c.all && !instrs.some(i => av(i)?.f & ARGS);
+    const some = !c.all && !(fn.usesArguments && instrs.some(i => av(i)?.f & ARGS));
     for (const i of instrs) {
       const v = av(i), [ x ] = i.a;
       if (!v?.o?.length) continue;
@@ -267,12 +270,12 @@ export default (Body, Emitter) => {
     const h = this.homes?.get(i);
     return h && h.root === i && (i.op === 'call' || i.op === 'callm' || i.op === 'getprop') ? h.code : null;
   };
-  B.versionOf = function (x, thisv, args, i) {
+  B.versionOf = function (x, thisv, args, i, argc = args.length) {
     const keys = [ ...localOf(thisv) ? [ 'this' ] : [], ...args.flatMap((y, n) => localOf(y) ? [ n ] : []), ...this.placeFor(i) ? [ OUT ] : [] ];
-    if (!keys.length) return this.a.cloneFor(x, thisv.av, args.length, args.map(y => y.lit ?? null), false, args.map(y => y.av));
+    if (!keys.length) return this.a.cloneFor(x, thisv.av, argc, args.map(y => y.lit ?? null), false, args.map(y => y.av));
     // what the fast version knows better can't matter here
     const { vals } = this.c.whole ?? this.c, av = y => y.i ? vals[y.i.id] : y.av;
-    return this.em.lent(this.a.cloneFor(x, av(thisv), args.length, args.map(y => y.lit ?? null), false, args.map(av)), keys);
+    return this.em.lent(this.a.cloneFor(x, av(thisv), argc, args.map(y => y.lit ?? null), false, args.map(av)), keys);
   };
 
   B.makeLocal = function (home, cls) {
