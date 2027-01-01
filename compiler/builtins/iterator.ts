@@ -11,6 +11,7 @@ export const Iterator = function (): object {
 
 export const __Porffor_iterator_direct = (obj: any): any[] => {
   if (!Porffor.object.isObject(obj)) throw new TypeError('Iterator is not an object');
+  if (Porffor.type(obj) == Porffor.TYPES.__porffor_generator) if (__Porffor_generator_isPlain(obj)) return __Porffor_iterator_inPlaceRecord(obj, 0);
   return __Porffor_iterator_new(obj, obj.next, 1);
 };
 

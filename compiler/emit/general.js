@@ -373,7 +373,7 @@ export default (Body, Emitter, typeOfAV) => {
   E.written = function (name, source) { this.link.write(name, source); return name; };
   const T = x => `Porffor.TYPES.${x}`;
   // tests whether an object has nothing of its own, so that all it has is the language's
-  const bare = (owner, type, o) => owner === 'Array' || TYPED_ARRAYS.includes(type) ? `Porffor.IR.loadI32(${o}, 12) == 0` : `__Porffor_object_hasUnderlying(${o}) == 0`;
+  const bare = (owner, type, o) => owner === 'Array' || TYPED_ARRAYS.includes(type) ? `Porffor.IR.loadI32(${o}, 12) == 0` : /Generator$/.test(owner) ? `__Porffor_generator_isPlain(${o})` : `__Porffor_object_hasUnderlying(${o}) == 0`;
   B.getter = function (k, gets) {
     const cases = gets.map(x => [ typesOf(ownerOf(x)), x ]).filter(x => x[0].length), fronted = this.fronted(k);
     return this.em.written(`__Porffor_get_${k}${fronted ? '_bare' : ''}`, `(o: any): any => {

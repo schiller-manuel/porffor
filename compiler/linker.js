@@ -405,6 +405,9 @@ export class Linker {
     if (kind === 'hasType') return name === 'typedarray' ? TYPED_ARRAY_TYPES.some(t => this.types.has(t)) : this.types.has(/^\d/.test(name) ? +name : TYPES[name]);
     if (kind === 'hasKey') return this.definesKey(name);
     if (kind === 'plainDates') return this.emitter.a.plainDates();
+    // whether the program can change what generators inherit, and whether also what all of them do
+    if (kind === 'steered') return this.emitter.a.steered || this.emitter.a.reached;
+    if (kind === 'reached') return this.emitter.a.reached;
     if (kind === 'blandTexts') return this.emitter.a.bland;
     // whether something can be in front of the getters for the sizes of typed arrays, or in their place
     if (kind === 'sizes') return [ 'length', 'byteLength', 'byteOffset', 'buffer' ].some(x => this.emitter.a.fronted(x) > (name === 'hidden' ? 0 : 1));

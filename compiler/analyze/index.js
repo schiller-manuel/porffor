@@ -136,6 +136,7 @@ export class EnvD {
 
 const KINDS = { __proto__: null, array: 'Array', func: 'Function', native: 'Function', regexp: 'RegExp', error: 'Error' };
 const ABOVE = new Set([ '__proto__', 'constructor', 'Iterator' ]), GET_PROTOTYPE = /^(Object|Reflect)\.getPrototypeOf$/;
+const DEFINES = /^(Object\.(defineProperty|defineProperties|assign)|Reflect\.(defineProperty|set))$/;
 // what can give objects other prototypes, also by giving the setter of __proto__
 const MOVES = /^((Object|Reflect)\.(setPrototypeOf|set|getOwnPropertyDescriptors?)|Object\.prototype\.__lookupSetter__)$/;
 export const LOOKS = /^(Object|Reflect)\.(create|getPrototypeOf|hasOwn|has|getOwnProperty\w*|ownKeys|keys|is\w*)$|^Object\.prototype\.[a-z]\w*$/;
@@ -509,6 +510,7 @@ export class Analysis {
     this.answered = false; // see answersAll
     this.reached = false; // see checkTouched
     this.walkers = new Set(); // instructions that count on untouched
+    this.steered = false; // see checkGenerators
     this.instances = new Slot('instances'); // unknown functions are asked for theirs
     this.bland = false; // objects with a layout are in arrays the library makes text of, see bland in effects.js
     this.fnNames = new Slot('fn[name]'); // some function nothing is known of got another name or length
@@ -1397,6 +1399,23 @@ export class Analysis {
     this.reached = this.asksAbove();
     if (this.reached) for (const n of this.walkers) this.push(n);
   }
+  // generators inherit from the prototype of their function: where the program can put another next there they are asked for it
+  checkGenerators() {
+    const all = [ ...new Set(this.clones.values()) ], made = c => this.byKey.get('host generator ' + c.id), open = all.filter(c => c.cls && c.fn.generator && !(this.steered && (c.fn.async || made(c)?.leaked)));
+    if (!open.length) return;
+    this.now = null;
+    const defines = f => f.o.some(x => DEFINES.test(x.native));
+    for (const c of all) for (const i of c.ssa.protos ??= c.ssa.instrs.filter(i => i.op === 'call' || i.op === 'callm' || i.op === 'getelem' || i.op === 'setelem' || (i.op === 'getprop' || i.op === 'setprop') && i.x === 'prototype')) {
+      if (!c.reach[i.b.id]) continue;
+      const calls = i.op.startsWith('call'), x = i.a[calls ? i.op === 'call' ? 2 : 1 : 0];
+      if (!x) continue;
+      const o = c.vals[x.id], named = i.x === 'prototype', some = open.filter(({ cls }) => o.o.includes(cls) || named && o.f & O && cls.leaked);
+      if (!some.length) continue;
+      if (calls ? !defines(i.op === 'call' ? c.vals[i.a[0].id] : c.vals[i.a[0].id].o.reduce((r, x) => join(r, this.lookup(x, i.x.key)), BOT)) : !named && !V.canBe(V.keyFacts(c.vals[i.a[1].id]), 'prototype') || i.op.startsWith('get') && !this.changes(c, i)) continue;
+      this.steered = true;
+      for (const c of some) { const g = made(c); if (g) this.escape(objOf(g)); }
+    }
+  }
   asksAbove() {
     if ([ 'Object', 'Reflect' ].some(x => this.byObj.get(this.realm.functions.get(x + '.getPrototypeOf'))?.leaked)) return true;
     for (const c of new Set(this.clones.values())) for (const i of c.ssa.asks ??= c.ssa.instrs.filter(i => i.op === 'call' || i.op === 'callm' || i.op === 'getprop' && ABOVE.has(i.x) || i.op === 'global' && ABOVE.has(i.x.name ?? i.x)))
@@ -1978,6 +1997,7 @@ export class Analysis {
       const n = this.loosenings;
       this.checkLayouts();
       this.checkTouched();
+      this.checkGenerators();
       this.checkUnsets();
       if (!this.work.length && n === this.loosenings) return;
     }
@@ -3634,6 +3654,7 @@ export class Analysis {
         r = this.anything();
         return;
       }
+      if (p.kind === 'func' && p.fn?.generator && V.canBe(facts, 'prototype')) { this.loosen(p); r = this.anything(); return; }
       this.alters(p, null, k);
       if (p.kind === 'array') r = join(r, join(join(this.read(p.elem), this.read(p.extra)), V.canBe(facts, 'length') ? this.read(this.lengths) : BOT));
         else if (p.extra) r = join(r, this.read(p.extra));
