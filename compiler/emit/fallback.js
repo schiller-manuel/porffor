@@ -652,6 +652,11 @@ export default (Body, Emitter) => {
     const k = 'x' + this.temps++, end = () => this.line('}');
     if (list.av.f === ARGS) {
       first.forEach(f);
+      if (this.c.any) {
+        this.line(`for (int ${k} = ${from + +(this.c.fn.rest ?? 0)}; ${k} < targc; ${k}++) {`);
+        f({ av: this.c.list[0].av, rep: 'box', code: `targv[${k}]` });
+        return end();
+      }
       // only the version for any number has to ask
       return this.c.list.forEach((s, n) => {
         if (n < from) return;
@@ -672,9 +677,11 @@ export default (Body, Emitter) => {
     const { lead = [] } = list, typed = cls && isTyped(cls), first = lead.slice(from), given = first.length;
     if (list.plain && !list.kept && !from && !lead.length && !typed) return list.code;
     from = Math.max(from - lead.length, 0);
-    if (list.av.f === ARGS) first.push(...this.c.list.slice(from).map(s => this.param('arg', s)));
+    const own = list.av.f === ARGS, { any } = this.c;
+    if (own && any && !given) return this.listMade(typed ? cls : null, null, from + +(this.c.fn.rest ?? 0)).code;
+    if (own && !any) first.push(...this.c.list.slice(from).map(s => this.param('arg', s)));
     const to = typed ? { av: objOf(cls), rep: 'ref', code: this.temp('u32', this.typedArray(cls, first)) } : { av: OBJECT, rep: 'box', code: this.temp('u64', this.boxArray(first)) };
-    if (list.av.f === ARGS) {
+    if (own && !any) {
       if (this.c.argcs) this.line(`${typed ? `LEN(${to.code})` : `*(i32*)(MEM + (u32)${to.code})`} = ${given ? given + ' + ' : ''}(targc > ${from} ? targc - ${from} : 0);`);
       return to.code;
     }
@@ -698,7 +705,7 @@ export default (Body, Emitter) => {
   // of what the caller has, without the first ones
   B.listMade = function (cls, av, from) {
     const n = this.temp('u32', from ? `targc > ${from} ? (u32)targc - ${from} : 0` : '(u32)targc'), at = from ? `targv + ${from}` : 'targv';
-    if (!isTyped(cls)) return { av, rep: 'box', code: `(${ARRAY_B} | ${this.temp('u32', `porf_arr_of(${n}, (const jsval*)(${at}))`)})` };
+    if (!cls || !isTyped(cls)) return { av, rep: 'box', code: `(${ARRAY_B} | ${this.temp('u32', `porf_arr_of(${n}, (const jsval*)(${at}))`)})` };
     const a = this.typedArray(cls, [], n), k = 'x' + this.temps++, g = this.layout.group(cls.elem), rep = this.layout.repOf(g), from_ = from ? `${k} + ${from}` : k;
     if (rep !== 'box') {
       this.line(`for (u32 ${k} = 0; ${k} < ${n}; ${k}++) {`);

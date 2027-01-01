@@ -1826,7 +1826,7 @@ export class Body {
     return { ...o, av: withFlags(o.av, O | (o.av.f & NIL), o.av.o.filter(x => !isTyped(x) || this.a.owns(x, key))) };
   }
   restProp(i, o, key) {
-    if (o.av.f === ARGS && !o.av.o.length) return this.assign(i, this.c.argcs ? { av: LENGTH, rep: 'i32', code: 'targc' } : this.em.constV(this.c.list.length));
+    if (o.av.f === ARGS && !o.av.o.length) return this.assign(i, this.c.argcs ? { av: LENGTH, rep: 'i32', code: this.argCount() } : this.em.constV(this.c.list.length));
     const plain = !(o.av.f & O) && !o.av.o.length;
     const skip = !this.used.has(i) || this.known(i);
     if (plain && skip) return;
@@ -2119,12 +2119,31 @@ export class Body {
     if (at) return this.assign(i, this.argAt(at.v));
     this.anyArgAt(this.temp('i64', this.index(k)), v => this.assign(i, v), !this.sure(i));
   }
+  // how many the list has that isn't made
+  argCount() {
+    const { c } = this, from = +(c.fn.rest ?? 0);
+    return !c.argcs ? String(c.list.length) : from && c.any ? `(targc > ${from} ? targc - ${from} : 0)` : 'targc';
+  }
   // what the function was given at a place of its list
   argAt(n) {
-    const s = typeof n === 'number' ? this.c.list[n] : undefined;
+    const { c } = this;
+    if (c.any && Number.isInteger(n) && n >= 0 && n < 2 ** 30) {
+      const k = n + +(c.fn.rest ?? 0);
+      return { av: join(c.list[0].av, UNDEF), rep: 'box', code: `(targc > ${k} ? targv[${k}] : JV_UNDEFINED_BITS)` };
+    }
+    const s = typeof n === 'number' && !c.any ? c.list[n] : undefined;
     return s ? this.param('arg', s) : this.em.constV(undefined);
   }
   anyArgAt(at, done, past) {
+    if (this.c.any) {
+      const from = +(this.c.fn.rest ?? 0), v = { av: this.c.list[0].av, rep: 'box', code: `targv[${at}${from ? ` + ${from}` : ''}]` };
+      if (!past) return done(v);
+      this.line(`if ((u64)${at} < (u64)${this.argCount()}) {`);
+      done(v);
+      this.line('} else {');
+      done(this.em.constV(undefined));
+      return this.line('}');
+    }
     this.line(`switch (${at}) {`);
     this.c.list.forEach((s, n) => { this.line(`case ${n}: {`); done(this.param('arg', s)); this.line('break; }'); });
     this.line('default: {');
@@ -2384,7 +2403,7 @@ export class Body {
   nthOf(list, k, av) {
     const { em } = this;
     if (list.plain) return { av, rep: 'box', code: `porf_pack(${this.temp('jsval', `porf_arr_get((u32)${list.code}, ${k})`)})` };
-    if (list.av.f === ARGS) return this.argAt(k);
+    if (list.av.f === ARGS) { const v = this.argAt(k); return this.c.any ? { ...v, code: this.temp('u64', v.code) } : v; }
     const arrays = this.arrays(list.av), g = this.layout.group(arrays[0].elem), rep = this.layout.repOf(g), to = slotRep(av);
     const e = arrays.reduce((r, x) => join(r, x.elem.av), arrays[0].elem.av), none = em.conv(em.constV(undefined), to, av);
     return { av, rep: to, code: isBot(e) ? none : this.temp(CTYPE[to], `LEN(${list.code}) > ${k} ? ${em.conv({ av: e, rep, code: `M(G${g.id}, ELS(${list.code}), ${8 + k * SIZE[rep]})` }, to, av)} : ${none}`) };
@@ -2708,7 +2727,7 @@ export class Body {
       case 'self': return this.assign(i, this.param('self', this.c.self));
       case 'asks': return this.assign(i, { av: this.av(i), rep: 'b', code: `(${this.as(i.a[0], 'box')} == NULL_B)` });
       case 'newtarget': return this.assign(i, this.c.sig.params.some(p => p.kind === 'newt') ? this.param('newt', this.c.newt) : em.constV(undefined));
-      case 'arguments': if (this.c.all) this.assign(i, this.listGiven('all', this.av(i))); return;
+      case 'arguments': if (this.c.all && !this.c.any) this.assign(i, this.listGiven('all', this.av(i))); return;
       case 'tdz': {
         const v = this.val(i.a[0]);
         if (v.av.f & TDZ && i.x !== null) {

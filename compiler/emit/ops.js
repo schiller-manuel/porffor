@@ -359,7 +359,7 @@ export default B => {
   // at most how many there are to go over, 0 when only that tells
   const count = (b, kind, type) => kind === 0 ? `LEN((u32)${b})` : kind < 3 ? `SLEN(${b})` : type in ELEMENTS ? `(BUFLEN((u32)${b}) > 0 ? BUFLEN((u32)${b}) : 0)` : `(PORF_ARR_LEN(*(u32*)(MEM + (u32)${b})) - *(i32*)(MEM + (u32)${b} + 16))`;
   B.countOf = function (v, how) {
-    if (v.av.f === ARGS) return this.c.argcs ? 'targc' : String(this.c.list.length);
+    if (v.av.f === ARGS) return this.argCount();
     if (v.i && this.placed(v.i) || v.av.o.some(x => isTyped(x) && x.kind !== 'array')) return '0';
     const k = this.kindsOf(v.av, how), only = sole(k), b = only ? this.em.conv(v, 'box') : this.temp('u64', this.em.conv(v, 'box')), list = tests(this.em, b, k).map(([ t, n ]) => [ t, count(b, n, k.own[n - 4]) ]);
     return only ? list[0][1] : `(${list.map(([ t, n ]) => `${t} ? ${n} : `).join('')}0)`;
@@ -654,7 +654,7 @@ export default B => {
         // the first makes room for all
         return this.appendAll(i.id, v(0), walked ? this.receiver(x) : this.open(i, v(1)), walked ? x.x.key : null, a.a.length || i.b.ins[i.b.ins.indexOf(a) + 1] !== i ? 0 : this.roomOf(a, i));
       }
-      case 'restargs': return skip || this.c.argc !== null ? undefined : done(this.listGiven('rest', this.av(i)));
+      case 'restargs': return skip || this.c.argc !== null || this.c.any ? undefined : done(this.listGiven('rest', this.av(i)));
       case 'coercible': {
         if (this.early.has(i)) return this.readEarly(i);
         if (this.asksNil(i)) this.throwNil(v(0), i);

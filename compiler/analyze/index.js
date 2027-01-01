@@ -209,13 +209,14 @@ export class Clone {
     this.narrowed = this.kinds = this.suffix = undefined; // see emit/narrow.js
     this.unread = this.mute = undefined; // see emit/unread.js
     this.open = this.awake = this.argcs = this.large = this.often = this.adopts = this.eager = false;
+    this.any = false; // whether it reads any number of arguments where its caller has them
     this.all = null; // what is in its arguments object
     this.secrets = null; // arguments that are symbols nobody else sees, by index
     this.sloppy = !fn.strict && fn.usesThis && !fn.arrow; // see givenThis
     this.wraps = this.sloppy && fn.wholeThis;
   }
-  // what the arguments object or the rest array has, when it isn't made
-  get list() { return this.args.slice(+(this.fn.rest ?? 0), this.argc); }
+  // what the arguments object or the rest array has, when it isn't made. any number of them are one
+  get list() { return this.any ? [ this.rest ?? this.all ] : this.args.slice(+(this.fn.rest ?? 0), this.argc); }
 }
 
 const LIBRARY = new Set([ 'cast', 'rawbin', 'rawlen', 'setrawlen', 'rawelem', 'anyelem', 'setrawelem', 'rawdyn', 'libget', 'libset', 'libcall', 'intrinsic', 'flag' ]);
@@ -1505,6 +1506,8 @@ export class Analysis {
       this.programSize += s.instrs.length;
       fn.argsObject ??= fn.usesArguments ? s.ops.has('arguments') && (fn.rest !== null || fn.async || fn.generator || !s.instrs.every(i => i.op !== 'arguments' || onlyRead(i))) :
         fn.rest !== null && (fn.async || fn.generator || s.instrs.length > COUNTED || !s.instrs.some(i => i.op === 'rt' && i.x.name === 'restargs' && i.uses.length && onlyRead(i)));
+      const lists = fn.async || fn.generator || fn.usesArguments && fn.rest !== null ? [] : s.instrs.filter(i => i.uses.length && (i.op === 'arguments' || i.op === 'rt' && i.x.name === 'restargs'));
+      fn.readsList = lists.length > 0 && lists.every(i => onlyRead(i));
     }
     return s;
   }
@@ -1590,7 +1593,7 @@ export class Analysis {
     let key = String(cls.id), custom = null;
     if (generic) {
       key += 'g';
-      if (counted) { this.argsObject(fn); return this.cloneFor(cls, thisv, argc, lits, true); }
+      if (counted && !fn.readsList) { this.argsObject(fn); return this.cloneFor(cls, thisv, argc, lits, true); }
     } else {
       if ((fn.usesThis || fn.kind === 'derived') && !fn.arrow && thisv.o.length === 1 && thisv.f === 0) { custom = thisv.o[0]; key += 't' + custom.id; }
       if (counted) key += 'a' + argc;
@@ -1626,7 +1629,7 @@ export class Analysis {
         const g = per.generic;
         if (g) { this.secrets?.giveUp(fn); this.join(g, cls, 0); this.clones.set(key, g); return g; }
       }
-      c = this.make(key, cls, ssa, custom, counted ? argc : null, generic, given !== '');
+      c = this.make(key, cls, ssa, custom, counted && !generic ? argc : null, generic, given !== '');
       per.list.push(c);
       if (secrets !== null) {
         c.secrets = secrets;
@@ -1654,6 +1657,13 @@ export class Analysis {
     fn.argsObject = true;
     for (const c of this.perFn.get(fn)?.list ?? []) for (const r of c.ret.readers) this.push(r);
   }
+  // what is done with the list needs an object
+  needsList(c) {
+    if (!c.any) { this.argsObject(c.fn); return BOT; }
+    c.any = c.argcs = false;
+    for (const i of c.ssa.instrs) if (c.vals[i.id] instanceof AV && c.vals[i.id].f & ARGS) { c.vals[i.id] = BOT; this.push(this.node(c, i)); }
+    return BOT;
+  }
   make(key, cls, ssa, custom, argc, generic, given = false) {
     const { fn } = cls, c = this.newClone(key, cls, fn, ssa);
     if (given) {
@@ -1667,11 +1677,12 @@ export class Analysis {
     c.generic = generic;
     c.self.av = objOf(cls, cls.single);
     c.argc = argc;
+    c.any = c.argcs = generic && fn.readsList;
     const n = argc !== null && fn.rest !== null ? Math.max(+fn.rest, argc) : Math.max(fn.params.length, fn.node.params.length, argc);
     c.ret.place = !fn.async && !fn.generator;
     for (let i = 0; i < n; i++) { const s = new Slot('arg' + i); s.given = true; s.place = !fn.usesArguments && i < Math.min(fn.params.length, fn.rest ?? Infinity); c.args.push(s); }
     if (fn.rest !== null && argc === null) c.rest = c.args[+fn.rest];
-    if (fn.usesArguments && fn.argsObject) c.all = new Slot('arguments');
+    if (fn.usesArguments && (fn.argsObject || c.any)) c.all = new Slot('arguments');
     if (fn.generator && fn.async) { this.looseSlot(c.ret, true); this.looseSlot(c.thrown, true); }
     if (!generic || fn.generator || fn.async) this.awake(c);
     return c;
@@ -2050,7 +2061,7 @@ export class Analysis {
       // null is given to functions made by bind to learn whether the first argument is an instance
       case 'asks': return isBot(val(0)) ? BOT : !(val(0).f & N) || isBot(this.read(this.instances)) ? V.FALSE : BOOLEAN;
       case 'arguments': {
-        if (c.argc !== null) return V.ARGUMENTS;
+        if (c.argc !== null || c.any) return V.ARGUMENTS;
         const cls = this.arrayAt(c.fn.node, 'arguments');
         this.write(cls.elem, this.read(c.all));
         return objOf(cls);
@@ -2483,10 +2494,7 @@ export class Analysis {
         }
         // only the native apply takes arguments without an object. what others do to an array has to be seen
         if (args[1]?.f === ARGS && (list.some(([ , f ]) => f.o.some(x => x.native !== 'Function.prototype.apply')) || c.fn.rest !== null && general(o) && !this.onlyLanguage('apply', /\.apply$/)) ||
-          args[0]?.f === ARGS && (o.f & ~NIL || o.o.some(x => x.native !== SLICE) || list.some(([ , f ]) => f.f || f.o.some(x => x.native !== 'Function.prototype.call')))) {
-          this.argsObject(c.fn);
-          return BOT;
-        }
+          args[0]?.f === ARGS && (o.f & ~NIL || o.o.some(x => x.native !== SLICE) || list.some(([ , f ]) => f.f || f.o.some(x => x.native !== 'Function.prototype.call')))) return this.needsList(c);
         for (const [ recv, f ] of list) r = join(r, this.invoke(c, i, f, recv, args, i.a.slice(1).map(litOf)));
         return o.f & O || o.o.some(x => x.leaked && x.kind === 'array') ? join(r, this.overSome(c, i, i.x.key, o, args)) : r;
       }
@@ -3385,9 +3393,9 @@ export class Analysis {
     if (o.f & ARGS) {
       const { list } = c;
       // other names and what arrays inherit are looked up in an object
-      if (k.f & ~(NUM | NZ | U) || k.o.length || this.above.length) { this.argsObject(c.fn); return BOT; }
-      list.forEach((s, n) => { if (n >= k.lo && n <= k.hi) r = join(r, this.read(s)); });
-      if (k.f & (D | NAN | U) || k.lo < 0 || k.hi >= list.length) r = join(r, UNDEF);
+      if (k.f & ~(NUM | NZ | U) || k.o.length || this.above.length) return this.needsList(c);
+      list.forEach((s, n) => { if (c.any || n >= k.lo && n <= k.hi) r = join(r, this.read(s)); });
+      if (c.any || k.f & (D | NAN | U) || k.lo < 0 || k.hi >= list.length) r = join(r, UNDEF);
     }
     if (o.f & S) {
       r = join(r, numeric || k.f & S || other ? V.CHARACTER : BOT);
@@ -3839,8 +3847,8 @@ export class Analysis {
     let r = BOT;
     if (v.f & ARGS) {
       // arguments have an iterator of their own
-      if (c.fn.rest !== null && this.goneOver()) { this.argsObject(c.fn); return BOT; }
-      if (at !== undefined) return at < c.list.length ? this.read(c.list[at]) : UNDEF;
+      if (c.fn.rest !== null && this.goneOver()) return this.needsList(c);
+      if (at !== undefined) return c.any ? join(this.read(c.list[0]), UNDEF) : at < c.list.length ? this.read(c.list[at]) : UNDEF;
       return c.list.reduce((r, s) => join(r, this.read(s)), BOT);
     }
     if (at !== undefined && !(v.f & ~NIL) && v.o.length && v.o.every(x => x.at && !this.goneOver(x))) {
@@ -4047,7 +4055,7 @@ export class Analysis {
       case 'pushhole': for (const x of v[0].o) this.loosen(x); return; // elements written as missing stay missing
       case 'pushall': { const e = this.iterated(this.opens(c, i, v[1])?.av ?? v[1], undefined, c); for (const x of v[0].o) this.write(x.elem, e); return; }
       case 'restargs': {
-        if (c.argc !== null) return V.ARGUMENTS;
+        if (c.argc !== null || c.any) return V.ARGUMENTS;
         const cls = this.arrayAt(i.x.node);
         this.write(cls.elem, this.read(c.rest));
         return objOf(cls);
@@ -4595,7 +4603,7 @@ export class Analysis {
     const from = slicesArgs(name, thisv, args);
     if (from !== null) {
       const cls = this.arrayAt(i.x.node, 'slice');
-      for (const s of c.list.slice(from)) this.write(cls.elem, this.read(s));
+      for (const s of c.any ? c.list : c.list.slice(from)) this.write(cls.elem, this.read(s));
       return objOf(cls);
     }
     if (name === 'Function.prototype.apply') {
@@ -4734,7 +4742,7 @@ export class Analysis {
     if (isBot(list) || lead.some(isBot)) return null;
     const e = i.x.over ? this.iterated(list, undefined, c) : BOT;
     // going over it can need the object
-    if (list.f === ARGS && c.fn.argsObject) return null;
+    if (list.f === ARGS && (c.argc === null ? !c.any : c.fn.argsObject)) return null;
     const all = this.valuesIn(c, i, list, i.x.over);
     if (all) return { args: [ ...lead, ...all ], lits: [ ...lits, ...all.map(() => null) ] };
     return this.many(i.x.over ? e : this.elementsOf(c, list), lead, lits);
