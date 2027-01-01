@@ -10,7 +10,7 @@ import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, given, ta
 import { gives, resultOf } from './returns.js';
 import { settled, later, startOf, checkPairs } from './proxies.js';
 import { Secrets, keyOf as secretKey } from './secrets.js';
-import { ANOTHER, ERRORS, kindOf } from '../library/names.js';
+import { ANOTHER, ENUMERATED, ERRORS, kindOf } from '../library/names.js';
 import { TYPES } from '../types.js';
 import { canMatch } from '../emit/regex.js';
 import { SHARED, mentions, strings } from '../syntax/scope.js';
@@ -2439,6 +2439,7 @@ export class Analysis {
           const named = o.kind === 'array' && !o.loose && (o.match || [ ...o.fields.values() ].some(f => f.exists && f.listed && !isPrivate(f.name) && !isSymbolName(f.name)));
           if (o.loose || o.kind === 'array') { this.write(cls.elem, this.namesIn(objOf(o), false)); if (!o.loose && (named || this.keysOf(o.proto)?.length !== 0)) this.expose(o); continue; }
           const keys = this.keysOf(o);
+          if (o === this.global) for (const k of ENUMERATED) this.write(cls.elem, constAV(k));
           if (keys) for (const k of keys) this.write(cls.elem, constAV(k));
             else { this.loosen(o); this.write(cls.elem, STRING); }
         }
@@ -2884,7 +2885,7 @@ export class Analysis {
     if (list === null) return null;
     // what is not enumerable hides inherited ones too
     for (const [ k, f ] of o.fields) if (f.exists && !f.e) hidden.add(k);
-    for (const p of list) if (!this.keysOf(p, out, false, hidden)) return null;
+    for (const p of list) if (p === this.global || !this.keysOf(p, out, false, hidden)) return null;
     return out;
   }
   // [ class, names of its own fields ] for objects that all have a layout. null when there can be something else
@@ -2900,7 +2901,7 @@ export class Analysis {
     for (const f of x.fields.values()) if ((f.exists || f.accessor) && !isPrivate(f.name) && !isSymbolName(f.name)) r &= V.textFacts(f.name);
     if (all) for (const k of x.kind === 'func' ? [ 'name', 'length', 'prototype' ] : x.kind === 'array' ? [ 'length' ] : x.kind === 'regexp' ? [ 'lastIndex' ] : x.kind === 'error' ? [ 'message', 'stack', 'cause', 'errors' ] : EMPTY) r &= V.textFacts(k);
     if (own) return r;
-    for (const p of this.protosOf(x) ?? [ this.global ]) r &= p.realm ? this.keysOf(p)?.reduce((r, k) => r & V.textFacts(k), V.ALL_FACTS) ?? 0 : this.namesAre(p, false);
+    for (const p of this.protosOf(x) ?? [ this.global ]) r &= p === this.global ? 0 : p.realm ? this.keysOf(p)?.reduce((r, k) => r & V.textFacts(k), V.ALL_FACTS) ?? 0 : this.namesAre(p, false);
     return r;
   }
   // these names, null when there can be others

@@ -427,7 +427,7 @@ export class Interp {
     return this.named(o);
   }
   named(o) {
-    if (this.watched && o === this.realm.global) throw SHARED;
+    if (o === this.realm.global) { if (this.watched) throw SHARED; stop('which globals there are'); }
     const out = [], ints = [];
     for (const [ k, p ] of o.props) if (p.e && (k[0] !== '\0' || !isPrivate(k) && !isSymbolName(k))) (/^(0|[1-9]\d*)$/.test(k) ? ints : out).push(k);
     return ints.sort((a, b) => a - b).concat(out);
