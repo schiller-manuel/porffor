@@ -330,11 +330,14 @@ export const generalCall = (a, c, i, name, thisv, args, isNew) => {
   moved(a, name, thisv);
   // classes extending these make their own
   if (!isNew && /^(\w*Array\.(from|of)|Promise\.\w+)$/.test(name) && thisv.o.some(x => x.kind === 'func')) { a.callUnknown([ thisv, ...args ]); return OBJECT; }
-  const known = !isNew || name === 'RegExp' || name === 'Array' || ERRORS.includes(name) ? effects(a, c, i, name, thisv, args, isNew) : null;
+  if (!isNew && name === 'Function.prototype.call') return a.callBack(thisv, args[0] ?? UNDEF, args.slice(1));
+  const known = !isNew && name === 'Function.prototype.apply' ? a.applyBack(c, i, thisv, args[0] ?? UNDEF, args[1] ?? UNDEF) : !isNew && name === 'Reflect.apply' && args.length > 2 ? a.applyBack(c, i, ...args) :
+    !isNew || name === 'RegExp' || name === 'Array' || ERRORS.includes(name) ? effects(a, c, i, name, thisv, args, isNew) : null;
   if (known) return known;
   a.callUnknown(STATIC.test(name) ? args : [ thisv, ...args ]);
   if (/^(Object\.(defineProperty|fromEntries)|Reflect\.(defineProperty|set)|Proxy)$/.test(name)) a.renamed(args.length > 1 && name !== 'Proxy' ? args[1] : STRING, args[2] ?? ANY);
   if (name === 'Reflect.deleteProperty' && args.length > 1) { const k = args[1].sym ? V.symbolName(args[1].sym) : constOf(args[1])?.v; for (const x of args[0].o) a.removes(x, k == null ? null : String(k)); }
+  if (/^(Object\.definePropert(y|ies)|Reflect\.(define|delete)Property)$/.test(name) && args.length) a.renamesFn(args[0], name.endsWith('ies') ? null : args[1]);
   if (/^(Object\.(defineProperty|defineProperties|assign)|Reflect\.(defineProperty|set))$/.test(name) && args.length > 1) {
     if (args[1].sym) a.defines(V.symbolName(args[1].sym));
     const to = name === 'Reflect.set' && args[3] || args[0], own = to.o.filter(x => x.realm), k = /ies$|assign$/.test(name) ? null : constOf(args[1]);

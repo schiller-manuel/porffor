@@ -284,6 +284,7 @@ const OTHERS = {
       a.unknown();
       for (const x of live ? [ at('get'), at('set') ] : [ v ]) a.escape(x);
       if (typeof key === 'string') a.writeName(key, live ? ANY : v); else a.renamed(k, live ? ANY : v);
+      a.renamesFn(o, k);
     }
     if (typeof key !== 'string') {
       if (o.o.some(x => x.realm)) return null;

@@ -179,6 +179,12 @@ export const withFlags = (a, keep, objs = a.o) => {
 };
 const ALL = -1;
 export const without = (a, flags) => withFlags(a, ALL & ~flags);
+// whether it covers b. some object can be any that is known everywhere
+export const covers = (a, b) => {
+  if (a.f & O) a = withFlags(a, ALL, apart(a.o));
+  if (a.inst && a.inst === a.o[0].single) a = join(a, objOf(a.o[0])); // says no more than the class
+  return join(a, b) === a;
+};
 
 export const mayTrue = a => a.o.length > 0 || (a.f & (T | ARGS | O | BIG | SYM)) !== 0 ||
   ((a.f & (I | D)) !== 0 && (a.lo !== 0 || a.hi !== 0)) || ((a.f & S) !== 0 && (!a.s || a.s.some(x => x !== '')));

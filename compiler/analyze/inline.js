@@ -5,7 +5,7 @@ import { known } from './index.js';
 import { children } from '../syntax/walk.js';
 import { CALLING } from '../library/names.js';
 import { canMatch } from '../emit/regex.js';
-import { O, NUM, NZ, NIL, U, S, SYM, isTyped, withFlags } from './value.js';
+import { O, NUM, NZ, NIL, U, S, SYM, isBot, isTyped, withFlags } from './value.js';
 import { CUSTOM } from './effects.js';
 import { regexOf, searches } from './natives.js';
 
@@ -161,6 +161,8 @@ export const covers = (a, name, thisv, args) => {
 // on arrays nothing is known about
 export const looks = (a, key, args) => CALLING.has(key) && LOOKS.test(key) && a.above.length === 0 && callable(a, args[0]);
 
+// what x.bind(this, …) gives can be written out, not for a function bound again and again
+export const binds = (a, x) => x.kind === 'func' && !(x.fn.bound > 2) && !x.anyName && (!x.leaked || isBot(a.read(a.fnNames))) && [ 'name', 'length' ].every(k => { const f = a.field(x, k); a.read(f); return !f.exists; });
 export const binder = (fn, n, unit) => {
   const own = fn.usesArguments || fn.rest !== null ? [ '...y' ] : list(Math.max(fn.node.params.length - n, 0), 'y');
   const given = list(n, 'x'), all = [ ...given, ...own ].join(', '), call = `Porffor.callThis(${[ 'f', 't', ...given, ...own ].join(', ')})`;

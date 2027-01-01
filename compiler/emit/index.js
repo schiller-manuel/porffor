@@ -405,6 +405,7 @@ export class Emitter {
       constr: !!sig.constructs, method: !!sig.method, program: !!fn.program, unit: fn.unit ?? null, onlyConstr: !!fn.cls && sig.constructs, bound: !!fn.bound
     });
     sig.call = `\x01F${f.index}\x01`;
+    if (fn.bound && sig.generic) link.include('__Porffor_function_isBound');
     this.queue.push(c);
     return sig;
   }
@@ -480,7 +481,11 @@ export class Emitter {
     if (bindsFirst(c.fn)) f.coroInit = true;
     const made = this.main || isWrapper(c) ? null : specialize(this.a, c), fast = made ? new Body(this, c, made, slow) : null;
     if (!fast) return slow.write(f);
-    fast.write(f);
+    this.a.only = made;
+    try { fast.write(f); } catch (e) {
+      if (!(e instanceof NoClone)) throw e;
+      return new Body(this, c, c, null).write(f);
+    } finally { this.a.only = null; }
     if (!fast.exits.length) return;
     slow.writeSlow(fast, c.slowFunc);
   }
@@ -1950,7 +1955,7 @@ export class Body {
         }
       }
       args = (args.length > takes(x.native) ? args.slice(0, takes(x.native)) : args);
-      const own = opts.list ? null : a.library(this.c, i, x.native, thisv.av, args.map(x => x.av), !!opts.isNew);
+      const own = opts.list ? null : x.native === 'Function.prototype.bind' ? a.binderFor(this.c, i, thisv.av, args.map(x => x.av)) : a.library(this.c, i, x.native, thisv.av, args.map(x => x.av), !!opts.isNew);
       if (own) return this.callTarget(i, own, em.constV(undefined), thisv, args, done);
       if (x.native === 'Function.prototype.call') return this.callValue(i, thisv, args[0] ?? em.constV(undefined), args.slice(1), done);
       if (x.native === 'Function.prototype.apply') {
@@ -2057,7 +2062,7 @@ export class Body {
   }
   callOthers(i, o, key, args, done) {
     const general = () => this.genericMethod(i, o, key, args, done);
-    if ((this.c.general ?? this.c).nodes[i.id]?.outside) return general();
+    if ((this.c.general ?? this.c).nodes[i.id]?.outside || this.a.leaves(this.v, i, o.av)) return general();
     if (o.av.f & O || this.a.now?.general) {
       if (!(this.c.general ?? this.c).nodes[i.id]?.byName || !this.used.has(i) || this.known(i)) return general();
       // the program has no method of that name
