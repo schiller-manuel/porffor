@@ -74,8 +74,19 @@ export const __ecma262_CreateListFromArrayLike = (obj: any): any[] => {
   return out;
 };
 
+// the same for Porffor.call, which reads the list before anything else runs
+export const __Porffor_function_argsOf = (obj: any): any => {
+  if (Porffor.type(obj) == Porffor.TYPES.array) {
+    const ptr: i32 = Porffor.IR.ptr(obj);
+    let plain: i32 = 0;
+    Porffor.c`${plain} = porf_arr_plain((u32)${ptr});`;
+    if (plain != 0) return obj;
+  }
+  return __ecma262_CreateListFromArrayLike(obj);
+};
+
 export const __Function_prototype_apply = function (this: Function, thisArg: any, argsArray: any): any {
-  return Porffor.call(this, argsArray == null ? [] : __ecma262_CreateListFromArrayLike(argsArray), thisArg, null);
+  return Porffor.call(this, argsArray == null ? [] : __Porffor_function_argsOf(argsArray), thisArg, null);
 };
 
 export const __Function_prototype_call = function (this: Function, thisArg: any, ...args: any[]): any {

@@ -130,14 +130,12 @@ export const __Reflect_ownKeys = (target: any): (string | bytestring | symbol)[]
 
 
 export const __Reflect_apply = (target: any, thisArgument: any, argumentsList: any): any => {
-  if (Porffor.type(argumentsList) != Porffor.TYPES.array) argumentsList = __ecma262_CreateListFromArrayLike(argumentsList);
-  return Porffor.call(target, argumentsList, thisArgument, null);
+  return Porffor.call(target, __Porffor_function_argsOf(argumentsList), thisArgument, null);
 };
 
 export const __Reflect_construct = (target: any, argumentsList: any, newTarget: any = target): object | symbol | bigint => {
   // todo: giving undefined/null to newTarget should not default
   if (!__ecma262_IsConstructor(target)) throw new TypeError('Target is not a constructor');
   if (!__ecma262_IsConstructor(newTarget)) throw new TypeError('newTarget is not a constructor');
-  if (Porffor.type(argumentsList) != Porffor.TYPES.array) argumentsList = __ecma262_CreateListFromArrayLike(argumentsList);
-  return Porffor.call(target, argumentsList, null, newTarget);
+  return Porffor.call(target, __Porffor_function_argsOf(argumentsList), null, newTarget);
 };
