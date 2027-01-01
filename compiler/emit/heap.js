@@ -980,18 +980,19 @@ static inline __attribute__((always_inline)) u32 str_finds_put(u32 k, u32 i, u64
   return k;
 }
 // all of one character, or of two that differ
-static NOINLINE u32 str_finds_all(u64 s, u32 c, u32 d, u32 m, u32 from) {
+static inline __attribute__((always_inline)) u32 str_finds_each(u64 s, u32 c, u32 d, u32 m, u32 from, int wide) {
   const u32 n = SLEN(s) - m + 1;
-  const u8 *const x = SCHARS(s);
   u32 k = 0;
   for (u32 i = from; i < n; i += 64) {
-    u64 at = far_marks(x + i, c, 0);
-    if (m == 2) at &= far_marks(x + i + 1, d, 0);
+    const u8 *const x = SCHARS(s) + ((size_t)i << wide);
+    u64 at = far_marks(x, c, wide);
+    if (m == 2) at &= far_marks(x + 1 + wide, d, wide);
     if (n - i < 64) at &= (1ull << (n - i)) - 1;
     k = str_finds_put(k, i, at, m);
   }
   return k;
 }
+static NOINLINE u32 str_finds_all(u64 s, u32 c, u32 d, u32 m, u32 from) { return SWIDE(s) ? str_finds_each(s, c, d, m, from, 1) : str_finds_each(s, c, d, m, from, 0); }
 static NOINLINE u32 str_finds_far(u64 s, u64 t, u32 from, u32 most) {
   const u32 m = SLEN(t);
   if (m) return SWIDE(s) ? str_finds_in(s, t, from, most, 1) : str_finds_in(s, t, from, most, 0);
@@ -1003,9 +1004,9 @@ static NOINLINE u32 str_finds_far(u64 s, u64 t, u32 from, u32 most) {
 }
 static u32 str_finds(u64 s, u64 t, u32 from, u32 most) {
   const u32 m = SLEN(t);
-  if (most == -1 && m - 1 < 2 && !SWIDE(s) && !SWIDE(t) && SLEN(s) >= m) {
-    const u32 c = SCHARS(t)[0], d = SCHARS(t)[1];
-    if (m == 1 || c != d) return str_finds_all(s, c, d, m, from);
+  if (most == -1 && m - 1 < 2 && SLEN(s) >= m) {
+    const u32 c = str_unit(t, 0), d = str_unit(t, m - 1);
+    if ((m == 1 || c != d) && (SWIDE(s) || (c | d) < 256)) return str_finds_all(s, c, d, m, from);
   }
   return str_finds_far(s, t, from, most);
 }
