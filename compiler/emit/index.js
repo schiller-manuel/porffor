@@ -1581,7 +1581,7 @@ export class Body {
           else {
             // clang takes minutes to find ranges of long sums
             const hide = (this.sums = (this.sums ?? 0) + 1) > 16 ? ` __asm__("" : "+r"(${t}));` : '';
-            this.line(`${t} = (i64)${x.code} ${op} (i64)${y.code};${hide} if (UNLIKELY((u64)(${t} >> 53) + 1 > 1)) ${this.exit(i)}`);
+            this.line(`${t} = (i64)${x.code} ${op} (i64)${y.code};${hide} if (${this.goesTagged(i) ? `UNLIKELY(${t} != (int)${t}) && ` : ''}UNLIKELY((u64)(${t} >> 53) + 1 > 1)) ${this.exit(i)}`);
           }
         return { av: this.av(i), rep: 'i64', code: t };
       }
@@ -1600,6 +1600,14 @@ export class Body {
     if (Number.isInteger(by) && by >= 1 && by <= 2 ** 31) return this.within(i, av, Number.isInteger(Math.log2(by)) ? `porf_mod_two(${p}, ${by}.0, ${1 / by})` : `porf_mod_by(${p}, ${by}.0, ${below(below(1 / by))})`);
     if (op === '%') return this.within(i, av, `js_mod(${p}, ${q})`);
     return this.within(i, av, `(${p} ${op} ${q})`);
+  }
+  // whether i is stored where small integers are kept apart from doubles: which one it is decides first then
+  goesTagged(i) {
+    const tagged = slot => slot && !isBot(slot.av) && this.em.rep(slot) === 'ti', list = x => this.arrays(this.av(x))[0]?.elem;
+    return i.uses.some(u => this.used.has(u) && (u.op === 'setelem' ? u.a[2] === i && tagged(list(u.a[0])) :
+      u.op === 'rt' && u.x.name === 'push' || u.op === 'callm' && u.x.key === 'push' ? u.a.indexOf(i) > 0 && tagged(list(u.a[0])) :
+      u.op === 'setprop' ? u.a[1] === i && this.av(u.a[0]).o.some(c => c.kind === 'object' && isTyped(c) && tagged(this.a.field(c, u.x))) :
+      u.op === 'setvar' && u.a[1] === i && tagged(this.variable(u.a[0], u.x).slot)));
   }
   power(a, b) {
     const by = constOf(b.av)?.v;
@@ -2218,7 +2226,8 @@ export class Body {
   }
   notInts(rep, v, code, els) {
     if (v.av.f & U && rep !== 'b' && rep !== 'i32') this.line(`if (${this.isUndefined(v.av, rep, rep === 'f64' ? `BD(${code})` : code)}ELKIND(${els}) & GAPS) ELKIND(${els}) &= ~GAPS;`);
-    if (rep === 'ti' && !this.whole(v.av)) this.line(`if (${v.av.f & I ? `!ISI(${code}) && ` : ''}ELKIND(${els}) & INTS) ELKIND(${els}) &= ~INTS;`);
+    const not = v.rep === 'i64' && /^\w+$/.test(v.code) ? `${v.code} != (int)${v.code}` : `!ISI(${code})`;
+    if (rep === 'ti' && !this.whole(v.av)) this.line(`if (${v.av.f & I ? `${not} && ` : ''}ELKIND(${els}) & INTS) ELKIND(${els}) &= ~INTS;`);
   }
   anysetelem(i) {
     const o = this.receiver(i, true), v = this.val(i.a[2]);
