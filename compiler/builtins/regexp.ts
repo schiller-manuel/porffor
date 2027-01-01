@@ -779,9 +779,15 @@ export const __Porffor_regex_classSetEscape = (c: i32): i32 => {
   return -1;
 };
 
+// with v and i, sets have all cases of their characters before they are complemented, intersected or subtracted
+export const __Porffor_regex_rangesSettle = (start: i32, count: i32): i32 => {
+  const n: i32 = __Porffor_regex_rangesNormalize(start, count);
+  return (__Porffor_regex_pFlags & 0b10000010) == 0b10000010 && n > 0 ? __Porffor_regex_rangesFoldClose(start, n, 0) : n;
+};
+
 // complement slice in place (lands at top, moved down), always cp-space (0x10FFFF), harmless for units
 export const __Porffor_regex_rangesComplementInPlace = (start: i32, count: i32): i32 => {
-  const n: i32 = __Porffor_regex_rangesNormalize(start, count);
+  const n: i32 = __Porffor_regex_rangesSettle(start, count);
   const compCount: i32 = __Porffor_regex_rangesComplement(start, n, 0x10FFFF);
   Porffor.IR.copy(Porffor.IR.ptr(__Porffor_regex_bufRanges) + start * 8, Porffor.IR.ptr(__Porffor_regex_bufRanges) + (start + n) * 8, compCount * 8);
   __Porffor_regex_rangesTop = start + compCount;
@@ -1394,7 +1400,8 @@ export const __Porffor_regex_parseClassSetOperand = (): i32 => {
           cur = Porffor.array.new(4);
           continue;
         }
-        Porffor.array.fastPush(cur, __Porffor_regex_parseClassSetChar());
+        const cp: i32 = __Porffor_regex_parseClassSetChar();
+        Porffor.array.fastPush(cur, (__Porffor_regex_pFlags & 0b00000010) != 0 ? __Porffor_regex_mapCp(0, cp) : cp);
       }
       return -2;
     }
@@ -1436,12 +1443,12 @@ export const __Porffor_regex_parseClassVBody = (): i32 => {
     while (__Porffor_regex_pAt(__Porffor_regex_pPos) == 38 && __Porffor_regex_pAt(__Porffor_regex_pPos + 1) == 38) {
       __Porffor_regex_pPos += 2;
       if (__Porffor_regex_pAt(__Porffor_regex_pPos) == 38) __Porffor_regex_err('Regex parse: invalid &&&');
-      const aN: i32 = __Porffor_regex_rangesNormalize(start, count);
+      const aN: i32 = __Porffor_regex_rangesSettle(start, count);
       const bStart: i32 = __Porffor_regex_rangesTop;
       const bCp: i32 = __Porffor_regex_parseClassSetOperand();
       if (bCp >= 0) __Porffor_regex_rangePush(bCp, bCp);
       strs = __Porffor_regex_strsFilter(strs, __Porffor_regex_vOpStrs, true);
-      const bN: i32 = __Porffor_regex_rangesNormalize(bStart, __Porffor_regex_rangesTop - bStart);
+      const bN: i32 = __Porffor_regex_rangesSettle(bStart, __Porffor_regex_rangesTop - bStart);
       const rStart: i32 = __Porffor_regex_rangesTop;
       const rN: i32 = __Porffor_regex_rangesIntersect(start, aN, bStart, bN);
       Porffor.IR.copy(Porffor.IR.ptr(__Porffor_regex_bufRanges) + start * 8, Porffor.IR.ptr(__Porffor_regex_bufRanges) + rStart * 8, rN * 8);
@@ -1451,12 +1458,12 @@ export const __Porffor_regex_parseClassVBody = (): i32 => {
   } else if (c == 45 && c1 == 45) { // -- chain: subtract
     while (__Porffor_regex_pAt(__Porffor_regex_pPos) == 45 && __Porffor_regex_pAt(__Porffor_regex_pPos + 1) == 45) {
       __Porffor_regex_pPos += 2;
-      const aN: i32 = __Porffor_regex_rangesNormalize(start, count);
+      const aN: i32 = __Porffor_regex_rangesSettle(start, count);
       const bStart: i32 = __Porffor_regex_rangesTop;
       const sCp: i32 = __Porffor_regex_parseClassSetOperand();
       if (sCp >= 0) __Porffor_regex_rangePush(sCp, sCp);
       strs = __Porffor_regex_strsFilter(strs, __Porffor_regex_vOpStrs, false);
-      const bN: i32 = __Porffor_regex_rangesNormalize(bStart, __Porffor_regex_rangesTop - bStart);
+      const bN: i32 = __Porffor_regex_rangesSettle(bStart, __Porffor_regex_rangesTop - bStart);
       // a minus b = a ∩ comp(b)
       const compStart: i32 = __Porffor_regex_rangesTop;
       const compN: i32 = __Porffor_regex_rangesComplement(bStart, bN, 0x10FFFF);
