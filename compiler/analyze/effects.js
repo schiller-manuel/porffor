@@ -593,7 +593,7 @@ export const OTHERS = {
   Boolean: asks, String: text(STRING), Number: text(NUMBER), parseInt: text(NUMBER), parseFloat: text(NUMBER), isNaN: text(BOOLEAN), isFinite: text(BOOLEAN),
   'Function.prototype.bind': (a, c, i, t, args) => {
     if (t.f || !t.o.length || t.o.some(x => x.kind !== 'func' && x.kind !== 'native' || x.accessors)) return null;
-    const x = a.keyed(`bound ${i.id} ${c.fn.id}${a.within(c)}`, () => a.newCls('host', a.clsOf(a.realm.FunctionPrototype), 'bound'));
+    const x = a.keyed(`bound ${a.place(c, i)} ${c.fn.id}${a.within(c)}`, () => a.newCls('host', a.clsOf(a.realm.FunctionPrototype), 'bound'));
     x.type = 'bound';
     x.callable = x.alloc = true;
     x.bound ??= { f: new Slot('bound function'), self: new Slot('bound this'), args: args.slice(1).map((_, k) => new Slot('bound ' + k)) };

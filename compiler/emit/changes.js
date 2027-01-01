@@ -5,7 +5,7 @@
 import { ARGS, BIG, ELEMENTS, NIL, NUM, NZ, O, S, SYM, buffers, isStatic, isTyped, keeps, onlyBig } from '../analyze/value.js';
 import { NoClone, litOf } from '../analyze/index.js';
 import { once } from '../syntax/scope.js';
-import { isIter } from './ops.js';
+import { isIter, onlyLooks } from './ops.js';
 
 const number = av => !(av.f & ~(NUM | NZ)) && !av.o.length, primitive = av => !(av.f & (O | ARGS)) && !av.o.length;
 const simple = av => primitive(av) && !(av.f & (S | BIG | SYM)), typed = av => !(av.f & ~NIL) && av.o.length > 0 && av.o.every(isTyped);
@@ -44,7 +44,7 @@ const sums = (a, t) => {
     if (r === 'no') break;
     if (!t.reach[i.b.id]) continue;
     const av = n => t.vals[i.a[n].id];
-    if (i.op === 'rt' && i.x.name === 'coercible') continue;
+    if (onlyLooks(i)) continue;
     switch (i.op) {
       case 'const': case 'phi': case 'env': case 'envof': case 'param': case 'jmp': case 'br': case 'refine': case 'getmem': case 'setmem': case 'ret': case 'getvar': case 'tdz': case 'typeof': continue;
       case 'global': if (!isStatic(t.vals[i.id])) r = 'no'; continue;

@@ -322,8 +322,8 @@ export class Layout {
       if (n?.lists) readAll(n.lists);
       n?.assigns?.forEach(x => readAll(x));
       for (const x of n?.prints ?? []) this.printed(x);
-      const over = goesOver(i);
-      if (over && a.opens(c, i, c.vals[over.id])) for (const [ x, f ] of a.methods(c, c.vals[over.id], a.ITERATOR)) if (!this.isConst(f)) readField(x.o, a.ITERATOR, f);
+      const from = goesOver(i), over = from && a.overOf(c, i, c.vals[from.id]);
+      if (from && a.opens(c, i, over)) for (const [ x, f ] of a.methods(c, over, a.ITERATOR)) if (!this.isConst(f)) readField(x.o, a.ITERATOR, f);
       switch (i.op) {
         case 'getprop': readField(i.x === 'length' ? v(0).o : [ ...v(0).o, ...a.primitiveProto(v(0).f) ], i.x, r); break;
         case 'getelem':

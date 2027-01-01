@@ -1,9 +1,10 @@
 // objects that can't outlive the function that makes them are variables of C and not on the heap. functions that are given one
 // have a version that takes a pointer to it, and ones that return a new one a version that is told where to put it
 import { NoClone, litOf } from '../analyze/index.js';
-import { U, N, TDZ, ARGS, O, ANY, constOf, isTyped, objOf, withFlags } from '../analyze/value.js';
+import { U, N, TDZ, ARGS, O, ANY, constOf, isBot, isTyped, objOf, withFlags } from '../analyze/value.js';
 import { CTYPE } from './layout.js';
 import { dropped } from './unread.js';
+import { onlyLooks } from './ops.js';
 
 // bytes of one, and of all in a function
 const LARGEST = 256, ROOM = 512;
@@ -199,7 +200,7 @@ export default (Body, Emitter) => {
           const f = av(u.a[1]);
           return u.a[1] === x || f.f !== 0 || !f.o.every(y => y.kind === 'func' && !a.has(y, a.HAS_INSTANCE));
         }
-        case 'rt': return u.x.name !== 'coercible' && !(u.x.name === 'ctorret' && u.a[0] !== x && !(av(u.a[0]).f & ~U) && !av(u.a[0]).o.length && of.get(u) === g);
+        case 'rt': return !onlyLooks(u) && !(a.tellsOwn(u) && isBot(av(u))) && !(u.x.name === 'ctorret' && u.a[0] !== x && !(av(u.a[0]).f & ~U) && !av(u.a[0]).o.length && of.get(u) === g);
         case 'defprop': case 'defmethod': return of.get(u.a[1]) === g;
         case 'getprop': case 'setprop': return !!c.appends?.has(u) || of.get(u.a[1]) === g || !passes(u, g);
         case 'call': case 'callm': case 'new': case 'super': return !!c.appends?.has(u) || u.op !== 'callm' && u.a[0] === x || through(u) && u.a[0] === x || !passes(u, g);

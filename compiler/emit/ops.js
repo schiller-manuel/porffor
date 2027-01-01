@@ -18,6 +18,9 @@ const callOf = (callee, args) => ({ type: 'CallExpression', callee, arguments: a
 const any = (code, av = ANY) => ({ av, rep: 'box', code });
 const strict = new AV(S | SYM);
 
+// only looks at what it is given, and may throw
+const LOOKS = new Set([ 'coercible', 'isobject', 'own' ]);
+export const onlyLooks = i => i.op === 'rt' && LOOKS.has(i.x.name);
 export const isIter = i => i.op === 'rt' && /^(getiter$|iter)/.test(i.x.name);
 // patterns and defaults can throw before the first next
 export const bindsFirst = fn => fn.generator && fn.node.params.some(p => p.type !== 'Identifier' && !(p.type === 'RestElement' && p.argument.type === 'Identifier'));
@@ -120,6 +123,8 @@ export default B => {
   const HOW = { null: 0, keys: 1, values: 2, entries: 3 };
   // how: as keys(), values() or entries() of it do
   B.iterOn = function (id, av, how, loop, t) { const k = this.kindsOf(av, how, loop, t); return { k, kind: `ik${id}`, of: `io${id}`, at: `ii${id}`, val: `iv${id}`, char: onlyText(k) && `ic${id}`, list: `iq${id}`, half: `iw${id}`, elem: `ie${id}`, how, av }; };
+  // what i goes over itself, without the objects whose iterators the program calls
+  B.itself = function (i, v) { const av = this.a.overOf(this.v, i, v.av); return av === v.av ? v : { ...v, av }; };
   // what i iterates: the value, or what its own iterator makes
   B.over = function (i, v) { const to = this.a.opens(this.v, i, v.av); return to ? { av: to.av, rep: isBot(to.av) ? 'x' : 'box', code: `io${i.id}`, i } : v; };
   B.open = function (i, v) {
@@ -272,12 +277,14 @@ export default B => {
   B.goesOver = function (g) {
     let x = this.walked.get(g);
     if (!x) {
-      const [ from ] = g.a, walks = this.walks(from), base = walks ? from.a[0] : from, how = walks ? from.x.key : null, av = walks ? withFlags(this.av(base), 0) : this.over(g, { av: this.av(base) }).av;
+      const [ from ] = g.a, walks = this.walks(from), base = walks ? from.a[0] : from, how = walks ? from.x.key : null, av = walks ? withFlags(this.av(base), 0) : this.over(g, this.itself(g, { av: this.av(base) })).av;
       this.walked.set(g, x = { base, how, args: av.f === ARGS, ...this.kindsOf(av, how, loops(g), base.t) });
     }
     return x;
   };
   B.overText = function (i) { return i.a[0].x.name === 'getiter' && onlyText(this.goesOver(i.a[0])); };
+  // whether only some of what g goes over has an iterator of the program, whose calls are instructions
+  B.mixed = function (g) { const own = this.a.tellsOwn(g); return own !== null && !this.isConst(own); };
   // whether a loop needs the number of its round
   B.counts = function (g) {
     if (g.x.name !== 'getiter') return false;
@@ -285,7 +292,7 @@ export default B => {
     return args || typed || array || own.some(type => type in ELEMENTS);
   };
   // the array a loop reads the elements of by number
-  B.countedOver = function (i) { return i.op === 'rt' && (i.x.name === 'iterstep' || i.x.name === 'itervalue') && this.counts(i.a[0]) ? this.goesOver(i.a[0]).base : null; };
+  B.countedOver = function (i) { return i.op === 'rt' && (i.x.name === 'iterstep' || i.x.name === 'itervalue') && this.counts(i.a[0]) && !this.mixed(i.a[0]) ? this.goesOver(i.a[0]).base : null; };
   // whether nothing it does can change an array
   B.iterQuiet = function (i) {
     const g = i.x.name === 'getiter' ? i : i.a[0];
@@ -364,7 +371,7 @@ export default B => {
     if (i.x.name === 'asynciter') return this.iterOn(i.id, OBJECT, null);
     const place = this.placed(from) ?? this.placed(i);
     if (place) return { av: BOT, k: NONE, how: null, place };
-    const it = this.folded.has(from) ? this.iterOn(i.id, withFlags(this.av(from.a[0]), 0), from.x.key, loops(i)) : this.iterOn(i.id, this.over(i, { av: this.av(from) }).av, null, loops(i), from.t);
+    const it = this.folded.has(from) ? this.iterOn(i.id, withFlags(this.av(from.a[0]), 0), from.x.key, loops(i)) : this.iterOn(i.id, this.over(i, this.itself(i, { av: this.av(from) })).av, null, loops(i), from.t);
     if (this.unpaired.has(from)) it.k.own.push('Pair');
     return it;
   };
@@ -546,11 +553,26 @@ export default B => {
     const v = n => this.val(i.a[n]), done = r => this.assign(i, r), { em } = this;
     const skip = !this.used.has(i) || this.known(i);
     switch (name) {
+      case 'own': {
+        if (skip) return;
+        const { own } = this.v.nodes[i.id], is = code => done({ av: BOOLEAN, rep: 'b', code });
+        return this.split(v(0), o => is(`(${this.among(`CID(${o.code})`, own, o.av.o)})`), () => is('0'));
+      }
+      case 'isobject': {
+        const x = v(0), otherwise = this.throwText('TypeError', i.x.otherwise);
+        if (x.av.f & ~O) this.line(x.av.f & O || x.av.o.length ? `if (UNLIKELY(${x.rep === 'ref' ? `${x.code} < 2` : `!ISOBJECT(${em.conv(x, 'box')})`})) ${otherwise}` : otherwise);
+        return;
+      }
       case 'getiter': {
-        const [ x ] = i.a, walked = this.folded.has(x);
-        if (this.folded.has(i) || this.placed(x)) return;
+        const [ x, own ] = i.a, walked = this.folded.has(x);
+        if (own && isBot(this.av(i)) || this.folded.has(i) || this.placed(x)) return;
+        if (this.mixed(i)) {
+          this.line(`if (!${em.conv(v(1), 'b')}) {`);
+          const it = this.iterStart(i.id, this.open(i, this.itself(i, v(0))), null, loops(i));
+          return this.line(it.k.record ? `} else ${it.kind} = 0;` : '}');
+        }
         if (this.hitTaken(i)) return this.av(x).f ? this.line(`if (UNLIKELY(${this.hitAt(x)}.s < 2)) ${this.throwText('TypeError', 'value is not iterable')}`) : undefined;
-        const from = walked ? this.receiver(x) : this.open(i, v(0));
+        const from = walked ? this.receiver(x) : this.open(i, this.itself(i, v(0)));
         if (this.placed(i)) return;
         const entry = this.unpaired.has(x) && this.iterFor(x.a[0]), it = this.iterFor(i);
         if (entry) this.line(`if (PORF_TABLES && ${entry.half}) { ${it.kind} = ${4 + it.k.own.indexOf('Pair')}; ${it.at} = 0; ${it.val} = ${entry.val}; ${this.variableOf('u64', it.half)} = ${entry.half}; } else {`);
@@ -894,6 +916,7 @@ export default B => {
   B.place = function (i) {
     if (this.findsAll(i)) return this.findingAt(i);
     const made = !/^call/.test(i.op), u = made ? i : i.uses[0], from = made && goesOver(i);
+    if (made && this.mixed(i)) return null;
     const to = made && !isBot(this.av(from)) ? this.a.opens(this.v, i, this.av(from)) : null, av = made ? to?.av : this.av(i), g = av && av.o[0];
     if (!av || !made && (u.b !== i.b || goesOver(u) !== i && !this.a.takesAll(this.v, u))) return null;
     if (av.f || av.o.length !== 1 || !g.sent || g.leaked || g.loose) return null;

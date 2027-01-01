@@ -1,7 +1,7 @@
 // writes analyzed functions as C, one per version
 import { litOf, NoClone, callsNothing, suspends, WRAPPED, SOME, slicesArgs, isOwnList } from '../analyze/index.js';
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
-import { bindsFirst, isIter } from './ops.js';
+import { bindsFirst, isIter, onlyLooks } from './ops.js';
 import { tries } from '../analyze/build.js';
 import { ELEMENTS, C_TYPES, holdsBigs, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, onlyBig, isBot, isTyped, isPrivate, isSymbolName, symbolName, keyText, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, mayTrue, mayFalse, UINT32 } from '../analyze/value.js';
 import { valueRep, slotRep, argRep, SIZE, CTYPE, isWord } from './layout.js';
@@ -652,7 +652,7 @@ const headOf = ({ seg, types, slots, roots, used, shifts, tables, matchers, extr
 const EFFECTS = new Set([ 'setprop', 'setelem', 'setvar', 'setmem', 'call', 'callm', 'callspread', 'new', 'newspread', 'super', 'superspread', 'ret', 'throw', 'trypush', 'trypop', 'catch',
   'delete', 'defprop', 'defmethod', 'await', 'yield', 'yieldstar', 'genstart', 'rawc', 'class', 'libset', 'libcall', 'setrawlen', 'setrawelem', 'anyelem' ]);
 const COPIES = new Set([ 'toprim', 'refine' ]);
-const QUIET = new Set([ 'setname', 'restargs', 'privatein', 'rawout', 'protoget', 'ctorret', 'toobject', 'itervalue', 'template', 'importmeta' ]);
+const QUIET = new Set([ 'setname', 'restargs', 'privatein', 'rawout', 'protoget', 'ctorret', 'toobject', 'itervalue', 'template', 'importmeta', 'own' ]);
 
 // done once more they give the same, unless something they use can run code. The general version has no memory to read in handlers
 const AGAIN = new Set([ 'param', 'this', 'self', 'env', 'envof', 'const', 'global', 'getvar', 'getprop', 'getelem', 'bin', 'un', 'refine', 'toprim', 'typeof', 'tdz', 'intrinsic' ]);
@@ -668,7 +668,7 @@ const looksInto = (v, i, x) => {
     case 'getprop': return !isPrivate(i.x);
     case 'getelem': return i.a[1] !== x && av instanceof AV && (av.f & NUM) !== 0;
     case 'bin': return /^[!=]==?$/.test(i.x) && av instanceof AV && !(av.f & ~NIL) && !av.o.length;
-    case 'rt': return i.x.name === 'coercible' || i.x.name === 'push' && i.a[1] === x;
+    case 'rt': return onlyLooks(i) || i.x.name === 'push' && i.a[1] === x;
   }
   return false;
 };
@@ -870,6 +870,9 @@ export class Body {
   // passed: it didn't throw the first time
   acts(i, passed = false) {
     if (i.op === 'rt' && i.x.name === 'coercible') return !!this.early.get(i)?.runs || !passed && this.asksNil(i);
+    // the calls of an iterator of the program do all of it
+    if (isIter(i)) { const g = i.x.name === 'getiter' ? i : i.a[0]; if (this.a.tellsOwn(g) && isBot(this.av(g))) return false; }
+    if (i.op === 'rt' && i.x.name === 'isobject') return !passed && (this.av(i.a[0]).f & ~O) !== 0;
     if (i.op === 'rt' && i.x.name === 'ctorret') return (this.av(i.a[1]).f & TDZ) !== 0 || (this.av(i.a[0]).f & ~(U | O)) !== 0;
     if (i.op === 'intrinsic') return !/^(IR\.(load|ptr|f32|bits)|argc$|type$|fast|as$|array\.has$|regex\.[cg]|text\.(index|sub)$)/.test(i.x.path);
     if (this.onlyGives(i) || i.op === 'call' && this.idle(i)) return false;
@@ -920,7 +923,7 @@ export class Body {
     if (i.op === 'getelem' && buffers(this.av(i.a[0]))) { const k = this.av(i.a[1]); if (!(k.f & ~(NUM | NZ)) && !k.o.length) return true; }
     if (i.op === 'bin' && this.av(i).f & S && !this.unmade(i) || this.c.appends?.has(i)) return false;
     if (isIter(i)) return this.iterAgain(i);
-    return (AGAIN.has(i.op) || i.op === 'rt' && i.x.name === 'coercible') && !this.acts(i, true);
+    return (AGAIN.has(i.op) || onlyLooks(i)) && !this.acts(i, true);
   }
   // whether the general version may have to go on from here, also for typed arrays that ask their buffer for their length
   leaves(i) { return this.v.checks.has(i) || (i.op === 'getelem' || i.op === 'setelem') && buffers(this.av(i.a[0])) !== null && !within(this.av(i.a[0]), this.av(i.a[1])); }
@@ -1186,7 +1189,7 @@ export class Body {
     };
     const primitive = av => !(av.f & (O | ARGS)) && !av.o.length;
     const quiet = (i, set) => {
-      if (i.op === 'rt' && i.x.name === 'coercible') return !this.early.get(i)?.runs;
+      if (onlyLooks(i)) return !this.early.get(i)?.runs;
       if (isIter(i)) return this.iterQuiet(i);
       if (this.c.ssa.none.has(i) || this.resized(i) || i.op === 'rt' && i.x.name === 'gap') return true;
       // nothing that was there changes

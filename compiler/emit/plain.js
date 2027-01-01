@@ -66,7 +66,7 @@ export default B => {
   // the loop i belongs to, when that can go over a list
   const walk = (b, i) => {
     const g = i.op !== 'rt' ? null : i.x.name === 'getiter' ? i : /^iter(step|value|close)$/.test(i.x.name) ? i.a[0] : null, from = g?.a[0];
-    return g?.x.name === 'getiter' && isOdd(b, from) && isOpen(b.av(from), 'array') && !b.folded.has(g) && !b.folded.has(from) && !b.placed(g) && !b.placed(from) && !b.hitTaken(g) &&
+    return g?.x.name === 'getiter' && isOdd(b, from) && isOpen(b.av(from), 'array') && !b.folded.has(g) && !b.folded.has(from) && !b.placed(g) && !b.placed(from) && !b.hitTaken(g) && !b.mixed(g) &&
       !b.link.ownArrayIterator() && !b.a.opens(b.v, g, b.av(from)) && g.uses.some(u => u.x.name === 'iterstep') ? g : null;
   };
   // whether what i gives has to be a number for what comes after
