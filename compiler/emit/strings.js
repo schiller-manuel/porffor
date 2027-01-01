@@ -177,6 +177,15 @@ const comesBack = sum => {
   return false;
 };
 
+// whether an accessor is read or stored to
+const hasAccessor = (o, key) => {
+  for (; o && isTyped(o); o = o.proto) {
+    const f = o.fields.get(key);
+    if (f?.accessor || f?.exists) return f.accessor;
+  }
+  return false;
+};
+
 // s += x, found for the whole program first as every other read has to know
 export const findAppends = em => {
   const { a, layout } = em;
@@ -211,7 +220,7 @@ export const findAppends = em => {
         const o = c.vals[to.a[0].id];
         if (o.o.some(x => isTyped(x) && x.kind !== 'object')) continue;
         if (!o.f && o.o.every(isTyped)) {
-          if (!isSum(c.vals, i) && !maybeSum(c.vals, i)) continue;
+          if (!isSum(c.vals, i) && !maybeSum(c.vals, i) || o.o.some(x => hasAccessor(x, to.x))) continue;
           const groups = new Set(o.o.map(x => a.field(x, to.x)).filter(f => f.stored && !layout.isConst(f.av)).map(f => layout.group(f)));
           if (groups.size !== 1 || layout.repOf([ ...groups ][0]) !== 'box' || layout.isConst(c.vals[from.id])) continue;
           for (const g of groups) g.grows = true;
