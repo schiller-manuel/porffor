@@ -1754,7 +1754,12 @@ export class Analysis {
       if (this.secrets !== null) this.secrets.check(c, i);
       let av = i.op === 'const' ? this.constant(i) : this.eval(c, i);
       if (av === undefined || av === null) continue;
-      if (this.assume && av instanceof AV) av = this.assume(c, i, av);
+      if (this.assume && av instanceof AV) {
+        // the first element of a list may be known and not be what the others are taken for: nothing tests for
+        // the one or the other, and the guess would fail in the first round
+        const likely = this.assume(c, i, av);
+        if (likely !== av && V.covers(likely, old)) av = likely;
+      }
       if (!(av instanceof AV)) {
         if (old !== av) { c.vals[i.id] = av; for (const u of i.uses) this.push(this.node(c, u)); }
         continue;
