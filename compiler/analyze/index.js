@@ -1318,6 +1318,8 @@ export class Analysis {
     const f = this.field(c, key);
     if (f.exists) { this.maybeGone(f); this.write(f, UNDEF); } else for (const n of f.readers) this.push(n);
   }
+  // whether reading it can call a function
+  asksGlobal(name) { return [ this.realm.global, this.realm.ObjectPrototype ].some(o => this.field(this.clsOf(o), name).accessor); }
   keepsGlobal(name) { return this.realm.globals.has(name) && !this.clsOf(this.realm.global).deleted?.has(name); }
   // a runtime name can be any of them
   removes(c, key) {
@@ -2237,8 +2239,18 @@ export class Analysis {
           return i.x.typeof ? join(own, UNDEF) : own;
         }
         const named = this.read(this.nameSlot(name));
-        if (f.exists && !gc.leaked && isBot(named)) { this.asking(gc); this.throws('ReferenceError'); return i.x.typeof ? join(v, UNDEF) : v; }
+        // the global object inherits like any other
+        const above = this.field(this.clsOf(this.realm.ObjectPrototype), name);
+        this.read(above);
+        const inherited = above.exists || name === '__proto__';
+        if (f.exists && !gc.leaked && isBot(named) && !inherited) { this.asking(gc); this.throws('ReferenceError'); return i.x.typeof ? join(v, UNDEF) : v; }
         if (this.realm.lacks(name)) return ANY;
+        if (inherited) {
+          this.throws('ReferenceError');
+          if (above.accessor) { this.unknown(); return ANY; }
+          const own = this.lookup(gc, name, c, i);
+          return f.exists ? join(own, this.lookup(this.clsOf(this.realm.ObjectPrototype), name, c, i)) : own;
+        }
         if (f.exists || gc.loose || !isBot(named)) {
           this.throws('ReferenceError');
           return isBot(named) ? join(v, UNDEF) : join(join(v, named), ANY);
