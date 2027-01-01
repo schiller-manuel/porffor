@@ -1215,14 +1215,18 @@ export default (fn, body, rootScope) => {
         };
         const head = block(), body = block(), update = block(), end = block(), exit = block();
         if (node.type === 'ForOfStatement') {
-          const wait = !!node.await;
+          const wait = !!node.await, n = {};
           const it = rt(wait ? 'asynciter' : 'getiter', [ o ]);
+          if (!wait) write(n, constant(0));
           jump(head); start(head);
-          const done = wait ? rt('asyncdone', [ it, await_(rt('asyncnext', [ it ])) ]) : rt('iterstep', [ it ]);
+          const done = wait ? rt('asyncdone', [ it, await_(rt('asyncnext', [ it ])) ]) : rt('iterstep', [ it, read(n) ]);
           branch(done, exit, body);
           start(exit); jump(end);
           start(body);
-          const v = rt('itervalue', [ it ]);
+          // elements of arrays are counted
+          const at = wait ? null : emit('refine', [ read(n) ], 'index');
+          if (lib && !wait) at.t = I32;
+          const v = rt('itervalue', wait ? [ it ] : [ it, at ]);
           const entered = enterScope(node._scope);
           targets.push({ kind: 'loop', labels, cont: update, end, it, wait });
           bind(v);
@@ -1231,6 +1235,7 @@ export default (fn, body, rootScope) => {
           jump(update);
           leaveScope(entered);
           seal(update); start(update);
+          if (!wait) write(n, emit('bin', [ at, constant(1) ], '+'));
           jump(head);
           seal(head); seal(end); start(end);
           return;

@@ -122,9 +122,14 @@ export default B => {
     };
     const compared = (c, yes, at, to, list) => {
       while (c.op === 'un' && c.x === '!') { c = c.a[0]; yes = !yes; }
+      const less = (a, b, n) => list.push({ s: plus(plus(b, a, -1), only(-n)) });
+      if (c.op === 'rt') { // whether a loop is done
+        const v = this.countedOver(c) && this.viewOf(c), n = v && sum(c.a[1]);
+        if (n && yes) less(length(v, c.b), n, 0); else if (n) less(n, length(v, c.b), 1);
+        return;
+      }
       const two = c.op === 'bin' && /^([<>]=?|[!=]==?)$/.test(c.x), a = sum(two ? c.a[0] : c), b = two ? sum(c.a[1]) : only(0);
       if (!a || !b) return;
-      const less = (a, b, n) => list.push({ s: plus(plus(b, a, -1), only(-n)) });
       if (two && /[<>]/.test(c.x)) {
         const [ x, y ] = c.x[0] === '<' ? [ a, b ] : [ b, a ], same = c.x.length > 1;
         if (yes) less(x, y, same ? 0 : 1); else less(y, x, same ? 1 : 0);
@@ -187,7 +192,7 @@ export default B => {
 
     // whether its range is more than a guess
     const tight = i => {
-      if (!i || constant(i) !== null || isMask(i) || i.op === 'getelem' || i.op === 'callm') return true;
+      if (!i || constant(i) !== null || isMask(i) || i.op === 'getelem' || i.op === 'callm' || i.op === 'rt') return true;
       if (bare(i) !== i || i.op === 'bin' && /^>>>?$/.test(i.x) && constant(i.a[1]) !== null) return tight(i.a[0]);
       return i.op === 'bin' ? /^[|^]$/.test(i.x) && i.a.every(tight) : i.op === 'phi' && !loops.has(i.b) && inputs(i, () => true).every(tight);
     };
@@ -289,6 +294,7 @@ export default B => {
     for (const [ b, r ] of views) if (r.steady) for (const i of b.ins) {
       if (!this.v.vals[i.id]) continue;
       if (i.op === 'getprop' && i.x === 'length' && this.used.has(i) && !this.known(i)) { const v = this.viewOf(i); if (v && !v.bytes && (v.kind || this.av(i.a[0]).f)) v.some = true; }
+      if (this.countedOver(i)) { const v = this.viewOf(i); if (v?.kind) v.some = true; }
       if (i.op === 'getelem' || i.op === 'setelem' || i.op === 'callm' && this.bytesOf(i)) {
         const v = this.viewOf(i), at = v && sum(i.a[1]);
         if (!at || i.op === 'getelem' && !this.used.has(i)) continue;

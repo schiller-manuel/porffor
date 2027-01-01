@@ -191,6 +191,7 @@ export class Clone {
     this.sees = null; // see signedZeros
     this.nz = this.fast = this.sig = this.custom = this.generic = this.slowFunc = this.sums = this.restCls = this.appends = this.wraps = this.general = this.checks = this.given = this.adds = undefined;
     this.locals = this.lents = this.lent = this.filled = this.whole = undefined; // see emit/local.js
+    this.narrowed = this.kinds = this.suffix = undefined; // see emit/narrow.js
     this.open = this.awake = this.all = this.sloppy = this.argcs = this.large = this.often = this.adopts = false;
   }
   // what the arguments object or the rest array has, when it isn't made
@@ -1867,6 +1868,7 @@ export class Analysis {
       }
       case 'refine': {
         const v = val(0);
+        if (i.x === 'index') return V.int(0, Math.min(this.read(this.lengths).hi, 2 ** 31 - 1) - 1);
         if (i.x === 'instanceof' || i.x === '!instanceof') {
           const f = val(1);
           if (isBot(f)) return BOT;

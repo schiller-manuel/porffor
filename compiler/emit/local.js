@@ -272,7 +272,10 @@ export default (Body, Emitter) => {
   };
   B.versionOf = function (x, thisv, args, i, argc = args.length) {
     const keys = [ ...localOf(thisv) ? [ 'this' ] : [], ...args.flatMap((y, n) => localOf(y) ? [ n ] : []), ...this.placeFor(i) ? [ OUT ] : [] ];
-    if (!keys.length) return this.a.cloneFor(x, thisv.av, argc, args.map(y => y.lit ?? null), false, args.map(y => y.av));
+    if (!keys.length) {
+      const t = this.a.cloneFor(x, thisv.av, argc, args.map(y => y.lit ?? null), false, args.map(y => y.av));
+      return this.fast || this.c.kinds ? this.em.narrowed(t, args) : t;
+    }
     // what the fast version knows better can't matter here
     const { vals } = this.c.whole ?? this.c, av = y => y.i ? vals[y.i.id] : y.av;
     return this.em.lent(this.a.cloneFor(x, av(thisv), argc, args.map(y => y.lit ?? null), false, args.map(av)), keys);
