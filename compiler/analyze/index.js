@@ -1446,7 +1446,7 @@ export class Analysis {
   // null when that can be anything
   protosOf(c) {
     if (c.realm) this.asking(c);
-    if (this.adrift(c)) return null;
+    if (this.adrift(c) || c.gives) return null; // an iterator has a different one for all it can go over
     if (!c.protoSlot) return c.proto ? [ c.proto ] : EMPTY;
     const v = this.read(c.protoSlot);
     return v.f & O ? null : v.o;
