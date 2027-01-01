@@ -45,7 +45,7 @@ export const MEMBERS = {
   'BigInt.prototype': [ 'constructor toLocaleString toString valueOf', '' ],
   Proxy: [ 'revocable', 'length name' ],
   ArrayBuffer: [ 'isView', 'length name prototype' ],
-  'ArrayBuffer.prototype': [ 'constructor slice resize transfer transferToFixedLength', 'byteLength maxByteLength resizable detached' ],
+  'ArrayBuffer.prototype': [ 'constructor slice sliceToImmutable resize transfer transferToFixedLength transferToImmutable', 'byteLength maxByteLength resizable detached immutable' ],
   SharedArrayBuffer: [ '', 'length name prototype' ],
   'SharedArrayBuffer.prototype': [ 'constructor slice grow', 'byteLength maxByteLength growable' ],
   DataView: [ '', 'length name prototype' ],
@@ -54,7 +54,7 @@ export const MEMBERS = {
   'Uint8Array.prototype': [ 'constructor entries keys values at copyWithin every fill filter find findIndex findLast findLastIndex forEach includes indexOf join lastIndexOf map reverse reduce reduceRight set slice some sort subarray toReversed toSorted with toLocaleString toString toBase64 toHex setFromBase64 setFromHex', 'BYTES_PER_ELEMENT buffer byteLength byteOffset length' ],
 };
 for (const x of 'Int8Array Uint8ClampedArray Int16Array Uint16Array Int32Array Uint32Array Float32Array Float64Array BigInt64Array BigUint64Array'.split(' ')) { MEMBERS[x] = ['of from','length name prototype BYTES_PER_ELEMENT']; MEMBERS[x + '.prototype'] = ['constructor entries keys values at copyWithin every fill filter find findIndex findLast findLastIndex forEach includes indexOf join lastIndexOf map reverse reduce reduceRight set slice some sort subarray toReversed toSorted with toLocaleString toString','BYTES_PER_ELEMENT buffer byteLength byteOffset length']; }
-for (const x of 'TypeError RangeError SyntaxError ReferenceError EvalError URIError AggregateError'.split(' ')) { MEMBERS[x] = MEMBERS.Error; MEMBERS[x + '.prototype'] = MEMBERS['Error.prototype']; }
+for (const x of 'TypeError RangeError SyntaxError ReferenceError EvalError URIError AggregateError'.split(' ')) { MEMBERS[x] = [ '', 'length name prototype' ]; MEMBERS[x + '.prototype'] = [ 'constructor', 'name message' ]; }
 export const MUTATING = new Set([ 'push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin' ]);
 // array methods that need a function
 export const CALLING = new Set([ 'map', 'filter', 'forEach', 'some', 'every', 'find', 'findLast', 'findIndex', 'findLastIndex', 'flatMap', 'reduce', 'reduceRight' ]);

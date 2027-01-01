@@ -2,6 +2,7 @@
 import { SHARED } from '../syntax/scope.js';
 import { ERRORS } from '../library/names.js';
 import { hasNames } from '../emit/regex.js';
+import { known } from './index.js';
 import * as V from './value.js';
 import { effects, iterator, pairs, converts, arr, CUSTOM, refuses } from './effects.js';
 import { gives, resultOf, isHost } from './returns.js';
@@ -9,7 +10,7 @@ import { MUTATING } from '../library/names.js';
 import { AV, ARGS, BOT, U, N, S, I, D, NAN, NZ, O, BIG, SYM, NUM, ANY, OBJECT, UNDEF, NULL, STRING, NUMBER, BOOLEAN, LENGTH, join, objOf, constAV, constOf, int } from './value.js';
 
 // left to the general implementation
-const GENERAL = { general: true };
+export const GENERAL = { general: true };
 const bail = () => { throw GENERAL; };
 
 const n = (args, i) => V.toNumber(args[i] ?? UNDEF);
@@ -182,7 +183,7 @@ const assign = (a, c, i, [ to = UNDEF, ...from ]) => {
   from.forEach((v, n) => { for (const [ x, names ] of lists[n]) for (const k of names) a.setProp(c, i, own, k, a.ownValue(c, i, v, x, k)); });
   return own;
 };
-const heap = {
+export const heap = {
   __proto__: null,
   'Object.keys': lists(true, (a, i, k) => k),
   'Object.getOwnPropertyNames': lists('all', (a, i, k) => k),
@@ -323,6 +324,22 @@ const moved = (a, name, thisv) => {
     if (!name.endsWith('.push') && !a.frozen) x.rewritten = true;
   }
 };
+// what maps and sets hold is known when general code calls their methods, null when it can be anything's
+const holding = (a, c, i, name, t, args) => {
+  const m = /^((?:Weak)?(?:Map|Set))\.prototype\.(\w+)$/.exec(name);
+  if (!m || !heap[name] || t.f & O) return null;
+  const its = t.o.filter(x => x.kind === 'host' && x.type === m[1]);
+  if (t.o.some(x => its.includes(x) ? !x.held : x.kind !== 'host' && !known(x))) return null;
+  if (t.f || its.length < t.o.length || m[2] === 'forEach' && !args.length) a.throws('TypeError');
+  return its.length && (m[2] !== 'forEach' || args.length) ? heap[name](a, c, i, V.withFlags(t, 0, its), args, false) : BOT;
+};
+// objects can get another prototype by setting __proto__, or from who has its setter
+const reparents = (a, name, args) => {
+  const set = name === 'Reflect.set', k = set || /^\w+\.getOwnPropertyDescriptor$/.test(name) ? args[1] : name === 'Object.prototype.__lookupSetter__' ? args[0] : name === 'Object.getOwnPropertyDescriptors' ? V.STRING : null;
+  if (!k || !V.canBe(V.keyFacts(k), '__proto__')) return;
+  if (set) for (const x of (args[3] ?? args[0]).o) a.moved(x);
+  if (set ? (args[3] ?? args[0]).f & O : k === args[0] || args[0].f & O || args[0].o.includes(a.ObjectPrototype)) a.write(a.strays, V.ANY);
+};
 const LENGTHS = /\.prototype\.(push|unshift|\w*[iI]ndex(Of)?|search)$/;
 // these ignore their receiver
 const STATIC = /^(Object|Reflect|JSON|Math|Number|String|Symbol)\.\w+$/;
@@ -331,18 +348,22 @@ export const generalCall = (a, c, i, name, thisv, args, isNew) => {
   // classes extending these make their own
   if (!isNew && /^(\w*Array\.(from|of)|Promise\.\w+)$/.test(name) && thisv.o.some(x => x.kind === 'func')) { a.callUnknown([ thisv, ...args ]); return OBJECT; }
   if (!isNew && name === 'Function.prototype.call') return a.callBack(thisv, args[0] ?? UNDEF, args.slice(1));
+  if (!isNew) reparents(a, name, args);
   const known = !isNew && name === 'Function.prototype.apply' ? a.applyBack(c, i, thisv, args[0] ?? UNDEF, args[1] ?? UNDEF) : !isNew && name === 'Reflect.apply' && args.length > 2 ? a.applyBack(c, i, ...args) :
-    !isNew || name === 'RegExp' || name === 'Array' || ERRORS.includes(name) ? effects(a, c, i, name, thisv, args, isNew) : null;
+    !isNew || name === 'RegExp' || name === 'Array' || ERRORS.includes(name) ? (isNew ? null : holding(a, c, i, name, thisv, args)) ?? effects(a, c, i, name, thisv, args, isNew) : null;
   if (known) return known;
   a.callUnknown(STATIC.test(name) ? args : [ thisv, ...args ]);
   if (/^(Object\.(defineProperty|fromEntries)|Reflect\.(defineProperty|set)|Proxy)$/.test(name)) a.renamed(args.length > 1 && name !== 'Proxy' ? args[1] : STRING, args[2] ?? ANY);
   if (name === 'Reflect.deleteProperty' && args.length > 1) { const k = args[1].sym ? V.symbolName(args[1].sym) : constOf(args[1])?.v; for (const x of args[0].o) a.removes(x, k == null ? null : String(k)); }
   if (/^(Object\.definePropert(y|ies)|Reflect\.(define|delete)Property)$/.test(name) && args.length) a.renamesFn(args[0], name.endsWith('ies') ? null : args[1]);
+  if (/^Object\.prototype\.__define[GS]etter__$/.test(name)) a.strew(args[0] ?? V.STRING, V.ANY);
   if (/^(Object\.(defineProperty|defineProperties|assign)|Reflect\.(defineProperty|set))$/.test(name) && args.length > 1) {
+    const to = name === 'Reflect.set' && args[3] || args[0], own = to.o.filter(x => x.realm), k = /ies$|assign$/.test(name) ? null : args[1].sym ? { v: V.symbolName(args[1].sym) } : constOf(args[1]);
+    const unknown = to.f & O || to.o.some(x => x.kind !== 'object' && !x.realm);
     if (args[1].sym) a.defines(V.symbolName(args[1].sym));
-    const to = name === 'Reflect.set' && args[3] || args[0], own = to.o.filter(x => x.realm), k = /ies$|assign$/.test(name) ? null : constOf(args[1]);
+    if (unknown && typeof k?.v !== 'string') a.strew(k ? args[1] : V.ANY, V.ANY);
     if (typeof k?.v === 'string') {
-      if (to.f & O) a.writeName(k.v, V.ANY);
+      if (unknown) a.writeName(k.v, V.ANY);
       const d = args[2], live = d && (d.f & O || d.o.some(c => c.fields.has('get') || c.fields.has('set')));
       for (const x of own) {
         const f = a.field(x, k.v);
@@ -377,6 +398,22 @@ const turned = (a, c, i, name, thisv, args) => args.map((x, k) => {
   try { return typed.reduce((r, o) => join(r, a.toPrim(c, i, o, hint)), V.withFlags(x, -1, x.o.filter(o => !V.isTyped(o)))); }
   finally { if (node) node.general = was || node.general; }
 });
+// what a value inherits from
+export const above = (a, v) => {
+  let r = BOT;
+  if (v.f & (U | N)) a.throws('TypeError');
+  for (const p of a.primitiveProto(v.f)) r = join(r, objOf(p, p.single));
+  if (v.f & O) { a.unknown(); r = join(r, V.withFlags(ANY, O | N, [])); }
+  for (const x of v.o) {
+    a.asking(x);
+    // iterators don't say what they inherit from
+    const l = !x.proto && x.kind !== 'object' || x.moved || x.fn?.async || x.fn?.generator || x.single?.under || (x.leaked || x.realm) && !V.isBot(a.read(a.strays)) ? null : a.protosOf(x);
+    if (!l) { if (V.isTyped(x)) a.expose(x); r = join(r, V.withFlags(ANY, O | N, [])); continue; }
+    for (const p of l) r = join(r, objOf(p, p.single));
+    if (x.protoSlot ? a.read(x.protoSlot).f & N : !l.length) r = join(r, NULL);
+  }
+  return r;
+};
 export const nativeCall = (a, c, i, name, thisv, args, isNew) => {
   moved(a, name, thisv);
   // once general it stays so
@@ -408,8 +445,13 @@ const KEYS = /^Object\.(hasOwn|prototype\.(hasOwnProperty|propertyIsEnumerable))
 const stringify = (a, c, i, v = UNDEF, by = UNDEF, space = UNDEF) => {
   if (a.now && !a.frozen) a.now.json = v;
   if ((by.f | space.f) & O || by.o.length || space.o.length || v.f & ARGS || a.above.length) bail();
+  return written(a, c, i, v, null);
+};
+// what giving the text of v does. by: the replacer general code calls, null when typed code goes over v
+export const written = (a, c, i, v, by) => {
+  let all = v, on = BOT;
   const seen = new Map(), callable = x => x.kind === 'func' || x.kind === 'native' || !!x.bound;
-  const only = t => !(t.f & ~U) && t.o.every(x => x.kind === 'native' && x.native !== '*'), named = f => !V.isPrivate(f.name) && !V.isSymbolName(f.name);
+  const only = t => !(t.f & ~U) && t.o.every(x => x.kind === 'native' && !x.some), named = f => !V.isPrivate(f.name) && !V.isSymbolName(f.name);
   // whether it can have no text
   const look = v => {
     if (v.f & (O | BIG)) a.unknown();
@@ -418,6 +460,7 @@ const stringify = (a, c, i, v = UNDEF, by = UNDEF, space = UNDEF) => {
       if (!seen.has(y)) { seen.set(y, true); seen.set(y, one(y)); }
       none = seen.get(y) || none;
     }
+    all = join(all, v);
     return none;
   };
   const made = v => { for (const y of v.o) if (y.kind !== 'host') a.open(y); return look(v); };
@@ -427,7 +470,7 @@ const stringify = (a, c, i, v = UNDEF, by = UNDEF, space = UNDEF) => {
     if (callable(y) || y.kind === 'host') {
       if (!y.leaked && (callable(y) ? [ 'toJSON' ] : [ 'toJSON', 'toISOString', 'valueOf', 'toString' ]).every(k => only(a.lookup(y, k)))) return callable(y);
       a.loosen(y);
-    } else if (V.isTyped(y)) {
+    } else if (V.isTyped(y) && !by) {
       const t = a.lookup(y, 'toJSON');
       if (V.isBot(t)) return false;
       a.ownFields(y);
@@ -442,6 +485,7 @@ const stringify = (a, c, i, v = UNDEF, by = UNDEF, space = UNDEF) => {
         }
     }
     a.open(y);
+    on = join(on, objOf(y, y.single));
     if (y.leaked || y.anyAccess) {
       a.loosen(y);
       a.unknown();
@@ -452,7 +496,19 @@ const stringify = (a, c, i, v = UNDEF, by = UNDEF, space = UNDEF) => {
     const t = a.lookup(y, 'toJSON', c, i), able = t.f & O ? t : V.withFlags(t, 0, t.o.filter(callable));
     return !V.isBot(able) && made(a.callBack(able, objOf(y, y.single), [ STRING ]));
   };
-  const none = look(v);
+  let none = by ? made(v) : look(v);
+  if (by && (by.o.length || by.f & O)) {
+    const top = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'json');
+    a.expose(top);
+    on = join(on, objOf(top));
+    // it is asked about what it gave as well
+    for (let was = null; was !== all;) {
+      was = all;
+      a.writeField(a.field(top, ''), all, true);
+      none = made(a.callBack(by, on, [ STRING, all ])) || none;
+      if (join(was, all) === was) break;
+    }
+  }
   if (v.o.length || v.f & (O | BIG)) a.throws('TypeError');
   return none ? join(STRING, UNDEF) : STRING;
 };
@@ -476,6 +532,11 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
   }
   if (name === 'JSON.stringify' && !isNew) return stringify(a, c, i, ...args);
   if (name === 'Object.assign' && !isNew) return args.some(V.isBot) ? BOT : assign(a, c, i, args);
+  if (/^(Object|Reflect)\.getPrototypeOf$/.test(name) && !isNew && args.length && (name[0] === 'O' || !(args[0].f & ~O))) {
+    if (V.isBot(args[0])) return BOT;
+    if (a.now && !a.frozen) a.now.above = args[0].o;
+    return above(a, args[0]);
+  }
   if (loose(thisv) || !heap[name] && !pure[name]) bail('native ' + name);
   if (isNew && /^(Number|String|Boolean)$/.test(name)) bail('new ' + name);
   if ((thisv.o.length || thisv.f & V.NIL) && name.startsWith('String.prototype.')) bail();

@@ -216,7 +216,7 @@ export default (Body, Emitter) => {
     if (!hidden.length || !this.used.has(i) || this.known(i)) return number && (!this.used.has(i) || this.known(i)) ? this.line(`(void)${node.v.code};`) : this.give(i, node);
     // nothing says the program makes such a name, calling the result says so
     const r = this.gen(node, this.full(i)), b = this.temp('u64', this.em.conv(r, 'box')), text = 'Function on a builtin object was looked up by a name made at runtime';
-    const swap = this.full(i).f & O || this.full(i).o.some(c => c.native === '*');
+    const swap = this.full(i).f & O || this.full(i).o.some(c => c.some);
     this.line(`if (UNLIKELY(ISTYPED(${b})) && (${[ ...new Set(hidden.map(c => c.cid ?? 0)) ].map(c => `CID((u32)${b}) == ${c}`).join(' || ')})) ${swap ? `${b} = ${FUNC_B} | \x01R${this.em.unlisted(text).index}\x01;` : this.throwText('TypeError', text)}`);
     this.assign(i, { ...r, rep: 'box', code: b });
   };

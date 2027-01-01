@@ -1,13 +1,14 @@
 // what builtins done by the runtime give and do with general objects, others can do anything
 import { hasNames } from '../emit/regex.js';
-import { Slot, known } from './index.js';
+import { Slot, known, LISTED } from './index.js';
+import { above, written, GENERAL } from './natives.js';
 import { ERRORS } from '../library/names.js';
 import { CALLING } from '../library/names.js';
 import * as V from './value.js';
-import { OBJECT, symbolName, constAV, SYMBOL, AV, BOT, U, S, I, NAN, O, TDZ, NIL, N, ANY, UNDEF, NULL, STRING, NUMBER, BOOLEAN, LENGTH, join, objOf, constOf, int, withFlags } from './value.js';
+import { ARGS, isBot, isPrivate, OBJECT, symbolName, constAV, SYMBOL, AV, BOT, U, S, I, NAN, O, TDZ, NIL, N, ANY, UNDEF, NULL, STRING, NUMBER, BOOLEAN, LENGTH, join, objOf, constOf, int, withFlags } from './value.js';
 
 const MAYBE_STRING = join(STRING, UNDEF), INDEX = int(-1, 2 ** 30);
-const expose = (a, ...list) => { for (const v of list) if (v) for (const x of v.o) if (!x.realm) a.expose(x); };
+export const expose = (a, ...list) => { for (const v of list) if (v) for (const x of v.o) if (!x.realm) a.expose(x); };
 const all = (v, kind) => !(v.f & ~NIL) && v.o.length > 0 && v.o.every(x => known(x) && x.kind === kind);
 
 export const list = (a, i, e, name = 'made') => {
@@ -27,7 +28,7 @@ export const pairs = (a, node, key, value) => {
   if (c.at) { a.write(c.at[0], key); a.write(c.at[1], value); }
   return objOf(c);
 };
-const matched = (a, i, by) => {
+export const matched = (a, i, by) => {
   const r = list(a, i, MAYBE_STRING, 'match'), [ c ] = r.o, groups = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'groups');
   c.match = true;
   if (!c.named) { c.named = true; for (const n of c.unnamed ?? []) a.push(n); }
@@ -36,7 +37,7 @@ const matched = (a, i, by) => {
   for (const [ k, v ] of [ [ 'index', LENGTH ], [ 'input', STRING ], [ 'groups', join(objOf(groups), UNDEF) ], [ 'indices', by && !(by.f & O) && by.o.every(x => x.kind === 'regexp' && x.single?.flags !== undefined && !x.single.flags.includes('d')) ? UNDEF : ANY ] ]) a.writeField(a.field(c, k), v, true);
   return join(r, NULL);
 };
-const moves = (a, x) => { a.expose(x); if (x.single?.source === undefined || /[gy]/.test(x.single.flags)) a.writeField(a.field(x, 'lastIndex'), LENGTH); };
+export const moves = (a, x) => { a.expose(x); if (x.single?.source === undefined || /[gy]/.test(x.single.flags)) a.writeField(a.field(x, 'lastIndex'), LENGTH); };
 export const iterator = (a, i, e) => {
   const x = a.keyed(`iterator ${i.x.node._site ??= a.site()}${a.within()}`, () => a.newCls('host', null, 'iterator'));
   x.type = 'iterator';
@@ -53,30 +54,42 @@ export const quiet = (a, x, seen = new Set(), good = null) => {
   if (x.realm || seen.has(x) || good?.has(x)) return true;
   seen.add(x);
   if (x.leaked) return true; // nothing new sees it
-  if (!known(x) || a.has(x, a.TO_PRIMITIVE) || a.has(x, a.TAG)) return false;
-  for (const m of [ 'toString', 'valueOf' ]) { const f = a.lookup(x, m); if (f.f & O || f.o.some(y => y.kind === 'func' || y.bound)) return false; }
+  if (!known(x) || a.has(x, a.TO_PRIMITIVE) || a.gotten(x, a.TAG)) return false;
+  for (const m of [ 'toString', 'valueOf' ]) { if (a.gotten(x, m)) return false; const f = a.lookup(x, m); if (f.f & O || f.o.some(y => y.kind === 'func' || y.bound)) return false; }
   // errors are made text from what these give
   if (a.lookup(x, 'toString').o.some(y => y.native === 'Error.prototype.toString')) for (const k of [ 'name', 'message' ]) if (a.gotten(x, k) || a.lookup(x, k).o.some(y => !quiet(a, y, seen, good))) return false;
   return x.kind !== 'array' || a.read(x.elem).o.every(y => quiet(a, y, seen, good));
 };
+// its own methods making it a primitive run, false when there is more to it
+const runs = (a, x, seen, good) => {
+  a.expose(x);
+  if (!known(x)) return false;
+  if (a.gotten(x, a.TAG)) a.lookup(x, a.TAG);
+  const all = [ 'toString', 'valueOf', a.TO_PRIMITIVE ].map(m => m !== a.TO_PRIMITIVE || a.has(x, m) ? a.lookup(x, m) : UNDEF);
+  if (all.some(f => f.f & O)) return false;
+  all.forEach((f, k) => a.callBack(withFlags(f, 0, f.o.filter(y => y.kind === 'func' || y.bound)), objOf(x), k > 1 ? [ STRING ] : []));
+  // errors are made text from what these give
+  if (all[0].o.some(y => y.native === 'Error.prototype.toString')) for (const k of [ 'name', 'message' ]) converts(a, a.lookup(x, k), seen, good);
+  return true;
+};
 // good: ones already found to
 export const converts = (a, v, seen = new Set(), good = new Set()) => {
-  if (v.o.length) a.unknown();
+  if (v.o.length || v.f & O) a.unknown();
   for (const y of v.o) if (!y.realm && !seen.has(y)) {
     seen.add(y);
     const all = new Set();
-    if (!quiet(a, y, all, good)) { a.loosen(y); continue; }
+    if (!quiet(a, y, all, good)) { if (!runs(a, y, seen, good)) { a.loosen(y); continue; } }
     for (const x of all) good.add(x);
     a.expose(y);
     if (y.kind === 'array' && known(y)) converts(a, a.read(y.elem), seen, good);
   }
 };
-const plain = (a, args, but = -1) => args.forEach((x, k) => {
+export const plain = (a, args, but = -1) => args.forEach((x, k) => {
   if (k === but) return;
   for (const y of x.o) if (y.kind === 'regexp' && known(y) && quiet(a, y)) moves(a, y); else converts(a, objOf(y));
 });
 const text = r => (a, c, i, t, args) => { plain(a, args); return r; }, texts = make => (a, c, i, t, args) => { plain(a, args); return make(a, i); };
-const replace = (a, c, i, t, args) => {
+export const replace = (a, c, i, t, args) => {
   const f = args[1], calls = f?.o.some(x => x.kind === 'func');
   plain(a, args, calls ? 1 : -1);
   const named = args[0].f & O || args[0].o.some(x => x.kind !== 'regexp' || hasNames((x.single ?? x).source ?? '(?<'));
@@ -143,19 +156,42 @@ const ARRAY = {
   toSorted: (a, c, i, t, args) => { if (!args.length) return null; const e = elements(a, t); calls(a, args[0], UNDEF, [ e, e ]); return list(a, i, e); }
 };
 
-// null when getting them can run code
+// all it has, null when that is not known
 const own = (a, v) => {
-  if (v.f & S) return null;
+  if (v.f & S || !v.o.every(x => known(x) && LISTED.has(x.kind))) return null;
   let r = v.f & O ? ANY : BOT;
-  for (const x of v.o) {
-    if (!known(x) || x.kind !== 'object' && x.kind !== 'array' || x.accessors) return null;
-    a.expose(x);
-    if (a.now) (x.enumerated ??= new Set()).add(a.now);
-    for (const o of x.insts) for (const k of o.props.keys()) a.field(x, k);
-    for (const f of x.fields.values()) if (f.exists) r = join(r, a.read(f));
-    for (const s of [ x.elem, x.extra ]) if (s) r = join(r, a.read(s));
-  }
+  for (const x of v.o) a.listed(x, (k, v) => { r = join(r, v); });
   return r;
+};
+// names it may have of its own, asked for again when there are more
+const ownNames = (a, x) => {
+  if (a.now) (x.enumerated ??= new Set()).add(a.now);
+  a.asking(x);
+  a.ownFields(x);
+  const r = [ ...x.fields.values() ].filter(f => (f.exists || f.accessor) && !isPrivate(f.name)).map(f => f.name);
+  return x.kind === 'func' ? [ ...new Set([ ...r, 'name', 'length', 'prototype' ]) ] : x.kind === 'array' ? [ ...r, 'length' ] : r;
+};
+// what property descriptors tell about k of these, or about all they have, null when that can be anything
+const described = (a, i, o, k) => {
+  if (o.f & ~NIL || !o.o.every(x => known(x) && (x.kind === 'object' || x.kind === 'func' || x.kind === 'array') && !x.wraps)) return null;
+  if (o.f) a.throws('TypeError');
+  const keys = k && (k.sym ? [ symbolName(k.sym) ] : a.keyStrings(k)), sure = keys?.every(x => !/^\d/.test(x)), d = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'descriptor'), put = (k, v) => a.writeField(a.field(d, k), v, true);
+  const data = v => { if (!isBot(v)) { put('value', v); put('writable', BOOLEAN); } };
+  a.expose(d);
+  for (const x of o.o) {
+    a.expose(x);
+    for (const n of sure ? keys : ownNames(a, x)) {
+      if (n === 'length' && x.kind === 'array') { data(LENGTH); continue; }
+      const f = a.field(x, n), v = a.read(f);
+      if (f.accessor) for (const [ n, s ] of [ [ 'get', f.getter ], [ 'set', f.setter ] ]) { const v = join(withFlags(a.read(s), O), UNDEF); expose(a, v); put(n, v); }
+      data(x.kind === 'func' && /^(name|length|prototype)$/.test(n) ? a.lookup(x, n) : v);
+    }
+    if (sure && !x.anyName && !x.anyText) continue;
+    for (const s of [ x.elem, x.extra ]) if (s) data(a.read(s));
+    if (x.anyAccess) for (const [ n, s ] of [ [ 'get', x.anyAccess.getter ], [ 'set', x.anyAccess.setter ] ]) { const v = join(withFlags(a.read(s), O), UNDEF); expose(a, v); put(n, v); }
+  }
+  for (const k of [ 'enumerable', 'configurable' ]) put(k, BOOLEAN);
+  return objOf(d);
 };
 const promise = (a, i, v) => {
   const p = a.keyed(`promise at ${i.x.node._site ??= a.site()}${a.within()}`, () => { const p = a.newCls('host', a.clsOf(a.realm.PromisePrototype), 'Promise'); p.type = 'Promise'; p.value = new Slot('promised'); return p; });
@@ -173,7 +209,7 @@ const through = (a, f, v, args) => {
 };
 const same = (a, c, i, t, [ x ]) => { expose(a, x); return x; };
 const asks = (a, c, i, t, args) => { expose(a, t.f === undefined ? null : t, ...args); return BOOLEAN; };
-const OTHERS = {
+export const OTHERS = {
   __proto__: null,
   // callbacks run later
   'Promise.prototype.then': (a, c, i, t, args) => {
@@ -219,21 +255,18 @@ const OTHERS = {
     for (const x of own.o) if (!x.realm) a.expose(x);
     for (const from of args.slice(1)) {
       if (own.o.length) {
-        if (from.f & (S | O) || !from.o.every(x => x.kind === 'object' && known(x) && !x.accessors && !x.extra)) return null;
-        for (const y of from.o) {
-          if (a.now) (y.enumerated ??= new Set()).add(a.now);
-          for (const o of y.insts) for (const k of o.props.keys()) a.field(y, k);
-          for (const f of [ ...y.fields.values() ]) if (f.exists && f.e !== false) a.setProp(c, i, own, f.name, a.read(f));
-        }
-        expose(a, from);
+        if (from.f & (S | O) || !from.o.every(x => LISTED.has(x.kind) && known(x))) return null;
+        let some = false;
+        for (const y of from.o) a.listed(y, (k, v) => { if (k !== null) a.setProp(c, i, own, k, v); else if (own.o.every(x => known(x))) for (const x of own.o) a.setAny(x, v, STRING); else some = true; });
+        if (some) return null;
       }
       if (rest.o.length && !a.copyAll(rest, from)) return null;
     }
     return to;
   },
-  'Object.keys': (a, c, i, t, args) => { if (!args.length) return null; expose(a, args[0]); return list(a, i, STRING); },
+  'Object.keys': (a, c, i, t, args) => { if (!args.length) return null; expose(a, args[0]); return list(a, i, V.textOf(a.namesIn(args[0]))); },
   'Object.values': (a, c, i, t, args) => { const e = args.length ? own(a, args[0]) : null; return e && list(a, i, e); },
-  'Object.entries': (a, c, i, t, args) => { const e = args.length ? own(a, args[0]) : null; return e && list(a, i, pairs(a, i.x.node, STRING, e)); },
+  'Object.entries': (a, c, i, t, args) => { const e = args.length ? own(a, args[0]) : null; return e && list(a, i, pairs(a, i.x.node, V.textOf(a.namesIn(args[0])), e)); },
   'Object.freeze': same, 'Object.seal': same, 'Object.preventExtensions': same,
   'Object.isFrozen': asks, 'Object.isSealed': asks, 'Object.isExtensible': asks, 'Object.is': asks, 'Array.isArray': asks, 'Object.prototype.isPrototypeOf': asks,
   'Object.create': (a, c, i, t, args) => {
@@ -248,18 +281,14 @@ const OTHERS = {
   'Object.setPrototypeOf': (a, c, i, t, args) => {
     if (args.length < 2 || !a.reparent(args[0], args[1])) {
       for (const x of args[0]?.o ?? []) a.moved(x);
-      if (args[0]?.f & O) for (const p of a.primitiveProto(-1)) if (p.leaked) a.moved(p);
+      if (args[0]?.f & O) { a.write(a.strays, V.ANY); for (const p of a.primitiveProto(-1)) if (p.leaked) a.moved(p); }
       return null;
     }
     a.throws('TypeError');
     return args[0];
   },
-  'Object.getPrototypeOf': (a, c, i, t, [ x ]) => {
-    // the ones of primitives can be changed from here on
-    if (x && !(x.f & O) && !x.o.length) for (const p of a.primitiveProto(x.f)) { a.loosen(p); a.escape(objOf(p)); }
-    if (!x || x.f || !x.o.length) return null;
-    let r = BOT;
-    for (const y of x.o) { const l = known(y) && !y.fn?.async && !y.fn?.generator && !y.single?.under ? a.protosOf(y) : null; if (!l?.length) return null; for (const p of l) r = join(r, objOf(p, p.single)); if (y.protoSlot?.av.f & N) r = join(r, NULL); }
+  'Object.getPrototypeOf': (a, c, i, t, [ x = UNDEF ]) => {
+    const r = above(a, x);
     expose(a, x, r);
     return r;
   },
@@ -271,7 +300,8 @@ const OTHERS = {
     return list(a, i, args.length > 1 ? calls(a, args[1], args[2], [ e, LENGTH ]) : e);
   },
   'Object.defineProperty': (a, c, i, t, [ o, k, d ]) => {
-    if (!d || o.f & ~O || !o.f && !o.o.length || !o.o.every(x => known(x) || x.realm) || d.f || !d.o.length || !d.o.every(x => known(x) && x.kind === 'object' && !x.accessors && !x.protoSlot && (!x.proto || x.proto.realm))) return null;
+    if (!d || o.f & ~O || !o.f && !o.o.length || !o.o.every(x => known(x) || x.realm) || d.f & O || !d.o.every(x => known(x) && x.kind === 'object' && !x.accessors && !x.protoSlot && (!x.proto || x.proto.realm))) return null;
+    if (!d.o.length) { a.throws('TypeError'); return BOT; }
     // descriptors inherit these too
     if ([ 'value', 'get', 'set', 'writable', 'enumerable', 'configurable' ].some(x => { const f = a.field(a.ObjectPrototype, x); a.read(f); return f.exists; })) return null;
     const has = key => d.o.some(x => { const f = a.field(x, key); a.read(f); return f.exists; }), at = key => d.o.reduce((r, x) => join(r, a.lookup(x, key)), BOT);
@@ -283,7 +313,7 @@ const OTHERS = {
     if (o.f) { // some unknown object gets it as well
       a.unknown();
       for (const x of live ? [ at('get'), at('set') ] : [ v ]) a.escape(x);
-      if (typeof key === 'string') a.writeName(key, live ? ANY : v); else a.renamed(k, live ? ANY : v);
+      if (typeof key === 'string') a.writeName(key, live ? ANY : v); else { a.renamed(k, live ? ANY : v); a.strew(k, live ? ANY : v); }
       a.renamesFn(o, k);
     }
     if (typeof key !== 'string') {
@@ -291,14 +321,17 @@ const OTHERS = {
       if (live) {
         a.renamed(k, ANY);
         plain(a, [ k ]);
-        for (const x of o.o) a.anyAccessor(x, has('get') ? withFlags(at('get'), 0) : BOT, has('set') ? withFlags(at('set'), 0) : BOT);
+        for (const x of o.o) {
+          a.anyAccessor(x, has('get') ? withFlags(at('get'), 0) : BOT, has('set') ? withFlags(at('set'), 0) : BOT);
+          if (has('value')) a.setAny(x, v, k, true);
+        }
         expose(a, d);
         a.throws('TypeError');
         return o;
       }
       a.renamed(k, v);
       plain(a, [ k ]);
-      for (const x of o.o) { a.expose(x); a.setAny(x, v, k); }
+      for (const x of o.o) { a.expose(x); a.setAny(x, v, k, true); }
     } else for (const x of o.o) {
       if (element && x.kind === 'array') { a.expose(x); a.stretch(x, constAV(Number(key))); a.setAny(x, v, k); continue; }
       const f = a.field(x, key);
@@ -314,10 +347,14 @@ const OTHERS = {
       if (!f.exists && x.kind === 'func' && (key === 'name' || key === 'length')) f.late = true;
       if (!f.exists) f.e = has('enumerable') && V.mayTrue(at('enumerable'));
       if (live) {
+        const without = f.exists && f.accessor && isBot(a.read(f.getter));
         a.accessor(f);
         if (!f.exists) { a.there(f); f.absent = true; for (const n of f.readers) a.push(n); } // before this call
         for (const [ name, s ] of [ [ 'get', f.getter ], [ 'set', f.setter ] ]) if (has(name)) a.write(s, withFlags(at(name), 0));
-      } else {
+        // as long as it has no getter
+        if (without || !has('get') || at('get').f & U) a.write(f, UNDEF);
+      }
+      if (!live || has('value')) {
         fixed();
         // without a value it can be one stored under a name only known at runtime
         a.writeField(f, x.kind === 'array' && !has('value') ? join(v, a.read(x.extra)) : v, x.kind === 'object');
@@ -329,27 +366,47 @@ const OTHERS = {
     return o;
   },
   'Object.defineProperties': (a, c, i, t, [ o, d ]) => {
-    if (!d || d.f || !d.o.length || !d.o.every(x => known(x) && x.kind === 'object' && !x.accessors && !x.extra)) return null;
-    for (const x of d.o) {
-      if (a.now) (x.enumerated ??= new Set()).add(a.now);
-      for (const y of x.insts) for (const k of y.props.keys()) a.field(x, k);
-      for (const f of [ ...x.fields.values() ]) if (f.exists && !OTHERS['Object.defineProperty'](a, c, i, t, [ o, constAV(f.name), a.read(f) ])) return null;
-    }
-    expose(a, d);
-    return o;
+    if (!d || d.f & (S | O) || !d.o.every(x => known(x) && LISTED.has(x.kind))) return null;
+    if (d.f & NIL) a.throws('TypeError');
+    let all = true;
+    for (const x of d.o) a.listed(x, (k, v) => { all &&= OTHERS['Object.defineProperty'](a, c, i, t, [ o, k === null ? STRING : constAV(k), v ]) !== null; });
+    return all ? o : null;
   },
-  'Object.getOwnPropertyDescriptor': (a, c, i, t, [ o, k ]) => {
-    const key = k && (k.sym ? symbolName(k.sym) : constOf(k)?.v);
-    if (typeof key !== 'string' || o.f || !o.o.length || !o.o.every(x => known(x) && (x.kind === 'object' || x.kind === 'func') && !x.accessors)) return null;
-    const x = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'descriptor');
-    a.expose(x);
-    for (const y of o.o) { const f = a.field(y, key); a.expose(y); a.writeField(a.field(x, 'value'), y.kind === 'func' && (key === 'name' || key === 'length') ? a.lookup(y, key) : a.read(f), true); }
-    for (const y of [ 'writable', 'enumerable', 'configurable' ]) a.writeField(a.field(x, y), BOOLEAN, true);
-    return join(objOf(x), UNDEF);
+  'Object.getOwnPropertyDescriptor': (a, c, i, t, [ o, k = UNDEF ]) => {
+    const x = o && described(a, i, o, k);
+    if (!x) return null;
+    plain(a, [ k ]);
+    return join(x, UNDEF);
+  },
+  'Object.getOwnPropertyDescriptors': (a, c, i, t, [ o ]) => {
+    const x = o && described(a, i, o, null);
+    if (!x) return null;
+    const all = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'descriptors');
+    a.expose(all);
+    for (const y of o.o) {
+      for (const k of ownNames(a, y)) a.writeField(a.field(all, k), x);
+      if (y.extra || y.elem) a.setAny(all, x, STRING);
+    }
+    return objOf(all);
+  },
+  'Object.fromEntries': (a, c, i, t, [ x = UNDEF ]) => {
+    if (x.f & ~NIL || !x.o.every(y => y.kind === 'array' ? known(y) : y.kind === 'host' && !y.leaked)) return null;
+    const e = a.iterated(x);
+    if (e.f & O || !e.o.every(y => y.kind === 'array' && known(y))) return null;
+    if (e.f) a.throws('TypeError');
+    const made = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'entries');
+    a.expose(made);
+    for (const y of e.o) {
+      const [ k, v ] = [ 0, 1 ].map(n => a.nth(y, constAV(n)) ?? join(a.read(y.elem), a.gapOf()));
+      plain(a, [ k ]);
+      a.setAny(made, v, k);
+    }
+    expose(a, x, e);
+    return objOf(made);
   },
   Boolean: asks, String: text(STRING), Number: text(NUMBER), parseInt: text(NUMBER), parseFloat: text(NUMBER), isNaN: text(BOOLEAN), isFinite: text(BOOLEAN),
   'Function.prototype.bind': (a, c, i, t, args) => {
-    if (t.f || !t.o.length || t.o.some(x => x.kind !== 'func' && x.kind !== 'native' || x.native === '*' || x.accessors)) return null;
+    if (t.f || !t.o.length || t.o.some(x => x.kind !== 'func' && x.kind !== 'native' || x.accessors)) return null;
     const x = a.keyed(`bound ${i.id} ${c.fn.id}${a.within(c)}`, () => a.newCls('host', a.clsOf(a.realm.FunctionPrototype), 'bound'));
     x.type = 'bound';
     x.callable = x.alloc = true;
@@ -378,18 +435,68 @@ const OTHERS = {
     moves(a, x);
     return isNew || !args.length || args.length > 1 && !(args[1].f & U) ? objOf(x) : join(objOf(x), withFlags(args[0], 0, args[0].o.filter(y => y.kind === 'regexp')));
   },
+  'JSON.stringify': (a, c, i, t, [ v = UNDEF, by = UNDEF, space = UNDEF ]) => {
+    const f = by.o.filter(x => x.kind === 'func' || x.kind === 'native' || x.bound), names = by.o.filter(x => !f.includes(x));
+    // wrapped texts and numbers have methods of their own
+    if (by.f & O || (v.f | by.f) & ARGS || space.o.length || space.f & O || names.some(x => !known(x)) || v.o.some(x => x.realm && x.kind !== 'native')) return null;
+    for (const x of names) { a.open(x); if (x.elem && a.read(x.elem).o.length) return null; }
+    try { return written(a, c, i, v, withFlags(by, 0, f)); } catch (e) { if (e !== GENERAL) throw e; return null; }
+  },
   'JSON.parse': (a, c, i, t, args) => { if (args.length > 1) return null; plain(a, args); a.unknown(); return ANY; }
 };
+// the ones of Reflect tell whether it worked, and take nothing but objects
+for (const [ x, gives ] of [ [ 'getOwnPropertyDescriptor' ], [ 'getPrototypeOf' ], [ 'defineProperty', BOOLEAN ], [ 'setPrototypeOf', BOOLEAN ] ]) OTHERS['Reflect.' + x] = (a, c, i, t, args) => {
+  if (args[0]?.f & ~O) a.throws('TypeError');
+  const r = OTHERS['Object.' + x](a, c, i, t, args.length ? [ withFlags(args[0], x === 'setPrototypeOf' ? O | NIL : O), ...args.slice(1) ] : args);
+  return r && (gives ?? r);
+};
+const about = give => (a, c, i, t, [ x = UNDEF, ...args ]) => {
+  if (x.f & O) a.unknown(); // traps of proxies
+  if (x.f & ~O) a.throws('TypeError');
+  plain(a, args);
+  expose(a, x);
+  return give(a, i, x);
+};
+for (const x of [ 'has', 'isExtensible', 'preventExtensions' ]) OTHERS['Reflect.' + x] = about(() => BOOLEAN);
+OTHERS['Reflect.ownKeys'] = about((a, i, x) => list(a, i, join(V.textOf(a.namesIn(x, true)), SYMBOL)));
+OTHERS['Object.getOwnPropertySymbols'] = about((a, i) => list(a, i, SYMBOL));
 OTHERS['Object.prototype.valueOf'] = (a, c, i, t) => { if (t.f) return null; expose(a, t); return t; };
 // a tag can be found by running something
-OTHERS['Object.prototype.toString'] = (a, c, i, t) => { if (t.o.some(x => known(x) && a.has(x, a.TAG))) return null; expose(a, t); return STRING; };
+OTHERS['Object.prototype.toString'] = (a, c, i, t) => { if (t.f & O) a.unknown(); expose(a, t); for (const x of t.o) if (known(x) && a.has(x, a.TAG)) a.lookup(x, a.TAG, c, i); return STRING; };
 for (const [ x, parts ] of [ [ 'Error', [ 'name', 'message' ] ], [ 'RegExp', [ 'source', 'flags' ] ], [ 'Function', [] ] ]) OTHERS[x + '.prototype.toString'] = (a, c, i, t) => {
-  if (parts.length && t.o.some(y => known(y) && y.accessors)) return null;
-  converts(a, t);
-  for (const y of t.o) if (y.kind === 'object') for (const k of parts) converts(a, a.lookup(y, k));
+  if (t.f & O) a.unknown();
+  if (t.f & ~O || !parts.length) a.throws('TypeError');
+  expose(a, t);
+  for (const y of t.o) for (const k of parts) if (y.kind !== x.toLowerCase() || known(y)) converts(a, a.lookup(y, k));
   return STRING;
 };
 for (const x of [ 'hasOwnProperty', 'propertyIsEnumerable' ]) OTHERS['Object.prototype.' + x] = (a, c, i, t, args) => { plain(a, args); expose(a, t); return BOOLEAN; };
+// any of the methods all objects have
+OTHERS['Object.prototype.*'] = (a, c, i, t, args) => {
+  const [ x, f ] = args;
+  // __defineGetter__ and __defineSetter__
+  if (t.f & O || f && (f.f & O || f.o.some(y => y.kind !== 'object' && y.kind !== 'array'))) return null;
+  let r = join(join(BOOLEAN, MAYBE_STRING), withFlags(t, 0));
+  // constructor
+  if (x) r = join(join(r, withFlags(x, x.f & O)), a.wrapped(x));
+  if (!x || x.f & NIL) { const made = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'empty'); a.expose(made); r = join(r, objOf(made)); }
+  r = join(r, a.wrapped(t));
+  // __lookupGetter__
+  if (x?.f & S && !x.s) r = join(r, objOf(a.someNative('')));
+  plain(a, args.slice(0, 1));
+  expose(a, t, ...args);
+  // a getter can give the tag
+  for (const y of t.o) if (known(y) && a.has(y, a.TAG)) a.lookup(y, a.TAG, c, i);
+  for (const y of t.o) {
+    for (const s of a.getters(y)) { const g = withFlags(a.read(s), 0); expose(a, g); r = join(r, g); }
+    // toLocaleString
+    if (!known(y)) continue;
+    const by = a.lookup(y, 'toString');
+    r = join(r, by.f & O ? a.callUnknown([ objOf(y) ]) : a.callBack(withFlags(by, 0, by.o.filter(z => z.kind === 'func' || z.bound)), objOf(y), []));
+  }
+  a.throws('TypeError');
+  return r;
+};
 OTHERS['Object.hasOwn'] = (a, c, i, t, args) => { plain(a, args.slice(1)); expose(a, args[0]); return BOOLEAN; };
 
 export const fails = (a, args) => {

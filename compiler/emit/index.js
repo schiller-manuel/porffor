@@ -2017,7 +2017,7 @@ export class Body {
   }
   callValue(i, f, thisv, args, done, opts = {}) {
     if (this.a.callsAny(f.av)) return this.callAny(i, f, thisv, args, done, opts);
-    const known = f.av.o.filter(x => (x.kind === 'func' || x.kind === 'native') && x.native !== '*');
+    const known = f.av.o.filter(x => (x.kind === 'func' || x.kind === 'native') && !x.some);
     const others = f.av.o.filter(x => !known.includes(x));
     if (!known.length) return this.line(this.throwText('TypeError', 'value is not a function'));
     if (f.av.f || others.some(x => !isTyped(x))) this.line(`if (UNLIKELY(${f.rep === 'ref' ? `${f.code} < 2` : f.rep === 'box' ? known.some(x => !isTyped(x)) ? `(${f.code} >> 43) != (${FUNC_B} >> 43) && !ISTYPED(${f.code})` : `!ISTYPED(${f.code})` : '1'})) ${this.throwText('TypeError', 'value is not a function')}`);
