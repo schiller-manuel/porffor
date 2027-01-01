@@ -869,7 +869,11 @@ export class Body {
     if (i.op === 'getprop' && this.accessible(this.av(i.a[0]), i.x)) return true;
     if (i.op === 'getprop' && isPrivate(i.x)) { const v = this.av(i.a[0]); return v.f !== 0 || v.o.some(x => !this.a.owns(x, i.x)); }
     if (i.op === 'getprop' && this.isConst(i) && !this.av(i.a[0]).f && this.av(i.a[0]).o.every(x => this.a.holds(x, i.x))) return false;
-    if (i.op === 'getelem') { const k = this.av(i.a[1]), n = k.sym ? symbolName(k.sym) : constOf(k)?.v; if (n !== undefined && this.accessible(this.av(i.a[0]), String(n))) return true; }
+    if (i.op === 'getelem') {
+      const k = this.av(i.a[1]), n = k.sym ? symbolName(k.sym) : constOf(k)?.v;
+      // an object is made a key first
+      if (k.o.length || n !== undefined && this.accessible(this.av(i.a[0]), String(n))) return true;
+    }
     if ((i.op === 'getelem' || i.op === 'getprop') && this.legacy(this.av(i.a[0]))) return true;
     if (i.op === 'getprop' || i.op === 'getelem') return i.a.some(loose) || !passed && (this.av(i.a[0]).f & NIL) !== 0;
     if (i.op === 'toprim') return this.av(i.a[0]).o.length > 0 || (this.av(i.a[0]).f & O) !== 0;
@@ -2193,7 +2197,7 @@ export class Body {
     if (o.av.f === ARGS) return this.argument(i, k);
     const none = () => this.missing(i);
     const skip = !this.used.has(i) || this.known(i);
-    const any = o => this.assign(i, { av: (this.slow ?? this).av(i), rep: 'box', code: `${this.em.typedGet(o.av)}(TYPED_B | ${o.code}, ${this.em.conv(k, 'box')})`, effect: true });
+    const any = o => this.assign(i, { av: (this.slow ?? this).av(i), rep: 'box', code: `${this.em.typedGet(o.av)}(TYPED_B | ${o.code}, ${this.em.conv(k, 'box')})`, effect: true, done: true });
     this.split(o, o => {
       if (skip) return;
       const arrays = this.arrays(o.av), objects = o.av.o.filter(x => x.kind !== 'array');
