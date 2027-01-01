@@ -41,6 +41,8 @@ export default (program, functions) => {
       out.replaced.add(name);
       if (name.startsWith('__String_prototype_')) out.replaced.add('__Byte' + name.slice(2));
       if (name === '__Set_prototype_keys') out.replaced.add('__Set_prototype_values');
+      // all typed arrays have them from one place
+      if (/^__\w+Array_/.test(name)) out.replaced.add(name.replace(/^__\w+?Array_/, '__TypedArray_'));
     }
   };
   const { keys, members, globals, words, pieces } = out;

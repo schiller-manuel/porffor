@@ -46,7 +46,7 @@ export const hashOf = key => {
 const print = text => `printf("%.*s", ${text.length}, "${[ ...text ].map(c => '\\' + c.charCodeAt(0).toString(8).padStart(3, '0')).join('')}");`;
 const SPECIAL = {
   __proto__: null,
-  __Array_of: (b, args) => b.arrayOf(args.map(v => ({ type: 'Value', v }))),
+  __Array_of: (b, args, av, typeOf, self) => self ? null : b.arrayOf(args.map(v => ({ type: 'Value', v }))),
   __console_log(b, args, av, typeOf) {
     if (args.length > 1) return null;
     b.lib('__Porffor_consoleIndent', []);
@@ -443,7 +443,7 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
     if (name === '__Math_imul' && !args.list && args.length === 2 && args.every(x => typeOf(x) === TYPES.number)) return { av: NUMBER, rep: 'i32', code: `(int)((u32)${this.int32(args[0])} * (u32)${this.int32(args[1])})` };
     const char = !args.list && args.length === 1 && self && !this.replaced(name) ? this.charCodeOf(name, self, args[0]) : null;
     if (char) return char;
-    const special = !args.list && SPECIAL[name]?.(this, args, av, typeOf);
+    const special = !args.list && SPECIAL[name]?.(this, args, av, typeOf, self);
     if (special) return special;
     if (args.list) return this.callValueAny(this.result(link.functionValue(name)), self ?? this.em.constV(undefined), args, av);
     if (name === '__Array_prototype_push' && self && args.length > 0 && args.length <= 16) {

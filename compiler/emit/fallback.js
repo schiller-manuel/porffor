@@ -112,7 +112,8 @@ export default (Body, Emitter) => {
   // how a native is called there, or while a class becomes a primitive there
   B.howCalled = function (i) { const n = i && this.v.nodes[i.id]; return (this.converting ? n?.turns?.get(this.converting) : n) ?? {}; };
 
-  E.ownName = function (name) { const own = libraryName(name); return this.link.isName(own) ? own : null; };
+  // typed arrays have theirs from one place
+  E.ownName = function (name) { const own = libraryName(name); return [ own, own.replace(/^__\w+?Array_/, '__TypedArray_') ].find(x => this.link.isName(x)) ?? null; };
   E.realmNode = function (o) {
     if (!this.realmPaths) {
       const paths = this.realmPaths = new Map([ [ this.a.realm.global, ident('globalThis') ] ]);
@@ -448,10 +449,11 @@ export default (Body, Emitter) => {
   B.calledNative = function (i, name, callee, thisv, args, done) {
     if (name.startsWith('__Porffor_AsyncLocalStorage.prototype.') && thisv.av.o.length && !thisv.av.f) return this.finishCall(i, callOf(ident(libraryName(name)), this.operands(args), this.operand(thisv)), done);
     if (i.op === 'callm' && thisv && !thisv.av.o.some(isTyped) && name.endsWith('.prototype.' + i.x.key)) return this.finishCall(i, callOf(member(this.operand(thisv), i.x.key), this.operands(args)), done);
-    if (callee.type === 'MemberExpression' && !/\.prototype\./.test(name)) {
-      const owner = this.a.realm.globals.get(name.slice(0, name.indexOf('.')));
-      const own = !thisv || sameOn(name, owner, thisv.av);
-      return this.finishCall(i, callOf(own ? callee : this.operand(this.gen(callee)), this.operands(args), own ? undefined : this.operand(thisv)), done);
+    if (/^\w+\.(?!prototype\.)/.test(name)) {
+      const of = name.slice(0, name.indexOf('.')), owner = this.a.realm.globals.get(of), own = !thisv || sameOn(name, owner, thisv.av);
+      // replaced, so that only its own name leads to it
+      const found = callee.type !== 'MemberExpression', self = !own ? this.operand(thisv) : found && /.Array$/.test(of) ? ident(of) : undefined;
+      return this.finishCall(i, callOf(own || found ? callee : this.operand(this.gen(callee)), this.operands(args), self), done);
     }
     if (callee.type !== 'MemberExpression') return this.finishCall(i, callOf(callee, this.operands(args), name.includes('.prototype.') && thisv ? this.operand(thisv) : undefined), done);
     if (/^Object\.prototype\.\w+$/.test(name) && this.link.isName(libraryName(name))) return this.finishCall(i, callOf(ident(libraryName(name)), this.operands(args), this.operand(thisv)), done);
