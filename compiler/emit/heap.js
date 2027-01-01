@@ -329,17 +329,16 @@ static void porf_gc_mark_typed_roots(void) {
 static inline __attribute__((always_inline)) int SWIDE(u64 s) { return !(s >> 50 & 1); }
 static inline __attribute__((always_inline)) u32 str_unit(u64 s, u32 i) { return SWIDE(s) ? ((const u16*)SCHARS(s))[i] : SCHARS(s)[i]; }
 static NOINLINE u64 str_cat(u64 a, u64 b) { return pk_obj(porf_str_concat(up_obj(a), up_obj(b))); }
-static NOINLINE u32 str_new_far(u32 n, int wide) { return porf_alloc(4 + (n << wide), wide ? ${TYPES.string} : ${TYPES.bytestring}); }
 static inline u32 str_new(u32 n, int wide) {
   const u32 size = 4 + (n << !!wide);
   u32 p;
-  if (UNLIKELY(size > 256) || !(p = alloc_left(size, wide ? ${TYPES.string} : ${TYPES.bytestring}))) p = str_new_far(n, !!wide);
+  if (UNLIKELY(size > 256) || !(p = alloc_left(size, wide ? ${TYPES.string} : ${TYPES.bytestring}))) p = porf_str_new_far(n, !!wide);
   *(u32*)(MEM + p) = n;
   return p;
 }
 #define STR_B(p, wide) (${hex(tag(TYPES.string))} | (u64)!(wide) << 50 | (p))
 #define BAD_LENGTH() porf_throw_text(${TYPES.rangeerror}, "Invalid array length")
-#define BAD_TEXT() porf_throw_text(${TYPES.rangeerror}, "Invalid string length")
+#define BAD_TEXT() porf_str_too_long()
 static inline __attribute__((always_inline)) u64 str_append(u64 a, u64 b) { return pk_obj(porf_str_append(up_obj(a), up_obj(b))); }
 static inline __attribute__((always_inline)) u64 str_grow(u64 a, u64 b) { return pk_obj(porf_str_append_slow(up_obj(a), up_obj(b))); }
 static inline __attribute__((always_inline)) u64 str_seal(u64 s) { if (ISSTR(s)) porf_str_seal_at((u32)s); return s; }
@@ -361,7 +360,7 @@ static u8 *put_text(u8 *out, u64 x, int wide) {
 }
 static inline __attribute__((always_inline)) u8 *put_16(u8 *out, u64 s) { memcpy(out, SCHARS(s), 16); return out + SLEN(s); }
 static u64 str_join(u32 n, u64 *parts) {
-  u32 len = 0;
+  u64 len = 0;
   int wide = 0;
   for (u32 i = 0; i < n; i++) {
     if (!ISSTR(parts[i])) {
@@ -371,7 +370,8 @@ static u64 str_join(u32 n, u64 *parts) {
     len += SLEN(parts[i]); wide |= SWIDE(parts[i]);
   }
   if (!len) return EMPTY_B;
-  const u32 p = str_new(len, wide);
+  if (UNLIKELY(len > PORF_STR_MOST)) BAD_TEXT();
+  const u32 p = str_new((u32)len, wide);
   u8 *out = MEM + p + 4;
   for (u32 i = 0; i < n; i++) out = put_text(out, parts[i], wide);
   return STR_B(p, wide);

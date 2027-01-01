@@ -5215,6 +5215,9 @@ PORF_NORETURN ${st}void porf_unreachable(const char* msg) {
 #define PORF_STR_ROOM(p) ((u32)(u8)(porf_gc_kinds[(p) >> 4] - PORF_GC_KIND_GROWS))
 // how many texts were read to add to them while something else runs first, which must not free them
 static u32 porf_str_held = 0;
+// characters of the longest text, the same as in Node
+#define PORF_STR_MOST 536870888u
+PORF_NORETURN ${st}void porf_str_too_long(void) { porf_throw_text(${TYPES.rangeerror}, "Invalid string length"); }
 
 // deepest stack a collection has scanned
 static uintptr_t porf_gc_stack_lo = UINTPTR_MAX;
@@ -5764,6 +5767,12 @@ ${st}jsval porf_arr_push_all(u32 a, u32 n, const jsval* v) {
   return porf_box_num((f64)(len + n));
 }
 
+// only texts of more than PORF_STR_NEAR characters can be too long. up to there they fit in a small block, which saves the allocator asking
+#define PORF_STR_NEAR 4000u
+${st}PORF_NOINLINE u32 porf_str_new_far(u32 n, u32 wide) {
+  if (n > PORF_STR_MOST) porf_str_too_long();
+  return porf_alloc(4 + (n << wide), wide ? ${TYPES.string} : ${TYPES.bytestring});
+}
 ${st}u32 porf_bstr_new(u32 len) {
   const u32 s = porf_alloc(4 + len, ${TYPES.bytestring});
   *(u32*)(MEM + s) = len;
@@ -5806,11 +5815,11 @@ ${sti}PORF_ALWAYS_INLINE u32 porf_str_again(u32 a, u64 n) {
 ${st}PORF_NOINLINE jsval porf_str_widen(jsval a, u64 n, u32 wide) {
   volatile u32 keep_a = porf_jv_ptr(a);
   const u32 pa = keep_a, la = *(u32*)(MEM + pa), room = PORF_STR_ROOM(pa), was = porf_jv_is(a, ${TYPES.string});
-  const u64 bytes = ((la + n) << wide) + 20u;
-  if (room < 32u && wide == was && bytes <= 1ull << room) return a;
-  const u32 bits = porf_str_bits(bytes - 20u);
-  const u32 s = porf_alloc(bits < 31u ? 1u << bits : bytes < 0xffffe000u ? (u32)bytes : 0xffffe000u, wide ? ${TYPES.string} : ${TYPES.bytestring});
-  if (bits < 31u) porf_gc_kinds[s >> 4] = (u8)(PORF_GC_KIND_GROWS + bits);
+  if (la + n > PORF_STR_MOST) porf_str_too_long();
+  const u64 bytes = (la + n) << wide;
+  if (room < 32u && wide == was && bytes + 20u <= 1ull << room) return a;
+  const u32 bits = porf_str_bits(bytes), s = porf_alloc(1u << bits, wide ? ${TYPES.string} : ${TYPES.bytestring});
+  porf_gc_kinds[s >> 4] = (u8)(PORF_GC_KIND_GROWS + bits);
   if (wide == was) memcpy(MEM + s + 4, MEM + pa + 4, (size_t)la << wide);
     else for (u32 i = 0; i < la; i++) ((u16*)(MEM + s + 4))[i] = MEM[pa + 4 + i];
   *(u32*)(MEM + s) = la;
@@ -5862,14 +5871,14 @@ ${sti}__attribute__((always_inline)) jsval porf_str_concat(jsval a, jsval b) {
   if (la == 0 && (porf_jv_is(a, ${TYPES.bytestring}) || porf_jv_is(b, ${TYPES.string}))) return porf_str_seal(b);
   if (lb == 0 && (porf_jv_is(b, ${TYPES.bytestring}) || porf_jv_is(a, ${TYPES.string}))) return porf_str_seal(a);
   if (porf_jv_is(a, ${TYPES.bytestring}) && porf_jv_is(b, ${TYPES.bytestring})) {
-    const u32 s = porf_alloc(4 + la + lb, ${TYPES.bytestring});
+    const u32 s = la + lb > PORF_STR_NEAR ? porf_str_new_far(la + lb, 0) : porf_alloc(4 + la + lb, ${TYPES.bytestring});
     *(u32*)(MEM + s) = la + lb;
     porf_copy(MEM + s + 4, MEM + pa + 4, la);
     porf_copy(MEM + s + 4 + la, MEM + pb + 4, lb);
     return porf_box((f64)s, ${TYPES.bytestring});
   }
 
-  const u32 s = porf_alloc(4 + (la + lb) * 2, ${TYPES.string});
+  const u32 s = la + lb > PORF_STR_NEAR ? porf_str_new_far(la + lb, 1) : porf_alloc(4 + (la + lb) * 2, ${TYPES.string});
   *(u32*)(MEM + s) = la + lb;
   u16* out = (u16*)(MEM + s + 4);
   if (porf_jv_is(a, ${TYPES.bytestring})) {
@@ -5933,7 +5942,8 @@ ${st}jsval porf_rope_append(jsval r, jsval s) {
   u32 buf = *(u32*)(MEM + pr + 4);
   const u32 buf_wide = *(u32*)(MEM + buf + 8);
   if (len != *(u32*)(MEM + buf) || len + ls > *(u32*)(MEM + buf + 4) || wide > buf_wide) {
-    const u32 grown = porf_rope_buffer((len + ls) * 2, wide | buf_wide);
+    if (len + ls > PORF_STR_MOST) porf_str_too_long();
+    const u32 grown = porf_rope_buffer(len + ls < PORF_STR_MOST / 2 ? (len + ls) * 2 : PORF_STR_MOST, wide | buf_wide);
     porf_rope_copy(grown, MEM + buf + 12, len, buf_wide);
     buf = grown;
   }
@@ -5945,7 +5955,9 @@ ${st}jsval porf_rope_append(jsval r, jsval s) {
 // a + b of strings for x[k] += b: long results become ropes
 ${st}jsval porf_rope_add(jsval a, jsval b) {
   if (!porf_jv_is(a, ${TYPES.__porffor_rope})) {
-    if (*(u32*)(MEM + porf_jv_ptr(a)) + *(u32*)(MEM + porf_jv_ptr(b)) < 1024) return porf_str_concat(a, b);
+    const u32 len = *(u32*)(MEM + porf_jv_ptr(a)) + *(u32*)(MEM + porf_jv_ptr(b));
+    if (len < 1024) return porf_str_concat(a, b);
+    if (len > PORF_STR_MOST) porf_str_too_long();
     volatile u32 keep_a = porf_jv_ptr(a), keep_b = porf_jv_ptr(b);
     a = porf_rope_append(porf_rope_new(0, porf_rope_buffer(0, 0)), a);
   }

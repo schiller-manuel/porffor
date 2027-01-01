@@ -99,8 +99,12 @@ static NOINLINE u64 str_more(u64 s, u64 room, u32 n, u64 *parts, int last) {
   str_room = room;
   if (len == had) return s;
   if (len > fits || wide != SWIDE(s)) {
-    const u64 size = last ? (len << wide) + 4 : (((len + (len < 1u << 28 ? len : 1u << 28) + 16) << wide) + 35) & ~15u;
-    const u32 bytes = size < 0xffffe000u ? (u32)size : 0xffffe000u, p = porf_alloc(bytes, wide ? ${TYPES.string} : ${TYPES.bytestring});
+    u64 most = len * 2 + 16;
+    if (UNLIKELY(most > PORF_STR_MOST)) {
+      if (len > PORF_STR_MOST) BAD_TEXT();
+      most = PORF_STR_MOST;
+    }
+    const u32 bytes = last ? ((u32)len << wide) + 4 : (((u32)most << wide) + 35) & ~15u, p = porf_alloc(bytes, wide ? ${TYPES.string} : ${TYPES.bytestring});
     put_text(MEM + p + 4, s, wide);
     if (room) porf_gc_free_large((u32)s);
     s = STR_B(p, wide);
@@ -560,10 +564,12 @@ export default (B, E) => {
       extra(PARTS);
       const t = 'x' + this.temps++;
       this.line(`u64 ${t};`);
-      const size = this.temp('const u32', this.sizeOf(parts, false));
+      // seven of the longest texts still have a length below 2 ** 32, which str_new looks at
+      const many = strs.filter(p => !p.n).length > 7, size = this.temp(many ? 'const u64' : 'const u32', (many ? '(u64)' : '') + this.sizeOf(parts, false));
       if (strs.length) chars.push(`(${strs.map(p => p.str).join(' & ')}) >> 50 & 1${parts.every(p => p.str && !p.n) ? ` && ${size}` : ''}`);
+      if (many) chars.push(`${size} <= PORF_STR_MOST`);
       this.line(chars.length ? `if (LIKELY(${chars.join(' && ')})) {` : '{');
-      this.line(`const u32 p = str_new(${size}, 0);`);
+      this.line(`const u32 p = str_new(${many ? '(u32)' : ''}${size}, 0);`);
       this.line('u8 *o = MEM + p + 4;');
       this.putParts(parts, false);
       this.line(`${t} = STR_B(p, 0);`);

@@ -713,7 +713,7 @@ export const __Porffor_string_replaceCalling = (str: any, count: i32, groups: i3
   const size: i32 = groups * 8 + 8;
   let places: any = '';
   Porffor.c`const size_t bytes = (size_t)(u32)${count} * (u32)${size};
-  ${places} = up_obj(STR_B(str_new((u32)bytes, 0), 0));
+  ${places} = up_obj(STR_B(porf_bstr_new((u32)bytes), 0));
   memcpy(MEM + porf_jv_ptr(${places}) + 4, str_spots, bytes);`;
 
   const texts: any[] = Porffor.array.new(count);
