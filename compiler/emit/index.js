@@ -2335,15 +2335,15 @@ export class Body {
     if (!t.sig) t.given = args.map(x => x.rep === 'box' && !this.wideCode(x.code));
     const sig = em.signature(t);
     const env = () => this.calleeOf(fv.code)?.env || `M(Env, (u32)${fv.code}, 4)`;
-    const all = opts.list && sig.params.some(p => p.kind === 'argv') ? this.temp('u32', `(u32)${this.listFrom(null, { ...opts.list, kept: true }, 0)}`) : null;
+    const row = opts.list && sig.params.some(p => p.kind === 'argv') ? this.rowOf(opts.list) ?? this.rowOf({ plain: true, fresh: true, av: OBJECT, code: this.temp('u64', this.listFrom(null, { ...opts.list, kept: true }, 0)) }) : null;
     const list = sig.params.map(p => {
       if (p.local) return p.kind === 'out' ? this.placeFor(i) : localOf(p.kind === 'this' ? thisv : args[p.n]);
       switch (p.kind) {
         case 'env': return env();
         case 'self': return em.conv(fv, p.rep, p.slot?.av ?? null);
         case 'newt': return em.conv(opts.newt ?? em.constV(undefined), p.rep, p.slot?.av ?? null);
-        case 'argc': return all ? `PORF_ARR_LEN(${all})` : String(args.length);
-        case 'argv': return all ? `(const jsbits*)(MEM + PORF_ARR_ENT(${all}))` : packedList(args.map(x => this.arg(x)));
+        case 'argc': return row?.n ?? String(args.length);
+        case 'argv': return row?.at ?? packedList(args.map(x => this.arg(x)));
         case 'rest': {
           const to = sig.generic ? null : em.restOf(t);
           return opts.list ? this.listFrom(to, t.all ? { ...opts.list, kept: true } : opts.list, t.fn.rest) : this.restArray(to, args.slice(t.fn.rest));

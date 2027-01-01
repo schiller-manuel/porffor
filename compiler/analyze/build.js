@@ -489,7 +489,7 @@ export default (fn, body, rootScope) => {
   // the list a call spreads and the arguments before it. over: when the call has to iterate it
   const spreadOf = (list, node, own = false) => {
     const n = list.findIndex(x => x.type === 'SpreadElement');
-    if (lib || n !== list.length - 1) return { over: false, args: [ arrayOf(list, node) ] };
+    if (lib || n !== list.length - 1) return { over: false, made: true, args: [ arrayOf(list, node) ] };
     const lead = exprs(list.slice(0, n));
     return { over: !own, args: [ expr(list[n].argument), ...lead ] };
   };
@@ -583,7 +583,7 @@ export default (fn, body, rootScope) => {
     const target = nt ? readBinding(nt) : emit('newtarget');
     const list = !makes && spreads(node.arguments) ? spreadOf(node.arguments, node, node._whole) : null;
     const self = makes ? emit('callm', [ emit('global', [], 'Reflect'), parent, arrayOf(node.arguments, node), target ], { key: 'construct', node }) :
-      list ? emit('superspread', [ parent, target, ...list.args ], { node, over: list.over }) : emit('super', [ parent, target, ...exprs(node.arguments) ], node);
+      list ? emit('superspread', [ parent, target, ...list.args ], { node, over: list.over, made: list.made }) : emit('super', [ parent, target, ...exprs(node.arguments) ], node);
     write(filled, self);
     supers = true;
     tried ||= targets.some(t => t.kind === 'try');
@@ -600,7 +600,7 @@ export default (fn, body, rootScope) => {
     if (spreads(args)) {
       if (path !== 'callThis') return null;
       const f = expr(args[0]), self = expr(args[1]), list = spreadOf(args.slice(2), node, true);
-      return emit('callspread', [ f, self, ...list.args ], { node, over: list.over });
+      return emit('callspread', [ f, self, ...list.args ], { node, over: list.over, made: list.made });
     }
     if (c.type !== 'MemberExpression' && !isBuiltin(path)) return null;
     if (path === 'callThis' || path === 'invoke') return emit('call', exprs(args), { node });
@@ -928,12 +928,12 @@ export default (fn, body, rootScope) => {
         }
         const [ f, thisv ] = callee(c);
         optional(node, f);
-        if (spread) { const list = spreadOf(node.arguments, node); return emit('callspread', [ f, thisv, ...list.args ], { node, over: list.over }); }
+        if (spread) { const list = spreadOf(node.arguments, node); return emit('callspread', [ f, thisv, ...list.args ], { node, over: list.over, made: list.made }); }
         return comes(emit('call', [ f, thisv, ...exprs(node.arguments) ], { node }), node);
       }
       case 'NewExpression': {
         const f = expr(node.callee);
-        if (spreads(node.arguments)) { const list = spreadOf(node.arguments, node); return emit('newspread', [ f, ...list.args ], { node, over: list.over }); }
+        if (spreads(node.arguments)) { const list = spreadOf(node.arguments, node); return emit('newspread', [ f, ...list.args ], { node, over: list.over, made: list.made }); }
         return emit('new', [ f, ...exprs(node.arguments) ], { node });
       }
       case 'MetaProperty':

@@ -80,9 +80,9 @@ export default B => {
         }
         const ok = this.builtin('__ecma262_IsConstructor', [ b ], BOOLEAN);
         this.line(`if (!${this.em.conv(ok, 'b')}) ${this.throwText('TypeError', 'Super constructor is not a constructor')}`);
-        const given = args.map(x => this.arg(x)), all = list ? this.arg(this.plainList(list)) : null;
+        const given = args.map(x => this.arg(x)), all = list ? this.spreads(this.handOver(list)) : {};
         const s = any(this.temp('u64', this.em.conv(self, 'box')), self.av), nt = this.arg(target);
-        const r = this.result(callValue(this.arg(b), this.arg(s), given, { target: nt, list: all }));
+        const r = this.result(callValue(this.arg(b), this.arg(s), given, { target: nt, ...all }));
         const made = this.temp('u64', this.em.conv(r, 'box'));
         done({ av: OBJECT, rep: 'box', code: `(ISOBJECT(${made}) ? ${made} : ${s.code})` });
       });
