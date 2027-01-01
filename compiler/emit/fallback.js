@@ -8,6 +8,7 @@ import { single } from '../library/annotations.js';
 import { cnum, KIND, FUNC_B, ARRAY_B, unpacked, packer } from './index.js';
 import { libraryName, WAITING, kindOf } from '../library/names.js';
 import { PRINTS } from '../analyze/natives.js';
+import { told } from './told.js';
 import ops, { ident, literal, memberAt } from './ops.js';
 import general, { hashOf } from './general.js';
 
@@ -685,12 +686,29 @@ export default (Body, Emitter) => {
   // the array the function got with all arguments or those past the parameters
   B.listGiven = function (kind, av) {
     const [ cls ] = av.o, p = this.c.sig.params.find(p => p.kind === kind);
+    if (!p) return this.listMade(cls, av, kind === 'rest' ? +this.c.fn.rest : 0);
     if (!isTyped(cls)) return { av, rep: 'box', code: p.jsval ? `porf_pack(${p.code})` : p.code };
     if (!p.jsval) return { av, rep: 'ref', code: p.code };
     const from = this.temp('u32', `porf_jv_ptr(${p.code})`), a = this.typedArray(cls, []), k = 'x' + this.temps++;
     this.line(`for (u32 ${k} = 0; ${k} < *(u32*)(MEM + ${from}); ${k}++) {`);
     this.putelem(a, [ cls ], `LEN(${a})`, { av: cls.elem.av, rep: 'box', code: `arr_bits(${from}, ${k})` }, true);
     this.line('}');
+    return { av, rep: 'ref', code: a };
+  };
+  // of what the caller has, without the first ones
+  B.listMade = function (cls, av, from) {
+    const n = this.temp('u32', from ? `targc > ${from} ? (u32)targc - ${from} : 0` : '(u32)targc'), at = from ? `targv + ${from}` : 'targv';
+    if (!isTyped(cls)) return { av, rep: 'box', code: `(${ARRAY_B} | ${this.temp('u32', `porf_arr_of(${n}, (const jsval*)(${at}))`)})` };
+    const a = this.typedArray(cls, [], n), k = 'x' + this.temps++, g = this.layout.group(cls.elem), rep = this.layout.repOf(g), from_ = from ? `${k} + ${from}` : k;
+    if (rep !== 'box') {
+      this.line(`for (u32 ${k} = 0; ${k} < ${n}; ${k}++) {`);
+      this.putelem(a, [ cls ], k, { av: cls.elem.av, rep: 'box', code: `targv[${from_}]` }, true);
+      this.line('}');
+      return { av, rep: 'ref', code: a };
+    }
+    const e = this.temp('u32', `ELS(${a})`);
+    this.line(`for (u32 ${k} = 0; ${k} < ${n}; ${k}++) M(G${g.id}, ${e}, 8 + ${k} * 8) = ${this.em.conv({ av: cls.elem.av, rep: 'box', code: `targv[${from_}]` }, 'box', told(g))};`);
+    this.line(`LEN(${a}) = ${n};`);
     return { av, rep: 'ref', code: a };
   };
 

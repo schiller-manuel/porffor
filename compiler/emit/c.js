@@ -1,7 +1,7 @@
 // \x01-delimited numbers after a letter are filled in at the end:
 // F a function, I its index, R its record, S the start of a coroutine, G a variable, D static data
-export const C = { __proto__: null, none: 'void', f64: 'f64', i32: 'i32', u32: 'u32', i64: 'i64', u64: 'u64', jsval: 'jsval', ptr: 'ptr' };
-// ptr: where something collected is
+export const C = { __proto__: null, none: 'void', f64: 'f64', i32: 'i32', u32: 'u32', i64: 'i64', u64: 'u64', jsval: 'jsval', ptr: 'ptr', argv: 'const jsbits*' };
+// ptr: where something collected is, argv: all arguments of a call, where its caller has them
 export const written = type => type === C.ptr ? 'u32' : type;
 export const piece = (type, text) => ({ type, text });
 export const num32 = n => piece(C.i32, String(n | 0));

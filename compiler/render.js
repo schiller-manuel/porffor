@@ -621,17 +621,20 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
       if (p.name === '#newtarget') { args.push(v.newtv); continue; }
       if (p.name === '#callee') { args.push(v.callee); continue; }
       if (p.name === '#argc') { args.push(v.argc); continue; }
+      if (p.name === '#argv') {
+        if (!v.argv) pre.push(`const jsbits _av[${DYN_REGS}] = { ${dynRegs().map((_, j) => `porf_pack(${v.arg(j)})`).join(', ')} };`);
+        args.push(v.argv ?? '_av');
+        continue;
+      }
       if (p.name === '#allargs') {
-        pre.push(`u32 _aa = porf_arr_new(${v.argc}, ${v.argc} > 4 ? ${v.argc} : 4);`);
-        pre.push(`for (i32 _k = 0; _k < ${v.argc}; _k++) porf_arr_set(_aa, (u32)_k, porf_unpack(${v.argv}[_k]));`);
-        args.push(`porf_box((f64)_aa, ${TYPES.array})`);
+        pre.push(`const u32 _aa = porf_arr_of((u32)${v.argc}, (const jsval*)${v.argv});`);
+        args.push(`porf_box_ptr(_aa, ${TYPES.array})`);
         continue;
       }
       if (p.name === '#rest') {
         // pack remaining argv into an array
-        pre.push(`u32 _rest = porf_arr_new(0, ${v.argc} > ${j} ? ${v.argc} - ${j} : 4);`);
-        pre.push(`for (i32 _k = ${j}; _k < ${v.argc}; _k++) (void)porf_arr_push(_rest, porf_unpack(${v.argv}[_k]));`);
-        args.push(`porf_box((f64)_rest, ${TYPES.array})`);
+        pre.push(`const u32 _rest = porf_arr_of(${j ? `${v.argc} > ${j} ? (u32)${v.argc} - ${j} : 0` : `(u32)${v.argc}`}, (const jsval*)(${v.argv}${j ? ` + ${j}` : ''}));`);
+        args.push(`porf_box_ptr(_rest, ${TYPES.array})`);
         continue;
       }
       const src = v.arg(j);
@@ -1331,7 +1334,7 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `    ${n < DYN_REGS ? `case ${n
   if (usesSyncAsync) link.push(`${st}const u8 porf_fnneeds_coro[] = { ${linkFuncs.map(f => needsCoro(f) ? 1 : 0).join(', ') || '0'} };\n`);
   link.push(`${st}const u16 porf_fnlen[] = { ${linkFuncs.map(f => f.jsLength ?? 0).join(', ') || '0'} };\n`);
   // how many arguments a function can look at
-  if (funcByName.has('__Porffor_funcLut_takes')) link.push(`${st}const u8 porf_fntakes[] = { ${linkFuncs.map(f => dynRegThunk(f) ? Math.min(f.params.filter(p => p.name[0] !== '#').length, 255) : 255).join(', ')} };\n`);
+  if (funcByName.has('__Porffor_funcLut_takes')) link.push(`${st}const u8 porf_fntakes[] = { ${linkFuncs.map(f => dynRegThunk(f) && !hasParam(f, '#argv') ? Math.min(f.params.filter(p => p.name[0] !== '#').length, 255) : 255).join(', ')} };\n`);
   // constructors that make their object themselves
   if (funcByName.has('__Porffor_funcLut_makes')) link.push(`${st}const u8 porf_fnmakes[] = { ${linkFuncs.map(f => f?.constr && (f.internal || f.bound) ? 1 : 0).join(', ')} };\n`);
   link.push(`${st}const u32 porf_fnname[] = { ${fnNameOff.join(', ') || '0'} };\n`);
@@ -1388,7 +1391,7 @@ const u32 porf_thk_count = ${linkFuncs.length}u;
     const f = linkFuncs[i];
     invokeSlot.push(0);
     if (needsCoro(f) || (!f.indirect && !isSyncAsync(f))) continue;
-    if (dynRegThunk(f) && !hasParam(f, '#newtarget') && f.params.filter(p => p.name[0] !== '#').length <= DYN_REGS) continue;
+    if (dynRegThunk(f) && !hasParam(f, '#newtarget') && !hasParam(f, '#argv') && f.params.filter(p => p.name[0] !== '#').length <= DYN_REGS) continue;
     const call = dynInvokeCall(f, {
       env: 'env', thisv: 'thisv', callee: 'callee', newtv: 'newtv', argc: 'argc', argv: 'argv',
       arg: j => `porf_unpack(argc > ${j} ? argv[${j}] : JV_UNDEFINED_BITS)`
@@ -1587,22 +1590,24 @@ ${movesContext ? '' : `    PORF_SP(sp);
   return porf_invoke(idx, fn, env, thisv, newtv, argc, argv);
 }
 // spread calls use array iteration semantics: holes become present undefined values.
+// what is called can change the array and then look at its arguments, so they are copied
+static inline void porf_args_from(jsbits* to, u32 a, i32 argc) {
+  for (i32 i = 0; i < argc; i++) to[i] = porf_pack(porf_arr_get(a, (u32)i));
+}
+static PORF_NOINLINE jsval porf_call_dynamic_many(jsval fn, jsval thisv, jsval newtv, u32 a, i32 argc) {
+  volatile u32 keep = porf_arr_room(argc, argc);
+  jsbits* const argv = (jsbits*)(MEM + keep + 16);
+  for (i32 i = 0; i < argc; i++) porf_arr_set(keep, (u32)i, porf_arr_get(a, (u32)i));
+  const jsval out = porf_call_dynamic(fn, thisv, newtv, argc, argv);
+  (void)keep;
+  return out;
+}
 ${st}jsval porf_call_dynamic_arr(jsval fn, jsval thisv, jsval newtv, jsval arr) {
   const u32 a = porf_jv_ptr(arr);
   const i32 argc = PORF_ARR_LEN(a);
-  // its length can be set to more than it has room for
-  if ((u32)argc > (u32)PORF_ARR_CAP(a)) porf_arr_grow(a, (u32)argc);
-  jsbits* argv = (jsbits*)(MEM + PORF_ARR_ENT(a));
-  for (i32 i = 0; i < argc; i++) if ((argv[i] & PORF_ROPE_BITS) == PORF_ROPE_BITS) (void)porf_arr_get(a, (u32)i);
-  for (i32 i = 0; i < argc; i++) {
-    if (argv[i] == 0) {
-      jsbits* dense = argc > 0 ? (jsbits*)malloc((size_t)argc * sizeof(jsbits)) : NULL;
-      for (i32 j = 0; j < argc; j++) dense[j] = argv[j] == 0 ? JV_UNDEFINED_BITS : argv[j];
-      const jsval out = porf_call_dynamic(fn, thisv, newtv, argc, dense);
-      free(dense);
-      return out;
-    }
-  }
+  if (argc > 32) return porf_call_dynamic_many(fn, thisv, newtv, a, argc);
+  jsbits argv[32];
+  porf_args_from(argv, a, argc);
   return porf_call_dynamic(fn, thisv, newtv, argc, argv);
 }\n`);
 

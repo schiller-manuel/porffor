@@ -7,7 +7,7 @@ import { ELEMENTS, C_TYPES, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, N
 import { valueRep, slotRep, argRep, SIZE, CTYPE, isWord } from './layout.js';
 import specialize, { intish } from '../analyze/specialize.js';
 import { TYPES } from '../types.js';
-import { C } from './c.js';
+import { C, packedList } from './c.js';
 import { single } from '../library/annotations.js';
 import { BLOCK, boxOf, wordOf } from '../bigint.js';
 import typedHeap, { boxBits, hex, UNDEF_NUM, EL, ELS_TAG, INTS, GAPS, OLD } from './heap.js';
@@ -448,8 +448,14 @@ export class Emitter {
         else if (fn.usesThis && !fn.arrow || fn.kind === 'method') { add('#this', 'this'); sig.method = true; }
       const n = fn.rest ?? fn.params.length;
       for (let k = 0; k < n; k++) { add('a' + k, 'arg'); p.at(-1).n = k; p.at(-1).slot = c.args[k]; }
-      if (fn.rest !== null) add('#rest', 'rest');
-      if (c.all) add('#allargs', 'all');
+      if (fn.rest !== null || c.all) {
+        // what keeps them longer than its caller gets arrays
+        if (!suspends(c)) p.push({ name: '#argc', rep: 'i32', kind: 'argc', type: C.i32 }, { name: '#argv', rep: 'argv', kind: 'argv', type: C.argv });
+          else {
+            if (fn.rest !== null) add('#rest', 'rest');
+            if (c.all) add('#allargs', 'all');
+          }
+      }
       sig.ret = 'box';
       sig.wide = true;
     } else {
@@ -2310,13 +2316,15 @@ export class Body {
     if (!t.sig) t.given = args.map(x => x.rep === 'box' && !this.wideCode(x.code));
     const sig = em.signature(t);
     const env = () => this.calleeOf(fv.code)?.env || `M(Env, (u32)${fv.code}, 4)`;
+    const all = opts.list && sig.params.some(p => p.kind === 'argv') ? this.temp('u32', `(u32)${this.listFrom(null, { ...opts.list, kept: true }, 0)}`) : null;
     const list = sig.params.map(p => {
       if (p.local) return p.kind === 'out' ? this.placeFor(i) : localOf(p.kind === 'this' ? thisv : args[p.n]);
       switch (p.kind) {
         case 'env': return env();
         case 'self': return em.conv(fv, p.rep, p.slot?.av ?? null);
         case 'newt': return em.conv(opts.newt ?? em.constV(undefined), p.rep, p.slot?.av ?? null);
-        case 'argc': return String(args.length);
+        case 'argc': return all ? `PORF_ARR_LEN(${all})` : String(args.length);
+        case 'argv': return all ? `(const jsbits*)(MEM + PORF_ARR_ENT(${all}))` : packedList(args.map(x => this.arg(x)));
         case 'rest': {
           const to = sig.generic ? null : em.restOf(t);
           return opts.list ? this.listFrom(to, t.all ? { ...opts.list, kept: true } : opts.list, t.fn.rest) : this.restArray(to, args.slice(t.fn.rest));
@@ -3225,7 +3233,7 @@ export class Body {
     this.at = null;
     this.exits.forEach((e, n) => {
       const part = code => `(u64)(uintptr_t)(const slice[1]){ ${code} }`;
-      const slots = this.c.sig.params.map(p => p.jsval ? `porf_pack(${p.code})` : p.rep === 'slice' ? part(p.code) : bits({ rep: p.rep, code: p.code }));
+      const slots = this.c.sig.params.map(p => p.jsval ? `porf_pack(${p.code})` : p.rep === 'slice' ? part(p.code) : p.rep === 'argv' ? `(u64)(uintptr_t)${p.code}` : bits({ rep: p.rep, code: p.code }));
       if (e.after) slots.push(bits({ rep: this.slow.rep(e.i), code: this.slow.rep(e.i) === 'x' ? '0' : this.em.conv(e.raw, this.slow.rep(e.i), this.slow.told(e.i)) }));
       for (const x of e.live) {
         if (this.homes?.has(x)) continue;
@@ -3273,7 +3281,7 @@ export class Body {
     this.body();
     const { sig } = this.c;
     let s = 'const u64 *L = (const u64*)(uintptr_t)tL;\n';
-    sig.params.forEach((p, n) => { s += p.local ? `u64 *${p.code} = (u64*)(uintptr_t)L[${n}];\n` : p.jsval ? `jsval ${p.code} = porf_unpack(L[${n}]);\n` : p.rep === 'slice' ? `slice ${p.code} = *(const slice*)(uintptr_t)L[${n}];\n` : `${CTYPE[p.rep]} ${p.code} = ${unbits(p.rep, `L[${n}]`)};\n`; });
+    sig.params.forEach((p, n) => { s += p.local ? `u64 *${p.code} = (u64*)(uintptr_t)L[${n}];\n` : p.jsval ? `jsval ${p.code} = porf_unpack(L[${n}]);\n` : p.rep === 'slice' ? `slice ${p.code} = *(const slice*)(uintptr_t)L[${n}];\n` : p.rep === 'argv' ? `${p.type} ${p.code} = (${p.type})(uintptr_t)L[${n}];\n` : `${CTYPE[p.rep]} ${p.code} = ${unbits(p.rep, `L[${n}]`)};\n`; });
     s += 'switch (tat) {\n';
     for (const e of this.entries) {
       let at = sig.params.length;
