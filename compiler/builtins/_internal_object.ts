@@ -6,7 +6,7 @@
 //   raw JSON - 0b0100
 //   key index - 0b1000
 //   on a cached prototype chain - 0b10000
-//   key index stale - 0b100000
+//   key index stale - 0b100000, or without one: all keys are indexes and entry i is the one of i (see __Porffor_object_arrange)
 //   made an object as its prototype - 0b1000000
 //   has deleted entries - 0b10000000
 //  prototype type (u8, 1)
@@ -157,8 +157,78 @@ export const __Porffor_object_compactEntries = (obj: any): void => {
   Porffor.IR.fill(entriesPtr + live * 20, 0, (size - live) * 20);
   Porffor.IR.storeU8(entriesPtr, 19, padding);
   Porffor.IR.storeI32(obj, 0, live);
-  const flags: i32 = Porffor.IR.loadU8(obj, 4) & 0b01111111;
-  Porffor.IR.storeU8(obj, 4, flags & 0b1000 ? flags | 0b100000 : flags);
+  const flags: i32 = Porffor.IR.loadU8(obj, 4) & 0b01010111;
+  Porffor.IR.storeU8(obj, 4, __Porffor_object_entriesCapacity(entriesPtr) >= 16 ? flags | 0b101000 : flags);
+};
+
+// whether all keys of a dictionary are indexes and entry i is the one of i, then none has to be searched
+export const __Porffor_object_arranged = (obj: any): boolean => (Porffor.IR.loadU8(obj, 4) & 0b101000) == 0b100000;
+
+// makes it one, with room for index at. false when it has other keys or most entries would be empty
+export const __Porffor_object_arrange = (obj: any, at: i32): boolean => {
+  const from: i32 = Porffor.IR.loadI32(obj, 12);
+  const size: i32 = Porffor.IR.loadI32(obj, 0);
+  let end: i32 = 0;
+  let live: i32 = 1;
+  for (let i: i32 = 0; i < size; i++) {
+    const entryPtr: i32 = from + i * 20;
+    if (__Porffor_object_entryDeleted(entryPtr)) continue;
+    const hash: i32 = Porffor.IR.loadI32(entryPtr, 0);
+    if (hash >= 0) return false;
+    const index: i32 = hash & 0x7fffffff;
+    if (index >= end) end = index + 1;
+    live++;
+  }
+  const last: i32 = at < end ? end - 1 : at;
+  if (Porffor.fastAnd(last >= 64, last >= live * 4)) return false;
+
+  const flags: i32 = Porffor.IR.loadU8(obj, 4) & 0b01010111;
+  const padding: i32 = Porffor.IR.loadU8(from, 19);
+  let logCapacity: i32 = padding & 31;
+  if (Porffor.fastAnd(size == 0, last < (1 << logCapacity))) {
+    Porffor.IR.storeU8(obj, 4, flags | 0b100000);
+    return true;
+  }
+  while ((1 << logCapacity) <= last) logCapacity++;
+  const capacity: i32 = 1 << logCapacity;
+  const to: i32 = Porffor.malloc(capacity * 20 + __Porffor_object_indexBytes(capacity));
+  Porffor.c`{
+    u8* const entries = MEM + (u32)${to};
+    const u8* e = MEM + (u32)${from};
+    for (const u8* const last = e + (u32)${size} * 20ull; e < last; e += 20) {
+      if (!porf_entry_dead(e)) memcpy(entries + (*(const u32*)e & 0x7fffffffu) * 20ull, e, 20);
+    }
+    for (u32 i = 0; i < (u32)${end}; i++) {
+      u8* const d = entries + i * 20ull;
+      d[19] = 0;
+      if (d[18] == 0) porf_entry_kill(d);
+    }
+    if (porf_entry_dead(entries)) *(u32*)entries = 0x80000000u;
+    entries[19] = (u8)(${padding} & 0xe0 | ${logCapacity});
+  }`;
+  Porffor.IR.storeU8(obj, 4, flags | (end == live - 1 ? 0b100000 : 0b10100000));
+  Porffor.IR.storeI32(obj, 0, end);
+  Porffor.IR.storeI32(obj, 12, to);
+  Porffor.IR.gcBarrier(obj, Porffor.TYPES.object);
+  __Porffor_object_valuesMoved(obj, from);
+  return true;
+};
+
+// whether a new index gets the entry with its number. a dictionary is only arranged while it's empty or has to grow
+export const __Porffor_object_takesPlace = (obj: any, at: i32): boolean => {
+  const size: i32 = Porffor.IR.loadI32(obj, 0);
+  const capacity: i32 = __Porffor_object_entriesCapacity(Porffor.IR.loadI32(obj, 12));
+  if (__Porffor_object_arranged(obj)) {
+    if (at >= capacity) if (!__Porffor_object_arrange(obj, at)) {
+      __Porffor_object_compactEntries(obj);
+      return false;
+    }
+  } else {
+    if (Porffor.fastAnd(size != 0, size < capacity)) return false;
+    if (!__Porffor_object_arrange(obj, at)) return false;
+  }
+  Porffor.c`porf_dict_reach(MEM + porf_jv_ptr(${obj}), (u32)${at});`;
+  return true;
 };
 
 export const __Porffor_object_entryDeleted = (entryPtr: i32): boolean => Porffor.fastAnd(Porffor.IR.loadI32(entryPtr, 4) == 0, Porffor.IR.loadU8(entryPtr, 18) == Porffor.TYPES.symbol);
@@ -774,11 +844,17 @@ export const __Porffor_object_add = (obj: any, key: any, hash: i32, flags: i32):
     __Porffor_object_dictionary(obj);
   }
 
-  const entriesPtr: i32 = __Porffor_object_ensureCapacity(obj, size + 1);
-  // may have compacted
-  const i: i32 = Porffor.IR.loadI32(obj, 0);
-  const entryPtr: i32 = entriesPtr + i * 20;
-  Porffor.IR.storeI32(obj, 0, i + 1);
+  let i: i32 = -1;
+  if (hash < 0) {
+    if (__Porffor_object_takesPlace(obj, hash & 0x7fffffff)) i = hash & 0x7fffffff;
+  } else if (__Porffor_object_arranged(obj)) __Porffor_object_compactEntries(obj);
+  if (i < 0) {
+    __Porffor_object_ensureCapacity(obj, Porffor.IR.loadI32(obj, 0) + 1);
+    // may have compacted
+    i = Porffor.IR.loadI32(obj, 0);
+    Porffor.IR.storeI32(obj, 0, i + 1);
+  }
+  const entryPtr: i32 = Porffor.IR.loadI32(obj, 12) + i * 20;
   __Porffor_object_writeKey(entryPtr, key, hash);
   __Porffor_object_entryWrite(entryPtr, undefined);
   Porffor.IR.storeU8(entryPtr, 16, flags);
@@ -1794,6 +1870,14 @@ export const __Porffor_object_lookup = (obj: any, target: any, targetHash: i32):
 export const __Porffor_object_lookupEntry = (obj: any, target: any, targetHash: i32): i32 => {
   let ptr: i32 = __Porffor_object_entriesPtr(obj);
   const endPtr: i32 = ptr + Porffor.IR.loadI32(obj, 0) * 20;
+
+  if (__Porffor_object_arranged(obj)) {
+    if (targetHash >= 0) return 0;
+    const at: i32 = targetHash & 0x7fffffff;
+    if (at >= Porffor.IR.loadI32(obj, 0)) return 0;
+    ptr += at * 20;
+    return Porffor.IR.loadU8(ptr, 16) & 0b10000 ? 0 : ptr;
+  }
 
   if (Porffor.IR.loadU8(obj, 4) & 0b1000) {
     if (Porffor.IR.loadU8(obj, 4) & 0b100000) __Porffor_object_rebuildIndex(obj);
@@ -3368,13 +3452,7 @@ export const __Porffor_object_removeEntry = (obj: any, entryPtr: i32): void => {
   }
 
   // a key index still leads here, but nothing matches the hash
-  Porffor.IR.storeI32(entryPtr, 0, 0);
-  Porffor.IR.storeI32(entryPtr, 4, 0);
-  Porffor.IR.storeUnF64(entryPtr, 8, 0);
-  Porffor.IR.storeU8(entryPtr, 16, 0b10000);
-  Porffor.IR.storeU8(entryPtr, 17, 0);
-  Porffor.IR.storeU8(entryPtr, 18, Porffor.TYPES.symbol);
-  Porffor.IR.storeU8(obj, 4, Porffor.IR.loadU8(obj, 4) | 0b10000000);
+  Porffor.c`porf_dict_remove(MEM + porf_jv_ptr(${obj}), MEM + (u32)${entryPtr});`;
 };
 
 
@@ -3474,8 +3552,10 @@ export const __Porffor_object_cloneEntries = (dst: any, src: any, plain: boolean
   const bytes: i32 = capacity * 20 + __Porffor_object_indexBytes(capacity);
   const check: i32 = Porffor.fastAnd(!plain, root) ? 1 : 0;
   const rope: i32 = Porffor.TYPES.__porffor_rope;
+  const arranged: i32 = __Porffor_object_arranged(src) ? 1 : 0;
   let entries: i32 = 0;
   let live: i32 = 0;
+  let gaps: i32 = 0;
   Porffor.c`{
     const u32 n = (u32)${size} * 20u, at = porf_alloc_after((u32)${bytes}, n);
     u8* const to = MEM + at;
@@ -3493,25 +3573,33 @@ export const __Porffor_object_cloneEntries = (dst: any, src: any, plain: boolean
     ${live} = other ? -1 : ${size};
     if (!all) {
       // without what isn't enumerable
+      ${gaps} = 0b10000000;
       const u8* e = MEM + (u32)${from};
       u8* d = to;
       other = 0;
       for (const u8* const last = e + n; e < last; e += 20) {
         const u32 w = *(const u32*)(e + 16);
-        if (!(w & 4u)) continue;
+        if (!(w & 4u)) {
+          if (!${arranged}) continue;
+          porf_entry_kill(d);
+          d += 20;
+          continue;
+        }
         other |= (w & 1u) | ((w >> 8 & 255u) == (u32)${rope}) | (${check} && porf_root_has(*(const u32*)e));
         memcpy(d, e, 16);
         *(u32*)(d + 16) = (w & 0xffff00u) | 14u;
         d += 20;
       }
       memset(d, 0, (size_t)(end - d));
+      if (porf_entry_dead(to)) *(u32*)to = 0x80000000u;
       ${live} = other ? -1 : (i32)((d - to) / 20);
     }
   }`;
   if (live <= 0) return live == 0;
 
   let flags: i32 = 0;
-  if (capacity >= 16) {
+  if (arranged) flags = 0b100000 | gaps;
+    else if (capacity >= 16) {
     flags = 0b101000;
     if (Porffor.fastAnd(live == size, capacity == __Porffor_object_entriesCapacity(from), (Porffor.IR.loadU8(src, 4) & 0b101000) == 0b1000)) {
       Porffor.IR.copy(entries + capacity * 20, from + capacity * 20, __Porffor_object_indexBytes(capacity));
