@@ -3867,7 +3867,11 @@ export const __Porffor_regex_textBlob = (pattern: any, flags: i32): i32 => {
         const char *x = c && c < 128 ? strchr(controls, c) : 0;
         if (x) c = 9 + (x - controls);
           else is = c > 32 && c < 127 && (c - 48) > 9 && (c | 32) - 97 > 25 && c != 95 && (!(${flags} & 144) || strchr("^$\\\\.*+?()[]{}|/", c));
-      } else is = c > 127 || !strchr("^$.*+?()[]{}|", c);
+      } else {
+        is = c > 127 || !strchr("^$.*+?()[|", c);
+        // without u and v these stand for themselves, where no quantifier can begin
+        if (c == 93 || c == 123 || c == 125) is = !(${flags} & 144) && (c != 123 || i + 1 == n || str_unit(p, i + 1) - 48 > 9);
+      }
       if (((${flags} & 2) && (c > 127 || (c | 32) - 97 < 26)) || ((${flags} & 144) && c >> 11 == 27)) is = 0;
       if (!pass) continue;
       if (wide) ((u16*)(MEM + (u32)${blob} + 48))[m] = c; else MEM[(u32)${blob} + 48 + m] = c;

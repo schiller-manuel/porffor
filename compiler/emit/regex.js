@@ -1086,7 +1086,9 @@ const CONTROLS = { t: '\t', n: '\n', v: '\v', f: '\f', r: '\r' };
 export const textOf = (source, flags) => {
   const sign = /[uv]/.test(flags) ? '[\\^$\\\\.*+?()[\\]{}|/]' : '[!-/:-@[-^`{-~]';
   if (source.length > 1023 || flags.includes('i') && /[a-z\x80-\uffff]/i.test(source) || /[uv]/.test(flags) && /[\ud800-\udfff]/.test(source)) return null;
-  if (!new RegExp(`^(?:[^^$\\\\.*+?()[\\]{}|\\0]|\\\\(?:[tnvfr]|${sign}))+$`).test(source)) return null;
+  // without u and v ], } and { stand for themselves, where no quantifier can begin
+  const plain = /[uv]/.test(flags) ? '[^^$\\\\.*+?()[\\]{}|\\0]' : '[^^$\\\\.*+?()[{|\\0]|\\{(?!\\d)';
+  if (!new RegExp(`^(?:${plain}|\\\\(?:[tnvfr]|${sign}))+$`).test(source)) return null;
   return source.replace(/\\(.)/g, (_, c) => CONTROLS[c] ?? c);
 };
 
