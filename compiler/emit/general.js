@@ -227,15 +227,15 @@ export default (Body, Emitter, typeOfAV) => {
   // in a variable, as it is there
   B.asObject = function (o) {
     const isVar = code => /^\w+$/.test(code), v = this.em.conv(o, 'jv'), box = this.em.conv(o, 'box');
-    if (isVar(v)) return { v, of: `porf_jv_ptr(${v})`, low: `porf_jv_low(${v})`, isObject: `porf_jv_is(${v}, ${TYPES.object})` };
+    if (isVar(v)) return { v, of: `porf_jv_ptr(${v})`, isObject: `porf_jv_is(${v}, ${TYPES.object})` };
     const b = isVar(box) ? box : this.temp('u64', box);
-    return { b, of: `(u32)${b}`, low: `(u32)${b}`, isObject: `(${b} >> 43) == (NULL_B >> 43)` };
+    return { b, of: `(u32)${b}`, isObject: `(${b} >> 43) == (NULL_B >> 43)` };
   };
   // the site asked in place
   B.getNear = function (o, key, site, av) {
     this.link.include('__Porffor_object_get_ic');
-    const { v, b, of, low, isObject } = this.asObject(o), at = this.temp('u32', '0u');
-    return this.result(piece(C.jsval, `LIKELY(${isObject} && porf_ic_has(${of}, ${site}, &${at})) ? porf_ic_own(${of}, ${at}) : porf_ic_none(${low}, ${at}) ? JV_UNDEFINED : ${v ? `porf_ic_miss(${v}` : `porf_ic_miss_packed(${b}`}, ${key}, (i32)${site})`), av);
+    const { v, b, of, isObject } = this.asObject(o), at = this.temp('u32', '0u'), known = this.temp('u32', '0u');
+    return this.result(piece(C.jsval, `LIKELY(${isObject} && (${known} = porf_ic_ask(${of}, ${site}, &${at})) >= PORF_IC_OWN) ? porf_ic_own(${of}, ${at}) : ${known} >= PORF_IC_ABSENT ? JV_UNDEFINED : ${v ? `porf_ic_miss(${v}` : `porf_ic_miss_packed(${b}`}, ${key}, (i32)${site})`), av);
   };
   B.setNear = function (o, key, v, site, strict) {
     this.link.include('__Porffor_object_set_ic');

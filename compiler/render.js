@@ -55,6 +55,8 @@ const UNIT_HEAD = '#define PORF_SET_ONCE const\n#include "porf.h"\n';
 const cleanIdentRe = /\W/;
 // builtins the c runtime calls
 export const PROMISE_CALLS = [ '__Porffor_promise_resolve', '__Porffor_promise_isPlain' ];
+// what each read of a site looks at, and that many sites on what else it knows. see porf_ic_word
+export const SITE = 64, SITES = 240;
 export const COMBINE_CALLS = [ '__Porffor_promise_outcome', '__Porffor_promise_allRejected', '__Porffor_promise_isThenless', '__Porffor_object_underlyingPtr' ];
 const RUNTIME_BUILTINS = { bigError: BIGINT_ERROR, toStr: '__ecma262_ToString', iterClose: '__Porffor_iterator_close', fatal: '__Porffor_fatal', compare: '__Porffor_compare', getIc: '__Porffor_object_get_ic', getIcOther: '__Porffor_object_get_icOther', setIc: '__Porffor_object_set_ic', proxyGet: '__Porffor_proxy_get', getAt: '__Porffor_get_at', setAt: '__Porffor_set_at', isIn: '__Porffor_object_in', setAtStrict: '__Porffor_set_atStrict' };
 // each once, with how often
@@ -486,6 +488,7 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
         for (let k = 0; k < idxs.length; k++) {
           const i = idxs[k];
           if (zeroed[i] !== zflag) continue;
+          if (data[i].align) off = (off + data[i].align - 1) & -data[i].align;
           dataOffsets[i] = off;
           off += align8(data[i].length);
         }
@@ -4652,8 +4655,9 @@ static u8 porf_index_keys;
 typedef struct { jsbits key; u16 shape, next; u32 len, found, at, epoch, added; } porf_key_slot;
 static porf_key_slot porf_key_slots[2048];
 static u8 porf_keys_young;
-${getIc ? `#define PORF_IC_SITES 1
-// sites that know more than own data, linked by their last words, and whether that's of a prototype a minor collection can free
+${getIc || setIc ? `#define PORF_IC_SITES 1
+#define PORF_IC_REST ${SITES * SITE}u
+// sites that know more than own data, linked, and whether that's of a prototype a minor collection can free
 static u32 porf_ic_sites;
 static u8 porf_ic_young;
 // how often prototypes that aren't flagged yet are asked until the next one is, each makes everything known about others stale
@@ -4661,21 +4665,34 @@ static i32 porf_ic_wait = 64;
 static i32 porf_ic_waited = 64;
 // the misses of all sites, see icMega
 static u32 porf_ic_mega;
-static void porf_ic_keep(u32 slot, u32 shape, u32 at) {
-  u32* const s = (u32*)(MEM + slot);
-  s[shape & 7u] = (shape >> 2u ^ 16382u) << 18u | at;
-  if (s[19] != 0) return;
-  s[19] = porf_ic_sites | 1u;
+#if PORF_GC_ENABLED
+static inline int porf_gc_old_block(u32 p);
+#endif
+static void porf_ic_link(u32 slot, u32 proto) {
+#if PORF_GC_ENABLED
+  if (proto != 0 && !porf_gc_old_block(proto)) porf_ic_young = 1;
+#endif
+  u32* const rest = (u32*)(MEM + slot + PORF_IC_REST);
+  if (rest[11] != 0) return;
+  rest[11] = porf_ic_sites | 1u;
   porf_ic_sites = slot;
+}
+// what's known, for shape 0: word for its first place, more for its second, see porf_ic_more
+static void porf_ic_keep(u32 slot, u32 shape, u32 word, u32 more) {
+  u32* const s = (u32*)(MEM + slot);
+  if (s[shape & 15u] == 0) s[shape & 15u] = word ^ (shape >> 2u) << 18u;
+    else s[PORF_IC_REST / 4u + 12u + (shape >> 4u & 3u)] = more ^ shape << 16u;
 }
 static void porf_ic_forget(void) {
   u32 slot = porf_ic_sites;
   porf_ic_sites = porf_ic_young = 0;
   while (slot != 0) {
     u32* const s = (u32*)(MEM + slot);
-    for (u32 i = 0; i < 8u; i++) if ((s[i] >> 18u & 1u) == i >> 2u) s[i] = 0;
-    slot = s[19] & ~1u;
-    s[19] = 0;
+    u32* const rest = s + PORF_IC_REST / 4u;
+    for (u32 i = 0; i < 16u; i++) if ((s[i] >> 18u & 3u) != (i >> 2u ^ 3u)) s[i] = 0;
+    for (u32 i = 12; i < 16u; i++) if (rest[i] & 0xc000u) rest[i] = 0;
+    slot = rest[11] & ~1u;
+    rest[11] = 0;
   }
 }
 ` : ''}static u8 porf_keys_none;
@@ -7070,44 +7087,64 @@ ${st}PORF_NOINLINE u32 porf_table_fill(u32 table, u32 a, u32 i) {
   return i;
 }
 
-` : ''}${getIc || setIc ? `// what a site keeps of own data at shape & 7: shape >> 2 inverted, so an empty word fits no object, then which value it is.
-// Where it reads, with the lowest bit of shape >> 2 as it is the prototype has it there, or nothing if all are ones.
-// Where it writes, only what can be written
+` : ''}${getIc || setIc ? `// what a site keeps of own data at shape & 15: shape >> 2 inverted, so an empty word fits no object, then which value it is.
+// The place fixes the two lowest bits of shape >> 2: nothing has the key when the first is as it is, and the prototype has it
+// there when the second is
 ${sti}u32 porf_ic_word(u32 shape, u32 i) {
   return (shape >> 2u ^ 16383u) << 18u | i;
 }
 ${sti}u32 porf_ic_index(u32 word) {
   return word & 0x3ffffu;
 }
-${sti}i32 porf_ic_has(u32 o, u32 slot, u32* at) {
+#define PORF_IC_OWN 0xfffc0000u
+#define PORF_IC_ABSENT 0xfff80000u
+#define PORF_IC_PROTO 0xfff40000u
+// at least one of the above when the site knows the shape
+${sti}u32 porf_ic_ask(u32 o, u32 slot, u32* at) {
   const u32 w = *(const u32*)(MEM + o + 4u);
-  *at = ((const u32*)(MEM + slot))[w >> 16u & 7u];
-  return (w ^ *at) >= 0xfffc0000u;
+  *at = ((const u32*)(MEM + slot))[w >> 16u & 15u];
+  return w ^ *at;
 }
-` : ''}${getIc ? `// nothing on the prototype chain has it either. at is 0 for what is no object
-${sti}i32 porf_ic_none(u32 o, u32 at) {
-  return at != 0 && ((*(const u32*)(MEM + o + 4u) | 0x3ffffu) ^ at) == 0xfff80000u;
-}
+${sti}i32 porf_ic_has(u32 o, u32 slot, u32* at) { return porf_ic_ask(o, slot, at) >= PORF_IC_OWN; }
 ${sti}jsval porf_ic_own(u32 o, u32 at) {
   return (jsval){ ((const jsbits*)(MEM + *(const u32*)(MEM + o + 12u)))[at & 0x3ffffu] };
 }
-PORF_CC jsval ${getIc}(jsval, i32, i32);
+// what found its first place taken is at shape >> 4 & 3: the shape inverted, then the index of own data,
+// or of data the prototype has with PORF_IC_MORE_PROTO, or PORF_IC_MORE_ABSENT
+#define PORF_IC_MORE_ABSENT 0x4000u
+#define PORF_IC_MORE_PROTO 0x8000u
+${sti}u32 porf_ic_more(const u32* s, u32 shape) { return s[PORF_IC_REST / 4u + 12u + (shape >> 4u & 3u)] ^ shape << 16u ^ 0xffff0000u; }
+${sti}i32 porf_ic_room(const u32* s, u32 shape) { return s[shape & 15u] == 0 || s[PORF_IC_REST / 4u + 12u + (shape >> 4u & 3u)] == 0; }
+${sti}jsval porf_ic_at(const u8* o, u32 i) {
+  return (jsval){ ((const jsbits*)(MEM + *(const u32*)(o + 12)))[i] };
+}
+// own data always has its first place, and what was there goes to its second when that is free
+${sti}void porf_ic_put(u32 slot, u32 shape, u32 word) {
+  u32* const s = (u32*)(MEM + slot);
+  const u32 old = s[shape & 15u], was = (old >> 20u ^ 4095u) << 4u | (shape & 15u);
+  u32* const second = s + PORF_IC_REST / 4u + 12u + (was >> 4u & 3u);
+  if (old != 0 && *second == 0) *second = (was ^ 65535u) << 16u | ((old >> 18u ^ shape >> 2u ^ 3u) & 3u) << 14u | (porf_ic_index(old) & 0x3fffu);
+  s[shape & 15u] = word;
+}
+` : ''}${getIc ? `PORF_CC jsval ${getIc}(jsval, i32, i32);
 PORF_CC jsval ${getIcOther}(jsval, i32, i32);
 ${proxyGet ? `PORF_CC jsval ${proxyGet}(jsval, jsval, jsval);
 #define PORF_IC_KEY(k) porf_box((f64)((u32)(k) & ~1u), (k) & 1 ? ${TYPES.symbol} : ${TYPES.bytestring})
-` : ''}// what the site or the table for all sites knows of an object: what the prototype has, that nothing has it, or own data
+` : ''}// what the site or the table for all sites knows of an object: own data, that nothing has it, or what the prototype has
 ${sti}i32 porf_ic_knows(u32 o, i32 key, i32 slot, jsval* v) {
-  const u32 w = *(const u32*)(MEM + o + 4u), shape = w >> 16u;
-  u32* const at = (u32*)(MEM + (u32)slot) + (shape & 7u);
-  if ((w ^ *at) >> 18u == 16382u) {
-    *v = (*at | 0xfffc0000u) == ~0u ? JV_UNDEFINED : porf_ic_own(*(const u32*)(MEM + o + 8u), *at);
-    return 1;
-  }
-  // the site sees more shapes than it has words for. placed as icMegaAt does
+  const u8* const p = MEM + o;
+  const u32 w = *(const u32*)(p + 4), shape = w >> 16u, more = porf_ic_more((const u32*)(MEM + (u32)slot), shape);
+  if (more < PORF_IC_MORE_ABSENT) { *v = porf_ic_at(p, more); return 1; }
+  if (more < PORF_IC_MORE_PROTO) { *v = JV_UNDEFINED; return 1; }
+  if (more < 0xc000u) { *v = porf_ic_at(MEM + *(const u32*)(p + 8), more & 0x3fffu); return 1; }
+  const u32 at = ((const u32*)(MEM + (u32)slot))[shape & 15u];
+  if ((w ^ at) >> 18u == PORF_IC_PROTO >> 18u) { *v = porf_ic_own(*(const u32*)(p + 8), at); return 1; }
+  // own data, but the site sees more shapes than it has words for. placed as icMegaAt does
   if (shape != 0 && porf_ic_mega != 0) {
     const u32* const e = (const u32*)(MEM + porf_ic_mega + ((((u32)key >> 2u) * 0x9e3779b1u ^ shape * 0x85ebca6bu) >> 20u) * 20u);
     if (e[0] == shape && e[4] == ((u32)key & ~1u) && e[3] == (u32)-3) {
-      *v = porf_ic_own(o, *at = e[1]);
+      porf_ic_put((u32)slot, shape, e[1]);
+      *v = porf_ic_own(o, e[1]);
       return 1;
     }
   }
@@ -7128,9 +7165,12 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_ic_miss_packed(jsbits b, i32 key, i32 slot
   return porf_ic_miss(porf_box((f64)(u32)b, (i32)(b >> 43 & 0xFF)), key, slot);
 }
 ${st}PORF_NOINLINE PORF_CC jsval porf_ic_get(jsval o, i32 key, i32 slot) {
-  u32 at = 0;
-  if (__builtin_expect(porf_jv_is(o, ${TYPES.object}) && porf_ic_has(porf_jv_ptr(o), (u32)slot, &at), 1)) return porf_ic_own(porf_jv_ptr(o), at);
-  if (porf_ic_none(porf_jv_low(o), at)) return JV_UNDEFINED;
+  if (__builtin_expect(porf_jv_is(o, ${TYPES.object}), 1)) {
+    u32 at;
+    const u32 known = porf_ic_ask(porf_jv_ptr(o), (u32)slot, &at);
+    if (__builtin_expect(known >= PORF_IC_OWN, 1)) return porf_ic_own(porf_jv_ptr(o), at);
+    if (known >= PORF_IC_ABSENT) return JV_UNDEFINED;
+  }
   PORF_TAIL(porf_ic_get, porf_ic_miss(o, key, slot));
 }
 // the same for who keeps its registers, see rare.js
@@ -7145,10 +7185,12 @@ ${st}PORF_LEAF jsval rare_porf_ic_miss_packed(jsbits b, i32 key, i32 slot) {
   return b >> 43 == (JV_PATTERN >> 43 | ${TYPES.object}u) && porf_ic_knows((u32)b, key, slot, &v) ? v : porf_ic_rest_packed(b, key, slot);
 }
 ${st}PORF_LEAF jsval rare_porf_ic_get(jsval o, i32 key, i32 slot) {
-  u32 at = 0;
   jsval v;
   if (porf_jv_is(o, ${TYPES.object})) {
-    if (__builtin_expect(porf_ic_has(porf_jv_ptr(o), (u32)slot, &at), 1)) return porf_ic_own(porf_jv_ptr(o), at);
+    u32 at;
+    const u32 known = porf_ic_ask(porf_jv_ptr(o), (u32)slot, &at);
+    if (__builtin_expect(known >= PORF_IC_OWN, 1)) return porf_ic_own(porf_jv_ptr(o), at);
+    if (known >= PORF_IC_ABSENT) return JV_UNDEFINED;
     if (porf_ic_knows(porf_jv_ptr(o), key, slot, &v)) return v;
   }
   return porf_ic_rest(o, key, slot);

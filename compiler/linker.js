@@ -6,15 +6,13 @@ import { kindOf } from './library/names.js';
 import { library } from './compile.js';
 import { TYPES, TYPE_NAMES, TYPED_ARRAY_TYPES, ITERATOR_TYPES } from './types.js';
 import { hashOf, ownerOf, oneByte } from './emit/general.js';
-import { PROMISE_CALLS, COMBINE_CALLS } from './render.js';
+import { PROMISE_CALLS, COMBINE_CALLS, SITE, SITES } from './render.js';
 import { BIGINT_ERROR } from './bigint.js';
 import { JSON_CALLS } from './json.js';
 import { JSON_PARSE_CALLS, JSON_REVIVE_CALLS } from './json-parse.js';
 import { declared } from './library/annotations.js';
 import './prefs.js';
 
-// 16 words, then the hash of a key and what looking for it said
-const SITE = 80, SITES = 256;
 const ERRORS = Object.values(TYPES).filter(x => x >= TYPES.error && x <= TYPES.suppressederror);
 const ITERATED = [ TYPES.__porffor_generator, TYPES.__porffor_asyncgenerator, ...ITERATOR_TYPES ];
 const BOXED = { __proto__: null, [TYPES.boolean]: TYPES.booleanobject, [TYPES.number]: TYPES.numberobject, [TYPES.string]: TYPES.stringobject, [TYPES.bytestring]: TYPES.stringobject };
@@ -136,7 +134,7 @@ export class Linker {
     let s = this.sites.get(unit);
     if (!s) this.sites.set(unit, s = { count: 0, segment: null });
     const at = s.count++ % SITES;
-    if (at === 0) s.segment = this.segment(unit, `#ic:${unit}:${s.count}`, { zero: true, length: SITES * SITE });
+    if (at === 0) s.segment = this.segment(unit, `#ic:${unit}:${s.count}`, { zero: true, align: 128, length: 2 * SITES * SITE });
     return piece(C.u32, at === 0 ? `\x01D${s.segment}\x01` : `(\x01D${s.segment}\x01 + ${at * SITE}u)`);
   }
 
@@ -441,7 +439,7 @@ export class Linker {
     }
     this.own?.finish();
     emitter.finish();
-    for (const s of this.sites.values()) this.data[s.segment].length = ((s.count - 1) % SITES + 1) * SITE;
+    for (const s of this.sites.values()) this.data[s.segment].length = (SITES + (s.count - 1) % SITES + 1) * SITE;
     this.entry.body.unshift({ text: this.setup.flat().join('\n') });
   }
 
