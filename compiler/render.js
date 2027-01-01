@@ -1765,7 +1765,8 @@ static u32 porf_gc_free_page_count = 0;
 #define porf_gc_bit_set(plane, g) (porf_gc_meta[porf_gc_widx(g) + (plane)] |= 1ull << ((g) & 63u))
 #define porf_gc_bit_clear(plane, g) (porf_gc_meta[porf_gc_widx(g) + (plane)] &= ~(1ull << ((g) & 63u)))
 
-struct porf_gc_window { u32 cur, end, lo; };
+// cur and end apart: loaded as a pair they would have to wait for the store to cur before
+struct porf_gc_window { u32 cur, lo, end; };
 static struct porf_gc_window porf_gc_active[PORF_GC_NCLASSES];
 static u32 porf_gc_partial[PORF_GC_NCLASSES];
 
@@ -2283,23 +2284,23 @@ static int porf_gc_refill_window(i32 ci) {
 }
 
 ${st}u32 porf_alloc_slow(u32 bytes, u32 typeId);
-${sti}u32 porf_alloc_window(u32 ci, u32 typeId) {
+${sti}u32 porf_alloc_window(u32 ci, u32 size, u32 typeId) {
   struct porf_gc_window* w = &porf_gc_active[ci];
   const u32 cur = w->cur;
   if (cur < w->end) {
-    w->cur = cur + porf_gc_cls_size[ci];
+    w->cur = cur + size;
     porf_gc_kinds[cur >> 4] = porf_gc_kind_for_type(typeId);
-    if (typeId == 0u) porf_zero(MEM + cur, porf_gc_cls_size[ci]);
+    if (typeId == 0u) porf_zero(MEM + cur, size);
     return cur;
   }
-  return porf_alloc_slow(porf_gc_cls_size[ci], typeId);
+  return porf_alloc_slow(size, typeId);
 }
-${st}PORF_NOINLINE u32 porf_alloc_cls(u32 ci, u32 typeId) { return porf_alloc_window(ci, typeId); }
+${st}PORF_NOINLINE u32 porf_alloc_cls(u32 ci, u32 typeId) { return porf_alloc_window(ci, porf_gc_cls_size[ci], typeId); }
 ${sti}u32 porf_alloc(u32 bytes, u32 typeId) {
   if (bytes > PORF_GC_MAX_SMALL) return porf_alloc_slow(bytes, typeId);
   const u32 ci = porf_gc_cls_lut[(bytes + 7u) >> 3];
   // a constant size calls its class's allocator instead of inlining it at every site
-  return __builtin_constant_p(bytes) ? porf_alloc_cls(ci, typeId) : porf_alloc_window(ci, typeId);
+  return __builtin_constant_p(bytes) ? porf_alloc_cls(ci, typeId) : porf_alloc_window(ci, porf_gc_cls_size[ci], typeId);
 }
 
 static void porf_gc_cycle(i64 allocated);
@@ -4984,12 +4985,28 @@ ${st}void porf_arr_set_append(u32 a, u32 i, jsval v) {
   if (v.type == ${TYPES.__porffor_rope}) *(jsbits*)(MEM + PORF_ARR_ENT(a) + ((u64)i << 3)) = PORF_ROPE_BITS | (u32)v.val;
 }
 
-${st}u32 porf_arr_of(u32 n, const jsval* v) {
+${bigints ? `// packs a BigInt for to in a: its heap block can take a collection, which has to find what is before to and can make a old
+// calls nothing but porf_pack_bigint, clang breaks PORF_RARE functions with normal calls on arm64 (llvm/llvm-project#204564)
+static PORF_RARE jsbits porf_arr_pack_bigint(u32 a, const jsbits* to, f64 v) {
+  if (v >= 0.0 && v < 4294967296.0 || v >= 2251799813685248.0) return porf_pack_bigint(v); // no new block
+  const i32 len = PORF_ARR_LEN(a);
+  PORF_ARR_LEN(a) = (i32)(to - (const jsbits*)(MEM + PORF_ARR_ENT(a)));
+  porf_gc_card_fast(a);
+  const jsbits b = porf_pack_bigint(v);
+  PORF_ARR_LEN(a) = len;
+  porf_gc_card_fast(a);
+  return b;
+}
+static inline PORF_ALWAYS_INLINE jsbits porf_arr_pack_to(u32 a, const jsbits* to, jsval v) {
+  if (porf_jv_is_num(v)) return porf_arr_pack(v);
+  return v.type == ${TYPES.bigint} ? porf_arr_pack_bigint(a, to, v.val) : porf_arr_pack(v);
+}
+` : ''}${st}u32 porf_arr_of(u32 n, const jsval* v) {
   const u32 cap = n < 4 ? 4 : n, a = porf_alloc(16 + (cap << 3), ${TYPES.array});
   PORF_ARR_LEN(a) = (i32)n; PORF_ARR_ENT(a) = a + 16; PORF_ARR_CAP(a) = (i32)cap; PORF_ARR_UNDERLYING(a) = 0;
   jsbits* ent = (jsbits*)(MEM + a + 16);
   if (n < 4) memset(ent, 0, 32);
-  for (u32 i = 0; i < n; i++) ent[i] = porf_arr_pack(v[i]);
+  for (u32 i = 0; i < n; i++) ent[i] = ${bigints ? 'porf_arr_pack_to(a, ent + i, v[i])' : 'porf_arr_pack(v[i])'};
   return a;
 }
 ${sti}i32 porf_strict_eq(jsval a, jsval b);
@@ -5267,7 +5284,7 @@ ${st}jsval porf_arr_push_all(u32 a, u32 n, const jsval* v) {
   jsbits* to = (jsbits*)(MEM + ent) + len;
   i32 refs = 0;
   for (u32 i = 0; i < n; i++) {
-    to[i] = porf_arr_pack(v[i]);
+    to[i] = ${bigints ? 'porf_arr_pack_to(a, to + i, v[i])' : 'porf_arr_pack(v[i])'};
     if (porf_gc_type_can_reference(v[i].type)) {
       if (ent != a + 16u) porf_gc_barrier_slot(a, ent, ent + ((len + i) << 3));
         else refs = 1;

@@ -218,7 +218,7 @@ const table = {
         const x = b.temp('u64', b.em.conv(args[0], 'box')), a = b.temp('u32', `ISNUM(${x}) ? arr_sized(${c.cid}, ${c.size}, ${KIND[rep]}, UD(${x})) : arr_new(${c.cid}, ${c.size}, ${KIND[rep]}, 1, 4)`);
         b.initMore(c, a);
         b.line(`if (!ISNUM(${x})) {`);
-        b.store(c.elem, `ELS(${a})`, 8, { av: withFlags(args[0].av, ~(NUM | NZ)), rep: 'box', code: x });
+        b.store(c.elem, `ELS(${a})`, 8, { av: withFlags(args[0].av, ~(NUM | NZ)), rep: 'box', code: x }, false, a);
         b.line('}');
         return ref(objOf(c), a);
       }

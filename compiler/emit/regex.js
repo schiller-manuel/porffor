@@ -1074,64 +1074,61 @@ static NOINLINE u32 rx_array(u64 s, u32 cid, u32 size, u32 kind, u32 n) {
   for (u32 k = 0; k < n; k++) {
     const u64 x = cap[k * 2] < 0 ? JV_UNDEFINED_BITS : str_sub(s, cap[k * 2], cap[k * 2 + 1]);
     const u32 e = ELS(a);
-    M(Raw8, e, 8 + k * 8) = x; WB(e, 8 + k * 8, 0);
+    M(Raw8, e, 8 + k * 8) = x; WBE(e, 8 + k * 8, 0);
   }
   return a;
 }
-// the places of the matches in str_spots, each with this many groups: the first is the whole match
-static NOINLINE u32 rx_spots(rx_fn f, u64 s, u32 from, int global, u32 groups) {
+// the places of the first matches in str_spots, each with this many groups: the first is the whole match. split: only those that split takes
+static NOINLINE u32 rx_spots(rx_fn f, u64 s, u32 from, u32 most, u32 groups, int split) {
   const u32 n = SLEN(s);
-  u32 count = 0, k = 0;
-  while (from <= n && f(s, from)) {
+  u32 count = 0, k = 0, last = 0;
+  while (count < most && from <= n && f(s, from)) {
+    const u32 a = rx_cap[0], b = rx_cap[1];
+    from = a == b ? b + 1 : b;
+    if (split) {
+      if (a >= n) break;
+      if (a == b && b == last) continue;
+      last = b;
+    }
     if (k + groups * 2 > str_spot_room) str_spots_more(k + groups * 2);
     for (u32 end = k + groups * 2, i = 0; k < end; k++, i++) str_spots[k] = rx_cap[i];
     count++;
-    from = rx_cap[1] == rx_cap[0] ? rx_cap[1] + 1 : rx_cap[1];
-    if (!global) break;
   }
   return count;
 }
 static NOINLINE u64 rx_replace(rx_fn f, u64 s, u64 to, int global, u32 groups) {
   const int refers = str_has_unit(to, '$');
   if (!refers) groups = 1;
-  const u32 count = rx_spots(f, s, 0, global, groups);
+  const u32 count = rx_spots(f, s, 0, global ? -1 : 1, groups, 0);
   return count ? str_fill(s, to, count, groups * 2, refers) : s;
 }
 static NOINLINE void rx_each(rx_fn f, u64 s, int global) {
   u32 from = 0, n = SLEN(s);
   while (from <= n && f(s, from) && global) from = rx_cap[1] == rx_cap[0] ? rx_cap[1] + 1 : rx_cap[1];
 }
-static void arr_add(u32 a, u32 kind, u64 x) {
-  const u32 k = LEN(a);
-  arr_grow(a, kind, k);
-  const u32 e = ELS(a);
-  M(Raw8, e, 8 + k * 8) = x; WB(e, 8 + k * 8, 0);
-}
 static NOINLINE u32 rx_all(rx_fn f, u64 s, u32 cid, u32 size, u32 kind) {
-  u32 a = 0, from = 0, n = SLEN(s);
-  while (from <= n && f(s, from)) {
-    int p = rx_cap[0], q = rx_cap[1];
-    if (!a) a = arr_new(cid, size, kind, 0, 4);
-    arr_add(a, kind, str_sub(s, p, q));
-    from = q == p ? q + 1 : q;
+  const u32 count = rx_spots(f, s, 0, -1, 1, 0);
+  if (!count) return 0;
+  const u32 a = arr_new(cid, size, kind, 0, count | 1), e = ELS(a);
+  for (u32 k = 0; k < count; k++) {
+    const u64 x = str_sub(s, str_spots[k * 2], str_spots[k * 2 + 1]);
+    M(Raw8, e, 8 + k * 8) = x; WBE(e, 8 + k * 8, 0);
   }
+  LEN(a) = count;
   return a;
 }
 static NOINLINE u32 rx_split(rx_fn f, u64 s, u32 cid, u32 size, u32 kind, u32 groups) {
-  u32 a = arr_new(cid, size, kind, 0, 8), at = 0, from = 0, n = SLEN(s);
-  if (!n) { if (!f(s, 0)) arr_add(a, kind, s); return a; }
-  while (from < n && f(s, from)) {
-    int p = rx_cap[0], q = rx_cap[1];
-    if (p >= (int)n) break;
-    if (q == p && p == (int)at) { from = p + 1; if (f(s, from) && rx_cap[0] >= (int)from) { p = rx_cap[0]; q = rx_cap[1]; if (p >= (int)n) break; } else break; }
-    int cap[256];
-    memcpy(cap, rx_cap, groups * 8);
-    arr_add(a, kind, str_sub(s, at, p));
-    for (u32 k = 1; k < groups; k++) arr_add(a, kind, cap[k * 2] < 0 ? JV_UNDEFINED_BITS : str_sub(s, cap[k * 2], cap[k * 2 + 1]));
-    at = q;
-    from = q == p ? q + 1 : q;
+  const u32 n = SLEN(s);
+  if (!n && f(s, 0)) return arr_new(cid, size, kind, 0, 1);
+  const u32 count = n ? rx_spots(f, s, 0, -1, groups, 1) : 0, all = count * groups + 1;
+  const u32 a = arr_new(cid, size, kind, 0, all | 1), e = ELS(a);
+  const i32 *p = str_spots;
+  for (u32 k = 0, i = 0, at = 0; k < all; k++) {
+    const u64 x = i ? p[i * 2] < 0 ? JV_UNDEFINED_BITS : str_sub(s, p[i * 2], p[i * 2 + 1]) : str_sub(s, at, k + 1 < all ? (u32)p[0] : n);
+    M(Raw8, e, 8 + k * 8) = x; WBE(e, 8 + k * 8, 0);
+    if (++i == groups && k + 1 < all) { at = p[1]; p += groups * 2; i = 0; }
   }
-  arr_add(a, kind, str_sub(s, at, n));
+  LEN(a) = all;
   return a;
 }
 `;
