@@ -1640,6 +1640,7 @@ ${st}void porf_weak_keep(u32 ref) { (void)ref; }
 ${st}void porf_weak_job_end(void) {}
 ${st}u32 porf_finalization_take(void) { return 0; }
 ${st}void porf_gc_collect(int minor) { (void)minor; }
+static int porf_gc_held = 0;
 // the record of the last finished for of over a set or map, for the next one
 ${st}u32 porf_iter_spare = 0;
 // what is kept without being a root is as old as this
@@ -2034,6 +2035,8 @@ static u64 porf_gc_used_then = 0;
 ${st}u32 porf_iter_spare = 0;
 // what is kept without being a root is as old as this
 static u32 porf_gc_count = 0;
+// while a value is made that goes into a block not filled yet
+static int porf_gc_held = 0;
 // registers and stack from before the allocator ran, its own values look like roots
 static u64 porf_gc_regs[20];
 static const u64* porf_gc_stack_from = NULL;
@@ -2049,6 +2052,7 @@ static __attribute__((noinline)) void porf_gc_note(void) {
 #endif
 }
 static __attribute__((noinline)) void porf_gc_enter(void (*run)(i64), i64 with) {
+  if (porf_gc_held) return;
   const int noted = porf_gc_stack_from != NULL;
   if (!noted) porf_gc_note();
   run(with);
@@ -2306,7 +2310,7 @@ ${st}u32 porf_alloc_slow(u32 bytes, u32 typeId) {
 }
 static u32 porf_alloc_more(u32 bytes, u32 typeId) {
   const i64 allocated = porf_gc_window_bytes + porf_gc_span_bytes;
-  if (allocated >= porf_gc_budget()) {
+  if (allocated >= porf_gc_budget() && !porf_gc_held) {
     porf_gc_span_bytes = 0;
     porf_gc_enter(porf_gc_cycle, allocated);
   }
@@ -6248,7 +6252,9 @@ static i32 porf_bigint_cmp_abs(jsval a, jsval b) {
 }
 
 ${st}u32 porf_bigint_alloc64(int negative, u64 magnitude) {
+  porf_gc_held = 1;
   const u32 ptr = porf_alloc(16, ${TYPES.bigint});
+  porf_gc_held = 0;
   u32* limbs = (u32*)(MEM + ptr);
   limbs[0] = negative;
   limbs[1] = magnitude >> 32 ? 2 : 1;

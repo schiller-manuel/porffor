@@ -12,6 +12,20 @@ import ops, { ident, literal, memberAt } from './ops.js';
 import general from './general.js';
 
 const IDENT = /^[A-Za-z_$][\w$]*$/;
+// the value x is, whatever was learned about it on the way
+const origin = x => {
+  while (x.op === 'refine' || x.op === 'tdz') x = x.a[0];
+  if (x.op !== 'phi') return x;
+  let only = null;
+  const seen = new Set([ x ]);
+  for (const y of seen) {
+    if (y.op === 'phi') y.a.forEach(z => seen.add(z));
+      else if (y.op === 'refine' || y.op === 'tdz') seen.add(y.a[0]);
+      else if (only) return x;
+      else only = y;
+  }
+  return only;
+};
 const slotOf = at => +/^M\(Raw8, IMG \+ (\d+), 0\)$/.exec(at)[1];
 let symbolNode = null;
 // once a program is written
@@ -493,9 +507,8 @@ export default (Body, Emitter) => {
   };
   // o[k] with k from for in over o: the property is where the key is
   B.loopKey = function (o, k) {
-    const through = x => { while (x.op === 'refine' || x.op === 'tdz') x = x.a[0]; return x; };
-    k = through(k);
-    if (k.op !== 'getelem' || k.a[0].op !== 'forinkeys' || through(k.a[0].a[0]) !== through(o)) return null;
+    k = origin(k);
+    if (k.op !== 'getelem' || k.a[0].op !== 'forinkeys' || origin(k.a[0].a[0]) !== origin(o)) return null;
     const shape = `fs${k.a[0].id}`, at = `fi${k.a[0].id}`;
     if (!this.moreVars?.has(at)) return null;
     const p = `(u32)${this.em.conv(this.val(o), 'box')}`;

@@ -1255,7 +1255,12 @@ export class Body {
     const name = (t === x ? y : x).x;
     return typeof name === 'string' && /^(string|number|boolean|undefined|function|object|symbol|bigint)$/.test(name) ? { x: t.a[0], name } : null;
   }
-  operandsOf(i) { const t = this.typeTest(i); return t ? [ t.x ] : i.a; }
+  operandsOf(i) {
+    // what it was compared with is only for the analysis, and may be known on one of the ways here
+    if (i.op === 'refine') return i.a.slice(0, 1);
+    const t = this.typeTest(i);
+    return t ? [ t.x ] : i.a;
+  }
   hasType(v, name) {
     const { av } = v, x = v.rep === 'x' ? 'JV_UNDEFINED_BITS' : this.em.conv(v, 'box');
     const funcs = av.o.filter(o => isTyped(o) && o.kind === 'func'), typed = av.o.filter(isTyped);
@@ -1566,7 +1571,7 @@ export class Body {
     if ((rep === 'ref' || rep === 'box' || rep === 'jv') && this.heapValue(v) && !obj.startsWith('(IMG + ') && !(made && !(v.av.f & BIG) && (made === 'only' || /^(\w+\()?v\d+\)?$/.test(v.code)))) this.line(`WB(${obj}, ${off}, 0);`);
   }
   unlessNumber(v, rep, code) { return rep === 'box' && v.av.f & NUM ? `if (!ISNUM(${code})) ` : ''; }
-  heapValue(v) { return v.av.o.some(x => x.alloc || x.ctor || !x.insts.length) || (v.av.f & S && !v.av.s) || (v.av.f & (O | BIG | SYM)) !== 0; }
+  heapValue(v) { return v.av.o.some(x => x.alloc || x.ctor || !x.insts.length) || (v.av.f & S && (!v.av.s || v.av.s.some(x => this.a.built.has(x)))) || (v.av.f & (O | BIG | SYM)) !== 0; }
   setprop(i, key = i.x, v = this.val(i.a[1]), o = this.receiver(i)) {
     if (isBot(o.av)) return;
     if (isPrivate(key)) { o = this.ownPrivate(o, key); if (isBot(o.av)) return; }
