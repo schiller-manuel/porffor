@@ -633,6 +633,7 @@ export default B => {
       }
 
       case 'objspread': {
+        if (this.firstCopies?.has(i)) return this.newCopy(this.firstCopies.get(i), v(1));
         if (this.isGeneral(i)) return this.builtinVoid('__Porffor_object_spread', [ v(0), v(1) ]);
         const to = v(0), made = this.untouched(i);
         return this.eachOwn(i, v(1), (k, x) => this.define1(to, k, x, made));
@@ -645,7 +646,7 @@ export default B => {
         return;
       }
       case 'objrest': {
-        if (this.isGeneral(i)) return done(this.gen(callOf(ident('__Porffor_object_rest'), [ { type: 'ObjectExpression', properties: [] }, ...i.a.map(x => this.operand(this.val(x))) ]), this.av(i)));
+        if (this.isGeneral(i)) return this.genericRest(i);
         const from = { ...v(0), av: withFlags(v(0).av, ~NIL) }, but = i.a.slice(1).map(k => String(constOf(this.av(k)).v));
         this.a.at = this.c;
         return this.split(from, o => this.dispatch(o.av.o, o.code, c => {

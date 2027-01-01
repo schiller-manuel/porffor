@@ -725,10 +725,35 @@ export default (Body, Emitter) => {
   };
 
   // { ...x, … }: the first copy makes the object, with room for what follows
+  B.firstCopy = function (i) {
+    const { ins } = i.b, first = i.x.keys.length ? null : ins.slice(ins.indexOf(i) + 1).find(x => i.uses.includes(x) || /^(await|yield|yieldstar)$/.test(x.op));
+    return first?.op === 'rt' && first.x.name === 'objspread' && first.a[0] === i && first.a[1] !== i && this.isGeneral(first) ? first : null;
+  };
+  B.newCopy = function (i, x) {
+    this.link.include('__Porffor_object_spread');
+    this.link.uses(TYPES.object);
+    const into = i.uses.filter(u => u.a[0] === i), more = new Set(into.filter(u => /^(defprop|defmethod|setprop)$/.test(u.op)).map(keyOf)).size;
+    const open = into.filter(u => u.op === 'rt' && u.x.name === 'objspread').length > 1;
+    this.assign(i, { av: this.av(i), rep: 'jv', code: `porf_obj_copy(${this.jv(x)}, ${Math.min(more, 16)}u, ${open ? 1 : 0})`, effect: true });
+  };
   B.genericObject = function (i) {
+    const copy = this.firstCopy(i);
+    if (copy) return void (this.firstCopies ??= new Map()).set(copy, i);
     const properties = [];
     for (const k of i.x.keys) properties.push({ type: 'Property', kind: 'init', method: false, shorthand: false, computed: false, key: IDENT.test(k) ? ident(k) : literal(k), value: this.operand(this.val(i.a[properties.length])) });
     this.give(i, { type: 'ObjectExpression', properties });
+  };
+  B.genericRest = function (i) {
+    const from = this.hold(this.val(i.a[0])), all = () => this.gen(callOf(ident('__Porffor_object_rest'), [ { type: 'ObjectExpression', properties: [] }, this.operand(from), ...i.a.slice(1).map(x => this.operand(this.val(x))) ]), this.av(i));
+    if (!Prefs.ic || this.once() || !this.used.has(i) || this.known(i) || !i.a.slice(1).every(k => constOf(this.av(k)))) return this.assign(i, all());
+    this.link.include('__Porffor_object_rest');
+    const site = this.link.site(this.f).text, to = this.temp('u32', `porf_obj_part(${this.jv(from)}, ${site})`);
+    const o = this.temp('jsval', `porf_box_ptr(${to}, ${TYPES.object})`);
+    this.line(`if (UNLIKELY(${to} == 0)) {`);
+    this.line(`${o} = ${this.jv(all())};`);
+    this.line(`porf_obj_part_learn(${this.jv(from)}, ${o}, ${site});`);
+    this.line('}');
+    this.assign(i, { av: this.av(i), rep: 'jv', code: o });
   };
   B.genericArray = function (i, room) {
     if (room !== null) {
