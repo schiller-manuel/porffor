@@ -153,6 +153,14 @@ const FROM = {
   'Map.groupBy': () => '(x, f) { const r = new this(); let i = 0; for (const v of x) { const k = f(v, i++), l = r.get(k); if (l) l.push(v); else r.set(k, [ v ]); } return r; }'
 };
 for (const x of TYPED) FROM[x + ' typed'] = () => converted;
+// what goes over a list is an object like those of the program, with a function for each step. $name: a field only these know
+const GOES = { 'Array.prototype.values': 'AT(l, i)', 'Array.prototype.keys': 'i', 'Array.prototype.entries': '[ i, AT(l, i) ]' };
+for (const k in GOES) {
+  FROM[k] = () => '() { return { $list: this, $at: 0 }; }';
+  FROM[k + ' next'] = () => `() { const l = this.$list, i = this.$at; if (i < 0 || i >= l.length) { this.$at = -1; return { value: undefined, done: true }; } this.$at = i + 1 | 0; return { value: ${GOES[k]}, done: false }; }`;
+  FROM[k + ' self'] = () => '() { return this; }';
+}
+export const goes = name => Object.hasOwn(GOES, name);
 const within = (argc, store) => { const args = list(argc, 'x').join(', '); return `(${store}f${args && ', ' + args}) { const outer = __Porffor_promise_getContext(); this.enterWith(${store ? 's' : 'undefined'}); try { return f(${args}); } finally { __Porffor_promise_setContext(outer); } }`; };
 // replace with a function, a: where something was found, o: the new text up to there
 const turned = args => `const v = \`\${f(${args.join(', ')})}\`;`;
@@ -216,6 +224,7 @@ export const covers = (a, name, thisv, args) => {
   }
   if (name.startsWith('Array.prototype.')) {
     const key = name.slice(16);
+    if (goes(name)) return !thisv.f && thisv.o.length > 0 && typed(thisv, [ 'array' ]) && a.plainIterators();
     if (!Object.hasOwn(ARRAY, key) || thisv.f || !thisv.o.length || !typed(thisv, [ 'array' ]) && !(forAny(key) && a.above.length === 0 && thisv.o.every(x => x.kind === 'array' && known(x)))) return false;
     if (ANOTHER.test(key) && !a.makesArrays(thisv) || CALLS[key]?.some(k => !builtin(a, 'Array', k))) return false;
     if (CALLING.has(key)) return given(a, key, args);
@@ -287,7 +296,7 @@ export const instance = (name, argc, unit) => {
   const key = `${name} ${argc}`, [ own, how, ...rest ] = name.split(' ');
   let ast = texts.get(key);
   if (ast === undefined) {
-    const short = own.slice(own.lastIndexOf('.') + 1);
+    const short = goes(own) && how || own.slice(own.lastIndexOf('.') + 1);
     const make = Object.hasOwn(FROM, name) ? FROM[name](argc) : name.startsWith('String.') ? REPLACE[how](...rest) : (name.startsWith('Array.') ? ARRAY : COLLECTIONS.has(name) ? NEW : CONTEXT)[short](argc);
     texts.set(key, ast = make === null ? null : parse(`(function ${own.includes('.') ? short : ''}${how === 'lasting' ? lasting(make) : make});`));
   }
@@ -296,6 +305,8 @@ export const instance = (name, argc, unit) => {
   let asks = 0;
   const mark = node => {
     children(node, mark);
+    const named = !goes(own) ? null : node.type === 'MemberExpression' && !node.computed ? node.property : node.type === 'Property' ? node.key : null;
+    if (named?.name?.[0] === '$') named.name = '\x000#' + named.name.slice(1);
     if (node.type === 'CallExpression' && (node.callee.object ?? node.callee).name === 'f') asks++;
     // AT(a, i), PUT(a, i, x): an element that is there
     if (node.type === 'CallExpression' && (node.callee.name === 'AT' || node.callee.name === 'PUT')) {

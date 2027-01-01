@@ -479,8 +479,14 @@ const reparents = (a, name, args) => {
   if (set) for (const x of (args[3] ?? args[0]).o) a.moved(x);
   if (set ? (args[3] ?? args[0]).f & O : k === args[0] || args[0].f & O || args[0].o.includes(a.ObjectPrototype)) a.write(a.strays, V.ANY);
 };
-// the language does more with symbols than comparing them
-const shown = (a, thisv, args) => { if (a.secrets !== null) for (const v of [ thisv, ...args ]) if (v?.sym) a.secrets.reveal(v.sym); };
+// the language does more with symbols than comparing them, and what it makes itself goes over things
+const shown = (a, thisv, args) => {
+  for (const v of [ thisv, ...args ]) {
+    if (a.secrets !== null && v?.sym) a.secrets.reveal(v.sym);
+    if (v) for (const x of v.o) if (x.iter !== null) a.withdraw(x.iter);
+  }
+};
+const ROOMY = { __proto__: null, Map: 1, Set: 1, WeakMap: 1, WeakSet: 1 };
 const LENGTHS = /\.prototype\.(push|unshift|\w*[iI]ndex(Of)?|search)$/;
 // these ignore their receiver
 const STATIC = /^(Object|Reflect|JSON|Math|Number|String|Symbol)\.\w+$/;
@@ -570,7 +576,8 @@ export const above = (a, v) => {
 };
 export const nativeCall = (a, c, i, name, thisv, args, isNew) => {
   moved(a, name, thisv);
-  shown(a, thisv, args);
+  // the second is only for the room a map or set gets
+  shown(a, thisv, isNew && name in ROOMY ? args.slice(0, 1) : args);
   // once general it stays so
   const node = a.now, general = () => generalCall(a, c, i, name, thisv, isNew ? args : turned(a, c, i, name, thisv, args), isNew);
   if (node && !a.frozen) if (PRINTS.test(name)) node.prints = args; else if (SIGNS.has(name)) node.signs = true;

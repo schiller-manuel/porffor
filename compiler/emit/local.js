@@ -5,6 +5,7 @@ import { U, N, TDZ, ARGS, O, ANY, constOf, isBot, isTyped, objOf, withFlags } fr
 import { CTYPE } from './layout.js';
 import { dropped } from './unread.js';
 import { onlyLooks } from './ops.js';
+import { takes as asks } from '../library/index.js';
 
 // bytes of one, and of all in a function
 const LARGEST = 256, ROOM = 512;
@@ -54,6 +55,11 @@ export default (Body, Emitter) => {
     const find = u => {
       const all = [], isNew = u.op === 'new' || u.op === 'super' || u.op === 'superspread', o = av(u.a[0]), ignored = (u.op === 'call' || u.op === 'callm') && dropped(c, u.uses);
       const to = (f, thisv, args) => !a.callsAny(f) && f.o.every(x => {
+        // what of the language is written out for this call
+        if (x.kind === 'native' && !isNew && !args.of && x.native !== 'Function.prototype.bind') {
+          const given = args.slice(0, asks(x.native)), own = a.library(c, u, x.native, thisv, given.map(y => y.av));
+          return own !== null && to(objOf(own), a.maker(x.native, false) ?? thisv, given);
+        }
         if (x.kind !== 'func') return false;
         if (isNew ? !x.fn.constructs : x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) return !isNew;
         const t = args.of ? version(a, x, thisv, args.of(x.fn), null) : version(a, x, f === o ? a.calledOn(u, x, thisv) : thisv, args);

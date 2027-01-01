@@ -183,6 +183,15 @@ export const mentions = (node, names) => {
   children(node, x => found ||= mentions(x, names));
   return found;
 };
+// whether what keys(), values() or entries() give is held: what goes over it right there needs no iterator
+export const holdsIterator = (node, used = false) => {
+  const { type, callee } = node;
+  if (type === 'CallExpression' && !used && !node.arguments.length && callee.type === 'MemberExpression' && /^(keys|values|entries)$/.test(callee.property.name)) return true;
+  const over = type === 'ForOfStatement' ? node.right : type === 'SpreadElement' ? node.argument : type === 'MemberExpression' ? node.object : null;
+  let found = false;
+  children(node, x => found ||= holdsIterator(x, x === over));
+  return found;
+};
 // thrown when the object is asked for one of them, or something unknown
 export const SHARED = Symbol('shared');
 

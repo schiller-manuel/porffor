@@ -951,7 +951,7 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
   table[type] = (b, i, t, [ from, list ]) => {
     b.link.include('__Porffor_hashtableNew');
     b.link.uses(id);
-    const x = from?.av.o.length ? from : list, at = x?.av.o.length ? boxed(b, x) : null;
+    const x = from?.av.o.length ? from : list, at = x?.av.o.some(y => y.kind !== 'object' || !isTyped(y)) ? boxed(b, x) : null;
     const typed = at && !(x.av.f & ~NIL) && x.av.o.every(y => y.kind === 'array' && isTyped(y)), few = `PORF_TABLE_FEW(LEN((u32)${at}))`;
     const made = !at ? `new(${id})` : x === from ? `copied(${id}, (u32)${at})` : typed ? `new_for(${id}, ${x.av.f ? `ISOBJECT(${at}) ? ${few} : 0` : few})` : `new_from(${id}, ${at})`;
     return box(b.av(i), `(${hex(boxBits(id))} | (u64)porf_table_${made})`);
