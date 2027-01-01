@@ -185,8 +185,10 @@ export default (Body, Emitter) => {
       if (this.used.has(i) && !this.known(i)) this.assign(i, v); else this.line(`(void)${v.code};`);
     }, o => this.give(i, member(this.operand(o), key)));
     this.near = this.often(i);
+    this.sight = this.sights?.get(i) ?? null;
     this.give(i, member(this.operand(o), key));
     this.near = false;
+    this.sight = null;
   };
   // instead of a shape, for objects that are one
   const DICTIONARY = 2; // no object has this shape
@@ -319,6 +321,51 @@ export default (Body, Emitter) => {
     this.line(`static const u32 at[] = { ${at.join(', ')} };`);
     this.line(`porf_ic_run(${o}, ${site}, ${row.length}, ${+!!this.f.strict}, at, (const jsbits[]){ ${values.map(v => v.code).join(', ')} });`);
     this.line('}');
+  };
+  // whether only asking the runtime can change something
+  B.onlyReads = function (i) {
+    if (i.op !== 'getprop' || !this.used.has(i) || isPrivate(i.x) || /^(length|lastIndex)$/.test(i.x) || !isSymbolName(i.x) && hashOf(i.x) === null) return false;
+    const x = i.a[0], v = this.av(x);
+    return v instanceof AV && ((v.f & O) !== 0 || v.o.some(x => !isTyped(x))) && !this.isConst(x) && !this.hit(x) && !this.accessible(v, i.x) && !this.legacy(v) && !this.appendOf(i);
+  };
+  // reads of objects nobody knows that nothing comes between which could change one: those of the same look at its shape once.
+  // stale: what has to look again when one runs code
+  B.findSights = function (ins) {
+    if (!Prefs.ic || this.em.main || this.c.fn.program || this.c.steps || this.once() || ins.at(-1).op === 'throw') return null;
+    const sights = new Map(), loads = new Map();
+    let reads = [];
+    // a variable again, where only reads that make the look stale could have changed it
+    const same = (of, x) => of.x === x || loads.get(of.x) === of.start && loads.has(x) && of.x.op === x.op && of.x.x === x.x && of.x.a[0] === x.a[0];
+    const end = () => {
+      const all = [], ofs = reads.map((i, n) => {
+        const x = origin(i.a[0]);
+        let of = all.find(of => same(of, x));
+        if (!of) all.push(of = { x, first: i, start: n });
+        of.end = n;
+        return of;
+      });
+      if (all.some(of => of.start < of.end)) ofs.forEach((of, n) => {
+        if (of.start === of.end && !all.some(x => x.start < n && n < x.end)) return;
+        if (of.start === n) {
+          this.link.include('__Porffor_object_get_ic');
+          of.name = 'seen' + this.temps++;
+          of.sites = [ this.link.site(this.f) ];
+          of.from = of.sites[0].text;
+        }
+        sights.set(reads[n], { of, stale: all.filter(x => x.start <= n && n < x.end) });
+      });
+      reads = [];
+      loads.clear();
+    };
+    for (const i of ins) {
+      if (this.cuts?.has(i) || this.unsure?.has(i) || this.carried.has(i) || this.falls.has(i) || this.entries?.some(e => e.i === i)) end();
+        else if (this.onlyReads(i)) reads.push(i);
+        else if (this.used.has(i) && this.acts(i)) end();
+        else if (/^(this|getvar|getmem)$/.test(i.op)) loads.set(i, reads.length);
+    }
+    end();
+    for (const x of sights.values()) x.stale = x.stale.map(of => of.name + '.word = ').join('') + (x.stale.length ? 'PORF_IC_UNSEEN' : '');
+    return sights.size ? sights : null;
   };
   B.genericSetElem = function (i, o, k, v) {
     const name = nameOf(k);

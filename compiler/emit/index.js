@@ -3007,6 +3007,7 @@ export class Body {
     this.f.strict = strict;
     const ins = this.ordered(b);
     this.rows = this.findRows(ins);
+    this.sights = this.findSights(ins);
     for (const [ n, i ] of ins.entries()) {
       if (this.cuts?.has(i)) { this.cut(i, this.cuts.get(i)); this.f.strict = strict; }
       if (this.unsure?.has(i)) this.shakes(i);
@@ -3051,6 +3052,8 @@ export class Body {
           break;
         default: {
           if (i.op === 'toprim') this.bothNumbers(i, ins, n);
+          const sight = this.sights?.get(i)?.of;
+          if (sight?.first === i) this.line(`porf_ic_seen ${sight.name} = { PORF_IC_UNSEEN, MEM + ${sight.from}, (const jsbits*)MEM };`);
           this.line('{');
           const at = this.count, from = this.lines.length;
           const r = this.carried.get(i);

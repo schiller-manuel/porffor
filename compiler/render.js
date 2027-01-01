@@ -7110,6 +7110,14 @@ ${sti}i32 porf_ic_has(u32 o, u32 slot, u32* at) { return porf_ic_ask(o, slot, at
 ${sti}jsval porf_ic_own(u32 o, u32 at) {
   return (jsval){ ((const jsbits*)(MEM + *(const u32*)(MEM + o + 12u)))[at & 0x3ffffu] };
 }
+// what reads of the same object share that nothing comes between which could change it. no site knows a shape like PORF_IC_UNSEEN
+typedef struct { u32 word; const u8* sites; const jsbits* values; } porf_ic_seen;
+#define PORF_IC_UNSEEN 0xfff00000u
+${sti}porf_ic_seen porf_ic_see(u32 o, u32 slot) {
+  const u8* const m = MEM + o;
+  const u32 w = *(const u32*)(m + 4);
+  return (porf_ic_seen){ w, MEM + slot + (w >> 16u & 15u) * 4u, (const jsbits*)(MEM + *(const u32*)(m + 12)) };
+}
 // what found its first place taken is at shape >> 4 & 3: the shape inverted, then the index of own data,
 // or of data the prototype has with PORF_IC_MORE_PROTO, or PORF_IC_MORE_ABSENT
 #define PORF_IC_MORE_ABSENT 0x4000u
@@ -7185,7 +7193,11 @@ ${sti}i32 porf_ic_knows(u32 o, i32 key, i32 slot, jsval* v) {
   if (more < PORF_IC_MORE_PROTO) { *v = JV_UNDEFINED; return 1; }
   if (more < 0xc000u) { *v = porf_ic_at(MEM + *(const u32*)(p + 8), more & 0x3fffu); return 1; }
   const u32 at = ((const u32*)(MEM + (u32)slot))[shape & 15u];
-  if ((w ^ at) >> 18u == PORF_IC_PROTO >> 18u) { *v = porf_ic_own(*(const u32*)(p + 8), at); return 1; }
+  // the first two when it was seen before something ran
+  if ((w ^ at) >= PORF_IC_PROTO) {
+    *v = (w ^ at) >= PORF_IC_OWN ? porf_ic_own(o, at) : (w ^ at) >= PORF_IC_ABSENT ? JV_UNDEFINED : porf_ic_own(*(const u32*)(p + 8), at);
+    return 1;
+  }
   // own data, but the site sees more shapes than it has words for. placed as icMegaAt does
   if (shape != 0 && porf_ic_mega != 0) {
     const u32* const e = (const u32*)(MEM + porf_ic_mega + ((((u32)key >> 2u) * 0x9e3779b1u ^ shape * 0x85ebca6bu) >> 20u) * 20u);
