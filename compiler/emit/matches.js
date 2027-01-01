@@ -43,6 +43,19 @@ static NOINLINE u32 cut_parts(u64 s, u32 from, u32 to, u64 by, i32 *at, u32 n, u
   for (u32 k = 0; k < n; k++) { at[k * 2] = k < to - from ? (i32)(from + k) : -1; at[k * 2 + 1] = from + k + 1; }
   return to - from;
 }`;
+// only how many there are, the text between them is the unit c
+const COUNT = `
+static NOINLINE u32 count_parts(u64 s, u32 from, u32 to, u32 c) {
+  const u32 wide = SWIDE(s);
+  const u8 *const x = SCHARS(s);
+  u32 k = 1;
+  if (wide || c < 256) for (u32 i = from; i < to; i += 64) {
+    u64 at = wide ? far_marks(x + (size_t)i * 2, c, 1) : far_marks(x + i, c, 0);
+    if (to - i < 64) at &= (1ull << (to - i)) - 1;
+    k += (u32)__builtin_popcountll(at);
+  }
+  return k;
+}`;
 const RX_PARTS = `
 static NOINLINE u32 rx_parts(rx_fn f, u64 s, i32 *at, u32 n, u32 most) {
   const u32 to = SLEN(s);
@@ -217,11 +230,19 @@ export default B => {
   // where the parts of the text t are
   B.madeParts = function (i, t, by) {
     const { groups: { length: n }, again, count } = this.hit(i), v = 'v' + i.id, re = by.av.o.length ? regex(this, by, false, null, true) : null, part = t.slice, finds = re && !re.text;
-    const s = part ? part + '.s' : this.temp('u64', this.str(t)), at = `${n ? v + '.at' : '0'}, ${n}, ${count ? '-1' : n}`;
-    const text = finds ? RX_PARTS : PARTS;
-    if (!this.em.extra.some(x => x.text === text)) this.em.extra.push({ text });
+    const s = part ? part + '.s' : this.temp('u64', this.str(t)), on = `${s}, ${part ? `${part}.at, ${part}.at + ${part}.n` : `0, SLEN(${s})`}`, at = `${n ? v + '.at' : '0'}, ${n}, ${count ? '-1' : n}`;
+    const add = text => { if (!this.em.extra.some(x => x.text === text)) this.em.extra.push({ text }); };
+    const cut = () => {
+      const sep = re ? re.text : by, k = constOf(sep.av)?.v, known = typeof k === 'string', x = n || known ? this.str(sep) : this.temp('u64', this.str(sep));
+      if (n || known && k.length !== 1) { add(PARTS); return `cut_parts(${on}, ${x}, ${at})`; }
+      add(COUNT);
+      if (known) return `count_parts(${on}, ${k.charCodeAt(0)})`;
+      add(PARTS);
+      return `SLEN(${x}) == 1 ? count_parts(${on}, str_unit(${x}, 0)) : cut_parts(${on}, ${x}, ${at})`;
+    };
+    if (finds) add(RX_PARTS);
     this.line(`${v}.s = ${s};`);
-    if (n || count) this.line(`${count ? v + '.count = ' : ''}${finds ? `rx_parts(${re.fn}, ${s}, ${at})` : `cut_parts(${s}, ${part ? `${part}.at, ${part}.at + ${part}.n` : `0, SLEN(${s})`}, ${this.str(re ? re.text : by)}, ${at})`};`);
+    if (n || count) this.line(`${count ? v + '.count = ' : ''}${finds ? `rx_parts(${re.fn}, ${s}, ${at})` : cut()};`);
     again.forEach((k, n) => this.line(`${v}.texts[${n}] = 0;`));
     return { av: this.av(i), rep: 'ref', code: '0u', hit: v };
   };

@@ -552,6 +552,7 @@ static inline __attribute__((always_inline)) u64 unit_marks(const u8 *x, u32 c, 
 #define FIRSTS 0x1111111111111111ull
 typedef u8 u8x16 __attribute__((vector_size(16)));
 typedef u16 u16x8 __attribute__((vector_size(16)));
+typedef u16 u16x16 __attribute__((vector_size(32)));
 typedef u8 u8x8 __attribute__((vector_size(8)));
 static inline __attribute__((always_inline)) u64 byte_marks(const u8 *x, u32 c) {
   u8x16 v;
@@ -566,25 +567,37 @@ static inline __attribute__((always_inline)) u64 byte_marks(const u8 *x, u32 c) 
 #if defined(__aarch64__) && !defined(__TINYC__)
 static inline __attribute__((always_inline)) u8x16 add_pairs(u8x16 a, u8x16 b) { __asm__("addp %0.16b, %0.16b, %1.16b" : "+w"(a) : "w"(b)); return a; }
 #endif
-// which of the 64 characters at x are c, one bit each
-static inline __attribute__((always_inline)) u64 far_marks(const u8 *x, u32 c) {
+// which of the 64 units at x are c, one bit each
+static inline __attribute__((always_inline)) u64 far_marks(const u8 *x, u32 c, int wide) {
 #if defined(__aarch64__) && !defined(__TINYC__)
   const u8x16 bit = { 1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128 };
   u8x16 v[4];
-  memcpy(v, x, 64);
-  for (u32 k = 0; k < 4; k++) v[k] = (u8x16)(v[k] == (u8)c) & bit;
+  for (u32 k = 0; k < 4; k++) if (wide) {
+    u16x16 w;
+    memcpy(&w, x + k * 32, 32);
+    v[k] = (u8x16)__builtin_convertvector(w == (u16)c, u8x16) & bit;
+  } else {
+    memcpy(&v[k], x + k * 16, 16);
+    v[k] = (u8x16)(v[k] == (u8)c) & bit;
+  }
   const u8x16 y = add_pairs(add_pairs(v[0], v[1]), add_pairs(v[2], v[3])), z = add_pairs(y, y);
   u64 r;
   memcpy(&r, &z, 8);
   return r;
 #elif defined(__SSE2__) && !defined(__TINYC__)
-  const __m128i y = _mm_set1_epi8((char)c);
+#define AT(k) _mm_loadu_si128((const __m128i*)(x + (k) * 16))
+  const __m128i y = wide ? _mm_set1_epi16((short)c) : _mm_set1_epi8((char)c);
   u64 r = 0;
-  for (u32 k = 0; k < 4; k++) r |= (u64)(u32)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)(x + k * 16)), y)) << k * 16;
+  for (u32 k = 0; k < 4; k++) {
+    const __m128i v = wide ? _mm_packs_epi16(_mm_cmpeq_epi16(AT(k * 2), y), _mm_cmpeq_epi16(AT(k * 2 + 1), y)) : _mm_cmpeq_epi8(AT(k), y);
+    r |= (u64)(u32)_mm_movemask_epi8(v) << k * 16;
+  }
+#undef AT
   return r;
 #else
   u64 r = 0;
-  for (u32 k = 0; k < 8; k++) r |= (unit_marks(x + k * 8, c, 0) >> 7) * 0x0102040810204080ull >> 56 << k * 8;
+  if (wide) for (u32 k = 0; k < 16; k++) r |= (unit_marks(x + k * 8, c, 1) >> 15) * 0x0001000200040008ull >> 48 << k * 4;
+    else for (u32 k = 0; k < 8; k++) r |= (unit_marks(x + k * 8, c, 0) >> 7) * 0x0102040810204080ull >> 56 << k * 8;
   return r;
 #endif
 }
@@ -972,8 +985,8 @@ static NOINLINE u32 str_finds_all(u64 s, u32 c, u32 d, u32 m, u32 from) {
   const u8 *const x = SCHARS(s);
   u32 k = 0;
   for (u32 i = from; i < n; i += 64) {
-    u64 at = far_marks(x + i, c);
-    if (m == 2) at &= far_marks(x + i + 1, d);
+    u64 at = far_marks(x + i, c, 0);
+    if (m == 2) at &= far_marks(x + i + 1, d, 0);
     if (n - i < 64) at &= (1ull << (n - i)) - 1;
     k = str_finds_put(k, i, at, m);
   }
