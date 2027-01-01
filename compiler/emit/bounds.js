@@ -132,7 +132,7 @@ export default B => {
       while (c.op === 'un' && c.x === '!') { c = c.a[0]; yes = !yes; }
       const less = (a, b, n) => list.push({ s: plus(plus(b, a, -1), only(-n)) });
       if (c.op === 'rt') { // whether a loop is done
-        const v = this.countedOver(c) && this.viewOf(c), n = v && sum(c.a[1]);
+        const v = this.countedOver(c) && this.viewOf(c), n = v && !v.shrinks && sum(c.a[1]);
         if (n && !yes) less(n, length(v, c.b), 1); else if (n && !v.grows) less(length(v, c.b), n, 0);
         return;
       }
@@ -231,7 +231,7 @@ export default B => {
       }
       // it can only have become longer since it was asked
       const grown = i?.op === 'getprop' && clean && this.viewOf(i);
-      if (grown?.grows) list.push({ s: plus(length(grown, i.b), me, -1) });
+      if (grown?.grows && !grown.shrinks) list.push({ s: plus(length(grown, i.b), me, -1) });
       // a mask or remainder is never above what it's made with, best what stays the same in the loop
       if (isMask(i) && constant(i.a[1]) === null && (i.x === '%' || constant(i.a[0]) === null)) {
         const h = views.get(i.b)?.header, moves = s => h && every(s, x => !inside(x, h)) ? 0 : 1;
@@ -327,7 +327,7 @@ export default B => {
       if (this.countedOver(i)) { const v = this.viewOf(i); if (v?.kind) v.some = true; }
       if (i.op === 'getelem' || i.op === 'setelem' || i.op === 'callm' && this.bytesOf(i)) {
         const v = this.viewOf(i), at = v && sum(i.a[1]);
-        if (!at || i.op === 'getelem' && !this.used.has(i) || this.inRange(i)) continue;
+        if (!at || v.shrinks || i.op === 'getelem' && !this.used.has(i) || this.inRange(i)) continue;
         const n = length(v, b, v.bytes && i.x.key[0] === 's'), size = v.bytes ? parseInt(i.x.key.match(/\d+/)[0]) / 8 : 1;
         work.push([ i, [ plus(plus(n, at, -1), only(-size)), at ], b, true ]);
       } else if (checked.has(i) && !this.small.has(i)) { const goals = limits(i); if (goals) work.push([ i, goals, b, false ]); }

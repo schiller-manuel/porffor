@@ -486,8 +486,8 @@ export default B => {
       if (dense) each('; k < SLEN(ts); k++', () => b.line(`u64 x = arr_bits(p, k); if (x == JV_UNDEFINED_BITS) x = ${em.iterHole()}(ts, (i32)k);`));
     });
   };
-  B.append = function (arr, v) {
-    this.split(arr, o => this.putelem(o.code, this.arrays(o.av), `LEN(${o.code})`, v, true), o => {
+  B.append = function (arr, v, i = null) {
+    this.split(arr, o => i ? this.pushelem(o.code, this.arrays(o.av), v, i) : this.putelem(o.code, this.arrays(o.av), `LEN(${o.code})`, v, true), o => {
       this.line(this.near ? `arr_append((u32)${o.code}, ${this.em.conv(v, 'box')});` : `(void)porf_arr_push((u32)${o.code}, ${this.jv(v)});`);
     });
   };
@@ -643,7 +643,7 @@ export default B => {
         const av = this.av(i), n = this.temp('u32', `porf_room(${this.f64(v(0))})`);
         return done(isTyped(av.o[0]) ? { av, rep: 'ref', code: this.typedArray(av.o[0], [], n) } : any(`(${ARRAY_B} | (u64)porf_arr_new(0, ${n}))`, av));
       }
-      case 'push': this.near = this.often(i); this.append(v(0), v(1)); this.near = false; return;
+      case 'push': this.near = this.often(i); this.append(v(0), v(1), i); this.near = false; return;
       case 'gap': return;
       case 'revoke': this.builtinVoid('__Porffor_proxy_revoke', [ v(0) ]); return;
       case 'pushhole': return this.split(v(0), o => this.append(o, em.constV(undefined)), o => {

@@ -64,6 +64,8 @@ export default B => {
     return ANYTHING;
   };
 
+  // whether the method i calls on lists or host objects can only be that one
+  B.onlyNative = function (i, key, name) { return native(this, i, this.av(i.a[0]), key, name); };
   B.findSpots = function () {
     this.spots = this.unsure = null;
     const { ssa } = this.c, calls = new Map();

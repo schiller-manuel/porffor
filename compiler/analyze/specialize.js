@@ -83,8 +83,8 @@ const COUNT = new AV(I, 0, MAX32);
 const counts = (c, i, av) => i.op === 'getprop' && i.x === 'length' && general(av) && nearLoop(c.ssa, i) && (computed(c, i) || ordered(c, i));
 
 const assume = a => (c, i, av) => {
-  // each assumption is a way out that keeps values alive
-  if (c.large && !nearLoop(c.ssa, i)) return av;
+  // each assumption is a way out that keeps values alive, and a call that nobody asks for a result needs none
+  if (c.large && !nearLoop(c.ssa, i) || (i.op === 'call' || i.op === 'callm') && !i.uses.length) return av;
   if (loads(i)) {
     if (wantsString(c, i, av)) return STRING;
     if (c.general && counts(c.general, i, av)) return COUNT;

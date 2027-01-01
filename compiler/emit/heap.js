@@ -13,6 +13,16 @@ export const GAPS = 0x10000;
 // in the first word of everything else, from when the collector made it old. The bit above it is PORF_SHUT
 export const OLD = 0x1000000;
 
+// a sum to the end of a list of numbers, where the loop doesn't put it there itself
+export const PUSH_SUM = `static PORF_COLD void arr_push_sum(u32 a, i64 x) {
+  const u32 n = LEN(a);
+  if (n >= CAP_ALONE(a)) arr_grow(a, EL8, n);
+  const u32 e = ELS(a);
+  M(Raw8, e, 8 + (u64)n * 8) = BL(x);
+  if (x != (int)x && ELKIND(e) & INTS) ELKIND(e) &= ~INTS;
+  LEN(a) = n + 1;
+}`;
+
 const tag = type => 0xFFF8000000000000n | BigInt(type) << 43n;
 export const boxBits = (type, payload = 0) => tag(type) | BigInt(payload >>> 0);
 export const hex = x => `0x${x.toString(16)}ull`;

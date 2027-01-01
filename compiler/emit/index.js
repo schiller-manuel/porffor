@@ -10,7 +10,7 @@ import { TYPES } from '../types.js';
 import { C, packedList } from './c.js';
 import { single } from '../library/annotations.js';
 import { BLOCK, boxOf, wordOf } from '../bigint.js';
-import typedHeap, { boxBits, hex, UNDEF_NUM, EL, ELS_TAG, INTS, GAPS, OLD } from './heap.js';
+import typedHeap, { boxBits, hex, UNDEF_NUM, EL, ELS_TAG, INTS, GAPS, OLD, PUSH_SUM } from './heap.js';
 import { emitNative, finding, rejoin } from './natives.js';
 import { told } from './told.js';
 import intrinsics, { repOf } from './intrinsics.js';
@@ -1139,7 +1139,7 @@ export class Body {
     const quiet = (i, set) => {
       if (i.op === 'rt' && i.x.name === 'coercible') return !this.early.get(i)?.runs;
       if (isIter(i)) return this.iterQuiet(i);
-      if (this.c.ssa.none.has(i)) return true;
+      if (this.c.ssa.none.has(i) || this.resized(i) || i.op === 'rt' && i.x.name === 'gap') return true;
       switch (i.op) {
         case 'call': {
           const of = this.computes(i);
@@ -1147,14 +1147,15 @@ export class Body {
           return of !== 'no';
         }
         case 'tdz': case 'const': case 'phi': case 'env': case 'envof': case 'param': case 'this': case 'jmp': case 'br': case 'refine': case 'getvar': case 'setvar': case 'getmem': case 'setmem': case 'ret': case 'throw': return true;
-        case 'toprim': return true;
+        case 'toprim': case 'typeof': return true;
         case 'global': return this.isConst(i) && this.a.keepsGlobal(i.x.name ?? i.x);
         case 'un': return i.x === '!' || primitive(this.av(i.a[0]));
         case 'bin': return /^[!=]==$/.test(i.x) || i.a.every(x => primitive(this.av(x)));
         case 'getprop': if (i.x === 'length' && buffers(this.av(i.a[0]))) return true; return typed(this.av(i.a[0])) && !this.accessible(this.av(i.a[0]), i.x);
         case 'setprop': return typed(this.av(i.a[0])) && !this.accessible(this.av(i.a[0]), i.x) && !this.arrays(this.av(i.a[0])).length;
         case 'getelem': case 'setelem': { if (hopes(i, set)) return true; const v = this.av(i.a[0]); if (buffers(v)) return !((k => k.f & ~(NUM | NZ | U) || k.o.length)(this.av(i.a[1]))) && (i.op === 'getelem' || primitive(this.av(i.a[2]))); return !(v.f & S) && typed(v) && v.o.every(x => x.kind === 'array' && (isBot(x.extra.av) || (k => !(k.f & ~(NUM | NZ)) && !k.o.length)(this.av(i.a[1])))) && simple(this.av(i.a[1])); }
-        case 'callm': return this.computes(i) === 'yes';
+        case 'in': { const { f, o } = this.av(i.a[1]); return !f && o.length > 0 && o.every(x => x.kind === 'array' && isTyped(x)) && this.a.numbers(this.av(i.a[0])); }
+        case 'callm': return this.computes(i) === 'yes' || i.x.key === 'isArray' && this.onlyNative(i, 'isArray', 'Array.isArray');
       }
       return false;
     };
@@ -1171,9 +1172,9 @@ export class Body {
           if (i.x.key[0] === 's') x.w = 'm' + name;
           continue;
         }
-        const over = this.countedOver(i);
+        const over = this.countedOver(i) ?? (i.op !== 'setprop' ? this.resized(i) : null);
         if (!over && i.op !== 'getelem' && i.op !== 'setelem' || i.op === 'getelem' && !this.used.has(i)) continue;
-        const base = this.viewBase(over ?? i.a[0], i), av = this.av(base), k = this.av(i.a[1]), hope = !over && !had(base) && hopes(i, set);
+        const base = this.viewBase(over ?? i.a[0], i), av = this.av(base), k = over ? NUMBER : this.av(i.a[1]), hope = !over && !had(base) && hopes(i, set);
         if (had(base)) continue;
         if (!hope && (!this.steady(base, set) || !(av instanceof AV) || av.f & ~NIL || !av.o.length || k.f & ~(NUM | NZ) || !(k.f & NUM) || k.o.length)) continue;
         const known = hope && av.o.filter(x => x.kind === 'host' && x.type in ELEMENTS), kinds = hope ? [ known.length === 1 ? known[0].type : 'Uint8Array' ] : buffers(av);
@@ -1201,8 +1202,23 @@ export class Body {
       const region = { header: h, set, own: list, list: around ? new Map([ ...around.list, ...list ]) : list, around, twice: around ? around.twice : checks && size < 400, hope };
       for (const b of set) this.views.set(b, region);
     }
-    // stores to what has no view can make them longer
-    for (const [ b, { list } ] of this.views) for (const i of b.ins) if (i.op === 'setelem' && this.v.vals[i.id] && !this.inRange(i) && !this.viewOf(i)) for (const x of this.sameAs(i, list)) { x.grows = true; x.m = null; }
+    // what gets longer or shorter, also by stores to what has no view
+    for (const [ b, { list } ] of this.views) for (const i of b.ins) if (this.v.vals[i.id]) {
+      const of = this.resized(i), own = of && list.get(this.viewBase(of, i));
+      if (!of && (i.op !== 'setelem' || this.inRange(i) || this.viewOf(i))) continue;
+      const less = of && i.x.name !== 'push' && i.x.key !== 'push';
+      if (own && !less) own.c = 'c' + own.n.slice(1);
+      for (const x of [ ...own ? [ own ] : [], ...this.others(of ?? i.a[0], i) ]) { x.grows = true; x.m = null; if (less) x.shrinks = true; }
+    }
+  }
+  // the known list that i makes longer or shorter, when it does nothing else
+  resized(i) {
+    const { op, x } = i;
+    if (op === 'callm' ? x.key !== 'push' && x.key !== 'pop' && x.key !== 'shift' : op === 'rt' ? x.name !== 'push' : op !== 'setprop' || x !== 'length') return null;
+    const av = this.av(i.a[0]);
+    if (!(av instanceof AV) || av.f & ~NIL || !av.o.length || !av.o.every(x => x.kind === 'array' && isTyped(x))) return null;
+    if (op === 'callm' ? !this.onlyNative(i, x.key, `Array.prototype.${x.key}`) : op === 'setprop' && (k => k.f & ~(NUM | NZ) || k.o.length)(this.av(i.a[1]))) return null;
+    return i.a[0];
   }
   dominates(x, y) {
     if (x === y) return true;
@@ -1258,19 +1274,30 @@ export class Body {
   }
   viewOf(i) { return this.views?.get(i.b)?.list.get(this.viewBase(i.op === 'rt' ? this.goesOver(i.a[0]).base : i.a[0], i)); }
   setViews(region, list = region.list) {
-    return [ ...list.values() ].map(({ n, p, m, code, base, kind, hope, bytes, w }) => bytes ? this.bytesAt(base, n, p, w) : (code ??= kind ? null : this.baseVal(base).code, kind) ? `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0; if ((b >> 43) == (${hex(boxBits(this.em.hostType(kind)))} >> 43)) { const i32 l = BUFLEN(b); if (l > 0) { ${n} = (u32)l; ${p} = P(BUFELS(b), 0); } } }` : `if (${code} > 1) { ${n} = LEN(${code}); ${p} = P(ELS(${code}), 8);${m ? ` ${m} = arr_ints(ELS(${code}), ${n});` : ''} } else { ${n} = 0; ${p} = 0;${m ? ` ${m} = 0;` : ''} }`).join(' ');
+    return [ ...list.values() ].map(({ n, p, m, c, code, base, kind, hope, bytes, w }) => bytes ? this.bytesAt(base, n, p, w) : (code ??= kind ? null : this.baseVal(base).code, kind) ? `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0; if ((b >> 43) == (${hex(boxBits(this.em.hostType(kind)))} >> 43)) { const i32 l = BUFLEN(b); if (l > 0) { ${n} = (u32)l; ${p} = P(BUFELS(b), 0); } } }` : `if (${code} > 1) { ${n} = LEN(${code}); ${p} = P(ELS(${code}), 8);${m ? ` ${m} = arr_ints(ELS(${code}), ${n});` : ''}${c ? ` ${c} = CAP_ALONE(${code});` : ''} } else { ${n} = 0; ${p} = 0;${m ? ` ${m} = 0;` : ''}${c ? ` ${c} = 0;` : ''} }`).join(' ');
   }
 
   refresh(i) { const r = i && this.views?.get(i.b); if (r) this.line(this.setViews(r) + this.forget(i.b)); }
-  // the views of what may be the list that i changes
-  sameAs(i, list) {
-    const of = this.arrays(this.av(i.a[0]));
-    return [ ...list.values() ].filter(x => !x.kind && this.arrays(this.av(x.base)).some(c => of.includes(c)));
+  // the views of others that may be the list x, which i changes
+  others(x, i) {
+    const list = this.views?.get(i.b)?.list;
+    if (!list) return [];
+    const of = this.arrays(this.av(x)), base = this.viewBase(x, i);
+    return [ ...list.values() ].filter(v => !v.kind && v.base !== base && this.arrays(this.av(v.base)).some(c => of.includes(c)) && !this.differ(base, v.base));
   }
-  // after i made a list longer that has no view: others may be views of it
-  regrown(i) {
-    const r = this.views?.get(i.b), list = r && !this.viewOf(i) ? this.sameAs(i, r.list) : [];
-    return list.length ? ' ' + this.setViews(r, list) : '';
+  // whether one of them is made after the other was there
+  differ(x, y) {
+    const isNew = i => !i.variable && (i.op === 'array' || i.op === 'rt' && i.x.name === 'room');
+    const before = (x, y) => isNew(x) || this.isConst(x) || !x.variable && (x.b === y.b ? x.b.ins.indexOf(x) < y.b.ins.indexOf(y) : this.dominates(x.b, y.b));
+    return isNew(x) && before(y, x) || isNew(y) && before(x, y);
+  }
+  // the view of the list that i makes longer or shorter
+  resizing(i) { const x = this.views?.get(i.b) && this.resized(i); return x ? this.views.get(i.b).list.get(this.viewBase(x, i)) : undefined; }
+  // after i made a list longer or shorter: the views of others that may be the same one. own: its own too
+  resize(i, own = false) {
+    const list = this.others(i.a[0], i), view = own && this.resizing(i);
+    if (view) list.push(view);
+    return list.length ? ' ' + this.setViews(null, list) : '';
   }
 
   bytesOf(i) {
@@ -1885,7 +1912,7 @@ export class Body {
       if (f.ro && !f.cls) { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot assign to read only property '${keyText(key)}' of ${f.ro.kind === 'func' ? 'function' : 'object'} '${this.inWords(f.ro)}'`)); return; }
       if (f.sets) return this.callSetter(i, key, f.sets, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, v, f.of);
       if (f === 'more') return this.line(`${this.em.typedSet(this.f.strict)}(TYPED_B | ${o.code}, ${this.em.str(key)}, ${this.em.conv(v, 'box')});`);
-      if (f.kind === 'array') { this.line(`arr_setlen(${o.code}, ${KIND[this.em.rep(f.elem)]}, ${this.f64(v)});`); return; }
+      if (f.kind === 'array') { this.line(`arr_setlen(${o.code}, ${KIND[this.em.rep(f.elem)]}, ${this.f64(v)});${i.op === 'setprop' ? this.resize(i, true) : ''}`); return; }
       this.store(f, o.code, this.layout.group(f).off, v);
     }); }, o => rope ? this.ropeSet(i, o, grows) : this.genericSet(i, o, key, v));
   }
@@ -2234,6 +2261,33 @@ export class Body {
       this.buffered(o, k, (kind, e) => this.line(`${e} = ${s.get(kind)};`), () => this.starts?.has(i) ? this.line(this.exit(i)) : this.genericSetElem(i, o, k, v), () => {});
     });
   }
+  // v to the end of a list, for the push i. How many are in it then
+  pushelem(obj, arrays, v, i) {
+    const view = this.resizing(i), again = this.resize(i);
+    if (!view) {
+      this.putelem(obj, arrays, `LEN(${obj})`, v, true);
+      if (again) this.line(again.slice(1));
+      return `LEN(${obj})`;
+    }
+    const { n, p, c } = view, g = this.layout.group(arrays[0].elem), rep = this.layout.repOf(g), size = SIZE[rep];
+    const end = `((struct G${g.id}*)(${p} + (u64)${n} * ${size}))->v`, reload = `${p} = P(ELS(${obj}), 8); ${c} = CAP_ALONE(${obj});`;
+    this.line('{');
+    if (rep === 'ti' && v.rep === 'i64' && !this.whole(v.av)) {
+      const x = this.temp('i64', v.code);
+      if (!this.em.extra.some(x => x.text === PUSH_SUM)) this.em.extra.push({ text: PUSH_SUM });
+      this.line(`if (LIKELY(${x} == (int)${x} && ${n} < ${c})) { ${end} = BI((int)${x}); LEN(${obj}) = ++${n}; } else { arr_push_sum(${obj}, ${x}); ${n} = LEN(${obj}); ${reload} }`);
+    } else {
+      const s = this.temp(CTYPE[rep], this.em.conv(v, rep, told(g))), els = `(u32)(${p} - 8 - (char*)MEM)`;
+      this.line(`if (UNLIKELY(${n} >= ${c})) { arr_grow(${obj}, ${KIND[rep]}, ${n}); ${n} = LEN(${obj}) - 1; ${reload} }`);
+      this.line(`${end} = ${s};`);
+      this.line(`LEN(${obj}) = ++${n};`);
+      this.notInts(rep, v, s, els);
+      if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBA(${obj}, ${els}, ${n} * ${size}${size < 8 ? ` + ${8 - size}` : ''});`);
+    }
+    if (again) this.line(again.slice(1));
+    this.line('}');
+    return n;
+  }
   putelem(obj, arrays, index, v, append = false, i = null) {
     const slot = arrays[0].elem, rep = this.em.rep(slot);
     this.line('{');
@@ -2242,7 +2296,7 @@ export class Body {
     const grow = `arr_grow(${obj}, ${KIND[rep]}, ${at});`, longer = `LEN(${obj}) = (u32)${at} + 1;`;
     if (append) this.line(`if (UNLIKELY(${at} >= CAP_ALONE(${obj}))) ${grow}`);
       else if (!i || !this.inRange(i)) {
-        const again = i ? this.regrown(i) : '';
+        const again = i && !this.viewOf(i) ? this.resize(i) : '';
         this.line(`if (UNLIKELY((u64)${at} >= LEN(${obj}))) ${i && !this.entries && this.often(i) ? `{ if (LIKELY(${at} == LEN(${obj}) && ${at} < CAP_ALONE(${obj}))) ${longer} else ${grow}${again} }` : again ? `{ ${grow}${again} }` : grow}`);
       }
     const e = this.temp('u32', `ELS(${obj})`);
@@ -3183,7 +3237,7 @@ export class Body {
     for (const x of this.spares ?? []) if (x.id >= from && x.id < to) add('u64', `spare${x.id} = 0`);
     for (const [ type, names ] of vars) out.push(`${type} ${names.join(', ')};`);
     for (const h of new Set(this.homes?.values())) if (!h.given) out.push(`u64 ${h.code}[${h.size / 8}];`);
-    for (const { n, p, m, w } of new Set([ ...new Set(this.views.values()) ].flatMap(x => [ ...x.list.values() ]))) out.push(`u32 ${n}; char *${p};${m ?? w ? ` u32 ${m ?? w};` : ''}`);
+    for (const { n, p, m, c, w } of new Set([ ...new Set(this.views.values()) ].flatMap(x => [ ...x.list.values() ]))) out.push(`u32 ${n}; char *${p};${m ?? w ? ` u32 ${m ?? w};` : ''}${c ? ` u32 ${c};` : ''}`);
     for (const h of this.keeps) out.push(`int k${h.id} = 0;`);
     for (const [ b, s ] of this.c.mem) if (!isBot(s.av)) {
       const rep = argRep(s.av, !!s.nz), start = s.av.f & U ? ` = ${this.em.conv(this.em.constV(undefined), rep, s.av)}` : '';
