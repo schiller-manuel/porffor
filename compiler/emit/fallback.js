@@ -724,7 +724,7 @@ export default (Body, Emitter) => {
       // the list can be old before its last texts are made
       this.line(`for (u32 ${k} = 0; ${k} < ${n}; ${k}++) { M(${em.struct(cls.elem)}, ELS(v${i.id}), 8 + ${k} * 8) = num_str(${k}); WBA(v${i.id}, ELS(v${i.id}), 8 + ${k} * 8); }`);
     }), v => {
-      if (!(v.av.f & (S | O)) && !v.av.o.length) return set(list([]));
+      if (!(v.av.f & (S | O)) && !v.av.o.length && this.a.primitiveProto(v.av.f).every(p => this.a.keysOf(p)?.length === 0)) return set(list([]));
       this.keysMemo(v, shape, set, copy);
     });
   };

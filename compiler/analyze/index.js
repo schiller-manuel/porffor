@@ -2312,11 +2312,12 @@ export class Analysis {
         const v = val(0), cls = this.arrayAt(i.x, 'keys');
         if (v.f & O) this.write(cls.elem, STRING);
         if (v.f & S) this.write(cls.elem, V.textOf(V.DIGITS));
+        for (const p of this.primitiveProto(v.f)) for (const k of this.keysOf(p) ?? [ null ]) this.write(cls.elem, k === null ? STRING : constAV(k));
         for (const o of v.o) {
           if (o.kind !== 'array' && o.kind !== 'object') this.expose(o);
           (o.enumerated ??= new Set()).add(this.now);
           const named = o.kind === 'array' && !o.loose && (o.match || [ ...o.fields.values() ].some(f => f.exists && f.listed && !isPrivate(f.name) && !isSymbolName(f.name)));
-          if (o.loose || o.kind === 'array') { this.write(cls.elem, this.namesIn(objOf(o), false)); if (!o.loose && (named || this.keysOf(o.proto) === null)) this.expose(o); continue; }
+          if (o.loose || o.kind === 'array') { this.write(cls.elem, this.namesIn(objOf(o), false)); if (!o.loose && (named || this.keysOf(o.proto)?.length !== 0)) this.expose(o); continue; }
           const keys = this.keysOf(o);
           if (keys) for (const k of keys) this.write(cls.elem, constAV(k));
             else { this.loosen(o); this.write(cls.elem, STRING); }
