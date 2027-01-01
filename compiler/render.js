@@ -6064,7 +6064,7 @@ static int porf_digits_inc(char* s, i32 n) {
 }
 
 ${numbersOf(st)}
-${st}jsval porf_num_to_str(f64 d) {
+${st}PORF_NOINLINE jsval porf_num_to_str_rest(f64 d) {
   if (d > -1e9 && d < 1e9 && (f64)(i32)d == d) {
     u8 small[12];
     const i32 v = (i32)d;
@@ -6086,6 +6086,12 @@ ${st}jsval porf_num_to_str(f64 d) {
 
   u8 buf[32];
   return porf_bstr_of((const char*)buf, (u32)(porf_num_write(buf, d) - buf));
+}
+// small numbers have their texts once somebody needed them
+${st}PORF_NOINLINE jsval porf_num_to_str(f64 d) {
+  const u32 v = porf_f64_to_u32(d);
+  if (v < 1024u && (f64)v == d && *(const u32*)(MEM + porf_num_strs + v * 8u) != 0) return porf_box_ptr(porf_num_strs + v * 8u, ${TYPES.bytestring});
+  return porf_num_to_str_rest(d);
 }
 
 // x above 0 as a whole number of prec digits, what is in the middle goes up, and where the first one is. 0 when it has to
