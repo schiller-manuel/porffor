@@ -4,7 +4,7 @@ import { ERROR_NAMES } from '../types.js';
 import { WAITING } from './names.js';
 import '../prefs.js';
 
-const CONFIGURABLE = 2, ENUMERABLE = 4, WRITABLE = 8;
+export const CONFIGURABLE = 2, ENUMERABLE = 4, WRITABLE = 8;
 const METHOD = CONFIGURABLE | WRITABLE, ALL = METHOD | ENUMERABLE;
 const BYTES = { __proto__: null, Uint8Array: 1, Int8Array: 1, Uint8ClampedArray: 1, Uint16Array: 2, Int16Array: 2, Uint32Array: 4, Int32Array: 4, Float16Array: 2, Float32Array: 4, Float64Array: 8, BigInt64Array: 8, BigUint64Array: 8 };
 export const TYPED_ARRAY_NAMES = Object.keys(BYTES);
