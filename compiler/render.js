@@ -5472,10 +5472,6 @@ ${sti}jsval porf_arr_get(u32 a, u32 i) {
   if (__builtin_expect((b & PORF_ROPE_BITS) == PORF_ROPE_BITS, 0)) return porf_arr_get_rope(a, i, b);
   return porf_unpack(b);
 }
-${sti}jsval porf_arr_get_raw(u32 a, u32 i) {
-  const jsbits b = i < (u32)PORF_ARR_LEN(a) && i < (u32)PORF_ARR_CAP(a) ? *(jsbits*)(MEM + PORF_ARR_ENT(a) + ((u64)i << 3)) : 0;
-  return b == 0 ? JV_UNDEFINED : porf_unpack(b);
-}
 
 ${st}PORF_SELDOM u32 porf_arr_grow(u32 a, u32 need) {
   u64 cap = (u32)PORF_ARR_CAP(a);
@@ -5501,6 +5497,8 @@ ${st}PORF_SELDOM u32 porf_arr_grow(u32 a, u32 need) {
 
 // frozen, sealed, not extensible, or with setters, read-only elements or a read-only length
 ${sti}i32 porf_arr_fixed(u32 a) { const u32 u = PORF_ARR_UNDERLYING(a); return __builtin_expect(u != 0, 0) && (MEM[u + 4] & 4) != 0; }
+// the bits of an element that may be written, 0 for gaps and everything else
+${sti}jsbits porf_arr_writable(u32 a, i64 i) { return i >= 0 && i < (i64)PORF_ARR_LEN(a) && i < (i64)PORF_ARR_CAP(a) && !porf_arr_fixed(a) ? *(jsbits*)(MEM + PORF_ARR_ENT(a) + ((u64)i << 3)) : 0; }
 ${sti}void porf_arr_set(u32 a, u32 i, jsval v) {
   const i32 len = PORF_ARR_LEN(a);
   if (__builtin_expect(i >= (u32)PORF_ARR_CAP(a), 0)) porf_arr_grow(a, i + 1u);

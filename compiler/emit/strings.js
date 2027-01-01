@@ -7,6 +7,7 @@ import { tries, isSteady } from '../analyze/build.js';
 import { regexOf } from '../analyze/natives.js';
 import { C, num32, piece } from './c.js';
 import { hashOf } from './general.js';
+import { typeOfAV } from './fallback.js';
 import { dropped, unreadBy, handOn } from './unread.js';
 import { valueRep } from './layout.js';
 import { TYPES } from '../types.js';
@@ -765,19 +766,22 @@ export default (B, E) => {
     return { av: this.av(i), rep: 'box', code: s };
   };
 
-  // a general object can hold a growing string as a rope
-  B.inArray = function (o, k) {
-    const b = this.em.conv(o, 'box');
-    return `(${b} >> 43) == (${ARRAY_B} >> 43) && ISNUM(${k}) && d2idx(UD(${k})) >= 0 && d2idx(UD(${k})) < (i64)PORF_ARR_LEN((u32)${b}) && d2idx(UD(${k})) < (i64)PORF_ARR_CAP((u32)${b}) && !porf_arr_fixed((u32)${b})`;
+  // a general object can hold a growing string as a rope: an element of a list, or what has a text as its key
+  B.ropePlace = function (o, k) {
+    const list = this.em.conv(o, 'box'), [ kind, key ] = this.anyKey(k), at = { int: key, num: `d2idx(${key})`, key: `d2idx(UD(${key}))` }[kind];
+    const tests = [ typeOfAV(o.av) !== TYPES.array && `(${list} >> 43) == (${ARRAY_B} >> 43)`, kind === 'key' && `ISNUM(${key})` ].filter(x => x);
+    return { text: kind === 'key' ? `ISSTR(${key})` : null, element: [ ...tests, '' ].join(' && '), at: `(u32)${list}, ${at}` };
   };
   B.ropeGet = function (i, o, k = null) {
     if (k) {
-      const s = this.em.conv(k, 'box');
-      this.line(`if (ISSTR(${s})) {`);
-      const r = this.ropeRead(o, this.arg(k), this.full(i));
-      this.line(`v${i.id} = ${r.code};`);
-      this.line(`} else if (${this.inArray(o, s)}) {`);
-      this.line(`v${i.id} = porf_pack(porf_arr_get_raw((u32)${this.em.conv(o, 'box')}, (u32)UD(${s})));`);
+      const { text, element, at } = this.ropePlace(o, k), found = this.temp('u64', '0');
+      if (text) {
+        this.line(`if (${text}) {`);
+        const r = this.ropeRead(o, this.arg(k), this.full(i));
+        this.line(`v${i.id} = ${r.code};`);
+      }
+      this.line(`${text ? '} else ' : ''}if (${element}(${found} = porf_arr_writable(${at})) != 0) {`);
+      this.line(`v${i.id} = porf_pack(porf_unpack(${found}));`);
       this.line('} else {');
       this.line(`v${i.id} = ${this.gen({ type: 'MemberExpression', object: this.operand(o), property: this.operand(k), computed: true, optional: false }).code};`);
       this.line('}');
@@ -833,11 +837,15 @@ export default (B, E) => {
     const v = { av: this.av(info.sum), rep: 'box', code: 'v' + info.sum.id };
     this.line(`if (ISROPE(${v.code})) {`);
     if (k && k.av.f & (NUM | O)) {
-      const s = this.em.conv(k, 'box');
-      this.line(`if (${this.inArray(o, s)}) porf_arr_set_append((u32)${this.em.conv(o, 'box')}, (u32)UD(${s}), porf_unpack(${v.code})); else if (!ISSTR(${s})) {`);
+      const { text, element, at } = this.ropePlace(o, k);
+      this.line(`if (${element}porf_arr_writable(${at}) != 0) porf_arr_set_append(${at}, porf_unpack(${v.code}));`);
+      if (text) {
+        this.line(`else if (${text}) {`);
+        this.ropeWrite(o, this.arg(k), v);
+        this.line('}');
+      }
+      this.line('else {');
       this.genericSetElem(i, o, k, this.builtin('__Porffor_rope_flat', [ v ], STRING));
-      this.line('} else {');
-      this.ropeWrite(o, this.arg(k), v);
       this.line('}');
       this.line('} else {');
       this.genericSetElem(i, o, k, v);
