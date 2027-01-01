@@ -761,7 +761,14 @@ export class Body {
     if (this.used && av.o.length === 1 && (av.o[0].sent || av.o[0].finds) && this.placed(i)) return 'x';
     if (this.low(i)) return 'i32';
     const r = this.fullRep(i);
-    return r === 'big' && this.isLow(i) ? 'bu' : r;
+    return r === 'big' && this.isLow(i) ? 'bu' : this.moved(i, r) ?? r;
+  }
+  // a number that only goes from list to list stays as it is in them
+  moved(i, r) {
+    if (!this.used || i.op !== 'getelem' || !/^[if]/.test(r) || this.isConst(i)) return null;
+    const inLists = av => av.f & ~(NIL | ARGS) || !av.o.length || !av.o.every(x => x.kind === 'array' && isTyped(x)) ? null : this.layout.repOf(this.layout.group(av.o[0].elem));
+    const uses = i.uses.filter(u => this.used.has(u)), rep = inLists(this.av(i.a[0]));
+    return (rep === 'ti' || rep === 'box' && !this.v.checks?.has(i)) && uses.length && uses.every(u => u.op === 'setelem' && u.a[2] === i && u.a[0] !== i && u.a[1] !== i && inLists(this.av(u.a[0])) === rep) ? rep : null;
   }
   fullRep(i) { return valueRep(this.av(i), !!this.c.nz?.[i.id]); }
   // sums only used for their low 32 bits wrap
@@ -1127,7 +1134,7 @@ export class Body {
           else if (raw.rep === 'i64') { if (rep === 'i32' || rep === 'ti') this.line(`if (UNLIKELY(${t} != (int)${t}${below(t)})) ${leave}`); }
           else if (raw.rep !== 'i32') { this.line(leave); return; }
           else if (below(t)) this.line(`if (UNLIKELY(${below(t).slice(4)})) ${leave}`);
-        set(raw.rep === 'ti' ? this.em.conv({ av, rep: 'i32', code: `(int)${t}` }, rep, av) : this.em.conv({ av: raw.av, rep: raw.rep, code: t }, rep, av));
+        set(raw.rep === 'ti' ? rep === 'ti' ? t : this.em.conv({ av, rep: 'i32', code: `(int)${t}` }, rep, av) : this.em.conv({ av: raw.av, rep: raw.rep, code: t }, rep, av));
         return;
       }
       if (av.f === S && !av.o.length) {
@@ -2153,7 +2160,7 @@ export class Body {
         if (this.clean) {
           const ints = view.m && this.fast && this.v.checks.has(i);
           if (!this.safe.has(i)) this.line(`if (UNLIKELY((u64)${at} >= ${this.most(view)})) ${this.fall(i)}`);
-          this.assign(i, ints ? { av: this.av(i), rep: 'i32', code: `(int)${load}` } : { av: e, rep, code: load });
+          this.assign(i, ints ? { av: this.av(i), ...this.rep(i) === 'ti' ? { rep, code: load } : { rep: 'i32', code: `(int)${load}` } } : { av: e, rep, code: load });
           return;
         }
         this.line(`if (LIKELY((u64)${at} < ${view.n})) {`);
