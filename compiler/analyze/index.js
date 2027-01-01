@@ -1,7 +1,7 @@
 // whole-program type analysis: runs all reachable code on abstract values until nothing changes
 // loose: any code may do anything with it, so it keeps the general format
 import { HObj, HOLE, FLAGS, Moment } from './interp.js';
-import build, { TDZ as UNSET, reaching, tries } from './build.js';
+import build, { TDZ as UNSET, fits, reaching, tries } from './build.js';
 import * as V from './value.js';
 import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, NIL, ANY, OBJECT, PRIMITIVE, UNDEF, NULL, STRING, BOOLEAN, LENGTH, TIME, join, objOf, constAV, constOf, isBot, isPrivate, isSymbolName, symbolName } from './value.js';
 import { nativeCall, generalCall, takesPart, SPREADS, PRINTS } from './natives.js';
@@ -1501,7 +1501,7 @@ export class Analysis {
     let s = this.ssas.get(fn);
     if (!s) {
       s = CODE.get(fn);
-      if (!s) CODE.set(fn, s = build(fn, body, this.root.scope));
+      if (!s) CODE.set(fn, s = build(fn, body, this.root.scope, fn.part && this.ssaOf(fn.part)));
       this.ssas.set(fn, s);
       this.programSize += s.instrs.length;
       fn.argsObject ??= fn.usesArguments ? s.ops.has('arguments') && (fn.rest !== null || fn.async || fn.generator || !s.instrs.every(i => i.op !== 'arguments' || onlyRead(i))) :
@@ -1534,8 +1534,8 @@ export class Analysis {
   // small functions get a version for each function they are given to call
   callbacks(cls, args) {
     const { fn } = cls;
-    if (!args || !args.length || !fn.params.length || fn.usesArguments || cls.how !== undefined) return '';
-    const ssa = this.ssaOf(fn), takes = ssa.calls ??= callsOf(ssa);
+    if (!args || !args.length || !fn.params.length || fn.usesArguments || cls.how !== undefined && !fn.part) return '';
+    const ssa = this.ssaOf(fn), takes = ssa.calls ??= fn.part ? [ fn.asks ] : callsOf(ssa);
     if (!takes.length) return '';
     let key = `f${cls.id}`;
     for (const n of takes) {
@@ -1629,7 +1629,7 @@ export class Analysis {
         const g = per.generic;
         if (g) { this.secrets?.giveUp(fn); this.join(g, cls, 0); this.clones.set(key, g); return g; }
       }
-      c = this.make(key, cls, ssa, custom, counted && !generic ? argc : null, generic, given !== '');
+      c = this.make(key, cls, ssa, custom, counted && !generic ? argc : null, generic, given !== '' && !fn.part);
       per.list.push(c);
       if (secrets !== null) {
         c.secrets = secrets;
@@ -2072,7 +2072,9 @@ export class Analysis {
         return V.without(v, TDZ);
       }
       case 'env': return i.x ? this.envOf(i.x) : c.env;
+      case 'envof': return val(0).o.reduce((e, o) => o.fn === i.x ? this.unify(e ?? o.env, o.env) : e, null);
       case 'newenv': {
+        if (val(0) === BOT && i.a[0].op !== 'env') return;
         const p = this.rootEnv(val(0)), key = `${i.x.id} ${p?.id} ${c.id}`;
         const own = c.general?.vals[i.id] ?? c.vals[i.id];
         if (own instanceof EnvD) {
@@ -4636,13 +4638,15 @@ export class Analysis {
     let f = this.byKey.get(key);
     const how = covers(this, name, thisv, args);
     // what one leaves to the runtime isn't written out in it again
-    if (!how || how === c.fn.written || f && f.how !== how) {
+    if (!how || how === (i.b.left?.fn ?? c.fn).written || f && f.how !== how) {
       if (/^\w*Array\.from$/.test(name) && f?.callers?.has(n)) { n.general = true; f.callers.delete(n); if (!f.callers.size) f.retired = true; }
       return null;
     }
     if (!f) {
       const fn = instance(how === true ? name : how, args.length, c.fn.unit);
       if (!fn) return null;
+      const g = fn.asks >= 0 && i.op === 'callm' && name.endsWith('.' + i.x.key) ? bare(i.a[fn.asks + 1]) : null;
+      if (g?.op === 'closure' && fits(g.x, this.ssaOf(g.x))) fn.part = g.x;
       f = this.keyed(key, () => this.newCls('func', this.clsOf(this.realm.FunctionPrototype), 'func_' + fn.name));
       f.fn = fn;
       f.how = how;
@@ -4925,7 +4929,7 @@ const checkInit = a => {
       n = out.size;
       for (const x of c.ssa.instrs) {
         const v = c.vals[x.id];
-        if (!out.has(x) && v instanceof AV && (x.op === 'closure' ? any || x.x.arrow && x.x.usesThis : any && (x.op === 'getvar' || x.op === 'getmem') && x.x.scope.func === c.fn || x.a.some(y => out.has(y))) && leads(v, cls)) out.add(x);
+        if (!out.has(x) && v instanceof AV && (x.op === 'closure' ? any || x.x.arrow && x.x.usesThis : any && (x.op === 'getvar' || x.op === 'getmem') && x.x.scope.func === (x.b.left?.fn ?? c.fn) || x.a.some(y => out.has(y))) && leads(v, cls)) out.add(x);
       }
     }
     return out;

@@ -44,7 +44,7 @@ const sums = (a, t) => {
     const av = n => t.vals[i.a[n].id];
     if (i.op === 'rt' && i.x.name === 'coercible') continue;
     switch (i.op) {
-      case 'const': case 'phi': case 'env': case 'param': case 'jmp': case 'br': case 'refine': case 'getmem': case 'setmem': case 'ret': case 'getvar': case 'tdz': case 'typeof': continue;
+      case 'const': case 'phi': case 'env': case 'envof': case 'param': case 'jmp': case 'br': case 'refine': case 'getmem': case 'setmem': case 'ret': case 'getvar': case 'tdz': case 'typeof': continue;
       case 'global': if (!isStatic(t.vals[i.id])) r = 'no'; continue;
       case 'toprim': if (!primitive(av(0))) r = 'maybe'; continue;
       case 'un': if (i.x !== '!' && !primitive(av(0))) r = 'no'; continue;

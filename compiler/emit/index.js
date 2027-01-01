@@ -637,7 +637,7 @@ const COPIES = new Set([ 'toprim', 'refine' ]);
 const QUIET = new Set([ 'setname', 'restargs', 'privatein', 'rawout', 'protoget', 'ctorret', 'toobject', 'itervalue', 'template', 'importmeta' ]);
 
 // done once more they give the same, unless something they use can run code. The general version has no memory to read in handlers
-const AGAIN = new Set([ 'param', 'this', 'self', 'env', 'const', 'global', 'getvar', 'getprop', 'getelem', 'bin', 'un', 'refine', 'toprim', 'typeof', 'tdz', 'intrinsic' ]);
+const AGAIN = new Set([ 'param', 'this', 'self', 'env', 'envof', 'const', 'global', 'getvar', 'getprop', 'getelem', 'bin', 'un', 'refine', 'toprim', 'typeof', 'tdz', 'intrinsic' ]);
 
 const NO_LOOPS = new Uint16Array(0);
 // a whole library in a function
@@ -1146,7 +1146,7 @@ export class Body {
           if (of === 'maybe') (this.shaky ??= new Set()).add(i);
           return of !== 'no';
         }
-        case 'tdz': case 'const': case 'phi': case 'env': case 'param': case 'this': case 'jmp': case 'br': case 'refine': case 'getvar': case 'setvar': case 'getmem': case 'setmem': case 'ret': case 'throw': return true;
+        case 'tdz': case 'const': case 'phi': case 'env': case 'envof': case 'param': case 'this': case 'jmp': case 'br': case 'refine': case 'getvar': case 'setvar': case 'getmem': case 'setmem': case 'ret': case 'throw': return true;
         case 'toprim': return true;
         case 'global': return this.isConst(i) && this.a.keepsGlobal(i.x.name ?? i.x);
         case 'un': return i.x === '!' || primitive(this.av(i.a[0]));
@@ -2730,6 +2730,7 @@ export class Body {
         if (this.used.has(i) && !isBot(this.av(i))) this.assign(i, { ...v, av: withFlags(v.av, ~TDZ) });
         return;
       }
+      case 'envof': if (this.layout.dynamic(this.av(i))) this.line(`v${i.id} = M(Env, (u32)${this.val(i.a[0]).code}, 4);`); return;
       case 'newenv': {
         const d = this.a.rootEnv(this.av(i)), p = this.av(i.a[0]);
         if (!this.layout.dynamic(d) || this.c.ssa.none.has(i)) return;

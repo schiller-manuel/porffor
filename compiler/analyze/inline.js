@@ -290,8 +290,10 @@ export const instance = (name, argc, unit) => {
   }
   if (!ast) return null;
   ast = structuredClone(ast);
+  let asks = 0;
   const mark = node => {
     children(node, mark);
+    if (node.type === 'CallExpression' && (node.callee.object ?? node.callee).name === 'f') asks++;
     // AT(a, i), PUT(a, i, x): an element that is there
     if (node.type === 'CallExpression' && (node.callee.name === 'AT' || node.callee.name === 'PUT')) {
       const [ object, property, right ] = node.arguments, element = { type: 'MemberExpression', computed: true, optional: false, object, property, _sure: true };
@@ -313,6 +315,7 @@ export const instance = (name, argc, unit) => {
   const fn = ast.body[0].expression._f;
   fn.unit = unit;
   fn.written = name;
+  if (asks === 1 && !fn.hasTry) fn.asks = fn.params.findIndex(b => b.name === 'f');
   fn.goesOver = COLLECTIONS.has(name) || /^((Typed)?Array\.from (over|list)|\S+ typed|(Object|Map)\.groupBy|Proxy\.revocable)$/.test(name) || name.startsWith('Array.prototype.') && forAny(name.slice(16));
   return fn;
 };

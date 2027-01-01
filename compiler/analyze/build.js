@@ -4,7 +4,7 @@ import { nameOf, MAX_INT } from './value.js';
 import { tests } from './tests.js';
 import { makesFunctions, isIntrinsic, isRaw, TRANSPARENT } from '../syntax/scope.js';
 // run nothing of the program
-const QUIET = new Set([ 'const', 'object', 'array', 'closure', 'env', 'param', 'this', 'phi', 'refine', 'typeof', 'getvar', 'setvar', 'getmem', 'setmem', 'makeenv' ]);
+const QUIET = new Set([ 'const', 'object', 'array', 'closure', 'env', 'envof', 'param', 'this', 'phi', 'refine', 'typeof', 'getvar', 'setvar', 'getmem', 'setmem', 'makeenv' ]);
 // statements with a value even when nothing in them has one
 const VALUED = new Set([ 'IfStatement', 'WhileStatement', 'DoWhileStatement', 'ForStatement', 'ForInStatement', 'ForOfStatement', 'SwitchStatement', 'TryStatement', 'WithStatement' ]);
 import { TYPES, TYPE_NAMES, TYPE_FLAGS } from '../types.js';
@@ -56,6 +56,11 @@ const primitive = node => node.type === 'Literal' && !node.regex || NUMERIC_AST.
 const isNum = t => t?.type === TYPES.number, isText = t => !!t && (t.text || t.type === TYPES.string || t.type === TYPES.bytestring);
 // conversions that give values of these types back unchanged
 const SAME = { __proto__: null, __ecma262_ToNumber: isNum, __ecma262_ToNumeric: t => isNum(t) || t?.type === TYPES.bigint, __ecma262_ToString: isText, __ecma262_ToPropertyKey: t => isText(t) || t?.type === TYPES.symbol, __ecma262_ToObject: t => t?.ir === 'jsval' && t.type === TYPES.array };
+// what only works in a function of its own
+const ALONE = new Set([ 'this', 'arguments', 'newtarget', 'await', 'yield', 'yieldstar', 'genstart', 'trypush', 'trypop', 'catch', 'getmem', 'setmem', 'super', 'superspread', 'asks', 'rawc' ]);
+// whether a function can be part of the library function it is given to
+export const fits = (fn, ssa) => !fn.library && !fn.async && !fn.generator && !fn.kind && !fn.hasTry && fn.rest === null && !fn.usesArguments && !fn.usesNewTarget && ssa.instrs.length <= 600 &&
+  !ssa.instrs.some(i => ALONE.has(i.op) || i.op === 'rt' && /^(restargs|ctorret|thisonce)$/.test(i.x.name) || i.op === 'env' && i.x);
 // captured, but only changed in the function it belongs to: known there as well as if it weren't
 export const isSteady = (b, fn) => !fn.library && b.captured && !b.kept && !b.inTry && !b.early && !b.before && !b.far && b.scope.func === fn && !fn.async && !fn.generator;
 
@@ -78,7 +83,8 @@ const itself = v => {
   return same ?? v;
 };
 
-export default (fn, body, rootScope) => {
+// g: the ssa of the function that becomes part of this one
+export default (fn, body, rootScope, g = null) => {
   let blocks = [], cur, passed; // all its arguments
   const node = fn.node;
   const lib = fn.library, top = scope => scope === rootScope || !!lib && scope.func.program;
@@ -181,14 +187,15 @@ export default (fn, body, rootScope) => {
     const e = emit('newenv', [ scope.lazy ? env() : closed() ], scope);
     envs.push(scope);
     write(scope, e);
-    if (scope.lazy) {
-      if (!unset) entry.ins.unshift(unset = new Instr('const', NONE, undefined, entry));
-      for (const b of scope.env) write(b, unset);
-    }
+    if (scope.lazy) for (const b of scope.env) write(b, nothing());
     return true;
   };
   // a lazy environment is nothing until a function is made, then it gets what its variables have by then
   let unset = null;
+  const nothing = () => {
+    if (!unset) entry.ins.unshift(unset = new Instr('const', NONE, undefined, entry));
+    return unset;
+  };
   const closed = () => {
     envs.forEach((s, n) => { if (s.lazy && read(s).op !== 'makeenv') write(s, emit('makeenv', [ read(s), n ? read(envs[n - 1]) : read('env'), ...s.env.map(b => read(b)) ], s)); });
     return env();
@@ -925,7 +932,7 @@ export default (fn, body, rootScope) => {
           const own = libCall(node, c);
           if (own) return own;
         }
-        const own = internal(node, c);
+        const own = internal(node, c) ?? (g && part(node, c));
         if (own) return own;
         if (isIntrinsic(c) && !spread) return rt('intrinsic', exprs(node.arguments), { callee: c });
         if (c.type === 'MemberExpression' && !c.computed && !c._priv && c.object.type !== 'Super' && !node.optional && !spread) {
@@ -1079,6 +1086,7 @@ export default (fn, body, rootScope) => {
   };
   const learn = (node, v, yes) => {
     const x = operandVar(node), from = made.get(bare(v));
+    if (called?.at === node) asked(called.node, called.call, yes);
     if (x && read1(x, v)) refineVar(x, yes ? 'truthy' : 'falsy');
     owner(node, v, yes ? 'truthy' : 'falsy');
     if (yes) stepped(node, v, '!==', { op: 'const', x: 0 });
@@ -1115,6 +1123,50 @@ export default (fn, body, rootScope) => {
       const x = node.arguments[n];
       if (x.type === 'Identifier' && read1(x, v.a[(v.op === 'call' ? 2 : 1) + n])) refineVar(x, { at: n, yes, is, key: v.op === 'callm' ? v.x.key : null }, v.a[0]);
     }
+  };
+
+  // the code of the function that is part of this one, where it is called
+  let around = null, called = null;
+  const part = (node, c) => {
+    const direct = c.type !== 'MemberExpression', by = direct ? c : c.object;
+    if (by._b !== fn.params[fn.asks] || !direct && c.property.name !== 'call') return null;
+    const f = expr(by), args = exprs(node.arguments), self = direct ? undef() : args.shift(), none = undef(), t = {}, end = block(), blocks = new Map(), values = new Map();
+    called = { at: node, node: direct ? node : { arguments: node.arguments.slice(1) }, call: { op: 'call', a: [ f, self, ...args ] } };
+    for (const b of g.blocks) {
+      const to = block();
+      to.sealed = true;
+      to.left = { fn: fn.part };
+      blocks.set(b, to);
+      for (const i of b.phis.concat(b.ins)) {
+        const v = i.op === 'param' ? args[i.x] ?? none : i.op === 'self' ? f : i.op === 'env' ? around : i === g.unset ? nothing() : new Instr(i.op, NONE, i.x, to);
+        values.set(i, v);
+        if (v.b !== to) continue;
+        v.t = i.t; v.steps = i.steps; v.numeric = i.numeric;
+        (i.op === 'phi' ? to.phis : to.ins).push(v);
+      }
+    }
+    for (const [ b, to ] of blocks) {
+      to.preds = b.preds.map(p => blocks.get(p));
+      to.succs = b.succs.map(s => blocks.get(s));
+      for (const i of b.phis.concat(b.ins)) {
+        const v = values.get(i);
+        if (v.b !== to) continue;
+        v.a = i.a.map(x => values.get(x));
+        // these know each other
+        if (i.list) v.list = values.get(i.list);
+        if (i.op === 'rt' || i.op === 'callm') for (const k of [ 'of', 'first', 'call' ]) if (values.has(i.x[k])) v.x = { ...v.x, [k]: values.get(i.x[k]) };
+      }
+      const last = to.last();
+      if (last.op !== 'ret') continue;
+      write(t, last.a[0], to);
+      to.ins[to.ins.length - 1] = new Instr('jmp', NONE, null, to);
+      link(to, end);
+    }
+    jump(blocks.get(g.blocks[0]));
+    seal(end);
+    if (!end.preds.length) { dead(); return undef(); }
+    start(end);
+    return read(t);
   };
 
   // dropped unless it leaves
@@ -1498,6 +1550,7 @@ export default (fn, body, rootScope) => {
       const id = rest ? p.argument : p.type === 'AssignmentPattern' ? p.left : p;
       if (id.type === 'Identifier') writeBinding(b, v);
         else destructure(id, v, true);
+      if (g && i === fn.asks) around = emit('envof', [ v ], fn.part);
     });
     if (fn.inner) {
       enterScope(fn.inner);

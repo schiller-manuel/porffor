@@ -93,6 +93,8 @@ export class FuncInfo {
     // all are set here so objects have one shape
     this.module = this.bigints = this.hasTry = this.texts = this.argsObject = this.readsList = this.made = this.unit = this.ours = this.isStatic = this.inParams = this.loops = this.home = this.thisBinding = this.label = this._writes = this.setsUp = undefined;
     this.outer = null; // variables of functions around it used in it
+    this.asks = -1; // the parameter a library function calls, when it does at one place
+    this.part = null; // the function that is given, when it is part of this one
     this.inner = this.copies = this.library = this.thisType = this.shared = this.constructed = this.method = this.bound = undefined;
   }
   get prototyped() { return this.constructs && !this.bound; }
