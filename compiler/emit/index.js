@@ -2198,10 +2198,17 @@ export class Body {
     if (view.kind) return this.viewed(i, view);
     const arrays = this.arrays(this.av(i.a[0])), slot = arrays[0].elem, g = this.layout.group(slot), rep = this.layout.repOf(g), v = this.val(i.a[2]);
     const at = this.temp('i64', this.index(this.val(i.a[1]))), given = this.inRange(i);
-    if (!this.clean && !given) this.line(`if (LIKELY((u64)${at} < ${view.n})) {`);
-      else if (!given && !this.safe.has(i)) this.line(`if (UNLIKELY((u64)${at} >= ${this.most(view)})) ${this.fall(i)}`);
-    const s = this.temp(CTYPE[rep], this.em.conv(v, rep, told(g)));
-    this.line(`((struct G${g.id}*)(${view.p} + ${at} * ${SIZE[rep]}))->v = ${s};`);
+    let s = null;
+    const value = () => s ??= this.temp(CTYPE[rep], this.em.conv(v, rep, told(g)));
+    if (!this.clean && !given) {
+      if (this.often(i)) {
+        if (rep === 'ref' || rep === 'box') value(); // what makes an object looks at all elements there are
+        const o = this.val(i.a[0]).code, all = view.m ? `${view.m} += ${view.m} == ${view.n}; ` : '';
+        this.line(`if (UNLIKELY((u64)${at} >= ${view.n}) && ${at} == ${view.n} && ${this.av(i.a[0]).f ? `${o} > 1 && ` : ''}${at} < CAP_ALONE(${o})) { ${all}LEN(${o}) = ++${view.n};${this.resize(i)} }`);
+      }
+      this.line(`if (LIKELY((u64)${at} < ${view.n})) {`);
+    } else if (!given && !this.safe.has(i)) this.line(`if (UNLIKELY((u64)${at} >= ${this.most(view)})) ${this.fall(i)}`);
+    this.line(`((struct G${g.id}*)(${view.p} + ${at} * ${SIZE[rep]}))->v = ${value()};`);
     const els = `(u32)(${view.p} - 8 - (char*)MEM)`;
     this.notInts(rep, v, s, els);
     if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBA(${this.val(i.a[0]).code}, ${els}, 8 + (u32)${at} * ${SIZE[rep]});`);
@@ -2306,7 +2313,7 @@ export class Body {
     if (append) this.line(`if (UNLIKELY(${at} >= CAP_ALONE(${obj}))) ${grow}`);
       else if (!i || !this.inRange(i)) {
         const again = i && !this.viewOf(i) ? this.resize(i) : '';
-        this.line(`if (UNLIKELY((u64)${at} >= LEN(${obj}))) ${i && !this.entries && this.often(i) ? `{ if (LIKELY(${at} == LEN(${obj}) && ${at} < CAP_ALONE(${obj}))) ${longer} else ${grow}${again} }` : again ? `{ ${grow}${again} }` : grow}`);
+        this.line(`if (UNLIKELY((u64)${at} >= LEN(${obj}))) ${i && !this.entries && this.often(i) && !this.viewOf(i) ? `{ if (LIKELY(${at} == LEN(${obj}) && ${at} < CAP_ALONE(${obj}))) ${longer} else ${grow}${again} }` : again ? `{ ${grow}${again} }` : grow}`);
       }
     const e = this.temp('u32', `ELS(${obj})`);
     this.line(`M(${this.em.struct(slot)}, ${e}, 8 + ${at} * ${SIZE[rep]}) = ${s};`);
