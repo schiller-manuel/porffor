@@ -1536,7 +1536,8 @@ export class Body {
       if (check) {
         const t = 'x' + this.temps++;
         this.line(`i64 ${t};`);
-        if (op === '*') this.line(`if (UNLIKELY(__builtin_mul_overflow((i64)${x.code}, (i64)${y.code}, &${t}) || ${t} > 9007199254740992ll || ${t} < -9007199254740992ll)) ${this.exit(i)}`);
+        const top = v => Math.max(-v.av.lo, v.av.hi);
+        if (op === '*' && !(top(x) * top(y) < 2 ** 63)) this.line(`if (UNLIKELY(__builtin_mul_overflow((i64)${x.code}, (i64)${y.code}, &${t}) || ${t} > 9007199254740992ll || ${t} < -9007199254740992ll)) ${this.exit(i)}`);
           else if (this.onlyIndex(i)) this.line(`${t} = (i64)${x.code} ${op} (i64)${y.code};`);
           else {
             // clang takes minutes to find ranges of long sums
