@@ -560,7 +560,7 @@ export const __Porffor_promise_combinate = (C: any, cap: any[], promiseResolve: 
 };
 
 export const __Porffor_promise_combinator = (C: any, promises: any, decides: i32, keyed: boolean): any => {
-  if (Porffor.fastAnd(C === Promise, !keyed, Porffor.type(promises) == Porffor.TYPES.array)) if (__Porffor_iterator_inPlace(Porffor.TYPES.array)) if (__Porffor_promise_isKept()) {
+  if (Porffor.fastAnd(C === Promise, !keyed, Porffor.type(promises) == Porffor.TYPES.array)) if (__Porffor_iterator_inPlace(promises)) if (__Porffor_promise_isKept()) {
     let out: any;
     Porffor.c`${out} = porf_promise_combine(porf_jv_ptr(${promises}), (u32)${decides});`;
     if (out !== undefined) return out;

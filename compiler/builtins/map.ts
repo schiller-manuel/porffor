@@ -62,7 +62,7 @@ export const Map = function (iterable: any): Map {
       if (typeof adder != 'function') throw new TypeError('Map.prototype.set is not a function');
     }
 
-    if (adder === __Map_prototype_set) if (__Porffor_iterator_inPlace(Porffor.type(iterable))) {
+    if (adder === __Map_prototype_set) if (__Porffor_iterator_inPlace(iterable)) {
       if (Porffor.type(iterable) == Porffor.TYPES.map) {
         __Porffor_hashtableCopy(out, iterable);
         return out;

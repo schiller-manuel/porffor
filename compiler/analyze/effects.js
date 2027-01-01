@@ -785,7 +785,7 @@ OTHERS.Array = (a, c, i, t, args) => {
 // a length, numbers from a list or from another one, the bytes of a buffer
 for (const x of V.TYPED) OTHERS[x] = (a, c, i, t, args, isNew) => {
   const [ v = UNDEF, ...more ] = args, lists = withFlags(v, 0, v.o.filter(y => y.kind === 'array'));
-  if (!isNew || !(x in V.ELEMENTS) || !lists.o.every(known) || !v.o.every(y => y.kind === 'array' || y.kind === 'host' && (y.type in V.ELEMENTS || /^(Shared)?ArrayBuffer$/.test(y.type)))) return null;
+  if (!isNew || !(x in V.ELEMENTS) || !lists.o.every(y => known(y) && !a.goneOver(y)) || !v.o.every(y => y.kind === 'array' || y.kind === 'host' && (y.type in V.ELEMENTS || /^(Shared)?ArrayBuffer$/.test(y.type)))) return null;
   if (v.f & O) a.unknown();
   if (v.f & ~NIL || v.o.length > lists.o.length) { a.throws('RangeError'); a.throws('TypeError'); }
   if (v.f & O || v.o.length > lists.o.length) plain(a, more);

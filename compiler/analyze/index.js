@@ -3898,7 +3898,7 @@ export class Analysis {
     if (v.f & S) r = join(r, STRING);
     if (v.f & ~(S | O)) this.throws('TypeError');
     for (const o of v.o) {
-      if (o.kind === 'array' && this.goneOver(o)) { this.loosen(o); this.unknown(); r = join(r, ANY); }
+      if (V.isWalked(o) && this.goneOver(o)) { this.loosen(o); this.unknown(); r = join(r, ANY); }
         else if (V.isWalked(o)) r = join(r, this.stepped(o));
         else if (o.gives && !o.leaked && this.plainIterators()) { this.resumes(o); r = join(r, this.read(o.gives)); }
         else if (!this.iterates(o)) { if (o.kind !== 'native') this.expose(o); this.throws('TypeError'); }
@@ -3924,9 +3924,9 @@ export class Analysis {
       }
     return how === 'entries' ? pairs(this, node, key, value) : how === 'keys' ? key : value;
   }
-  // whether an object is a map or set when its class extends one
-  isTable(x) {
-    return x.kind === 'object' && x.leaked && this.chain(x).some(p => this.protosOf(p) === null || p.single && (p.single === this.realm.MapPrototype || p.single === this.realm.SetPrototype));
+  // whether an object is one of these when its class extends one
+  isOneOf(x, ...types) {
+    return x.kind === 'object' && x.leaked && this.chain(x).some(p => this.protosOf(p) === null || p.single && types.some(t => p.single === this.realm[t + 'Prototype']));
   }
   // whether only one loop, pattern, spread or Array.from goes over what a call gives, soon: the one right after it
   onlyWalked(c, i, soon = true) {
@@ -3972,12 +3972,19 @@ export class Analysis {
     return { own, all, av: all ? made : join(V.withFlags(v, ~0, v.o.filter(x => !own.includes(x))), made) };
   }
   goneOver(o) {
+    if (o?.kind === 'host') return this.has(o, this.ITERATOR) || this.chain(o).some(p => p.realm && this.iteratorChanged(p));
     const all = this.field(this.clsOf(this.realm.ArrayPrototype), this.ITERATOR);
     this.read(all);
-    if (!(o && this.has(o, this.ITERATOR)) && !all.exists && !this.noIterator) return false;
-    this.ownIterators = true;
+    if (all.exists || this.noIterator) this.ownIterators = true;
+      else if (!o || !this.has(o, this.ITERATOR)) return false;
     this.escape(all.av);
     return true;
+  }
+  iteratorChanged(p) {
+    const f = this.field(p, this.ITERATOR);
+    this.read(f);
+    this.escape(f.av);
+    return f.exists || p.deleted?.has(this.ITERATOR) === true;
   }
   asking(o) { if (this.now && (!this.frozen || this.quiet === 1)) (o.askers ??= new Set()).add(this.now); }
   helper(c, i, v) {

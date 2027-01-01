@@ -50,7 +50,7 @@ export const Set = function (iterable: any): Set {
       if (typeof adder != 'function') throw new TypeError('Set.prototype.add is not a function');
     }
 
-    if (adder === __Set_prototype_add) if (__Porffor_iterator_inPlace(Porffor.type(iterable))) {
+    if (adder === __Set_prototype_add) if (__Porffor_iterator_inPlace(iterable)) {
       if (Porffor.type(iterable) == Porffor.TYPES.set) {
         __Porffor_hashtableCopy(out, iterable);
         return out;

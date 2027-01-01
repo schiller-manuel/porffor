@@ -413,7 +413,7 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
 for (const x of ERRORS) heap[x] = (a, c, i, t, args) => effects(a, c, i, x, t, args);
 // of a list, others are left to the library
 for (const x of V.TYPED) heap[x] = (a, c, i, t, args, isNew) => {
-  if (!isNew || !(x in V.ELEMENTS) || args.length !== 1 || args[0].f || !args[0].o.length || args[0].o.some(y => y.kind !== 'array')) bail();
+  if (!isNew || !(x in V.ELEMENTS) || args.length !== 1 || args[0].f || !args[0].o.length || args[0].o.some(y => y.kind !== 'array' || a.goneOver(y))) bail();
   const e = elems(a, args[0]);
   if (e.f & (V.holdsBigs(x) ? ~BIG : O | BIG | SYM) || e.o.length || a.above.length) bail();
   if (x[0] === 'F') a.sees();

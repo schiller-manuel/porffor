@@ -264,8 +264,8 @@ export const __Porffor_typedArray_init = (ta: any, arg: any, byteOffset: any, le
     if (n * bpe > 2147483643) throw new RangeError(n > 9007199254740991 ? 'Invalid typed array length: ' + n : 'Array buffer allocation failed');
     len = n;
   } else {
-    if (argType == Porffor.TYPES.array) src = arg;
-      else src = __Array_from(arg, undefined, undefined);
+    if (argType == Porffor.TYPES.array) if (__Porffor_iterator_inPlace(arg)) src = arg;
+    if (Porffor.type(src) == Porffor.TYPES.undefined) src = __Array_from(arg, undefined, undefined);
     len = (src as any[]).length;
   }
 

@@ -15,6 +15,7 @@ import { emitNative, finding, rejoin } from './natives.js';
 import { told } from './told.js';
 import intrinsics, { repOf } from './intrinsics.js';
 import library, { takes } from '../library/index.js';
+import { TYPED_ARRAY_NAMES } from '../library/objects.js';
 import { kindOf } from '../library/names.js';
 import { outcomes, watched } from '../analyze/tests.js';
 import { RegexCompiler, REGEX } from './regex.js';
@@ -530,7 +531,7 @@ export class Emitter {
 
   run() {
     const { a } = this;
-    if (a.ownIterators) this.link.patchArrayIterator();
+    if (a.ownIterators || TYPED_ARRAY_NAMES.some(x => (p => p && a.iteratorChanged(p))(a.byObj.get(a.realm[x + 'Prototype'])))) this.link.patchArrayIterator();
     this.link.astray = a.astray();
     if (this.layout.eaten) this.withParts();
     findAppends(this);

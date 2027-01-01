@@ -179,7 +179,7 @@ const goneOver = (a, v) => !(v.f & ~S) && (v.f | v.o.length) > 0 && v.o.every(x 
   isTyped(x) && !a.gotten(x, a.ITERATOR) && (f => !f.f && f.o.length > 0 && f.o.every(y => y.kind === 'func'))(a.lookup(x, a.ITERATOR)));
 const builtin = (a, type, key) => { const p = a.clsOf(a.realm[type + 'Prototype']), f = a.lookup(p, key); return !f.f && f.o.length === 1 && f.o[0].native === `${type}.prototype.${key}` && !a.gotten(p, key); };
 // made from another one of the same type nothing has to be looked up or called
-export const copies = (a, type, v) => !type.startsWith('Weak') && !v.f && v.o.length > 0 && v.o.every(x => x.type === type && x.held && !x.leaked && !x.loose) && builtin(a, type, type === 'Map' ? 'set' : 'add');
+export const copies = (a, type, v) => !type.startsWith('Weak') && !v.f && v.o.length > 0 && v.o.every(x => x.type === type && x.held && !x.leaked && !x.loose && !a.goneOver(x)) && builtin(a, type, type === 'Map' ? 'set' : 'add');
 const justLength = (a, x) => isTyped(x) && x.kind === 'object' && a.listing(x) && !x.extra && !x.accessors && !x.insts.some(o => o.props.size > 1) && [ ...x.fields.values() ].every(f => !f.exists || f.name === 'length') && !a.has(x, a.ITERATOR) && !a.finds(x, a.ITERATOR) &&
   (l => (l.f & NUM) !== 0 && !(l.f & ~(NUM | NZ)) && !l.o.length)(a.lookup(x, 'length'));
 const goesBy = (a, x, native) => { const f = a.lookup(x, a.ITERATOR); return !f.f && f.o.length === 1 && f.o[0].native === native; };
@@ -238,7 +238,7 @@ export const covers = (a, name, thisv, args) => {
     if (name.endsWith('.of')) return 'TypedArray.of';
     const [ x, f ] = args;
     if (!x || f && !called(a, f, args[2])) return false;
-    if (!f && !x.f && x.o.length && x.o.every(y => y.kind === 'array' ? known(y) && goesBy(a, y, 'Array.prototype.values') : y.kind === 'host' && y.type in ELEMENTS && thisv.o.every(z => holdsBigs(z.native) === holdsBigs(y.type)))) return 'TypedArray.from list';
+    if (!f && !x.f && x.o.length && x.o.every(y => y.kind === 'array' ? known(y) && goesBy(a, y, 'Array.prototype.values') : y.kind === 'host' && y.type in ELEMENTS && thisv.o.every(z => holdsBigs(z.native) === holdsBigs(y.type)) && !a.goneOver(y))) return 'TypedArray.from list';
     if (f && x.f === S && !x.o.length && goesBy(a, a.clsOf(a.realm.StringPrototype), 'String.prototype.Symbol.iterator')) return 'TypedArray.from text';
     return goneOver(a, withFlags(x, ~NIL)) ? 'TypedArray.from over' : !x.f && x.o.length > 0 && x.o.every(y => justLength(a, y)) && 'TypedArray.from length';
   }

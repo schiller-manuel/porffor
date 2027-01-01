@@ -403,6 +403,7 @@ export class Linker {
     if (!flag) FLAGS.set(text, flag = text.split('.'));
     const [ kind, name ] = flag;
     if (kind === 'hasType') return name === 'typedarray' ? TYPED_ARRAY_TYPES.some(t => this.types.has(t)) : this.types.has(/^\d/.test(name) ? +name : TYPES[name]);
+    if (kind === 'hasKey') return this.definesKey(name);
     if (kind === 'plainDates') return this.emitter.a.plainDates();
     if (kind === 'blandTexts') return this.emitter.a.bland;
     return kind === 'hasObject' ? this.hasObject(name) : this.has(name);
