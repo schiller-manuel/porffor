@@ -153,7 +153,6 @@ class Image {
     return p;
   }
   // of arrays that have none yet
-  nothing(rep) { return (this.none ??= {})[rep] ??= this.elements([], rep); }
   elements(list, rep) {
     const e = this.alloc(8 + list.length * SIZE[rep]);
     this.set(e, (ELS_TAG | EL[rep] | (rep === 'ti' && list.every(isInt32) ? INTS : 0) | (list.includes(HOLE) ? GAPS : 0)) >>> 0);
@@ -3145,11 +3144,11 @@ export class Body {
         return;
       }
       case 'array': {
-        const c = this.av(i).o[0], n = i.a.length, spreads = i.uses.some(u => u.op === 'rt' && u.x.name === 'pushall' && u.a[0] === i);
-        if (spreads && !n) return this.assign(i, this.emptyArray(this.av(i), () => this.roomOf(i)));
-        if (!isTyped(c)) return this.genericArray(i, spreads ? `${n} + ${this.roomOf(i)}` : null);
+        const c = this.av(i).o[0], n = i.a.length, spreads = i.uses.some(u => u.op === 'rt' && u.x.name === 'pushall' && u.a[0] === i), room = spreads ? this.roomOf(i) : null;
+        if (spreads && !n) return this.assign(i, this.emptyArray(this.av(i), room));
+        if (!isTyped(c)) return this.genericArray(i, spreads ? `${n} + ${room ?? 0}` : null);
         const values = i.a.map(x => x.x === HOLE && x.op === 'const' ? em.constV(undefined) : this.val(x));
-        return this.literalArray(c, values, 'v' + i.id, spreads ? this.roomOf(i) : null, this.gathers(i));
+        return this.literalArray(c, values, 'v' + i.id, room, spreads || this.gathers(i));
       }
       case 'regexp': {
         const c = this.av(i).o[0];

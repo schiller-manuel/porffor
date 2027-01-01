@@ -23,8 +23,8 @@ export const PUSH_SUM = `static PORF_COLD void arr_push_sum(u32 a, i64 x) {
   LEN(a) = n + 1;
 }`;
 
-const few = (head, alloc) => `static inline ${head} {
-  const u32 cap = (size - 24) / (kind == EL4 || kind == ELREF ? 4 : 8), a = ${alloc}, e = a + 16;
+const few = (head, alloc, none = '') => `static inline ${head} {
+  const u32 cap = (size - 24) / (kind == EL4 || kind == ELREF ? 4 : 8), a = ${alloc}, e = a + 16;${none}
   SETCID(a, cid); LEN(a) = len; CAP(a) = cap; ELS(a) = e;
   M(Raw, e, 0) = ELS_TAG | INSIDE | kind | (kind == EL8 && !len ? INTS : 0);
   els_clear(e, kind, cap);
@@ -984,8 +984,8 @@ static u32 els_new(u32 kind, u32 cap) {
 }
 // with its elements in one block of that size
 ${few('u32 arr_few(u32 cid, u32 kind, u32 len, u32 size)', 'ALLOC(size)')}
-// size: more than four words when it has properties
-static u32 arr_new(u32 cid, u32 size, u32 kind, u32 len, u32 cap) {
+${few('u32 arr_left(u32 cid, u32 kind, u32 len, u32 size)', `alloc_left(size, ${TYPES.__porffor_typed})`, '\n  if (UNLIKELY(!a)) return 0;')}
+static NOINLINE u32 arr_large(u32 cid, u32 size, u32 kind, u32 len, u32 cap) {
   if (size == 16 && cap <= (kind == EL4 || kind == ELREF ? 32 : 16)) return arr_few(cid, kind, len, (24 + cap * (kind == EL4 || kind == ELREF ? 4 : 8) + 15) & ~15u);
   const u32 a = ALLOC(size);
   M(Raw, a, 0) = ELS_TAG | EL8; // so far nothing the collector has to look at
@@ -997,6 +997,14 @@ static u32 arr_new(u32 cid, u32 size, u32 kind, u32 len, u32 cap) {
   if (UNLIKELY(porf_gc_old_block(a))) { M(Raw, a, 0) |= ${OLD}; WB(a, 12); }
 #endif
   return a;
+}
+// size: more than four words when it has properties. where the next block is there already this makes no calls
+static u32 arr_new(u32 cid, u32 size, u32 kind, u32 len, u32 cap) {
+  if (LIKELY(size == 16 && cap <= (kind == EL4 || kind == ELREF ? 32 : 16))) {
+    const u32 a = arr_left(cid, kind, len, (24 + cap * (kind == EL4 || kind == ELREF ? 4 : 8) + 15) & ~15u);
+    if (LIKELY(a)) return a;
+  }
+  return arr_large(cid, size, kind, len, cap);
 }
 static void arr_clear(u32 a, u32 kind, u32 from, u32 to) {
   const u32 e = ELS(a);

@@ -416,45 +416,44 @@ export default B => {
     const k = this.kindsOf(v.av, how, false, v.t), only = sole(k), b = only ? this.em.conv(v, 'box') : this.temp('u64', this.em.conv(v, 'box')), list = tests(this.em, b, k).map(([ t, n ]) => [ t, count(b, n, k.own[n - 4]) ]);
     return only ? list[0][1] : `(${list.map(([ t, n ]) => `${t} ? ${n} : `).join('')}0)`;
   };
-  // how much an array literal gets after its own elements, and after those of u, as far as that can be told by now
-  B.roomOf = function (i, u = null) {
-    const { ins } = i.b, at = ins.indexOf(u ?? i), parts = [];
+  // how much an array literal gets after its own elements, as far as that can be told by now, null when it can't
+  B.roomOf = function (i) {
+    const { ins } = i.b, parts = [];
     let single = 0;
-    for (const x of i.uses) if (x !== u && x.op === 'rt' && x.a[0] === i && x.x.name.startsWith('push')) {
+    for (const x of i.uses) if (x.op === 'rt' && x.a[0] === i && x.x.name.startsWith('push')) {
       if (x.x.name !== 'pushall') { single++; continue; }
       const own = this.a.tellsOwn(x);
       if (own && constOf(this.av(own))?.v !== false) continue;
       const how = this.folded.has(x.a[1]) ? x.a[1].x.key : null, from = how ? x.a[1].a[0] : x.a[1];
-      if (from.b === i.b ? ins.indexOf(from) < at : this.dominates(from.b, i.b)) parts.push(this.countOf(this.val(from), how));
+      if (this.isConst(from) || (from.b === i.b ? ins.indexOf(from) < ins.indexOf(i) : this.dominates(from.b, i.b))) parts.push(this.countOf(this.val(from), how));
     }
-    return [ ...parts, single ].join(' + ');
+    return parts.some(x => x !== '0') ? [ ...parts, single ].join(' + ') : null;
   };
   // for so many more, which are undefined until they are written
-  B.reserve = function (arr, n, room) {
+  B.reserve = function (arr, n) {
     const c = arr.av.o[0], a = `(u32)${arr.code}`;
     if (!c || !isTyped(c)) return this.line(`if ((u32)PORF_ARR_LEN(${a}) + ${n} > (u32)PORF_ARR_CAP(${a})) porf_arr_grow(${a}, (u32)PORF_ARR_LEN(${a}) + ${n});`);
     const kind = KIND[this.layout.repOf(this.layout.group(c.elem))];
-    this.line(`if (LEN(${a}) + (u64)${n} + ${room} > CAP(${a})) PORF_OFTEN(arr_more(${a}, ${kind}, LEN(${a}), LEN(${a}) + (u64)${n} + ${room}));`);
+    this.line(`if (LEN(${a}) + (u64)${n} > CAP(${a})) arr_more(${a}, ${kind}, LEN(${a}), LEN(${a}) + (u64)${n});`);
   };
-  // one that gets its elements next
+  // one that gets its elements next. room: for how many, when that is known
   B.emptyArray = function (av, room) {
     const [ c ] = av.o;
     if (!isTyped(c)) {
       this.link.uses(TYPES.array);
-      return { av, rep: 'box', code: `(${ARRAY_B} | ${this.temp('u32', `porf_arr_new(0, ${room()})`)})` };
+      return { av, rep: 'box', code: `(${ARRAY_B} | ${this.temp('u32', `porf_arr_new(0, ${room ?? 0})`)})` };
     }
-    const code = this.temp('u32', this.newBlock(c.size));
-    this.line(`SETCID(${code}, ${c.cid}); LEN(${code}) = 0; CAP(${code}) = 0; ELS(${code}) = IMG + ${this.em.image.nothing(this.em.rep(c.elem))};`);
+    const code = this.temp('u32', room ? `arr_new(${c.cid}, ${c.size}, ${KIND[this.em.rep(c.elem)]}, 0, ${room})` : this.newArray(c, 0, true, undefined, true));
     this.initMore(c, code);
     return { av, rep: 'ref', code };
   };
   B.arrayFrom = function (i) {
-    const x = i.a[1], walked = this.folded.has(x), v = walked ? this.receiver(x) : this.val(x), how = walked ? x.x.key : null, a = this.emptyArray(this.av(i), () => this.countOf(v, how));
+    const x = i.a[1], walked = this.folded.has(x), v = walked ? this.receiver(x) : this.val(x), how = walked ? x.x.key : null, n = this.countOf(v, how), a = this.emptyArray(this.av(i), n === '0' ? null : n);
     this.appendAll(i.id, a, v, how);
     this.assign(i, a);
   };
   // all of it at once, unless something has to be asked for the next one
-  B.appendAll = function (id, arr, v, how, room = 0) {
+  B.appendAll = function (id, arr, v, how) {
     if (v.av.f === ARGS) return this.eachListed(v, 0, x => this.append(arr, x));
     const place = v.i && this.placed(v.i);
     if (place) return this.appendEach({ av: BOT, k: NONE, how, place }, arr);
@@ -462,8 +461,8 @@ export default B => {
     const add = (kind, k) => parts.push([ kind, () => {
       const type = own[kind - 4], one = { ...it, elem: `${it.elem}_${kind}`, k: { ...none, ...k } };
       if (kind !== 3) {
-        if (howOf(it, type) !== 'entries') return this.line(`${this.more(arr, it, kind)}((u32)${arr.code}, ${it.of}, ${room});`);
-        this.reserve(arr, count(it.of, kind, type), room);
+        if (howOf(it, type) !== 'entries') return this.line(`${this.more(arr, it, kind)}((u32)${arr.code}, ${it.of});`);
+        this.reserve(arr, count(it.of, kind, type));
       }
       this.appendEach(one, arr);
     } ]);
@@ -497,7 +496,7 @@ export default B => {
       } else if (kind > 3) { v = this.loaded(type, 'e[k].v'); e = `const struct El_${ELEMENTS[type].c}* const e = (const struct El_${ELEMENTS[type].c}*)P(BUFELS(p), 0);`; }
     if (kind > 3 && !table) n = `(u32)(UNLIKELY(BUFLEN(p) < 0 || PORF_VIEW_GONE(p)) ? ${em.viewLength()}(ts) : BUFLEN(p))`;
     const item = isBot(v.av) ? null : em.conv({ ...v, code: 'x' }, rep, told(g));
-    return em.helper(`#more ${[ 'typed', 'array', 'text' ][kind] ?? type}${from} ${it.how ?? ''} ${g?.id} ${item}`, [ { name: '#a', type: C.u32 }, { name: '#s', type: C.u64 }, { name: '#r', type: C.u32 } ], C.none, b => {
+    return em.helper(`#more ${[ 'typed', 'array', 'text' ][kind] ?? type}${from} ${it.how ?? ''} ${g?.id} ${item}`, [ { name: '#a', type: C.u32 }, { name: '#s', type: C.u64 } ], C.none, b => {
       if (item === null) return;
       const refs = (rep === 'ref' || rep === 'box') && (v.rep === 'ref' || v.rep === 'box') && kind !== 2, tell = rep === 'ti' && v.rep !== 'i32' && v.rep !== 'b', dense = kind === 1 && !keys;
       const put = at => `{ const ${CTYPE[v.rep]} x = ${v.code}; const ${CTYPE[rep]} y = ${item}; out[${at}]${g ? '.v = y' : ' = y ? y : JV_ZERO_BITS'};${tell ? ' ints &= ISI(y);' : ''} }`;
@@ -506,7 +505,7 @@ export default B => {
       b.line('if (!m) return;');
       if (isWord(v.rep) && rep === 'box') {
         // each can get a block
-        b.reserve(to, 'm', 'tr');
+        b.reserve(to, 'm');
         b.line(`for (u32 k = 0; k < m; k++) { const ${CTYPE[v.rep]} x = ${v.code};`);
         b.append(to, { ...v, code: 'x' });
         b.line('}');
@@ -514,14 +513,14 @@ export default B => {
       }
       if (kind === 2) {
         b.line('if (SWIDE(ts)) {');
-        b.reserve(to, 'm', 'tr');
+        b.reserve(to, 'm');
         each('u32 k = 0; k < m;', () => b.line('const u64 x = str_point_at(ts, k); k += SLEN(x);'));
         b.line('return;');
         b.line('}');
       }
       if (g) {
         b.line('const u32 n = LEN(ta);');
-        b.line(`if ((u64)n + m + tr > CAP(ta)) PORF_OFTEN(arr_more(ta, ${KIND[rep]}, n + m, (u64)n + m + tr));`);
+        b.line(`if ((u64)n + m > CAP(ta)) arr_more(ta, ${KIND[rep]}, n + m, (u64)n + m);`);
         b.line(`const u32 to = ELS(ta), at = to + 8 + n * ${w}; struct G${g.id}* const out = (struct G${g.id}*)P(at, 0);`);
       } else b.line('const u32 n = (u32)PORF_ARR_LEN(ta), to = n + m > (u32)PORF_ARR_CAP(ta) ? porf_arr_grow(ta, n + m) : PORF_ARR_ENT(ta), at = to + n * 8; u64* const out = (u64*)P(at, 0);');
       if (tell) b.line('int ints = 1;');
@@ -741,9 +740,8 @@ export default B => {
         this.line(`*(u64*)(MEM + *(u32*)(MEM + (u32)${o.code} + 4) + (SLEN(${o.code}) - 1) * 8) = 0;`);
       });
       case 'pushall': {
-        const [ a, x ] = i.a, walked = this.folded.has(x);
-        // the first makes room for all
-        return this.appendAll(i.id, v(0), walked ? this.receiver(x) : this.open(i, this.itself(i, v(1))), walked ? x.x.key : null, a.a.length || i.b.ins[i.b.ins.indexOf(a) + 1] !== i ? 0 : this.roomOf(a, i));
+        const x = i.a[1], walked = this.folded.has(x);
+        return this.appendAll(i.id, v(0), walked ? this.receiver(x) : this.open(i, this.itself(i, v(1))), walked ? x.x.key : null);
       }
       case 'restargs': return skip || this.c.argc !== null || this.c.any ? undefined : done(this.listGiven('rest', this.av(i)));
       case 'coercible': {
