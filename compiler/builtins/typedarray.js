@@ -40,6 +40,14 @@ export const __Porffor_typedArray_lengthOrOOB = (ta: any): i32 => {
   return fixed;
 };
 
+// whether its length can change, those of shared buffers only grow
+export const __Porffor_typedArray_resizes = (ta: any): boolean => {
+  if (Porffor.IR.loadI32(ta, 0) == -1) return true;
+  if (Porffor.IR.loadI32(ta, 0) >= 0) return false;
+  const flags: i32 = Porffor.IR.loadI32(Porffor.IR.loadI32(ta, 4) - Porffor.IR.loadI32(ta, 8) - 4, 4);
+  return flags > 0 && flags < 2147483646;
+};
+
 export const __Porffor_typedArray_length = (ta: any): i32 => {
   const len: i32 = __Porffor_typedArray_lengthOrOOB(ta);
   return len < 0 ? 0 : len;

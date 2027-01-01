@@ -664,6 +664,7 @@ export const __Object_freeze = <T>(obj: T): T => {
   // make all properties non-configurable and non-writable (if data descriptor)
   Porffor.object.overrideAllFlags(obj, 0b0000, 0b10101);
   __Porffor_object_markAllSetKeys(obj);
+  if (__Porffor_array_isTyped(obj)) if (__Porffor_typedArray_length(obj) > 0) throw new TypeError('Cannot freeze array buffer views with elements');
 
   return obj;
 };
@@ -720,6 +721,7 @@ export const __Object_seal = <T>(obj: T): T => {
     __Porffor_array_mark(obj, 0b0110);
     if (__Porffor_array_fixed(obj as any[]) == 2) __Porffor_array_flagElements(obj as any[]);
   }
+  if (__Porffor_array_isTyped(obj)) if (__Porffor_typedArray_length(obj) > 0) throw new TypeError('Cannot seal array buffer views with elements');
 
   return obj;
 };
