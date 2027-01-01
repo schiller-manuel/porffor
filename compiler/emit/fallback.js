@@ -607,6 +607,8 @@ export default (Body, Emitter) => {
     return { av: OBJECT, rep: 'box', code: a, plain: true, kept: true, ...as };
   };
   B.callList = function (i, f, thisv, list, done) {
+    const text = list.over ? this.unitsOf(f, list, true) : null;
+    if (text) return done({ av: STRING, rep: 'box', code: text });
     // copies for printing are made when the list was iterated
     const { lead } = list, prints = f.av.o.length === 1 && PRINTS.test(f.av.o[0].native);
     this.withList(i, prints ? { ...list, lead: [] } : list, (args, list) => this.callValue(i, f, thisv, prints ? [ ...lead, ...args ] : args, done, list && { list: prints ? { ...list, lead } : list }));
@@ -646,11 +648,7 @@ export default (Body, Emitter) => {
       const av = any || v.av, rep = valueRep(av);
       return this.primitive(i, v.rep === 'box' ? { av, rep, code: this.em.conv(v, rep, av) } : v, 'number');
     };
-    if (name === 'String.fromCharCode') {
-      const s = this.temp('u64', 'EMPTY_B');
-      each(v => this.line(`${s} = str_cat(${s}, str_char((u16)${this.int32(number(v))}));`));
-      return done({ av: STRING, rep: 'box', code: s });
-    }
+    if (name === 'String.fromCharCode') return done({ av: STRING, rep: 'box', code: this.unitsListed(list, number) });
     const r = this.temp('double', name === 'Math.max' ? '-INFINITY' : 'INFINITY');
     each(v => this.line(`${r} = js_${name.slice(5)}(${r}, ${this.f64(number(v))});`));
     done({ av: NUMBER, rep: 'f64', code: r });

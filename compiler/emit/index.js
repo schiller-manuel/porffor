@@ -23,6 +23,7 @@ import fallback, { origin, typeOfAV } from './fallback.js';
 import json from './json.js';
 import local, { localOf } from './local.js';
 import strings, { findAppends } from './strings.js';
+import units from './units.js';
 import chars from './chars.js';
 import digits from './digits.js';
 import hashes from './hashes.js';
@@ -2639,7 +2640,9 @@ export class Body {
       }
       if (x.native === 'Function.prototype.apply') {
         const self = args[0] ?? em.constV(undefined), list = args[1];
-        return !list || !(list.av.f & ~NIL) && !list.av.o.length ? this.callValue(i, thisv, self, [], done, { ignored: opts.ignored }) : this.callList(i, thisv, self, this.applied(list), done);
+        if (!list || !(list.av.f & ~NIL) && !list.av.o.length) return this.callValue(i, thisv, self, [], done, { ignored: opts.ignored });
+        const text = this.unitsOf(thisv, list, false);
+        return text ? done({ av: STRING, rep: 'box', code: text }) : this.callList(i, thisv, self, this.applied(list), done);
       }
       return done(emitNative(this, i, x.native, thisv, args, !!opts.isNew));
     }
@@ -3757,6 +3760,7 @@ fallback(Body, Emitter);
 json(Body, Emitter);
 local(Body, Emitter);
 strings(Body.prototype, Emitter.prototype);
+units(Body.prototype, Emitter.prototype);
 chars(Body.prototype);
 digits(Body.prototype);
 hashes(Body.prototype);
