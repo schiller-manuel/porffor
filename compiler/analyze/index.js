@@ -91,7 +91,7 @@ export class Cls {
     this.insts = []; // static objects in it
     this.met = 0; // see gather
     this.single = null; // the only object, for singletons
-    this.least = 0; // elements each of its arrays starts with
+    this.least = 0; // elements each of its arrays has
     this.elem = null;
     this.at = null; // what each element can be, for small arrays never changed
     this.still = null; // who relies on what is in a static one
@@ -3550,6 +3550,7 @@ export class Analysis {
   shortens(x) {
     if (x.shorter || this.frozen) return;
     x.shorter = true;
+    x.least = 0;
     for (const n of x.askers ?? []) this.push(n);
   }
   long(k) { if (k.f & NUM && k.lo > V.MAX_LENGTH && k.hi < 2 ** 32) this.write(this.lengths, V.int(0, 2 ** 32 - 1)); }
@@ -3768,7 +3769,7 @@ export class Analysis {
         if (k.f & ~(I | NZ) || k.lo < 0 || k.hi >= 2 ** 32 - 1 && (this.asking(x), x.loose)) this.write(x.extra, v);
         if (!(k.f & NUM)) continue;
         this.write(x.elem, v);
-        if (i.x !== 'sure' && (x.resized || !(k.hi < x.least))) { this.write(x.elem, UNDEF); x.grows = true; }
+        if (i.x !== 'sure' && (x.resized || !(k.hi < x.least))) { this.write(x.elem, UNDEF); x.grows = true; } else if (x.least) this.asking(x);
         x.stored = true;
         continue;
       }

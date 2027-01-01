@@ -302,7 +302,7 @@ export const heap = {
     return LENGTH;
   },
   'Array.prototype.unshift': (a, c, i, t, args) => heap['Array.prototype.push'](a, c, i, t, args),
-  'Array.prototype.pop': (a, c, i, t) => { for (const x of arrays(t)) a.shortens(x); return join(elems(a, t), UNDEF); },
+  'Array.prototype.pop': (a, c, i, t) => join(elems(a, t), UNDEF),
   'Array.prototype.shift': (a, c, i, t) => heap['Array.prototype.pop'](a, c, i, t),
   'Array.prototype.reverse': (a, c, i, t) => t,
   'Array.prototype.slice': (a, c, i, t) => {
@@ -453,7 +453,11 @@ const RETURNS = [
 const moved = (a, name, thisv) => {
   if (name.startsWith('Array.prototype.') && MUTATING.has(name.slice(16))) for (const x of thisv.o) if (x.kind === 'array') {
     a.mix(x);
-    if (!a.frozen) { if (!name.endsWith('.push')) x.rewritten = true; if (/(push|unshift|splice)$/.test(name)) x.grows = true; }
+    if (!a.frozen) {
+      if (!name.endsWith('.push')) x.rewritten = true;
+      if (/(push|unshift|splice)$/.test(name)) x.grows = true;
+      if (/\.(pop|shift|splice)$/.test(name)) a.shortens(x);
+    }
   }
 };
 // what maps and sets hold is known when general code calls their methods, null when it can be anything's
