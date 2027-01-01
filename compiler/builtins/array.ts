@@ -2539,6 +2539,14 @@ export const __Array_prototype_flatMap = function (this: any, mapperFunction: an
   return A;
 };
 
+// an array is empty in itself: whether it isn't being made into text already
+export const __Porffor_array_enter = (array: any): boolean => {
+  let entered: i32 = 0;
+  Porffor.c`${entered} = porf_join_enter((u32)${array}.val);`;
+  return !!entered;
+};
+export const __Porffor_array_leave = (): void => { Porffor.c`porf_join_leave();`; };
+
 // 23.1.3.18 Array.prototype.join (separator)
 // https://tc39.es/ecma262/#sec-array.prototype.join
 export const __Array_prototype_join = function (this: any, _separator: any): string | bytestring {
@@ -2563,9 +2571,7 @@ export const __Array_prototype_join = function (this: any, _separator: any): str
     if (direct !== undefined) return direct;
   }
 
-  let entered: i32 = 0;
-  Porffor.c`${entered} = porf_join_enter((u32)${O}.val);`;
-  if (!entered) return '';
+  if (!__Porffor_array_enter(O)) return '';
 
   const separatorLen: i32 = separator.length;
   let totalLen: number = len > 1 ? separatorLen * (len - 1) : 0;
@@ -2596,7 +2602,7 @@ export const __Array_prototype_join = function (this: any, _separator: any): str
     Porffor.IR.storeI32(partLens + (i - 1) * 4, 0, partLen);
   }
 
-  Porffor.c`porf_join_leave();`;
+  __Porffor_array_leave();
   if (totalLen > 536870888) throw new RangeError('Invalid string length');
   const outLen: i32 = totalLen;
 
@@ -2684,6 +2690,9 @@ export const __Array_prototype_toLocaleString = function (this: any): string | b
 
   // 2. Let len be ? LengthOfArrayLike(array).
   const len: number = __Porffor_array_lengthOf(array);
+  if (len == 0) return '';
+
+  if (!__Porffor_array_enter(array)) return '';
 
   // 3. Let separator be the implementation-defined list-separator String appropriate for the host environment's current locale (such as ", ").
   // 4. Let R be the empty String.
@@ -2713,6 +2722,8 @@ export const __Array_prototype_toLocaleString = function (this: any): string | b
 
     // d. Set k to k + 1.
   }
+
+  __Porffor_array_leave();
 
   // 7. Return R.
   return R;

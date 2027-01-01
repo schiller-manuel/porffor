@@ -3852,11 +3852,13 @@ $IntlHooks$ = {
   dateTime(x, locales, options) { return I$dateToLocale(x, locales, options, 'time', 'time'); },
   array(x, locales, options) {
     let a = I$toObject(x), len = I$toLength(a.length), out = '';
+    if (len === 0 || !__Porffor_array_enter(a)) return out;
     for (let k = 0; k < len; k++) {
       if (k > 0) out += ',';
       const e = a[k];
       if (e !== undefined && e !== null) out += I$toStr(e.toLocaleString(locales, options));
     }
+    __Porffor_array_leave();
     return out;
   }
 };
