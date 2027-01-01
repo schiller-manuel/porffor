@@ -77,7 +77,9 @@ const near = [];
 for (let i = 0; i < 300; i++) near.push(65536 + i * 40960 + 64 * (i & 15) + JSON.parse('0'));
 function deep(i, run) {
   const here = near[i], got = i + 1 < near.length ? deep(i + 1, run) : run();
-  return got + here - near[i];
+  // (not a sum of both: half of a large double can be any address)
+  if (here !== near[i]) bad.push('a number');
+  return got;
 }
 const ROUNDS = 4000000;
 if (deep(0, () => queue(ROUNDS, 1000)) !== (ROUNDS - 1000) * (ROUNDS - 1001) / 2) bad.push('queue');

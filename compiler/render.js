@@ -2547,6 +2547,10 @@ ${st}u32 porf_alloc_slow(u32 bytes, u32 typeId) {
   porf_gc_note();
   const u32 body = porf_alloc_more(bytes, typeId);
   porf_gc_stack_from = NULL;
+#ifdef __TINYC__
+  // what it computes is on the stack: where a page ends the next one starts, that would show in the gaps of later frames
+  porf_scrub(2048);
+#endif
   return body;
 }
 static u32 porf_alloc_more(u32 bytes, u32 typeId) {
