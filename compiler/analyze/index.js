@@ -420,6 +420,7 @@ export class Analysis {
     // all are set here so objects have one shape
     this.standIns = this.now = this.root_ = this.natives = this.joining = this.settling = this.uncaught = this.steps = this.frozen = this.quiet = this.only = this.assume = this.hidden = this.at = this.crowd = undefined;
     slots = [];
+    this.inner = 0; // functions of the language called by others of it
     this.split = split; // constructors whose objects are told apart by where they are made
     this.contexts = new Map(); // how many places each has
     this.counts = new Map(); // see counted
@@ -4194,12 +4195,16 @@ export class Analysis {
   }
   called(f, thisv, args, e) {
     const many = !isBot(e);
-    if (f.f & O || f.o.some(x => x.kind !== 'func' && !(x.kind === 'native' && !(many && !SPREADS.has(x.native))) && !(x.bound && !x.leaked))) { this.escape(f); return this.callUnknown([ thisv, ...args, e ]); }
+    // functions of the language can call each other with each other, without an end
+    const known = x => x.kind === 'func' || x.kind === 'native' && this.inner < 2 && !(many && !SPREADS.has(x.native)) || x.bound && !x.leaked;
+    if (f.f & O || !f.o.every(known)) { this.escape(f); return this.callUnknown([ thisv, ...args, e ]); }
     const own = f.o.filter(x => x.kind === 'func'), at = this.now;
     for (const x of own) this.expose(x);
     return f.o.reduce((r, x) => {
-      if (x.kind === 'native') return (many ? [ args, [ ...args, e, e ] ] : [ args ]).reduce((r, l) => join(r, at ? generalCall(this, at.c, asCall(at.i), x.native, thisv, taken(x.native, l), false) : ANY), r);
-      return x.bound ? join(r, this.callBound(x, args, e)) : r;
+      if (x.kind !== 'native') return x.bound ? join(r, this.callBound(x, args, e)) : r;
+      if (!at) return ANY;
+      this.inner++;
+      try { return (many ? [ args, [ ...args, e, e ] ] : [ args ]).reduce((r, l) => join(r, generalCall(this, at.c, asCall(at.i), x.native, thisv, taken(x.native, l), false)), r); } finally { this.inner--; }
     }, many ? own.reduce((r, x) => join(r, this.callKnown([ x ], thisv, this.manyArgs(x.fn, args, e))), BOT) : this.callKnown(own, thisv, args));
   }
   callBound(x, args, e = BOT) {
