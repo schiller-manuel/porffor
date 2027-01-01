@@ -5,7 +5,7 @@ import build, { TDZ as UNSET, reaching, tries } from './build.js';
 import * as V from './value.js';
 import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, NIL, ANY, OBJECT, PRIMITIVE, UNDEF, NULL, STRING, BOOLEAN, LENGTH, join, objOf, constAV, constOf, isBot, isPrivate, isSymbolName, symbolName } from './value.js';
 import { nativeCall, generalCall, SPREADS, PRINTS } from './natives.js';
-import { COLLECTIONS, covers, instance } from './inline.js';
+import { COLLECTIONS, covers, looks, instance } from './inline.js';
 import { methodOfAny, fails, pairs, iterator, quiet, converts, taken } from './effects.js';
 import { ERRORS } from '../library/names.js';
 import { canMatch } from '../emit/regex.js';
@@ -72,6 +72,7 @@ export class Cls {
     this.elem = null;
     this.at = null; // what each element can be, for small arrays never changed
     this.changed = false;
+    this.holed = false; // from a literal with holes
     this.anyName = false; // not only names that end in a number
     this.anyText = false;
     this.extra = null; // written under names only known at runtime
@@ -181,6 +182,7 @@ export const isTyped = V.isTyped;
 // what the language asks of any object, and of the kinds it has itself
 const PROTOCOL = new Set([ 'toString', 'valueOf', 'toJSON', 'then', 'constructor', 'next', 'return', 'throw', 'get', 'set', 'message', 'name', 'stack' ]);
 const LANGUAGE = new Set([ ...Object.values(MEMBERS).flat().flatMap(x => x.split(' ')), ...PROTOCOL ]);
+const isFrom = i => i.op === 'callm' && i.x.key === 'from' && i.a.length === 2;
 export const known = x => !x.leaked && !x.realm && (x.kind === 'object' || x.kind === 'array' || x.kind === 'func' || x.kind === 'regexp' || x.kind === 'error');
 const general = o => (o.f & O) !== 0 || o.o.some(x => !isTyped(x) && !x.realm);
 
@@ -440,7 +442,7 @@ export class Analysis {
       c.env = this.envOf(o.env);
     } else if (kind === 'native') c.native = o.native;
       // only general arrays tell holes from undefined
-      else if (kind === 'array' && o.elems.includes(HOLE) && (o.holed || o.elems.includes(undefined))) { this.expose(c); for (const x of o.elems) this.write(c.elem, x === HOLE ? UNDEF : this.avOf(x)); }
+      else if (kind === 'array' && o.elems.includes(HOLE) && (o.holed || o.elems.includes(undefined))) { c.holed = true; this.expose(c); for (const x of o.elems) this.write(c.elem, x === HOLE ? UNDEF : this.avOf(x)); }
       else if (kind === 'array') for (const x of o.elems) this.start(c.elem, x === HOLE ? UNDEF : this.avOf(x));
     if (this.ownLibrary && !c.realm && kind !== 'func') this.loosen(c);
     if (o.closed) { this.expose(c); this.throws('TypeError'); } // the general form knows what can't be written
@@ -1801,7 +1803,7 @@ export class Analysis {
           if (cls.at) this.write(cls.at[n], val(n));
         }
         // only general arrays know a hole from undefined
-        if (i.a.some(x => x.x === HOLE)) this.loosen(cls);
+        if (i.a.some(x => x.x === HOLE)) { cls.holed = true; this.loosen(cls); }
         return objOf(cls);
       }
       case 'regexp': {
@@ -1924,9 +1926,14 @@ export class Analysis {
           for (const y of o.o) this.asking(y);
           return objOf(x);
         }
-        if (this.walks(i, o)) {
+        if (this.walks(c, i, o)) {
           if (o.f) this.throws('TypeError');
           return iterator(this, i, o.o.reduce((r, x) => join(r, this.stepped(x, i.x.key, i.x.node)), BOT));
+        }
+        if (this.takesAll(c, i, o, args[0])) {
+          const cls = this.arrayAt(i.x.node, 'from');
+          this.write(cls.elem, this.iterated(args[0]));
+          return objOf(cls);
         }
         if (this.given.has(i.x.key) && general(o)) this.giveOut(i.x.key, null, this.realm.global);
         let known = o;
@@ -1949,7 +1956,7 @@ export class Analysis {
         // only the native apply takes arguments without an object
         if (args[1]?.f === ARGS && !args[1].o.length && list.some(([ , f ]) => f.o.some(x => x.native !== 'Function.prototype.apply'))) { this.argsObject(c.fn); return BOT; }
         for (const [ recv, f ] of list) r = join(r, this.invoke(c, i, f, recv, args, i.a.slice(1).map(litOf)));
-        return r;
+        return o.f & O || o.o.some(x => x.leaked && x.kind === 'array') ? join(r, this.overSome(c, i, i.x.key, o, args)) : r;
       }
       case 'new': {
         const f = val(0);
@@ -2875,15 +2882,29 @@ export class Analysis {
       }
     return how === 'entries' ? pairs(this, node, key, value) : how === 'keys' ? key : value;
   }
-  // keys(), values() and entries() only the loop, pattern or spread right after goes over: that needs no iterator
-  walks(i, o) {
+  // keys(), values() and entries() only the loop, pattern, spread or Array.from right after goes over: that needs no iterator
+  walks(c, i, o) {
     const { key } = i.x, [ u ] = i.uses;
-    if (key !== 'keys' && key !== 'values' && key !== 'entries' || i.a.length > 1 || i.uses.length !== 1 || u.op !== 'rt' || u.x.name !== 'getiter' && u.x.name !== 'pushall' || u.a.at(-1) !== i || i.b.ins[i.b.ins.indexOf(i) + 1] !== u) return false;
+    if (key !== 'keys' && key !== 'values' && key !== 'entries' || i.a.length > 1 || i.uses.length !== 1 || u.a.at(-1) !== i) return false;
+    if (u.op === 'rt' ? u.x.name !== 'getiter' && u.x.name !== 'pushall' : !isFrom(u) || this.node(c.general ?? c, u).all === false) return false;
+    const { ins } = i.b, next = ins[ins.indexOf(i) + 1];
+    if (next !== u && (next.op !== 'array' || next !== u.a[0] || ins[ins.indexOf(next) + 1] !== u)) return false;
     return !(o.f & ~NIL) && o.o.length > 0 && o.o.every(x => {
       if (!V.isWalked(x)) return false;
       const f = this.lookup(x, key);
       return !f.f && f.o.length === 1 && f.o[0].native === `${x.type ?? 'Array'}.prototype.${key}`;
     }) && this.plainIterators();
+  }
+  // Array.from(v) that does what [ ...v ] does
+  takesAll(c, i, o, v) {
+    if (!isFrom(i)) return false;
+    const n = this.node(c.general ?? c, i);
+    if (this.frozen || c.general || n.all === false) return n.all === true;
+    const own = this.clsOf(this.realm.globals.get('Array')), f = this.lookup(own, 'from');
+    n.all = !o.f && o.o.length === 1 && o.o[0] === own && !f.f && f.o.length === 1 && f.o[0].native === 'Array.from' &&
+      !(v.f & ~(NIL | S)) && v.o.every(x => x.kind === 'array' ? known(x) : V.isWalked(x) || x.gives && !x.leaked);
+    if (!n.all) this.push(this.node(c, i.a[1]));
+    return n.all;
   }
   goneOver(o) {
     const all = this.field(this.clsOf(this.realm.ArrayPrototype), this.ITERATOR);
@@ -2968,7 +2989,9 @@ export class Analysis {
         return;
       }
       case 'setname': return v[0];
+      case 'room': { const cls = this.arrayAt(i.x.node); cls.elem.of = cls; this.mix(cls); return objOf(cls); }
       case 'push': for (const x of v[0].o) this.write(x.elem, v[1]); return;
+      case 'gap': if (v[1].o.some(x => x.holed)) for (const x of v[0].o) { x.holed = true; this.expose(x); } return;
       case 'pushhole': for (const x of v[0].o) this.loosen(x); return; // elements written as missing stay missing
       case 'pushall': { const e = this.iterated(v[1]); for (const x of v[0].o) this.write(x.elem, e); return; }
       case 'restargs': {
@@ -3378,7 +3401,8 @@ export class Analysis {
       if (per.generic?.dropped) per.generic = null;
     }
     if (!dead.size) return;
-    this.replace(av => V.withFlags(av, -1, av.o.filter(x => !dead.has(x))), dead);
+    // a call left with one function calls it directly, which can need a version of its own
+    this.replace(av => V.withFlags(av, -1, av.o.filter(x => !dead.has(x))), dead, true);
     for (const [ k, c ] of this.byKey) if (dead.has(c)) this.byKey.delete(k);
     this.classes = this.classes.filter(c => !dead.has(c));
     for (const c of dead) this.converted.delete(c);
@@ -3437,6 +3461,34 @@ export class Analysis {
     f.retired = false;
     for (const x of [ thisv, ...args ]) for (const o of x.o) if (!o.realm) { (o.askers ??= new Set()).add(n); (o.lent ??= new Map()).set(n, f); }
     return f;
+  }
+  // a copy for the arrays among values little is known about, the runtime does the others
+  overSome(c, i, key, o, args) {
+    const n = this.node(c.general ?? c, i), name = 'Array.prototype.' + key;
+    args = taken(name, args);
+    if (!this.frozen) {
+      const old = n.over, own = looks(this, key, args) ? this.lookup(this.clsOf(this.realm.ArrayPrototype), key) : null;
+      const fn = own && !own.f && own.o.length === 1 && own.o[0].native === name ? old?.f.fn ?? instance(name, args.length, c.fn.unit) : null;
+      n.over = null;
+      if (fn) {
+        const ctx = this.context(c), some = this.keyed('some array', () => this.newCls('array', this.clsOf(this.realm.ArrayPrototype), 'array'));
+        const f = this.keyed(`over ${name} ${args.length} ${c.fn.id} ${i.id}${ctx ? ' in ' + ctx.id : ''}`, () => this.newCls('func', this.clsOf(this.realm.FunctionPrototype), 'func_' + fn.name));
+        this.loosen(some);
+        f.fn ??= fn;
+        f.how = true;
+        f.ctx = ctx;
+        f.retired = false;
+        (f.callers ??= new Set()).add(n);
+        n.over = { f, on: join(objOf(some), V.withFlags(o, 0, o.o.filter(x => x.kind === 'array' && !isTyped(x)))) };
+      } else if (old) {
+        old.f.callers.delete(n);
+        old.f.retired = !old.f.callers.size;
+      }
+    }
+    if (!n.over) return BOT;
+    const r = this.invoke(c, i, objOf(n.over.f), n.over.on, args);
+    for (const x of r.o) this.expose(x);
+    return V.withFlags(r, -1, r.o.filter(x => !x.leaked));
   }
   manyArgs(f, e) {
     let n = 0;
@@ -3898,6 +3950,32 @@ const holders = a => {
   return split.size * 10 > protos.size && [ ...split ].some(fn => places.get(fn).size > 1) ? split : null;
 };
 
+// [ a, b ] = [ b, a ]: an array only made for a pattern is not needed, its elements are there
+const takeApart = a => {
+  const byCode = new Map();
+  for (const c of new Set(a.clones.values())) if (c.ssa.ops.has('array') && c.ssa.ops.has('rt')) { const l = byCode.get(c.ssa); if (l) l.push(c); else byCode.set(c.ssa, [ c ]); }
+  // from the last on, for ones in others
+  for (const [ ssa, l ] of byCode) for (const i of ssa.instrs.toReversed()) {
+    const [ it ] = i.uses, { a: parts } = i;
+    if (i.op !== 'array' || i.uses.length !== 1 || it.op !== 'rt' || it.x.name !== 'getiter' || !it.uses.every(u => u.op === 'rt' && (u.x.name === 'iternext' || u.x.name === 'iterclose'))) continue;
+    if (parts.some(x => x.x === HOLE) || l.some(c => c.reach[i.b.id] && (c.vals[i.id].o.some(x => a.goneOver(x)) || parts.some(x => c.vals[x.id].f & (ARGS | TDZ))))) continue;
+    for (const x of parts) x.uses = x.uses.filter(u => u !== i);
+    for (const x of [ i, it, ...it.uses ]) {
+      const from = x.x?.name === 'iternext' && parts[x.x.at];
+      if (from) for (const u of x.uses) {
+        u.a = u.a.map(y => y === x ? from : y);
+        if (!from.uses.includes(u)) from.uses.push(u);
+      }
+      x.op = 'const';
+      x.a = EMPTY;
+      x.x = undefined;
+      if (from) x.uses = EMPTY;
+      for (const c of l) { c.vals[x.id] = UNDEF; c.nodes[x.id] = null; }
+    }
+    it.uses = i.uses = EMPTY;
+  }
+};
+
 export default (it, root, rest) => {
   let a = understand(new Analysis(it, root, rest, null), it, root);
   const split = holders(a);
@@ -3907,6 +3985,7 @@ export default (it, root, rest) => {
     a.release(true);
     a = understand(new Analysis(it, root, rest, split), it, root);
   }
+  takeApart(a);
   a.slots = slots;
   slots = null;
   return a;
@@ -3923,9 +4002,9 @@ const understand = (a, it, root) => {
   // versions are chosen once, by what was found so far
   if (oneVersion(a, modes)) {
     a.unite(modes.keys());
-    a.settleAll();
-    a.sweep();
-    while (a.alike()) { a.settleAll(); a.sweep(); }
+    const sweep = () => { a.settleAll(); a.sweep(); if (a.work.length) a.settleAll(); };
+    sweep();
+    while (a.alike()) sweep();
   }
   for (;;) {
     const exposed = a.loosenings, found = checkInit(a);

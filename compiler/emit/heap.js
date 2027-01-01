@@ -17,7 +17,7 @@ export const hex = x => `0x${x.toString(16)}ull`;
 
 const KEPT = { __proto__: null, uint8clampedarray: 'u8', uint8array: 'u8', int8array: 'int8_t', uint16array: 'u16', int16array: 'int16_t', uint32array: 'u32', int32array: 'i32', float32array: 'float', float64array: 'f64' };
 
-export default ({ types, slots, roots, image, used }) => `
+export default ({ types, slots, roots, image, used, shifts }) => `
 #define LIKELY(x) __builtin_expect(!!(x), 1)
 ${process.env.PORF_CHECK_NEVER ? `static __attribute__((noinline, noreturn)) void porf_never(const char* at, int line) { fflush(stdout); fprintf(stderr, "never: %s %d\\n", at, line); _Exit(99); }
 #define __builtin_unreachable() porf_never(__func__, __LINE__)
@@ -60,6 +60,8 @@ ${Object.values(ELEMENTS).map(({ c }) => c).filter((c, i, l) => l.indexOf(c) ===
 #define CID(o) M(Hdr, o, 0)
 #define LEN(o) M(Len, o, 4)
 #define CAP(o) M(Cap, o, 8)
+// a push writes only the length: when one load gets both, the next push has to wait for that
+#define CAP_ALONE(o) M(Cap volatile, o, 8)
 #define ELS(a) M(Els, a, 12)
 #define ELKIND(e) M(Kind, e, 0)
 enum { EL4 = 1, ELREF = 2, EL8 = 3, ELBOX = 4 };
@@ -67,6 +69,8 @@ enum { EL4 = 1, ELREF = 2, EL8 = 3, ELBOX = 4 };
 #define INTS ${INTS}u // all are tagged integers
 #define GAPS ${GAPS}u // undefined ones were never set. dropped once undefined is stored
 #define ASKED 0x3FFC0000u // how often that was asked
+// by shift: [kind][block] in front of the first one, at the block's start [kind][distance]
+#define MOVED ${shifts ? '0x40000000u' : '0u'}
 #define UNDEF 1u
 
 // numbers as they are, anything else a tagged payload (see porf_pack)
@@ -161,11 +165,18 @@ static inline __attribute__((always_inline)) u32 clampi(double x, u32 n) { retur
 #if !PORF_GC_ENABLED
 #define ALLOC(size) porf_alloc(size, ${TYPES.__porffor_typed})
 #define WB(o, off, x) ((void)0)
+#define WBS(e, off, n) ((void)0)
+#define WBE WB
 #else
 static NOINLINE u32 alloc_large(u32 size) { return porf_alloc_slow(size, ${TYPES.__porffor_typed}); }
 static inline __attribute__((always_inline)) u32 ALLOC(u32 size) { return size > PORF_GC_MAX_SMALL ? alloc_large(size) : porf_alloc_window(porf_gc_cls_lut[(size + 7u) >> 3], ${TYPES.__porffor_typed}); }
 // a new block's card would only rescan its old neighbours
 #define WB(o, off, x) do { const u32 _o = (u32)(o); if (porf_gc_old_block(_o)) porf_gc_cards[(_o + (u32)(off)) >> 9] = 1; } while (0)
+// elements moved by shift don't start with their block
+#define OLDELS(e) ${shifts ? '(porf_gc_old_block(e) || M(Raw, e, 0) >> 30 == 3)' : 'porf_gc_old_block(e)'}
+#define WBE(e, off, x) do { const u32 _e = (u32)(e); if (OLDELS(_e)) porf_gc_cards[(_e + (u32)(off)) >> 9] = 1; } while (0)
+// n bytes of them
+#define WBS(e, off, n) do { const u32 _e = (u32)(e), _to = _e + (u32)(off) + (u32)(n); if (OLDELS(_e)) for (u32 _c = (_e + (u32)(off)) >> 9; _c << 9 < _to; _c++) porf_gc_cards[_c] = 1; } while (0)
 #endif
 
 struct type { u32 slots; u64 refs, boxes; }; // of slots: from where in typed_slots, how many
@@ -183,7 +194,9 @@ static void porf_gc_scan_typed(u32 p, u32 from, u32 to) {
     const u32 kind = h & 7, w = kind == ELREF ? 4 : 8;
     if (kind != ELREF && kind != ELBOX) return;
     u32 at = p + 8, end = p + 8 + LEN(p) * w;
-    if (from > at) at += (from - at) / w * w;
+${shifts ? `    // for a distance of 4 the kind is there twice
+    if (LEN(p) & MOVED) { at += LEN(p) & ELS_TAG ? 4 : LEN(p) & ~MOVED; end = p + porf_gc_block_size((i32)p); }
+` : ''}    if (from > at) at += (from - at) / w * w;
     if (to < end) end = to;
     if (kind == ELREF) { for (; at < end; at += 4) { const u32 r = M(Raw, at, 0); porf_gc_mark_typed(r); } }
       else for (; at < end; at += 8) GC_BITS(M(Raw8, at, 0));
@@ -207,7 +220,7 @@ static void porf_gc_mark_typed_roots(void) {
     const u32 at = ${image} + (typed_roots[i] & ~3u);
     if (typed_roots[i] & 1) porf_gc_mark_jsbits(M(Raw8, at, 0));
       else if (typed_roots[i] & 2) { const jsval v = *(jsval*)P(at, 0); porf_gc_mark_js(v.val, (i32)v.type); }
-      else { const u32 r = M(Raw, at, 0); if (r > 1) porf_gc_mark_js((f64)r, ${TYPES.__porffor_typed}); }
+      else { ${shifts ? 'u32 r = M(Raw, at, 0); if (r > 1 && M(Raw, r, 0) >> 30 == 3) r = LEN(r);' : 'const u32 r = M(Raw, at, 0);'} if (r > 1) porf_gc_mark_js((f64)r, ${TYPES.__porffor_typed}); }
   }
 }
 #endif
@@ -439,6 +452,15 @@ ${Object.keys(KEPT).filter(x => used.has(TYPES[x]) && x !== 'uint8clampedarray')
 static NOINLINE u64 arr_bits_slow(u32 a, u32 i) { return porf_pack(porf_arr_get(a, i)); }
 static inline __attribute__((always_inline)) u64 arr_bits(u32 a, u32 i) { const u64 b = arr_stored(a, i); return LIKELY(b != 0) ? b : arr_bits_slow(a, i); }
 static inline __attribute__((always_inline)) u64 arr_bits_object(u32 a, u32 i) { const u64 b = arr_object(a, i); return LIKELY(b != 0) ? b : arr_bits_slow(a, i); }
+// at the end of an array only this code has
+static inline __attribute__((always_inline)) void arr_append(u32 a, u64 b) {
+  const u32 n = PORF_ARR_LEN(a);
+  if (UNLIKELY(n >= (u32)PORF_ARR_CAP(a))) porf_arr_grow(a, n + 1);
+  const u32 e = PORF_ARR_ENT(a);
+  *(u64*)(MEM + e + ((u64)n << 3)) = b ? b : JV_ZERO_BITS;
+  PORF_ARR_LEN(a) = n + 1;
+  if (b >= JV_PATTERN) { if (e == a + 16) WB(a, 0, b); else WB(e, n << 3, b); }
+}
 static NOINLINE int iter_done(u64 r) { return box_true(arr_bits((u32)r, 2)); }
 static NOINLINE u64 box_add_slow(u64 a, u64 b) { return porf_pack(porf_add(porf_unpack(a), porf_unpack(b))); }
 static inline __attribute__((always_inline)) u64 box_add(u64 a, u64 b) { return LIKELY(ISNUM(a) && ISNUM(b)) ? BDC(UD(a) + UD(b)) : box_add_slow(a, b); }
@@ -466,12 +488,12 @@ static inline __attribute__((always_inline)) u32 arr_make(u32 cid, u32 size, u32
 static u32 arr_new(u32 cid, u32 size, u32 kind, u32 len, u32 cap) { return arr_make(cid, size, kind, len, cap); }
 // room for four needs no loop
 ${[ 'EL8', 'EL4', 'ELREF', 'ELBOX' ].map(k => `static u32 arr4_${k}(u32 cid, u32 size, u32 len) { return arr_make(cid, size, ${k}, len, 4); }`).join('\n')}
-static NOINLINE void arr_grow(u32 a, u32 kind, i64 at) {
+${shifts ? 'static int arr_back(u32 a, u32 kind, i64 at);\n' : ''}static NOINLINE void arr_grow(u32 a, u32 kind, i64 at) {
   if (UNLIKELY(at < 0 || at > ${MAX_LENGTH})) porf_throw_new(${TYPES.rangeerror}, 0);
   const u32 n = LEN(a), cap = CAP(a);
-  if (at >= cap) {
+  if (at >= cap${shifts ? ' && !arr_back(a, kind, at)' : ''}) {
     const u32 c = ((u32)at + 1 + ((u32)at >> 1) + (at < 32 ? 4 : 16) + 1) & ~1u, old = ELS(a), e = els_new(kind, c);
-    M(Raw, e, 0) = M(Raw, old, 0) & ~ASKED;
+    M(Raw, e, 0) = M(Raw, old, 0) & ~(ASKED | MOVED);
     memcpy(P(e, 8), P(old, 8), (size_t)n * (kind == EL4 || kind == ELREF ? 4 : 8));
     CAP(a) = c;
     ELS(a) = e;
@@ -521,10 +543,52 @@ static u32 arr_slice(u32 a, u32 cid, u32 size, u32 kind, double from, double to)
   const u32 m = to > from ? (u32)(to - from) : 0, w = kind == EL4 || kind == ELREF ? 4 : 8;
   const u32 r = arr_new(cid, size, kind, m, m), e = ELS(r);
   memcpy(P(e, 8), P(ELS(a), 8 + (u32)from * w), (size_t)m * w);
-  if (m) M(Raw, e, 0) = M(Raw, ELS(a), 0) & ~ASKED;
+  if (m) M(Raw, e, 0) = M(Raw, ELS(a), 0) & ~(ASKED | MOVED);
   return r;
 }
-static u64 str_replace1(u64 s, u64 from, u64 to) {
+${shifts ? `static NOINLINE void arr_front(u32 a, u32 kind) {
+  const u32 w = kind == EL4 || kind == ELREF ? 4 : 8, old = ELS(a);
+  u32 e = old;
+#if PORF_GC_ENABLED
+  if (old < porf_heap_base) {
+    e = els_new(kind, LEN(a));
+    M(Raw, e, 0) = M(Raw, old, 0) & ~ASKED;
+    memcpy(P(e, 8), P(old, 8), (size_t)LEN(a) * w);
+    CAP(a) = LEN(a); ELS(a) = e;
+    WB(a, 12, e);
+  }
+  // the collector looks at all from there on
+  const u32 cap = CAP(a);
+  CAP(a) = (porf_gc_block_size((i32)e) - 8) / w;
+  arr_clear(a, kind, cap, CAP(a));
+#endif
+  LEN(e) = w | MOVED;
+  M(Raw8, e, w) = (u64)e << 32 | M(Raw, e, 0) | MOVED;
+}
+static inline __attribute__((always_inline)) void arr_shift(u32 a, u32 kind) {
+  const u32 w = kind == EL4 || kind == ELREF ? 4 : 8, e = ELS(a);
+  const u64 h = M(Raw8, e, 0);
+  if (LIKELY((u32)h & MOVED)) {
+    const u32 b = h >> 32;
+    LEN(b) = (e + w - b) | MOVED;
+    M(Raw8, e, w) = h;
+  } else arr_front(a, kind);
+  ELS(a) += w; CAP_ALONE(a)--; LEN(a)--;
+}
+// to the start of the block again when as much as half of them is free there
+static int arr_back(u32 a, u32 kind, i64 at) {
+  const u32 e = ELS(a), h = M(Raw, e, 0), n = LEN(a), w = kind == EL4 || kind == ELREF ? 4 : 8;
+  if (!(h & MOVED)) return 0;
+  const u32 b = LEN(e), gone = (e - b) / w, cap = CAP(a) + gone;
+  if (at >= cap || gone < n / 2) return 0;
+  memmove(P(b, 8), P(e, 8), (size_t)n * w);
+  M(Raw, b, 0) = h & ~MOVED; LEN(b) = cap;
+  CAP(a) = cap; ELS(a) = b;
+  arr_clear(a, kind, n, cap);
+  if (kind == ELREF || kind == ELBOX) WBS(b, 0, 8 + n * w);
+  return 1;
+}
+` : ''}static u64 str_replace1(u64 s, u64 from, u64 to) {
   const int at = str_index(s, from, 0);
   return at < 0 ? s : str_cat(str_cat(str_sub(s, 0, at), to), str_sub(s, at + SLEN(from), SLEN(s)));
 }

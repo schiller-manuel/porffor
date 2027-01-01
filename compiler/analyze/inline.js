@@ -13,7 +13,7 @@ const loop = body => `const n = this.length; for (let i = 0; i < n && i < this.l
 // goes on past the end when the array gets shorter
 const seek = body => loop(body).replace('i < n && i < this.length', 'i < n').replace('const x = AT(this, i);', 'const x = i < this.length ? AT(this, i) : undefined;');
 const gap = 'if (x === undefined && !(i in this))';
-const inner = l => `for (let j = 0; j < ${l}.length; j++) { const z = AT(${l}, j); if (z === undefined && !(j in ${l})) continue; r.push(z); }`;
+const inner = l => `for (let j = 0; j < ${l}.length; j++) { const z = AT(${l}, j); if (z === undefined && !(j in ${l})) continue; ADD(r, z); }`;
 const set = body => loop(`${gap} continue; ${body}`);
 const back = body => `for (let i = this.length - 1; i >= 0; i--) { const x = i < this.length ? AT(this, i) : undefined; ${body} }`;
 const setBack = body => back(`${gap} continue; ${body}`);
@@ -22,8 +22,8 @@ const over = (own, body) => `for (const k in ${own}) ${body}`; // own keys only
 
 const callback = make => argc => `(f, t) { ${make(calls(argc))} }`;
 const ARRAY = {
-  map: callback(f => `const r = []; ${loop(`${gap} { r.length = i + 1; continue; } r.push(${f('x', 'i')});`)} if (r.length < n) r.length = n; return r;`),
-  filter: callback(f => `const r = []; ${set(`if (${f('x', 'i')}) r.push(x);`)} return r;`),
+  map: callback(f => `const r = ROOM(this.length); ${loop(`${gap} { GAP(r, this); r.length = i + 1; continue; } ADD(r, ${f('x', 'i')});`)} if (r.length < n) r.length = n; return r;`),
+  filter: callback(f => `const r = []; ${set(`if (${f('x', 'i')}) ADD(r, x);`)} return r;`),
   forEach: callback(f => set(`${f('x', 'i')};`)),
   some: callback(f => `${set(`if (${f('x', 'i')}) return true;`)} return false;`),
   every: callback(f => `${set(`if (!${f('x', 'i')}) return false;`)} return true;`),
@@ -31,7 +31,7 @@ const ARRAY = {
   findIndex: callback(f => `${seek(`if (${f('x', 'i')}) return i;`)} return -1;`),
   findLast: callback(f => back(`if (${f('x', 'i')}) return x;`)),
   findLastIndex: callback(f => `${back(`if (${f('x', 'i')}) return i;`)} return -1;`),
-  flatMap: callback(f => `const r = []; ${set(`const y = ${f('x', 'i')}; if (Array.isArray(y)) { ${inner('y')} } else r.push(y);`)} return r;`),
+  flatMap: callback(f => `const r = []; ${set(`const y = ${f('x', 'i')}; if (Array.isArray(y)) { ${inner('y')} } else ADD(r, y);`)} return r;`),
   reduce: argc => argc > 1 ? `(f, r) { ${set('r = f(r, x, i, this);')} return r; }` :
     `(f) { let s = 0; while (s < this.length && AT(this, s) === undefined && !(s in this)) s++; if (s >= this.length) throw new TypeError('Reduce of empty array with no initial value'); let r = AT(this, s); const n = this.length; for (let i = s + 1; i < n && i < this.length; i++) { const x = AT(this, i); ${gap} continue; r = f(r, x, i, this); } return r; }`,
   reduceRight: argc => argc > 1 ? `(f, r) { ${setBack('r = f(r, x, i, this);')} return r; }` : null,
@@ -40,17 +40,16 @@ const ARRAY = {
   lastIndexOf: argc => argc > 1 ? null : `(v) { ${back('if (x === v && (v !== undefined || i in this)) return i;')} return -1; }`,
   at: () => `(s) { let i = Math.trunc(s) || 0; if (i < 0) i += this.length; return i >= 0 && i < this.length ? AT(this, i) : undefined; }`,
   concat: argc => `(${list(argc, 'x')}) { const r = this.slice(); ${each(argc, x => `if (Array.isArray(${x})) { for (let i = 0; i < ${x}.length; i++) r.push(AT(${x}, i)); } else r.push(${x});`)} return r; }`,
-  flat: argc => argc ? null : `() { const r = []; ${set('if (Array.isArray(x)) { ' + inner('x') + ' } else r.push(x);')} return r; }`,
+  flat: argc => argc ? null : `() { const r = []; ${set('if (Array.isArray(x)) { ' + inner('x') + ' } else ADD(r, x);')} return r; }`,
   fill: argc => argc === 1 ? '(v) { for (let i = 0; i < this.length; i++) PUT(this, i, v); return this; }' : null,
   reverse: () => '() { for (let i = 0, j = this.length - 1; i < j; i++, j--) { const x = AT(this, i); PUT(this, i, AT(this, j)); PUT(this, j, x); } return this; }',
-  toReversed: () => '() { const r = []; for (let i = this.length - 1; i >= 0; i--) r.push(AT(this, i)); return r; }',
-  shift: () => '() { const n = this.length; if (n === 0) return undefined; const v = AT(this, 0); for (let i = 1; i < n; i++) PUT(this, i - 1, AT(this, i)); this.pop(); return v; }',
+  toReversed: () => '() { const r = ROOM(this.length); for (let i = this.length - 1; i >= 0; i--) ADD(r, AT(this, i)); return r; }',
   unshift: argc => argc ? `(${list(argc, 'x')}) { const n = this.length; ${each(argc, x => `this.push(${x});`)} for (let i = n - 1; i >= 0; i--) PUT(this, i + ${argc}, AT(this, i)); ${list(argc, 'x').map((x, i) => `PUT(this, ${i}, ${x});`).join(' ')} return n + ${argc}; }` : null,
   splice: argc => {
     const k = Math.max(argc - 2, 0);
     return `(s, d${list(k, 'x').map(x => ', ' + x).join('')}) { const n = this.length; s = Math.trunc(s) || 0; s = s < 0 ? Math.max(n + s, 0) : Math.min(s, n);
       d = ${argc === 0 ? '0' : argc === 1 ? 'n - s' : 'Math.min(Math.max(Math.trunc(d) || 0, 0), n - s)'};
-      const r = []; for (let i = 0; i < d; i++) { const x = AT(this, s + i); if (x === undefined && !(s + i in this)) r.length++; else r.push(x); }
+      const r = []; for (let i = 0; i < d; i++) { const x = AT(this, s + i); if (x === undefined && !(s + i in this)) { GAP(r, this); r.length++; } else ADD(r, x); }
       if (d > ${k}) { for (let i = s + d; i < n; i++) PUT(this, i - d + ${k}, AT(this, i)); for (let i = d - ${k}; i > 0; i--) this.pop(); }
       ${k ? `else if (d < ${k}) { for (let i = ${k} - d; i > 0; i--) this.push(x0); for (let i = n - 1; i >= s + d; i--) PUT(this, i - d + ${k}, AT(this, i)); }
       ${list(k, 'x').map((x, i) => `PUT(this, s + ${i}, ${x});`).join(' ')}` : ''} return r; }`;
@@ -74,14 +73,14 @@ const ARRAY = {
       if (h) { this.length = n + u; this.length = l; }
       return this; }`;
   },
-  toSorted: argc => `(f) { const r = []; for (let i = 0; i < this.length; i++) r.push(AT(this, i)); return r.sort(${argc ? 'f' : ''}); }`
+  toSorted: argc => `(f) { const r = ROOM(this.length); for (let i = 0; i < this.length; i++) ADD(r, AT(this, i)); return r.sort(${argc ? 'f' : ''}); }`
 };
 const some = `if (o === null || o === undefined) throw new TypeError('Cannot convert undefined or null to object');`;
 const OBJECT = {
-  keys: () => `(o) { ${some} const r = []; ${over('o', 'r.push(k);')} return r; }`,
-  getOwnPropertyNames: () => `(o) { ${some} const r = []; ${over('o', 'r.push(k);')} return r; }`,
-  values: () => `(o) { ${some} const r = []; ${over('o', 'r.push(o[k]);')} return r; }`,
-  entries: () => `(o) { ${some} const r = []; ${over('o', 'r.push([ k, o[k] ]);')} return r; }`,
+  keys: () => `(o) { ${some} const r = []; ${over('o', 'ADD(r, k);')} return r; }`,
+  getOwnPropertyNames: () => `(o) { ${some} const r = []; ${over('o', 'ADD(r, k);')} return r; }`,
+  values: () => `(o) { ${some} const r = []; ${over('o', 'ADD(r, o[k]);')} return r; }`,
+  entries: () => `(o) { ${some} const r = []; ${over('o', 'ADD(r, [ k, o[k] ]);')} return r; }`,
   assign: argc => `(o${list(argc - 1, 'x').map(x => ', ' + x).join('')}) { ${some} ${each(argc - 1, x => over(x, `o[k] = ${x}[k];`))} return o; }`,
   spread: () => `(o, x) { ${over('x', 'o[k] = x[k];')} }`
 };
@@ -92,8 +91,8 @@ const NEW = { Set: fill('Set', 'r.add(v);'), WeakSet: fill('WeakSet', 'r.add(v);
 const from_ = (argc, x, i) => argc > 2 ? `f.call(t, ${x}, ${i})` : argc > 1 ? `f(${x}, ${i})` : x;
 const FROM = {
   __proto__: null,
-  'Array.from over': argc => argc < 1 ? null : `(x, f, t) { const r = []; let i = 0; for (const v of x) { r.push(${from_(argc, 'v', 'i')}); i++; } return r; }`,
-  'Array.from length': argc => argc < 1 ? null : `(x, f, t) { const r = [], n = Math.trunc(x.length); for (let i = 0; i < n; i++) r.push(${from_(argc, 'undefined', 'i')}); return r; }`
+  'Array.from over': argc => argc < 1 ? null : `(x, f, t) { const r = []; let i = 0; for (const v of x) { ADD(r, ${from_(argc, 'v', 'i')}); i++; } return r; }`,
+  'Array.from length': argc => argc < 1 ? null : `(x, f, t) { const n = Math.trunc(x.length), r = ROOM(n); for (let i = 0; i < n; i++) ADD(r, ${from_(argc, 'undefined', 'i')}); return r; }`
 };
 const within = (argc, store) => { const args = list(argc, 'x').join(', '); return `(${store}f${args && ', ' + args}) { const outer = __Porffor_promise_getContext(); this.enterWith(${store ? 's' : 'undefined'}); try { return f(${args}); } finally { __Porffor_promise_setContext(outer); } }`; };
 const CONTEXT = { run: argc => argc < 2 ? null : within(argc - 2, 's, '), exit: argc => argc < 1 ? null : within(argc - 1, '') };
@@ -138,6 +137,9 @@ export const covers = (a, name, thisv, args) => {
   return name !== 'Object.assign' || args.slice(1).every(x => !(x.f & ~(NIL | NUM)) && plain(x));
 };
 
+// on arrays nothing is known about
+export const looks = (a, key, args) => CALLING.has(key) && LOOKS.test(key) && a.above.length === 0 && callable(a, args[0]);
+
 export const binder = (fn, n, unit) => {
   const own = fn.usesArguments || fn.rest !== null ? [ '...y' ] : list(Math.max(fn.node.params.length - n, 0), 'y');
   const given = list(n, 'x'), all = [ ...given, ...own ].join(', '), call = `Porffor.callThis(${[ 'f', 't', ...given, ...own ].join(', ')})`;
@@ -165,6 +167,7 @@ export const caller = (takes, unit) => {
   return f;
 };
 
+const MAKING = { __proto__: null, ROOM: 'room', ADD: 'push', GAP: 'gap' };
 const texts = new Map();
 export const instance = (name, argc, unit) => {
   const key = `${name} ${argc}`;
@@ -184,6 +187,13 @@ export const instance = (name, argc, unit) => {
       delete node.callee;
       delete node.arguments;
       Object.assign(node, right ? { type: 'AssignmentExpression', operator: '=', left: element, right } : element);
+    }
+    // ROOM(n), ADD(r, x): an array with room for n, one more for an array only this has. GAP(r, a): r lacks what a lacks
+    if (node.type === 'CallExpression' && Object.hasOwn(MAKING, node.callee.name)) {
+      const { callee, arguments: expressions } = node;
+      delete node.callee;
+      delete node.arguments;
+      Object.assign(node, { type: 'SequenceExpression', expressions, _rt: MAKING[callee.name] });
     }
   };
   mark(ast);

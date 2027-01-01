@@ -192,6 +192,7 @@ export class Layout {
       for (const x of l) this.union(l[0].elem, x.elem);
       return l[0]?.elem;
     };
+    for (const o of a.classes) if (o.copied && isTyped(o)) for (const x of o.copied) if (isTyped(x)) this.union(x.elem, o.elem);
     for (const o of a.lastIndexes) { const f = a.field(o, 'lastIndex'); f.stored = true; this.group(f); }
     for (const c of new Set(a.clones.values())) for (const i of c.ssa.instrs) {
       if (!c.reach[i.b.id]) continue;
@@ -216,11 +217,7 @@ export class Layout {
             if (!this.isConst(f)) readField(recv.o.length ? recv.o : a.primitiveProto(recv.f), i.x.key, f);
             for (const x of f.o) {
               if (x.kind === 'native' && PRINTS.test(x.native)) for (const y of i.a.slice(1)) this.printed(c.vals[y.id]);
-              if (x.kind === 'native' && x.native.startsWith('Array.prototype.')) {
-                const e = elems(v(0));
-                const res = r.o.filter(y => y.kind === 'array' && isTyped(y));
-                if (e && /slice$/.test(x.native)) for (const y of res) this.union(e, y.elem);
-              }
+              if (x.kind === 'native' && x.native.startsWith('Array.prototype.')) elems(v(0));
               if (x.kind === 'native' && x.native === 'Function.prototype.apply') elems(c.vals[i.a[2]?.id] ?? UNDEF);
             }
           }

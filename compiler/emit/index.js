@@ -112,6 +112,8 @@ class Image {
     });
     return p;
   }
+  // of arrays that have none yet
+  nothing(rep) { return (this.none ??= {})[rep] ??= this.elements([], rep); }
   elements(list, rep) {
     const e = this.alloc(8 + list.length * SIZE[rep]);
     this.set(e, (ELS_TAG | EL[rep] | (rep === 'ti' && list.every(isInt32) ? INTS : 0) | (list.includes(HOLE) ? GAPS : 0)) >>> 0);
@@ -175,6 +177,7 @@ export class Emitter {
     this.allocs = new Map();
     this.lateWides = [];
     this.moments = [];
+    this.shifts = false;
     this.statics = new Map();
     this.helpers = main?.helpers ?? new Map();
     this.queue = [];
@@ -507,16 +510,16 @@ export class Emitter {
     }
     for (const l of new Set([ layout, last ])) for (const e of l.envs) types[e.cid] = mask([ [ 4, 'ref' ], ...e.slots.map(s => [ s.off, l.repOf(l.group(s)) ]) ]);
     const { regexps } = this, text = headOf({
-      seg: image.seg, types: Array.from({ length: last.cid }, (_, i) => types[i] ?? '{0}'), slots: slots.length ? slots : [ 0 ], roots: [ 0, ...image.roots ], used: this.link.types,
+      seg: image.seg, types: Array.from({ length: last.cid }, (_, i) => types[i] ?? '{0}'), slots: slots.length ? slots : [ 0 ], roots: [ 0, ...image.roots ], used: this.link.types, shifts: this.shifts,
       tables: regexps.done.size ? regexps.tables() : null, matchers: regexps.text, extra: this.extra.map(x => x.text).join('\n')
     });
-    return { text, matchers: this.regexps.text, kinds: new Map(groups.map(g => [ g.id, CTYPE[layout.repOf(g)] ])), makers: this.makers };
+    return { text, matchers: this.regexps.text, kinds: new Map(groups.map(g => [ g.id, CTYPE[layout.repOf(g)] ])), makers: this.makers, shifts: this.shifts };
   }
 }
 
 // only keeps text, so the rest can be freed before static data is placed
-const headOf = ({ seg, types, slots, roots, used, tables, matchers, extra }) => (offsets, split) =>
-  `#define IMG ${offsets[seg]}u\n` + typedHeap({ types, slots, roots, image: 'IMG', used }) + (tables === null ? '' : REGEX + tables + '\n' + (split ? '' : matchers.join('\n') + '\n')) +
+const headOf = ({ seg, types, slots, roots, used, shifts, tables, matchers, extra }) => (offsets, split) =>
+  `#define IMG ${offsets[seg]}u\n` + typedHeap({ types, slots, roots, image: 'IMG', used, shifts }) + (tables === null ? '' : REGEX + tables + '\n' + (split ? '' : matchers.join('\n') + '\n')) +
     extra.replace(/\x01D(\d+)\x01/g, (_, n) => `${offsets[n]}u`) + '\n';
 
 const EFFECTS = new Set([ 'setprop', 'setelem', 'setvar', 'setmem', 'call', 'callm', 'callspread', 'new', 'newspread', 'super', 'superspread', 'ret', 'throw', 'trypush', 'trypop', 'catch',
@@ -530,14 +533,14 @@ const NO_LOOPS = new Uint16Array(0);
 // a whole library in a function
 const isWrapper = c => c.ssa.instrs.length > 4000 && !c.fn.cls && !c.fn.generator && !c.fn.async && !c.ssa.blocks.some(b => b.preds.some(p => p.id >= b.id));
 const paramsOf = (c, n) => c.ssa.instrs.filter(i => i.op === 'param' && i.x === n && c.reach[i.b.id]);
-// i reads something of x or compares it to null
+// i reads something of x, compares it to null or keeps it as it is
 const looksInto = (v, i, x) => {
   const other = i.a.find(y => y !== x), av = other && v.vals[other.id];
   switch (i.op) {
     case 'getprop': return !isPrivate(i.x);
     case 'getelem': return i.a[1] !== x && av instanceof AV && (av.f & NUM) !== 0;
     case 'bin': return /^[!=]==?$/.test(i.x) && av instanceof AV && !(av.f & ~NIL) && !av.o.length;
-    case 'rt': return i.x.name === 'coercible';
+    case 'rt': return i.x.name === 'coercible' || i.x.name === 'push' && i.a[1] === x;
   }
   return false;
 };
@@ -981,7 +984,7 @@ export class Body {
       for (const b of set) for (const i of b.ins) {
         if (i.op === 'callm' && this.bytesOf(i)) {
           const base = this.viewBase(i.a[0]);
-          if (had(base) || !this.steady(base, set) || base.op !== 'getvar' && !this.used.has(base) || this.isConst(base)) continue;
+          if (had(base) || !this.steady(base, set) || !this.isConst(base) && base.op !== 'getvar' && !this.used.has(base)) continue;
           let x = list.get(base);
           if (!x) list.set(base, x = { n: `n${h.id}_${base.id}`, p: `q${h.id}_${base.id}`, m: null, base, kind: 'DataView', bytes: true, w: null });
           if (i.x.key[0] === 's') x.w = `m${h.id}_${base.id}`;
@@ -992,8 +995,8 @@ export class Body {
         if (had(base)) continue;
         if (!hope && (!this.steady(base, set) || !(av instanceof AV) || av.f & ~NIL || !av.o.length || k.f & ~(NUM | NZ) || !(k.f & NUM) || k.o.length)) continue;
         const known = hope && av.o.filter(x => x.kind === 'host' && x.type in ELEMENTS), kinds = hope ? [ known.length === 1 ? known[0].type : 'Uint8Array' ] : buffers(av);
-        if (!this.isConst(base) && base.op !== 'getvar' && !this.used.has(base) || (kinds ? kinds.length > 1 || this.isConst(base) : this.rep(base) !== 'ref')) continue;
-        if (!list.has(base)) list.set(base, { n: `n${h.id}_${base.id}`, p: `q${h.id}_${base.id}`, m: null, base, kind: kinds?.[0] ?? null, hope, code: this.isConst(base) ? this.em.literal(av, 'ref') : null });
+        if (!this.isConst(base) && base.op !== 'getvar' && !this.used.has(base) || (kinds ? kinds.length > 1 : this.rep(base) !== 'ref')) continue;
+        if (!list.has(base)) list.set(base, { n: `n${h.id}_${base.id}`, p: `q${h.id}_${base.id}`, m: null, base, kind: kinds?.[0] ?? null, hope, code: this.isConst(base) && !kinds ? this.em.literal(av, 'ref') : null });
       }
       if (!list.size) continue;
       const ints = new Map();
@@ -1044,12 +1047,14 @@ export class Body {
   whole(av) { return av.f === I && !av.o.length && av.lo >= -(2 ** 31) && av.hi < 2 ** 31; }
   viewBase(v) {
     while (v.op === 'refine' || v.op === 'tdz') v = v.a[0];
-    if (v.op !== 'getvar') return v;
-    const key = `${v.x.id} ${v.a[0].id}`, x = (this.reads ??= new Map()).get(key);
+    const one = this.isConst(v) && (this.av(v).inst ?? this.av(v).o[0]?.single);
+    if (v.op !== 'getvar' && !one) return v;
+    const key = one || `${v.x.id} ${v.a[0].id}`, x = (this.reads ??= new Map()).get(key);
     if (!x) this.reads.set(key, v);
     return x ?? v;
   }
   steady(base, set) {
+    if (this.isConst(base)) return true;
     if (base.op !== 'getvar') return !set.has(base.b);
     return !(set.has(base.a[0].b) && this.layout.dynamic(this.a.rootEnv(this.av(base.a[0])))) && ![ ...set ].some(b => b.ins.some(i => i.op === 'setvar' && i.x === base.x));
   }
@@ -1481,6 +1486,11 @@ export class Body {
   getprop(i, key = i.x) {
     let o = this.receiver(i);
     if (isBot(o.av)) return;
+    const view = key === 'length' && this.used.has(i) && !this.known(i) ? this.viewOf(i) : null;
+    if (view && !view.bytes && (this.clean || !view.kind && !o.av.f)) {
+      if (view.kind || o.av.f) this.line(`if (UNLIKELY(!${view.n})) ${this.fall(i)}`);
+      return this.assign(i, { av: LENGTH, rep: 'i32', code: `(int)${view.n}` });
+    }
     if (key === 'length' && buffers(o.av)) {
       if (!this.used.has(i) || this.known(i)) return;
       const n = this.temp('i32', `BUFLEN((u32)${this.em.conv(o, 'box')})`);
@@ -1809,7 +1819,7 @@ export class Body {
     this.line(`((struct G${g.id}*)(${view.p} + ${at} * ${SIZE[rep]}))->v = ${s};`);
     const els = `(u32)(${view.p} - 8 - (char*)MEM)`;
     this.notInts(rep, v, s, els);
-    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WB(${els}, 8 + (u32)${at} * ${SIZE[rep]}, 0);`);
+    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBE(${els}, 8 + (u32)${at} * ${SIZE[rep]}, 0);`);
     if (this.clean) return;
     this.line('} else {');
     this.anysetelem(i);
@@ -1877,12 +1887,12 @@ export class Body {
     this.line('{');
     const at = this.temp('i64', index);
     const s = this.temp(CTYPE[rep], this.em.conv(v, rep, this.layout.group(slot).av));
-    if (append) this.line(`if (LIKELY(${at} < CAP(${obj}))) LEN(${obj}) = (u32)${at} + 1; else arr_grow(${obj}, ${KIND[rep]}, ${at});`);
+    if (append) this.line(`if (LIKELY(${at} < CAP_ALONE(${obj}))) LEN(${obj}) = (u32)${at} + 1; else arr_grow(${obj}, ${KIND[rep]}, ${at});`);
       else this.line(`if (UNLIKELY((u64)${at} >= LEN(${obj}))) arr_grow(${obj}, ${KIND[rep]}, ${at});`);
     const e = this.temp('u32', `ELS(${obj})`);
     this.line(`M(${this.em.struct(slot)}, ${e}, 8 + ${at} * ${SIZE[rep]}) = ${s};`);
     this.notInts(rep, v, s, e);
-    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WB(${e}, 8 + (u32)${at} * ${SIZE[rep]}, 0);`);
+    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBE(${e}, 8 + (u32)${at} * ${SIZE[rep]}, 0);`);
     this.line('}');
   }
 
@@ -2029,6 +2039,16 @@ export class Body {
     this.split(o, o => this.callMethod(i, o, key, args, done), o => this.callRest(i, o, key, args, done));
   }
   callRest(i, o, key, args, done) {
+    const over = (this.c.general ?? this.c).nodes[i.id]?.over;
+    if (!over) return this.callOthers(i, o, key, args, done);
+    const b = this.temp('u64', this.em.conv(o, 'box'));
+    this.line(`if (LIKELY((${b} >> 43) == (${ARRAY_B} >> 43) && porf_arr_plain((u32)${b}))) {`);
+    this.callTarget(i, over.f, this.em.constV(undefined), { av: over.on, rep: 'box', code: b }, args.slice(0, takes('Array.prototype.' + key)), done);
+    this.line('} else {');
+    this.callOthers(i, { ...o, rep: 'box', code: b }, key, args, done);
+    this.line('}');
+  }
+  callOthers(i, o, key, args, done) {
     const general = () => this.genericMethod(i, o, key, args, done);
     if ((this.c.general ?? this.c).nodes[i.id]?.outside) return general();
     if (o.av.f & O || this.a.now?.general) {
@@ -2332,19 +2352,20 @@ export class Body {
         return;
       }
       case 'array': {
-        const c = this.av(i).o[0];
-        if (!isTyped(c)) return this.genericArray(i);
-        const g = this.layout.group(c.elem), rep = this.layout.repOf(g), n = i.a.length;
+        const c = this.av(i).o[0], n = i.a.length, spreads = i.uses.some(u => u.op === 'rt' && u.x.name === 'pushall' && u.a[0] === i);
+        if (spreads && !n) return this.assign(i, this.emptyArray(this.av(i), () => this.roomOf(i)));
+        if (!isTyped(c)) return this.genericArray(i, spreads ? `${n} + ${this.roomOf(i)}` : null);
+        const g = this.layout.group(c.elem), rep = this.layout.repOf(g);
         const values = i.a.map(x => x.x === HOLE && x.op === 'const' ? em.constV(undefined) : this.val(x));
         const fixed = v => this.layout.isConst(v.av) && !v.av.sym && (constOf(v.av) || isTyped(v.av.o[0]));
-        if (n && !c.stored && !c.resized && !c.rewritten && values.every(fixed)) {
+        if (n && !spreads && !c.stored && !c.resized && !c.rewritten && values.every(fixed)) {
           // elements that never change are shared
           const e = em.image.elements(values.map(v => em.image.valueOf(v.av)), rep);
           this.line(`v${i.id} = ALLOC(${c.size}); CID(v${i.id}) = ${c.cid}; LEN(v${i.id}) = ${n}; CAP(v${i.id}) = 0; ELS(v${i.id}) = IMG + ${e};`);
           this.initMore(c, 'v' + i.id);
           return;
         }
-        this.line(`v${i.id} = ${newArray(c, KIND[rep], n)};`);
+        this.line(`v${i.id} = ${spreads ? `arr_new(${c.cid}, ${c.size}, ${KIND[rep]}, ${n}, ${n} + ${this.roomOf(i)})` : newArray(c, KIND[rep], n)};`);
         this.initMore(c, 'v' + i.id);
         if (n >= 32 && values.every(fixed)) {
           const list = values.map(v => em.image.valueOf(v.av)), e = em.image.elements(list, rep);
@@ -2363,7 +2384,7 @@ export class Body {
       }
       case 'forinkeys': return this.forInKeys(i);
       case 'forinhas': return this.assign(i, this.forInHas(i));
-      case 'call': case 'callm': return this.folded.has(i) ? undefined : this.call(i);
+      case 'call': case 'callm': return this.folded.has(i) ? undefined : this.a.takesAll(this.v, i) ? this.arrayFrom(i) : this.call(i);
       case 'new': return this.construct(i);
       case 'catch': return this.assign(i, { av: this.av(i), rep: 'box', code: 'porf_pack(porf_exception)' });
     }
@@ -2375,9 +2396,9 @@ export class Body {
     if (rep === 'ti' && values.some(v => !this.whole(v.av))) this.line(`ELKIND(${e}) &= ~INTS;`);
   }
   initMore(c, obj) { if (c.more) this.line(`M(${this.em.struct(c.more)}, ${obj}, ${this.layout.group(c.more).off}) = JV_UNDEFINED_BITS;`); }
-  typedArray(c, values) {
-    const rep = this.em.rep(c.elem), n = values.length;
-    const a = this.temp('u32', `${newArray(c, KIND[rep], n)}`);
+  typedArray(c, values, room = null) {
+    const rep = this.em.rep(c.elem), n = values.length, made = newArray(c, KIND[rep], n);
+    const a = this.temp('u32', room ? `${room} > 4 ? arr_new(${c.cid}, ${c.size}, ${KIND[rep]}, 0, ${room}) : ${made}` : made);
     this.initMore(c, a);
     if (n) this.fill(c, a, values);
     return a;
@@ -2450,11 +2471,12 @@ export class Body {
       if (code !== 'v' + p.id) moves.push([ this.ctype(p), p, code ]);
     }
     const region = this.views.get(to), enter = region && region.header === to && !region.set.has(from) ? this.setViews(region, region.own) + ' ' : '';
-    const to_ = `${(enter ? region.twice : this.clean?.set.has(to)) ? 'La' : 'Lb'}${to.id}`;
-    if (!moves.length) return enter ? `{ ${enter}goto ${to_}; }` : `goto ${to_};`;
-    if (moves.length === 1) return `{ ${enter}v${moves[0][1].id} = ${moves[0][2]}; goto ${to_}; }`;
+    const some = enter && region.twice ? [ ...region.own.values() ].filter(x => x.m).map(x => `${x.m} == ${x.n}`).join(' && ') : '';
+    const go = `${some && `if (UNLIKELY(!(${some}))) goto Lb${to.id}; `}goto ${(enter ? region.twice : this.clean?.set.has(to)) ? 'La' : 'Lb'}${to.id};`;
+    if (!moves.length) return enter ? `{ ${enter}${go} }` : go;
+    if (moves.length === 1) return `{ ${enter}v${moves[0][1].id} = ${moves[0][2]}; ${go} }`;
     const early = new Set(moves.filter(([ , p ], n) => moves.some(([ , , c ], k) => k > n && c.includes('v' + p.id) && new RegExp(`\\bv${p.id}\\b`).test(c))));
-    return `{ ${enter}${moves.map(m => early.has(m) ? `${m[0]} p${m[1].id} = ${m[2]};` : `v${m[1].id} = ${m[2]};`).join(' ')}${[ ...early ].map(([ , p ]) => ` v${p.id} = p${p.id};`).join('')} goto ${to_}; }`;
+    return `{ ${enter}${moves.map(m => early.has(m) ? `${m[0]} p${m[1].id} = ${m[2]};` : `v${m[1].id} = ${m[2]};`).join(' ')}${[ ...early ].map(([ , p ]) => ` v${p.id} = p${p.id};`).join('')} ${go} }`;
   }
 
   label(b) {

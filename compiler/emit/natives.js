@@ -173,6 +173,13 @@ const table = {
     b.line(`if (${n}) { LEN(${a.code}) = ${n} - 1;${a.rep === 'i32' || a.rep === 'b' || a.rep === 'i64' ? '' : ` M(${G}, ${at}, 8) = ${b.em.conv(b.em.constV(undefined), a.rep)};`} }`);
     return { av, rep, code: v };
   },
+  'Array.prototype.shift': (b, i, t) => {
+    const a = arr(b, t), av = join(a.elem, UNDEF), rep = valueRep(av), n = b.temp('u32', `LEN(${a.code})`);
+    (b.em.main ?? b.em).shifts = true;
+    const v = b.temp(CTYPE[rep], `${n} ? ${b.em.conv({ av: a.elem, rep: a.rep, code: `M(${b.em.struct(a.slot)}, ELS(${a.code}), 8)` }, rep, av)} : ${b.em.conv(b.em.constV(undefined), rep, av)}`);
+    b.line(`if (${n}) arr_shift(${a.code}, ${a.kind});`);
+    return { av, rep, code: v };
+  },
   'Array.prototype.slice': (b, i, t, args) => {
     const a = arr(b, t), c = b.av(i).o[0];
     if (!isTyped(c) || c.cid === undefined) none();
