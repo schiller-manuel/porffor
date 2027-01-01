@@ -2,7 +2,7 @@
 import { litOf, NoClone, WRAPPED, SOME } from '../analyze/index.js';
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst } from './ops.js';
-import { ELEMENTS, C_TYPES, buffers, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolName, toNumber, withFlags, objOf, LENGTH, NUMBER, isStatic, mayTrue, mayFalse } from '../analyze/value.js';
+import { ELEMENTS, C_TYPES, buffers, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolName, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, isStatic, mayTrue, mayFalse } from '../analyze/value.js';
 import { valueRep, slotRep, SIZE, CTYPE } from './layout.js';
 import specialize, { intish } from '../analyze/specialize.js';
 import { TYPES } from '../types.js';
@@ -416,7 +416,7 @@ export class Emitter {
   }
   library(c, { params, ret, type }, f) {
     let n = 0;
-    const list = params.map(([ name, type ]) => ({ name, type, kind: name === '#this' ? 'this' : name === '#newtarget' ? 'newt' : name === '#allargs' ? 'all' : 'arg', n: /^#(this|newtarget|allargs)$/.test(name) ? -1 : n++, code: name[0] === '#' ? 't' + name.slice(1) : 'v_' + name }));
+    const list = params.map(([ name, type ]) => ({ name, type, kind: name === '#this' ? 'this' : name === '#newtarget' ? 'newt' : name === '#argc' ? 'argc' : 'arg', n: /^#(this|newtarget|argc)$/.test(name) ? -1 : n++, code: name[0] === '#' ? 't' + name.slice(1) : 'v_' + name }));
     c.sig = { library: true, generic: true, params: list, ret, type, f };
     this.signed(c);
     const b = new Body(this, c, c, null);
@@ -2160,13 +2160,18 @@ export class Body {
   primitive(i, v, hint) {
     if (!v.av.o.length && !(v.av.f & O)) return v;
     let av = withFlags(v.av, ~O, []);
-    if (v.av.f & O || v.av.o.some(o => !isTyped(o))) av = join(av, new AV(S | NUM | NZ | NIL | BOOL | BIG | SYM, -Infinity, Infinity));
+    if (v.av.f & O || v.av.o.some(o => !isTyped(o) && !this.a.isTime(o, hint))) av = join(av, new AV(S | NUM | NZ | NIL | BOOL | BIG | SYM, -Infinity, Infinity));
       else for (const o of v.av.o) av = join(av, this.a.toPrim(this.v, i, o, hint));
     const rep = valueRep(av), t = 'x' + this.temps++;
     if (rep === 'x') { this.toPrimitive(i, v, hint, () => {}); return { av, rep, code: '0' }; }
     this.line(`${CTYPE[rep]} ${t};`);
     this.toPrimitive(i, v, hint, v => this.line(`${t} = ${this.em.conv(v, rep, av)};`));
     return { av, rep, code: t };
+  }
+  dates() { this.link.include('__Porffor_date_read'); }
+  timeOf(v) {
+    this.dates();
+    return this.temp('double', `*(f64*)P(${this.em.conv(v, 'box')}, 0)`);
   }
   toPrimitive(i, v, hint, done) {
     if (!v.av.o.length && !(v.av.f & O)) return done(v);
@@ -2183,7 +2188,15 @@ export class Body {
       this.line(this.throwText('TypeError', 'Cannot convert object to primitive value'));
     }), v => {
       if (!v.av.o.length && !(v.av.f & O)) return done(v);
-      this.genericPrimitive(i, v, hint, done);
+      if (v.av.f & O || !v.av.o.every(o => a.isTime(o, hint))) return this.genericPrimitive(i, v, hint, done);
+      const x = { av: v.av, rep: 'box', code: this.temp('u64', this.em.conv(v, 'box')) };
+      if (v.av.f) {
+        this.line(`if (!ISOBJECT(${x.code})) {`);
+        done({ ...x, av: withFlags(v.av, -1, []) });
+        this.line('} else {');
+      }
+      done({ av: TIME, rep: 'f64', code: this.timeOf(x) });
+      if (v.av.f) this.line('}');
     });
   }
 

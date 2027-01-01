@@ -1,5 +1,5 @@
-import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, LENGTH, join, constOf, isBot, isTyped, int, withFlags, objOf } from '../analyze/value.js';
-import { hintOf, turns, regexOf } from '../analyze/natives.js';
+import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, LENGTH, TIME, join, constOf, isBot, isTyped, int, withFlags, objOf } from '../analyze/value.js';
+import { hintOf, turns, regexOf, isDate } from '../analyze/natives.js';
 import { valueRep, SIZE, CTYPE } from './layout.js';
 import { KIND } from './index.js';
 import { textOf } from './regex.js';
@@ -504,11 +504,34 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
     return t;
   });
 }
+// dates, see DATE_RUNTIME in render.js
+for (const x of [ 'getTime', 'valueOf', 'getFullYear', 'getMonth', 'getDate', 'getDay', 'getHours', 'getMinutes', 'getSeconds', 'getMilliseconds' ]) for (const utc of [ '', 'UTC' ]) {
+  table['Date.prototype.' + x.replace('get', 'get' + utc)] = (b, i, d) => {
+    if (!isDate(d.av)) none();
+    const t = b.timeOf(d);
+    return dbl(x === 'getTime' || x === 'valueOf' ? t : `porf_${x.replace('get', 'get_').toLowerCase()}(${t}, ${+!utc})`, b.full(i));
+  };
+}
+const made = (b, args) => {
+  if (!args.length || args.some(x => x.av.o.length || x.av.f & (O | BIG | SYM | ARGS))) none();
+  b.dates();
+  return `porf_make_date(${[ 0, 0, 1, 0, 0, 0, 0 ].map((x, k) => args[k] ? b.f64(args[k]) : x).join(', ')})`;
+};
+table['Date.UTC'] = (b, i, t, args) => dbl(`porf_time_clip(${made(b, args)})`, TIME);
+table.Date = (b, i, t, args, isNew) => {
+  const x = args[0], date = t => { b.link.uses(TYPES.date); return box(b.av(i), `porf_date_new(${t})`); };
+  if (!isNew) none();
+  if (args.length > 1) return date(`porf_time_clip(porf_utc_time(${made(b, args)}))`);
+  if (x && isDate(x.av)) return date(b.timeOf(x));
+  if (x && (x.av.o.length || x.av.f & ~(NUM | NZ | T | F | NIL) && x.av.f & ~S)) none();
+  b.dates();
+  return date(!x ? 'porf_date_now()' : x.av.f === S ? b.f64(b.builtin('__Date_parse', [ x ], TIME)) : `porf_time_clip(${b.f64(x)})`);
+};
 for (const [ x, f ] of [ [ 'String.prototype.toString', S ], [ 'String.prototype.valueOf', S ], [ 'Number.prototype.valueOf', I | D | NAN | NZ ], [ 'Boolean.prototype.valueOf', T | F ] ]) table[x] = (b, i, t) => t.av.o.length || t.av.f & ~f ? none() : t;
 for (const x of [ 'error', 'warn', 'info', 'debug' ]) table['console.' + x] = table['console.log'];
 
 export const emitNative = (b, i, name, thisv, args, isNew) => {
-  const f = b.isGeneral(i) && !b.converting || name.startsWith('String.prototype.') && b.odd(thisv) || isNew && !/^(Array|Object)$/.test(name) ? null : table[name];
+  const f = b.isGeneral(i) && !b.converting || name.startsWith('String.prototype.') && b.odd(thisv) || isNew && !/^(Array|Object|Date)$/.test(name) ? null : table[name];
   const mapped = f ? args.map((x, k) => (x.av.o.length || x.av.f & O) && hintOf(name, k) ? b.primitive(i, x, hintOf(name, k)) : x) : args;
   if (mapped.some(x => isBot(x.av))) { b.line('__builtin_unreachable();'); return b.em.constV(undefined); }
   if (f) {

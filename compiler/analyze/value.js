@@ -35,6 +35,8 @@ export const NUMBER = new AV(I | D | NAN | NZ, -Infinity, Infinity);
 export const int = (lo, hi) => new AV(I, lo, hi);
 export const INT32 = int(-(2 ** 31), 2 ** 31 - 1), UINT32 = int(0, 2 ** 32 - 1), LENGTH = int(0, 2 ** 30);
 export const strings = list => list.length > 32 ? textOf(list.reduce((r, x) => r & textFacts(x), ALL_FACTS)) : new AV(S, 0, 0, [ ...new Set(list) ].sort());
+// of a date
+export const TIME = new AV(I | NAN, -8.64e15, 8.64e15);
 // made with >>> 0
 export const unsigned = av => av.hi > 2 ** 31 - 1 && av.hi <= 2 ** 32 - 1 && av.lo >= -(2 ** 31);
 

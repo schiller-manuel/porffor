@@ -371,7 +371,7 @@ ${cases}  }
     for (const [ p ] of sig.params) switch (p) {
       case '#newtarget': list.push(target ? this.raw(target) : undef); break;
       case '#this': list.push(target ? piece(C.jsval, 'porf_unpack(NULL_B)') : self ? self : this.em.constV(undefined)); break;
-      case '#allargs': list.push(this.arrayOf(args.map(v => ({ type: 'Value', v })), false)); break;
+      case '#argc': list.push(num32(args.length)); break;
       case '#rest': list.push(this.arrayOf(args.slice(n).map(v => ({ type: 'Value', v })))); break;
       default: list.push(args[n++] ?? this.em.constV(undefined));
     }

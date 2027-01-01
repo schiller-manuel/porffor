@@ -846,7 +846,7 @@ const T$toTemporalTimeZoneIdentifier = x => {
   if (typeof x !== 'string') throw new TypeError('time zone must be a string');
   const r = T$parseTemporalTimeZoneString(x);
   if (r.offsetMinutes !== undefined) return T$formatOffsetMinutes(r.offsetMinutes);
-  const named = T$tzLookup(T$asciiLower(r.name));
+  const named = T$tzLookup(r.name);
   if (named === undefined) throw new RangeError('unknown time zone: ' + x);
   return named;
 };
@@ -862,9 +862,9 @@ const T$timeZoneEquals = (a, b) => {
   if (a === b) return true;
   const ao = T$isOffsetTimeZone(a), bo = T$isOffsetTimeZone(b);
   if (ao || bo) return ao && bo && T$offsetTimeZoneNs(a) === T$offsetTimeZoneNs(b);
-  return T$tzPrimary(a) === T$tzPrimary(b);
+  return T$tzEntry(a).group === T$tzEntry(b).group;
 };
-const T$isUTCZone = tz => T$tzPrimary(tz) === 'UTC';
+const T$isUTCZone = tz => T$tzEntry(tz).group === -1;
 const T$getOffsetNs = (tz, en) => {
   if (T$isOffsetTimeZone(tz)) return T$offsetTimeZoneNs(tz);
   if (T$isUTCZone(tz)) return 0;
@@ -3571,7 +3571,7 @@ const T$ZonedDateTime = class ZonedDateTime {
     let tz;
     if (p.offsetMinutes !== undefined) tz = T$formatOffsetMinutes(p.offsetMinutes);
     else {
-      tz = T$tzLookup(T$asciiLower(p.name));
+      tz = T$tzLookup(p.name);
       if (tz === undefined) throw new RangeError('unknown time zone: ' + timeZone);
     }
     const cal = T$checkCalendarArg(calendar);

@@ -68,7 +68,12 @@ export const __Porffor_add = (a: any, b: any): any => {
   return a + b;
 };
 
-export const __ecma262_ToPrimitive_Number = (input: any): any => __ecma262_ToPrimitive(input, 'number');
+export const __ecma262_ToPrimitive_Number = (input: any): any => {
+  if (Porffor.comptime.flag`hasType.date`) if (Porffor.comptime.flag`plainDates`) {
+    if (Porffor.type(input) == Porffor.TYPES.date) if (__Porffor_object_hasUnderlying(input) == 0) return Porffor.IR.loadF64(input, 0);
+  }
+  return __ecma262_ToPrimitive(input, 'number');
+};
 
 export const __ecma262_ToPrimitive_String = (input: any): any => __ecma262_ToPrimitive(input, 'string');
 

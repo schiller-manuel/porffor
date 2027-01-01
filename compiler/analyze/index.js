@@ -3,10 +3,11 @@
 import { HObj, HOLE, FLAGS, Moment } from './interp.js';
 import build, { TDZ as UNSET, reaching, tries } from './build.js';
 import * as V from './value.js';
-import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, NIL, ANY, OBJECT, PRIMITIVE, UNDEF, NULL, STRING, BOOLEAN, LENGTH, join, objOf, constAV, constOf, isBot, isPrivate, isSymbolName, symbolName } from './value.js';
+import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, NIL, ANY, OBJECT, PRIMITIVE, UNDEF, NULL, STRING, BOOLEAN, LENGTH, TIME, join, objOf, constAV, constOf, isBot, isPrivate, isSymbolName, symbolName } from './value.js';
 import { nativeCall, generalCall, SPREADS, PRINTS } from './natives.js';
 import { COLLECTIONS, covers, looks, instance, binds, binder } from './inline.js';
 import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, taken } from './effects.js';
+import { gives, resultOf } from './returns.js';
 import { ERRORS } from '../library/names.js';
 import { canMatch } from '../emit/regex.js';
 import { SHARED, strings } from '../syntax/scope.js';
@@ -383,8 +384,8 @@ export class Analysis {
     this.defined = new Set();
     this.texts = root.texts ??= strings(root.node);
     this.renames = false; // functions are stored under names only known at runtime
-    this.reached = false; // see checkIterators
-    this.walkers = new Set(); // instructions that count on plainIterators
+    this.reached = false; // see checkTouched
+    this.walkers = new Set(); // instructions that count on untouched
     this.fnNames = new Slot('fn[name]'); // some function nothing is known of got another name or length
     this.methodUsers = new Map();
     for (const keys of it.touched.values()) for (const k of keys) this.defined.add(k);
@@ -1008,21 +1009,31 @@ export class Analysis {
     this.renames = true;
     for (const [ name, l ] of this.methodUsers) if (this.texts.has(name)) for (const n of l) this.push(n);
   }
-  // nothing of the program is called by the language's iterators
-  plainIterators() {
+  // whether what the language's own things inherit from is only changed where that is seen
+  untouched() {
     if (this.ownLibrary || this.reached) return false; // the library is for all programs
     if (this.now) this.walkers.add(this.now);
+    else if (this.frozen && !this.walkers.size) { this.walkers.add(null); this.reached = this.asksAbove(); }
+    return !this.reached;
+  }
+  // nothing of the program is called by the language's iterators
+  plainIterators() {
+    if (!this.untouched()) return false;
     const r = this.lookup(this.clsOf(this.realm.ObjectPrototype), 'return');
     return !(r.f & O) && !r.o.length;
   }
-  // only a program that asks for what unknown things inherit from can change what the language's iterators do
-  checkIterators() {
+  // only a program that asks for what unknown things inherit from can do that
+  checkTouched() {
     if (!this.walkers.size || this.reached) return;
     this.now = null;
-    this.reached = [ 'Object', 'Reflect' ].some(x => this.byObj.get(this.realm.functions.get(x + '.getPrototypeOf'))?.leaked);
-    for (const c of new Set(this.clones.values())) for (const i of c.ssa.asks ??= c.ssa.instrs.filter(i => i.op === 'call' || i.op === 'callm' || i.op === 'getprop' && ABOVE.has(i.x) || i.op === 'global' && ABOVE.has(i.x.name ?? i.x)))
-      if (!this.reached && c.reach[i.b.id] && this.reaches(c, i)) this.reached = true;
+    this.reached = this.asksAbove();
     if (this.reached) for (const n of this.walkers) this.push(n);
+  }
+  asksAbove() {
+    if ([ 'Object', 'Reflect' ].some(x => this.byObj.get(this.realm.functions.get(x + '.getPrototypeOf'))?.leaked)) return true;
+    for (const c of new Set(this.clones.values())) for (const i of c.ssa.asks ??= c.ssa.instrs.filter(i => i.op === 'call' || i.op === 'callm' || i.op === 'getprop' && ABOVE.has(i.x) || i.op === 'global' && ABOVE.has(i.x.name ?? i.x)))
+      if (c.reach[i.b.id] && this.reaches(c, i)) return true;
+    return false;
   }
   reaches(c, i) {
     const above = f => f.o.some(x => GET_PROTOTYPE.test(x.native)), known = (c.vals[i.id].f & O) === 0;
@@ -1032,7 +1043,7 @@ export class Analysis {
     if (i.op === 'call') return above(o) && !known && this.changes(c, i) || given && (o.f !== 0 || o.o.some(x => x.kind !== 'func'));
     return given || above(o) || !known && (o.f & O && i.x.key === 'getPrototypeOf' || o.o.some(x => i.x.key !== '__proto__' && above(this.lookup(x, i.x.key)))) && this.changes(c, i);
   }
-  // whether p could get other methods for iterating, or go where that isn't seen
+  // whether p could get other methods for iterating and becoming a number, or go where that isn't seen
   changes(c, p, seen = new Set()) {
     const n = this.node(c, p);
     if (seen.has(n)) return false;
@@ -1043,9 +1054,10 @@ export class Analysis {
       const at = u.a.lastIndexOf(p), o = c.vals[u.a[0].id];
       switch (u.op) {
         case 'phi': case 'refine': case 'tdz': return this.changes(c, u, seen);
-        case 'bin': case 'un': case 'br': case 'typeof': case 'instanceof': case 'in': case 'getprop': case 'getelem': return false;
+        case 'bin': case 'un': case 'br': case 'typeof': case 'instanceof': case 'in': case 'getelem': return false;
+        case 'getprop': return u.x === 'prototype' && this.changes(c, u, seen);
         case 'setvar': case 'setmem': return [ ...new Set(this.clones.values()) ].some(d => d.ssa.instrs.some(x => (x.op === 'getvar' || x.op === 'getmem') && x.x === u.x && d.reach[x.b.id] && this.changes(d, x, seen)));
-        case 'setprop': return at > 0 || u.x === 'next' || u.x === 'return' || u.x === this.ITERATOR;
+        case 'setprop': return at > 0 || [ 'next', 'return', this.ITERATOR, 'valueOf', this.TO_PRIMITIVE ].includes(u.x);
         case 'rt': return u.x.name !== 'setproto';
         case 'call': return !looks(o, at - 2);
         case 'callm': return at === 0 ? /^__define/.test(u.x.key) : !looks(u.x.key === 'call' ? o : o.o.reduce((r, x) => join(r, this.lookup(x, u.x.key)), V.withFlags(o, -1, [])), at - 1);
@@ -1510,7 +1522,7 @@ export class Analysis {
       this.run();
       const n = this.loosenings;
       this.checkLayouts();
-      this.checkIterators();
+      this.checkTouched();
       this.checkUnsets();
       if (!this.work.length && n === this.loosenings) return;
     }
@@ -3282,7 +3294,7 @@ export class Analysis {
         this.unknown();
         return objOf(x);
       }
-      for (const x of v) this.escape(x); this.unknown(); return ANY;
+      for (const x of v) this.escape(x); this.unknown(); return gives(this, i, resultOf(this, i.x.callee.name ?? '') ?? null, UNDEF, v);
       case 'tokey': {
         const k = constOf(v[0]);
         if (v[0].sym) return v[0];
@@ -3398,7 +3410,22 @@ export class Analysis {
   }
   nodeOf(i) { return i.node ??= { start: i.id }; }
 
+  // whether a date's number is its time: nothing was put in the way
+  isTime(o, hint) {
+    return hint === 'number' && o.kind === 'host' && o.type === 'Date' && this.contains(o, this.TO_PRIMITIVE) === true && (!o.leaked || isBot(this.strewnAs('valueOf'))) && this.keepsTime(o);
+  }
+  // the same for all dates without anything of their own, also where nothing else is known of them
+  plainDates() {
+    const p = this.clsOf(this.realm.DatePrototype);
+    return !p.anyName && this.keepsTime(p);
+  }
+  keepsTime(o) {
+    const f = this.lookup(o, 'valueOf'), p = this.clsOf(this.realm.DatePrototype), all = [ p, this.clsOf(this.realm.globals.get('Date')) ];
+    all.forEach(x => this.asking(x));
+    return !f.f && f.o.length === 1 && f.o[0].native === 'Date.prototype.valueOf' && !this.field(p, this.TO_PRIMITIVE).exists && !all.some(x => x.leaked) && this.untouched();
+  }
   toPrim(c, i, o, hint) {
+    if (this.isTime(o, hint)) return TIME;
     if (o.loose && !o.realm) return this.primOf(o);
     if (o.kind === 'native') return STRING;
     this.converted.add(o);

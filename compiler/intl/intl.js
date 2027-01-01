@@ -840,18 +840,17 @@ const I$likelyLocale = (s, minimize) => {
 };
 
 const I$zoneData = I$lazy(() => {
-  const names = [], lower = I$objCreate(null), region = I$objCreate(null);
+  const names = [], region = I$objCreate(null);
   const groups = I$splitStr('Africa>Abidjan=CI,Accra=GH,Addis_Ababa=ET,Algiers=DZ,Asmara,Asmera=ER,Bamako=ML,Bangui=CF,Banjul=GM,Bissau=GW,Blantyre=MW,Brazzaville=CG,Bujumbura=BI,Cairo=EG,Casablanca=MA,Ceuta=ES,Conakry=GN,Dakar=SN,Dar_es_Salaam=TZ,Djibouti=DJ,Douala=CM,El_Aaiun=EH,Freetown=SL,Gaborone=BW,Harare=ZW,Johannesburg=ZA,Juba=SS,Kampala=UG,Khartoum=SD,Kigali=RW,Kinshasa=ZR,Lagos=NG,Libreville=GA,Lome=TG,Luanda=AO,Lubumbashi=ZR,Lusaka=ZM,Malabo=GQ,Maputo=MZ,Maseru=LS,Mbabane=SZ,Mogadishu=SO,Monrovia=LR,Nairobi=KE,Ndjamena=TD,Niamey=NE,Nouakchott=MR,Ouagadougou=HV,Porto-Novo=DY,Sao_Tome=ST,Timbuktu,Tripoli=LY,Tunis=TN,Windhoek=NA|America>Adak=US,Anchorage=US,Anguilla=AI,Antigua=AG,Araguaina=BR,Aruba=AW,Asuncion=PY,Atikokan,Atka,Bahia=BR,Bahia_Banderas=MX,Barbados=BB,Belem=BR,Belize=BZ,Blanc-Sablon=CA,Boa_Vista=BR,Bogota=CO,Boise=US,Buenos_Aires=AR,Cambridge_Bay=CA,Campo_Grande=BR,Cancun=MX,Caracas=VE,Catamarca=AR,Cayenne=GF,Cayman=KY,Chicago=US,Chihuahua=MX,Ciudad_Juarez=MX,Coral_Harbour=CA,Cordoba=AR,Costa_Rica=CR,Coyhaique=CL,Creston=CA,Cuiaba=BR,Curacao=CW,Danmarkshavn=GL,Dawson=CA,Dawson_Creek=CA,Denver=US,Detroit=US,Dominica=DM,Edmonton=CA,Eirunepe=BR,El_Salvador=SV,Ensenada,Fort_Nelson=CA,Fort_Wayne,Fortaleza=BR,Glace_Bay=CA,Godthab=GL,Goose_Bay=CA,Grand_Turk=TC,Grenada=GD,Guadeloupe=GP,Guatemala=GT,Guayaquil=EC,Guyana=GY,Halifax=CA,Havana=CU,Hermosillo=MX,Indianapolis=US,Inuvik=CA,Iqaluit=CA,Jamaica=JM,Jujuy=AR,Juneau=US,Knox_IN,Kralendijk=BQ,La_Paz=BO,Lima=PE,Los_Angeles=US,Louisville=US,Lower_Princes=SX,Maceio=BR,Managua=NI,Manaus=BR,Marigot=MF,Martinique=MQ,Matamoros=MX,Mazatlan=MX,Mendoza=AR,Menominee=US,Merida=MX,Metlakatla=US,Mexico_City=MX,Miquelon=PM,Moncton=CA,Monterrey=MX,Montevideo=UY,Montreal,Montserrat=MS,Nassau=BS,New_York=US,Nipigon,Nome=US,Noronha=BR,Nuuk,Ojinaga=MX,Panama=PZ,Pangnirtung,Paramaribo=SR,Phoenix=US,Port-au-Prince=HT,Port_of_Spain=TT,Porto_Acre,Porto_Velho=BR,Puerto_Rico=PR,Punta_Arenas=CL,Rainy_River,Rankin_Inlet=CA,Recife=BR,Regina=CA,Resolute=CA,Rio_Branco=BR,Rosario,Santa_Isabel,Santarem=BR,Santiago=CL,Santo_Domingo=DO,Sao_Paulo=BR,Scoresbysund=GL,Shiprock,Sitka=US,St_Barthelemy=BL,St_Johns=CA,St_Kitts=KN,St_Lucia=LC,St_Thomas=VI,St_Vincent=VC,Swift_Current=CA,Tegucigalpa=HN,Thule=GL,Thunder_Bay,Tijuana=MX,Toronto=CA,Tortola=VG,Vancouver=CA,Virgin,Whitehorse=CA,Winnipeg=CA,Yakutat=US,Yellowknife|America/Argentina>Buenos_Aires,Catamarca,ComodRivadavia,Cordoba,Jujuy,La_Rioja=AR,Mendoza,Rio_Gallegos=AR,Salta=AR,San_Juan=AR,San_Luis=AR,Tucuman=AR,Ushuaia=AR|America/Indiana>Indianapolis,Knox=US,Marengo=US,Petersburg=US,Tell_City=US,Vevay=US,Vincennes=US,Winamac=US|America/Kentucky>Louisville,Monticello=US|America/North_Dakota>Beulah=US,Center=US,New_Salem=US|Antarctica>Casey=NQ,Davis=NQ,DumontDUrville=NQ,Macquarie=AU,Mawson=NQ,McMurdo=NQ,Palmer=NQ,Rothera=NQ,South_Pole,Syowa=NQ,Troll=NQ,Vostok=NQ|Arctic>Longyearbyen=SJ|Asia>Aden=YE,Almaty=KZ,Amman=JO,Anadyr=SU,Aqtau=KZ,Aqtobe=KZ,Ashgabat=TM,Ashkhabad,Atyrau=KZ,Baghdad=IQ,Bahrain=BH,Baku=AZ,Bangkok=TH,Barnaul=SU,Beirut=LB,Bishkek=KG,Brunei=BN,Calcutta=IN,Chita=SU,Choibalsan,Chongqing,Chungking,Colombo=LK,Dacca,Damascus=SY,Dhaka=BD,Dili=TP,Dubai=AE,Dushanbe=TJ,Famagusta=CY,Gaza=PS,Harbin,Hebron=PS,Ho_Chi_Minh,Hong_Kong=HK,Hovd=MN,Irkutsk=SU,Istanbul,Jakarta=ID,Jayapura=ID,Jerusalem=IL,Kabul=AF,Kamchatka=SU,Karachi=PK,Kashgar,Kathmandu,Katmandu=NP,Khandyga=SU,Kolkata,Krasnoyarsk=SU,Kuala_Lumpur=MY,Kuching=MY,Kuwait=KW,Macao,Macau=MO,Magadan=SU,Makassar=ID,Manila=PH,Muscat=OM,Nicosia=CY,Novokuznetsk=SU,Novosibirsk=SU,Omsk=SU,Oral=KZ,Phnom_Penh=KH,Pontianak=ID,Pyongyang=KP,Qatar=QA,Qostanay=KZ,Qyzylorda=KZ,Rangoon=MM,Riyadh=SA,Saigon=VN,Sakhalin=SU,Samarkand=UZ,Seoul=KR,Shanghai=CN,Singapore=SG,Srednekolymsk=SU,Taipei=TW,Tashkent=UZ,Tbilisi=GE,Tehran=IR,Tel_Aviv,Thimbu,Thimphu=BT,Tokyo=JP,Tomsk=SU,Ujung_Pandang,Ulaanbaatar=MN,Ulan_Bator,Urumqi=CN,Ust-Nera=SU,Vientiane=LA,Vladivostok=SU,Yakutsk=SU,Yangon,Yekaterinburg=SU,Yerevan=AM|Atlantic>Azores=PT,Bermuda=BM,Canary=ES,Cape_Verde=CV,Faeroe=FO,Faroe,Jan_Mayen,Madeira=PT,Reykjavik=IS,South_Georgia=GS,St_Helena=SH,Stanley=FK|Australia>ACT,Adelaide=AU,Brisbane=AU,Broken_Hill=AU,Canberra,Currie,Darwin=AU,Eucla=AU,Hobart=AU,LHI,Lindeman=AU,Lord_Howe=AU,Melbourne=AU,NSW,North,Perth=AU,Queensland,South,Sydney=AU,Tasmania,Victoria,West,Yancowinna|Brazil>Acre,DeNoronha,East,West|>CET,CST6CDT,Cuba,EET,EST,EST5EDT,Egypt,Eire,GB,GB-Eire,GMT,GMT+0,GMT-0,GMT0,Greenwich,HST,Hongkong,Iceland,Iran,Israel,Jamaica,Japan,Kwajalein,Libya,MET,MST,MST7MDT,NZ,NZ-CHAT,Navajo,PRC,PST8PDT,Poland,Portugal,ROC,ROK,Singapore,Turkey,UCT,UTC,Universal,W-SU,WET,Zulu|Canada>Atlantic,Central,Eastern,Mountain,Newfoundland,Pacific,Saskatchewan,Yukon|Chile>Continental,EasterIsland|Etc>GMT,GMT+0,GMT+1,GMT+10,GMT+11,GMT+12,GMT+2,GMT+3,GMT+4,GMT+5,GMT+6,GMT+7,GMT+8,GMT+9,GMT-0,GMT-1,GMT-10,GMT-11,GMT-12,GMT-13,GMT-14,GMT-2,GMT-3,GMT-4,GMT-5,GMT-6,GMT-7,GMT-8,GMT-9,GMT0,Greenwich,UCT,UTC,Universal,Zulu|Europe>Amsterdam=NL,Andorra=AD,Astrakhan=SU,Athens=GR,Belfast,Belgrade=YU,Berlin=DE,Bratislava=SK,Brussels=BE,Bucharest=RO,Budapest=HU,Busingen=DE,Chisinau=MD,Copenhagen=DK,Dublin=IE,Gibraltar=GI,Guernsey=GG,Helsinki=FI,Isle_of_Man=IM,Istanbul=TR,Jersey=JE,Kaliningrad=SU,Kiev=UA,Kirov=SU,Kyiv,Lisbon=PT,Ljubljana=SI,London=UK,Luxembourg=LU,Madrid=ES,Malta=MT,Mariehamn=AX,Minsk=BY,Monaco=MC,Moscow=SU,Nicosia,Oslo=NO,Paris=FX,Podgorica=ME,Prague=CZ,Riga=LV,Rome=IT,Samara=SU,San_Marino=SM,Sarajevo=BA,Saratov=SU,Simferopol=UA,Skopje=MK,Sofia=BG,Stockholm=SE,Tallinn=EE,Tirane=AL,Tiraspol,Ulyanovsk=SU,Uzhgorod,Vaduz=LI,Vatican=VA,Vienna=AT,Vilnius=LT,Volgograd=SU,Warsaw=PL,Zagreb=HR,Zaporozhye,Zurich=CH|Indian>Antananarivo=MG,Chagos=IO,Christmas=CX,Cocos=CC,Comoro=KM,Kerguelen=TF,Mahe=SC,Maldives=MV,Mauritius=MU,Mayotte=YT,Reunion=RE|Mexico>BajaNorte,BajaSur,General|Pacific>Apia=WS,Auckland=NZ,Bougainville=PG,Chatham=NZ,Chuuk,Easter=CL,Efate=VU,Enderbury=KI,Fakaofo=TK,Fiji=FJ,Funafuti=TV,Galapagos=EC,Gambier=PF,Guadalcanal=SB,Guam=GU,Honolulu=US,Johnston,Kanton,Kiritimati=KI,Kosrae=PC,Kwajalein=MH,Majuro=MH,Marquesas=PF,Midway=WK,Nauru=NR,Niue=NU,Norfolk=NF,Noumea=NC,Pago_Pago=AS,Palau=PW,Pitcairn=PN,Pohnpei,Ponape=PC,Port_Moresby=PG,Rarotonga=CK,Saipan=MP,Samoa,Tahiti=PF,Tarawa=KI,Tongatapu=TO,Truk=PC,Wake=WK,Wallis=WF,Yap|US>Alaska,Aleutian,Arizona,Central,East-Indiana,Eastern,Hawaii,Indiana-Starke,Michigan,Mountain,Pacific,Samoa', '|');
   for (let i = 0; i < groups.length; i++) {
     const g = groups[i], j = g.indexOf('>'), area = g.slice(0, j), list = I$splitStr(g.slice(j + 1), ',');
     for (let k = 0; k < list.length; k++) {
       const e = list[k], eq = e.indexOf('='), name = (area ? area + '/' : '') + (eq === -1 ? e : e.slice(0, eq));
       I$push(names, name);
-      lower[I$asciiLower(name)] = name;
       if (eq !== -1) region[name] = e.slice(eq + 1);
     }
   }
-  return { names, lower, region };
+  return { names, region };
 });
 const I$timeZonesForRegion = r => {
   const d = I$zoneData(), out = [];
@@ -2269,23 +2268,23 @@ const I$resolveTimeZone = I$memo(tz => {
     if (m === null || m === undefined || tz[0] === '\u2212') throw new RangeError('Invalid time zone specified: ' + tz);
     return { id: I$formatOffsetId(m), offset: m };
   }
-  const lower = I$asciiLower(tz);
-  const name = lower === null ? undefined : I$zoneData().lower[lower];
-  if (name === undefined) throw new RangeError('Invalid time zone specified: ' + tz);
+  const name = T$tzLookup(tz);
+  if (name === undefined || name === 'Factory') throw new RangeError('Invalid time zone specified: ' + tz);
   return { id: name, offset: null };
 });
+// in seconds
 const I$zoneOffset = (o, t) => {
-  if (o.tzOffset !== null) return o.tzOffset;
-  if (o.timeZone === 'UTC') return 0;
-  const z = T$tzZone(o.timeZone);
-  return z === null ? 0 : T$tzOffsetSec(z, Math.floor(t / 1000)) / 60;
+  if (o.tzOffset !== null) return o.tzOffset * 60;
+  if (o.timeZone === T$systemZone() && T$SYSTEM_LOCAL) return __Porffor_date_zoneOffset(t);
+  const zone = T$tzZone(o.timeZone);
+  return zone === null ? 0 : T$tzOffsetSec(zone, Math.floor(t / 1000));
 };
 const I$newDtfSlots = () => ({
   locale: '', dataLocale: '', calendar: '', numberingSystem: '', timeZone: '', tzOffset: 0, hourCycle: undefined,
   weekday: undefined, era: undefined, year: undefined, month: undefined, day: undefined, dayPeriod: undefined, hour: undefined,
   minute: undefined, second: undefined, fractionalSecondDigits: undefined, timeZoneName: undefined, dateStyle: undefined, timeStyle: undefined,
   boundFormat: undefined, hc: undefined, explicit: undefined,
-  components: undefined, names: undefined // worked out by the first date
+  components: undefined, names: undefined, plan: undefined, zoneName: undefined, zoneSeparator: '' // worked out by the first date
 });
 // mimics the en best fit patterns
 const I$bestFitComponents = (fmt, hc) => {
@@ -2396,8 +2395,8 @@ const I$toDateValue = date => {
   if (x !== x) throw new RangeError('Invalid time value');
   return x;
 };
-const I$dateFields = (t, offsetMin) => {
-  t += offsetMin * 60000;
+const I$dateFields = (t, offset) => {
+  t += offset * 1000;
   const days = Math.floor(t / 86400000), ms = t - days * 86400000;
   const z = days + 719468, era = Math.floor(z / 146097), doe = z - era * 146097;
   const yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
@@ -2627,7 +2626,7 @@ const I$NAMED_ZONES = I$table('America/New_York=E,America/Detroit=E,America/Indi
   'America/Denver=M,America/Boise=M,America/Phoenix=M,America/Edmonton=M,America/Los_Angeles=P,America/Vancouver=P,America/Anchorage=AK,America/Juneau=AK,Pacific/Honolulu=H', ',', '=');
 const I$ZONE_NAMES = { E: [ 'Eastern', -300 ], C: [ 'Central', -360 ], M: [ 'Mountain', -420 ], P: [ 'Pacific', -480 ], AK: [ 'Alaska', -540 ], H: [ 'Hawaii-Aleutian', -600 ] };
 const I$tzName = (o, style, off) => {
-  const code = I$NAMED_ZONES[o.timeZone], ahead = code === undefined ? -1 : off - I$ZONE_NAMES[code][1];
+  const code = I$NAMED_ZONES[o.timeZone], ahead = code === undefined ? -1 : off / 60 - I$ZONE_NAMES[code][1];
   if ((ahead === 0 || ahead === 60) && style.slice(-6) !== 'Offset' && (o.dataLocale === 'en' || o.dataLocale === 'en-US' || o.dataLocale === 'en-CA')) {
     // arizona and hawaii have no daylight time
     const name = I$ZONE_NAMES[code], fixed = o.timeZone === 'America/Phoenix' || code === 'H';
@@ -2640,9 +2639,10 @@ const I$tzName = (o, style, off) => {
     if (style === 'long') return 'Coordinated Universal Time';
   }
   if (off === 0) return 'GMT';
-  const sign = off < 0 ? '-' : '+', a = off < 0 ? -off : off, h = Math.floor(a / 60), m = a % 60;
-  if (style === 'long' || style === 'longOffset' || style === 'longGeneric') return 'GMT' + sign + I$pad2(h) + ':' + I$pad2(m);
-  return 'GMT' + sign + h + (m ? ':' + I$pad2(m) : '');
+  const sign = off < 0 ? '-' : '+', a = off < 0 ? -off : off, h = Math.floor(a / 3600), m = Math.floor(a / 60) % 60, s = a % 60;
+  const seconds = s === 0 ? '' : ':' + I$pad2(s);
+  if (style === 'long' || style === 'longOffset' || style === 'longGeneric') return 'GMT' + sign + I$pad2(h) + ':' + I$pad2(m) + seconds;
+  return 'GMT' + sign + h + (m !== 0 || s !== 0 ? ':' + I$pad2(m) : '') + seconds;
 };
 const I$numStr = (o, n, twoDigit) => {
   let s = String(n);
@@ -2732,7 +2732,7 @@ const I$dtParts = (o, v, text = false) => {
   let calendar = o.calendar, x = null;
   if (calendar !== 'gregory' && calendar !== 'iso8601') x = I$calendarDate(calendar, I$daysFromCivil(f.year, f.month, f.day));
   const lunar = x !== null && x.related === true, hebrew = calendar === 'hebrew', gregMonths = x === null || x.era === 'AD' || x.era === 'BC' || calendar === 'buddhist' || calendar === 'roc' || calendar === 'japanese';
-  const year = x !== null ? x.year : f.year <= 0 && c.era !== undefined ? 1 - f.year : f.year;
+  const year = x !== null ? x.year : f.year <= 0 ? 1 - f.year : f.year;
   const month = x !== null ? x.month : f.month, day = x !== null ? x.day : f.day;
   const hasDate = c.weekday !== undefined || c.year !== undefined || c.month !== undefined || c.day !== undefined || c.era !== undefined;
   // the hebrew calendar always spells out its months
@@ -2859,7 +2859,45 @@ const I$dtParts = (o, v, text = false) => {
 };
 const I$dtText = (o, v) => I$dtParts(o, v, true);
 const I$dateValue = (o, t) => ({ kind: '', t, c: I$componentsOf(o), zone: true });
-const I$formatDateTime = (o, t) => I$dtText(o, I$dateValue(o, t));
+// how a formatter writes dates: chars below 32 are fields (see porf_date_format), all others are text. null when it isn't that simple
+const I$dtfPlan = o => {
+  const c = I$componentsOf(o), out = [];
+  o.zoneName = c.timeZoneName;
+  o.zoneSeparator = c.hour !== undefined || c.minute !== undefined || c.second !== undefined || c.fractionalSecondDigits !== undefined ? ' ' : ', ';
+  if ((o.calendar !== 'gregory' && o.calendar !== 'iso8601') || o.numberingSystem !== 'latn' || c.era !== undefined || c.dayPeriod !== undefined) return null;
+  // saturday 2001-02-03T04:05:06.007 shows which parts are fields and how they are written
+  const parts = I$dtParts(o, { kind: '', t: 981173106007, c, zone: false });
+  for (let i = 0; i < parts.length; i++) {
+    const type = parts[i].type, value = parts[i].value, n = value.length;
+    let code;
+    if (type === 'literal') {
+      for (let k = 0; k < n; k++) {
+        code = value.charCodeAt(k);
+        if (code < 32 || code > 255) return null;
+        I$push(out, String.fromCharCode(code));
+      }
+      continue;
+    }
+    if (type === 'year') code = n === 2 ? 2 : 1;
+    else if (type === 'month') code = value === 'February' ? 22 : value === 'Feb' ? 23 : value === 'F' ? 24 : 2 + n;
+    else if (type === 'day') code = 4 + n;
+    else if (type === 'weekday') code = n === 8 ? 25 : n === 3 ? 26 : 27;
+    else if (type === 'hour') code = (o.hc === 'h23' ? 6 : o.hc === 'h12' ? 8 : o.hc === 'h11' ? 10 : 12) + n;
+    else if (type === 'minute') code = 14 + n;
+    else if (type === 'second') code = 16 + n;
+    else if (type === 'fractionalSecond') code = 18 + n;
+    else code = value === 'AM' ? 28 : value === 'am' ? 29 : 30;
+    I$push(out, String.fromCharCode(code));
+  }
+  return out.length > 60 ? null : out.join('');
+};
+const I$formatDateTime = (o, t) => {
+  if (o.plan === undefined) o.plan = I$dtfPlan(o);
+  // plans are for the years 1 to 9999
+  if (o.plan === null || t < -62e12 || t > 253e12) return I$dtText(o, I$dateValue(o, t));
+  const offset = I$zoneOffset(o, t), text = __Porffor_date_format(o.plan, t, offset);
+  return o.zoneName === undefined ? text : text + o.zoneSeparator + I$tzName(o, o.zoneName, offset);
+};
 
 // the Temporal polyfill registers how to recognise its objects
 const I$temporalKind = x => $IntlHooks$.temporalKind === undefined ? '' : $IntlHooks$.temporalKind(x);
@@ -3059,7 +3097,7 @@ const I$dtRangeParts = (o, x, y) => {
 I$defineService(I$DateTimeFormat, 0, 'DateTimeFormat', {
   get format() {
     const o = I$unwrapLegacy(this, I$DateTimeFormat, 'an Intl.DateTimeFormat');
-    if (o.boundFormat === undefined) o.boundFormat = date => I$dtText(o, I$toDTValue(o, date));
+    if (o.boundFormat === undefined) o.boundFormat = date => I$temporalKind(date) === '' ? I$formatDateTime(o, I$toDateValue(date)) : I$dtText(o, I$toDTValue(o, date));
     return o.boundFormat;
   },
   formatToParts(date) {
@@ -3760,10 +3798,22 @@ const I$requireCoercibleString = (x, name) => {
   if (x === undefined || x === null) throw new TypeError('String.prototype.' + name + ' called on null or undefined');
   return I$toStr(x);
 };
+// without options the same formatters are needed again and again: by locale, for the present time zone
+let I$plainEpoch = -1, I$plainFormats = null;
+const I$plainDateFormat = (locale, required, defaults) => {
+  const epoch = __Porffor_date_zoneEpoch();
+  if (epoch !== I$plainEpoch) {
+    I$plainEpoch = epoch;
+    I$plainFormats = { any: I$objCreate(null), date: I$objCreate(null), time: I$objCreate(null) };
+  }
+  const formats = I$plainFormats[required], key = locale === undefined ? '' : locale, o = formats[key];
+  return o !== undefined ? o : formats[key] = I$createDateTimeFormat(locale, undefined, required, defaults);
+};
 const I$dateToLocale = (x, locales, options, required, defaults) => {
   const t = Date.prototype.getTime.call(x);
   if (t !== t) return 'Invalid Date';
-  return I$formatDateTime(I$createDateTimeFormat(locales, options, required, defaults), t);
+  const plain = options === undefined && (locales === undefined || typeof locales === 'string');
+  return I$formatDateTime(plain ? I$plainDateFormat(locales, required, defaults) : I$createDateTimeFormat(locales, options, required, defaults), t);
 };
 $IntlHooks$ = {
   number(x, locales, options) {

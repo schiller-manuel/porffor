@@ -136,7 +136,7 @@ export default Body => {
         if (i.x.thisv) n = 1;
         for (const [ name, type ] of sig.params) {
           if (name === '#rest') { args.push(this.arg(this.gen({ type: 'ArrayExpression', elements: i.a.slice(n).map(x => this.operand(this.val(x))) }))); continue; }
-          if (name === '#allargs') { args.push(this.arg(this.gen({ type: 'ArrayExpression', elements: i.a.slice(i.x.thisv ? 1 : 0).map(x => this.operand(this.val(x))) }))); continue; }
+          if (name === '#argc') { args.push(piece(C.i32, String(i.a.length - (i.x.thisv ? 1 : 0)))); continue; }
           const v = name === '#this' ? i.x.thisv ? i.a[0] : null : name === '#newtarget' ? null : i.a[n++];
           args.push(v ? this.arg(this.val(v)) : undef);
         }
@@ -202,17 +202,6 @@ const read = (a, promised = false) => {
   const type = name === null ? null : name in INT_TYPES ? TYPES.number : TYPES[name.toLowerCase()] ?? null;
   return { ir: INT_TYPES[name] ?? null, types: type === null ? null : [ type ] };
 };
-const usesArguments = x => {
-  if (!x || typeof x !== 'object') return false;
-  if (Array.isArray(x)) return x.some(usesArguments);
-  if (x.type === 'Identifier' && (x.name === 'arguments' || x.name === '_argc')) return true;
-  if (x.type === 'MemberExpression' && !x.computed) return usesArguments(x.object);
-  for (const k in x) if (k[0] !== '_' && k !== 'type' && k !== 'typeAnnotation' && k !== 'returnType' && x[k] && typeof x[k] === 'object') {
-    if (/^Function/.test(x[k].type)) continue;
-    if (usesArguments(x[k])) return true;
-  }
-  return false;
-};
 export const define = (name, node) => {
   const arrow = node.type === 'ArrowFunctionExpression', async = !!node.async, generator = !!node.generator;
   const self = !arrow && node.params[0]?.name === 'this' ? node.params[0] : null, own = node.params.filter(p => p !== self && p.name !== '_argc');
@@ -240,7 +229,7 @@ export const define = (name, node) => {
     d.params.push([ (p.left ?? p).name, C[read(a).ir] ?? C.jsval ]);
     n++;
   }
-  if (!arrow && (node.params.some(p => p.name === '_argc') || usesArguments(node.body))) { d.usesArguments = true; d.params.push([ '#allargs', C.jsval ]); }
+  if (node.params.some(p => p.name === '_argc')) d.params.push([ '#argc', C.i32 ]);
   d.jsLength = LIBRARY_LENGTHS[name] ?? length ?? n;
   if (constructs) d.constr = true;
   if (async) d.async = true;

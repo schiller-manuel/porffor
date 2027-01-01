@@ -108,16 +108,16 @@ const T$posixParse = s => {
   const st = { i: 0 };
   T$posixName(s, st);
   const std = 0 - T$posixOffset(s, st);
-  if (st.i >= s.length) return { std, dst: undefined };
+  if (st.i >= s.length) return { std, dst: undefined, start: undefined, end: undefined, from: 0, to: 0, dstFrom: 0, dstTo: 0 };
   T$posixName(s, st);
   let dst = std + 3600;
   if (st.i < s.length && s[st.i] !== ',') dst = 0 - T$posixOffset(s, st);
-  if (s[st.i] !== ',') return { std, dst: undefined };
+  if (s[st.i] !== ',') return { std, dst: undefined, start: undefined, end: undefined, from: 0, to: 0, dstFrom: 0, dstTo: 0 };
   st.i++;
   const start = T$posixDate(s, st);
   st.i++;
   const end = T$posixDate(s, st);
-  return { std, dst, start, end };
+  return { std, dst, start, end, from: 0, to: 0, dstFrom: 0, dstTo: 0 };
 };
 const T$posixDay = (y, r) => {
   if (r.type === 0) {
@@ -145,10 +145,17 @@ const T$posixYear = (rule, y) => {
 };
 const T$posixOffsetAt = (rule, sec) => {
   if (rule.dst === undefined) return rule.std;
-  const y = T$epochDaysToDate(Math.floor((sec + rule.std) / 86400)).year;
-  const t = T$posixYear(rule, y);
-  if (t[0] < t[1]) return sec >= t[0] && sec < t[1] ? rule.dst : rule.std;
-  return sec >= t[1] && sec < t[0] ? rule.std : rule.dst;
+  // mostly the same year as last time
+  if (!(sec >= rule.from && sec < rule.to)) {
+    const y = T$epochDaysToDate(Math.floor((sec + rule.std) / 86400)).year, t = T$posixYear(rule, y);
+    rule.from = T$epochDays(y, 1, 1) * 86400 - rule.std;
+    rule.to = T$epochDays(y + 1, 1, 1) * 86400 - rule.std;
+    rule.dstFrom = t[0];
+    rule.dstTo = t[1];
+  }
+  const from = rule.dstFrom, to = rule.dstTo;
+  if (from < to) return sec >= from && sec < to ? rule.dst : rule.std;
+  return sec >= to && sec < from ? rule.std : rule.dst;
 };
 const T$posixTransition = (rule, sec, dir) => {
   if (rule.dst === undefined) return null;
@@ -164,40 +171,57 @@ const T$posixTransition = (rule, sec, dir) => {
   return best;
 };
 
-let T$TZ_INDEX = null, T$TZ_CACHE = null, T$TZ_PARTS = null;
+let T$TZ_INDEX = null, T$TZ_FOUND = null, T$TZ_PARTS = null;
+// group: where the names of that zone start, -1 for utc. zone: undefined until needed
 const T$tzIndex = () => {
   if (T$TZ_INDEX !== null) return T$TZ_INDEX;
   const idx = new Map();
   const entries = T$TZ_NAMES.split(';');
+  let group = 0;
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
-    const colon = e.indexOf(':');
-    const data = Number(e.slice(0, colon));
-    const ids = e.slice(colon + 1).split(',');
-    for (let j = 0; j < ids.length; j++) idx.set(T$asciiLower(ids[j]), { id: ids[j], cls: 'c' + i, data });
+    const ids = e.slice(e.indexOf(':') + 1).split(',');
+    for (let j = 0; j < ids.length; j++) idx.set(T$asciiLower(ids[j]), { id: ids[j], group, zone: undefined });
+    group += e.length + 1;
   }
   const utc = T$TZ_UTC.split(',');
-  for (let j = 0; j < utc.length; j++) idx.set(T$asciiLower(utc[j]), { id: utc[j], cls: 'UTC', data: -1 });
+  for (let j = 0; j < utc.length; j++) idx.set(T$asciiLower(utc[j]), { id: utc[j], group: -1, zone: null });
   T$TZ_INDEX = idx;
-  T$TZ_CACHE = new Map();
-  T$TZ_PARTS = T$TZ_DATA.split(';');
   return idx;
 };
-const T$tzLookup = lower => {
-  const r = T$tzIndex().get(lower);
+// where a list has a name in its usual spelling, or -1
+const T$tzFind = (names, id) => {
+  if (id === '' || id.indexOf(',') !== -1 || id.indexOf(';') !== -1 || id.indexOf(':') !== -1) return -1;
+  for (let at = names.indexOf(id); at !== -1; at = names.indexOf(id, at + 1)) {
+    const before = names[at - 1], after = names[at + id.length];
+    if ((before === ':' || before === ',' || before === undefined) && (after === ',' || after === ';' || after === undefined)) return at;
+  }
+  return -1;
+};
+const T$tzEntry = id => {
+  if (T$TZ_FOUND === null) T$TZ_FOUND = new Map();
+  let r = T$TZ_FOUND.get(id);
+  if (r !== undefined) return r;
+  // names in their usual spelling don't need the index of all names
+  const at = T$tzFind(T$TZ_NAMES, id), utc = T$tzFind(T$TZ_UTC, id);
+  if (at !== -1) r = { id: T$TZ_NAMES.slice(at, at + id.length), group: T$TZ_NAMES.lastIndexOf(';', at) + 1, zone: undefined };
+  else if (utc !== -1) r = { id: T$TZ_UTC.slice(utc, utc + id.length), group: -1, zone: null };
+  else r = T$tzIndex().get(T$asciiLower(id));
+  if (r !== undefined) T$TZ_FOUND.set(id, r);
+  return r;
+};
+// a name as it is usually spelled
+const T$tzLookup = id => {
+  const r = T$tzEntry(id);
   return r === undefined ? undefined : r.id;
 };
-const T$tzPrimary = id => {
-  const r = T$tzIndex().get(T$asciiLower(id));
-  return r === undefined ? id : r.cls;
-};
+// null for utc
 const T$tzZone = tz => {
-  const r = T$tzIndex().get(T$asciiLower(tz));
-  if (r.data < 0) return null;
-  let z = T$TZ_CACHE.get(r.data);
-  if (z !== undefined) return z;
+  const r = T$tzEntry(tz);
+  if (r.zone !== undefined) return r.zone;
+  if (T$TZ_PARTS === null) T$TZ_PARTS = T$TZ_DATA.split(';');
   let p = 0;
-  const s = T$TZ_PARTS[r.data];
+  const s = T$TZ_PARTS[Number(T$TZ_NAMES.slice(r.group, T$TZ_NAMES.indexOf(':', r.group)))];
   const read = () => {
     let v = 0, mul = 1;
     for (;;) {
@@ -223,9 +247,7 @@ const T$tzZone = tz => {
     trans.push(t);
     offs.push(offsTable[T$B64.indexOf(s[p++])]);
   }
-  z = { trans, offs, initial: offsTable[0], rule: T$posixParse(s.slice(s.indexOf('|') + 1)) };
-  T$TZ_CACHE.set(r.data, z);
-  return z;
+  return r.zone = { trans, offs, initial: offsTable[0], rule: T$posixParse(s.slice(s.indexOf('|') + 1)) };
 };
 const T$tzOffsetSec = (z, sec) => {
   const tr = z.trans, n = tr.length;
@@ -243,14 +265,15 @@ const T$tzOffsetSec = (z, sec) => {
   return z.offs[lo];
 };
 
-// cached by raw id, process.env.TZ can change it
-let T$SYSTEM_ID = null, T$SYSTEM_TZ;
+// process.env.TZ can change it. T$SYSTEM_LOCAL: Date has it as local time (utc instead of zones not known here)
+let T$SYSTEM_EPOCH = -1, T$SYSTEM_TZ = 'UTC', T$SYSTEM_LOCAL = false;
 const T$systemZone = () => {
-  const raw = __Porffor_date_zoneId();
-  if (raw === T$SYSTEM_ID) return T$SYSTEM_TZ;
-  T$SYSTEM_ID = raw;
-  const id = T$tzLookup(T$asciiLower(raw));
-  return T$SYSTEM_TZ = id === undefined ? 'UTC' : id;
+  const epoch = __Porffor_date_zoneEpoch();
+  if (epoch === T$SYSTEM_EPOCH) return T$SYSTEM_TZ;
+  T$SYSTEM_EPOCH = epoch;
+  const id = T$tzLookup(__Porffor_date_zoneId());
+  T$SYSTEM_LOCAL = id !== undefined && id !== 'Factory';
+  return T$SYSTEM_TZ = T$SYSTEM_LOCAL ? id : 'UTC';
 };
 
 ${tzData}
