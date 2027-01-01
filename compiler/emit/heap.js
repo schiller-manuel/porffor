@@ -1007,6 +1007,24 @@ static inline __attribute__((always_inline)) u8 *put_part(u8 *out, u64 s, u32 fr
   if (l <= 16 && out <= last) memcpy(out, x, 16); else porf_copy(out, x, l);
   return out + l;
 }
+// the same bytes at each place: 16 at once of them and of what is between two places when that is enough
+static inline __attribute__((always_inline)) u8 *put_between(u8 *out, u64 s, const u8 *y, u32 size, const i32 *p, const i32 *end, u32 wide, const u8 *last) {
+  const u8 *const x = SCHARS(s);
+  for (u32 at = 0; p < end; p += 2) {
+    const u32 l = ((u32)p[0] - at) << wide;
+    const u8 *const from = x + ((size_t)at << wide);
+    if (LIKELY(l <= 16 && size <= 16 && out + l <= last)) {
+      memcpy(out, from, 16);
+      memcpy(out + l, y, 16);
+    } else {
+      porf_copy(out, from, l);
+      porf_copy(out + l, y, size);
+    }
+    out += l + size;
+    at = (u32)p[1];
+  }
+  return out;
+}
 // s with the text to at each of these places. each: the numbers of a place, more than 2 when to refers to groups. refers: there is a $ in it
 static NOINLINE u64 str_fill(u64 s, u64 to, u32 count, u32 each, int refers) {
   const u32 n = SLEN(s), tn = SLEN(to), wide = SWIDE(s) | SWIDE(to), used = count * each;
@@ -1050,7 +1068,14 @@ static NOINLINE u64 str_fill(u64 s, u64 to, u32 count, u32 each, int refers) {
   u8 *out = MEM + r + 4;
   const u8 *last = MEM + r + ((4 + (total << wide) + 15) & ~15ull) - 16;
   u32 at = 0;
-  for (const i32 *p = str_spots; p < parts; p += each) {
+  u16 few[8];
+  const int widen = SWIDE(s) && !SWIDE(to) && tn <= 8;
+  if (widen) for (u32 i = 0; i < tn; i++) few[i] = SCHARS(to)[i];
+  if (!np && (widen || SWIDE(s) == SWIDE(to))) {
+    const u8 *const y = widen ? (const u8*)few : SCHARS(to);
+    out = wide ? put_between(out, s, y, tn * 2, str_spots, parts, 1, last) : put_between(out, s, y, tn, str_spots, parts, 0, last);
+    at = (u32)parts[-1];
+  } else for (const i32 *p = str_spots; p < parts; p += each) {
     out = put_part(out, s, at, p[0], wide, last);
     if (!np) out = put_part(out, to, 0, tn, wide, last);
     for (const i32 *part = parts; part < end; part += 3) if (FROM != TO) out = put_part(out, part[0] ? s : to, FROM, TO, wide, last);
