@@ -175,7 +175,16 @@ export default (Body, Emitter, typeOfAV) => {
     if (hash === null) return this.lib('__Porffor_object_get', [ o, key ], av);
     const site = !this.once() && (t == null || REMEMBERED.has(t)) ? this.link.site(this.f) : null;
     if (!site) return this.lib('__Porffor_object_get_withHash', [ o, key, num32(hash) ], av);
+    if (this.near && this.em.near-- > 0) return this.getNear(o, `(i32)${this.pointerOf(key)}`, site.text, av);
     return this.lib('__Porffor_object_get_ic', [ o, piece(C.i32, `(i32)${this.pointerOf(key)}`), site ], av);
+  };
+  // the shape checked in place
+  B.getNear = function (o, key, site, av) {
+    this.link.include('__Porffor_object_get_ic');
+    const isVar = code => /^\w+$/.test(code), v = this.em.conv(o, 'jv'), box = this.em.conv(o, 'box');
+    const b = isVar(v) || isVar(box) ? box : this.temp('u64', box), at = this.temp('u32', `*(u32*)(MEM + ${site} + 76u)`);
+    const [ whole, of, isObject ] = isVar(v) ? [ v, `(u32)${v}.val`, `${v}.type == ${TYPES.object}` ] : [ `porf_unpack(${b})`, `(u32)${b}`, `(${b} >> 43) == (NULL_B >> 43)` ];
+    return this.result(piece(C.jsval, `LIKELY(${isObject} && porf_ic_same(${of}, ${at})) ? porf_ic_own(${of}, ${at}) : porf_ic_learn(${whole}, ${key}, (i32)${site})`), av);
   };
   B.pointerOf = function (key) { const [ , seg ] = this.link.string(constOf(key.av).v); return seg === null ? '0u' : `\x01D${seg}\x01`; };
   // the library always means its own

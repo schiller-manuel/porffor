@@ -6,7 +6,7 @@ import * as V from './value.js';
 import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, NIL, ANY, OBJECT, PRIMITIVE, UNDEF, NULL, STRING, BOOLEAN, LENGTH, join, objOf, constAV, constOf, isBot, isPrivate, isSymbolName, symbolName } from './value.js';
 import { nativeCall, generalCall, SPREADS, PRINTS } from './natives.js';
 import { COLLECTIONS, covers, instance } from './inline.js';
-import { methodOfAny, fails, pairs, quiet, converts, taken } from './effects.js';
+import { methodOfAny, fails, pairs, iterator, quiet, converts, taken } from './effects.js';
 import { ERRORS } from '../library/names.js';
 import { canMatch } from '../emit/regex.js';
 import { SHARED, strings } from '../syntax/scope.js';
@@ -106,6 +106,8 @@ export class EnvD {
   }
 }
 
+const ABOVE = new Set([ '__proto__', 'constructor', 'Iterator' ]), GET_PROTOTYPE = /^(Object|Reflect)\.getPrototypeOf$/;
+const LOOKS = /^(Object|Reflect)\.(create|getPrototypeOf|hasOwn|has|getOwnProperty\w*|ownKeys|keys|is\w*)$|^Object\.prototype\.[a-z]\w*$/;
 export const COPIES = new Set([ 'refine', 'toprim', 'tdz' ]);
 const numeric = x => x.op === 'const' ? typeof x.x === 'number' : x.op === 'bin' && /^([-*/%&|^]|\*\*|<<|>>>?)$/.test(x.x);
 export const addsTo = i => {
@@ -169,8 +171,8 @@ export class Clone {
     this.mem = new Map(); // binding -> slot, for variables kept in memory
     // all are set here so objects have one shape
     this.sees = null; // see signedZeros
-    this.nz = this.fast = this.sig = this.custom = this.generic = this.slowFunc = this.sums = this.restCls = this.appends = this.wraps = this.general = this.checks = undefined;
-    this.open = this.awake = this.all = this.sloppy = this.argcs = this.large = false;
+    this.nz = this.fast = this.sig = this.custom = this.generic = this.slowFunc = this.sums = this.restCls = this.appends = this.wraps = this.general = this.checks = this.given = this.adds = undefined;
+    this.open = this.awake = this.all = this.sloppy = this.argcs = this.large = this.often = false;
   }
 }
 
@@ -319,6 +321,8 @@ export class Analysis {
     this.defined = new Set();
     this.texts = root.texts ??= strings(root.node);
     this.renames = false; // functions are stored under names only known at runtime
+    this.reached = false; // see checkIterators
+    this.walkers = new Set(); // instructions that count on plainIterators
     this.methodUsers = new Map();
     for (const keys of it.touched.values()) for (const k of keys) this.defined.add(k);
     // static objects by how they were made
@@ -901,6 +905,51 @@ export class Analysis {
     this.renames = true;
     for (const [ name, l ] of this.methodUsers) if (this.texts.has(name)) for (const n of l) this.push(n);
   }
+  // nothing of the program is called by the language's iterators
+  plainIterators() {
+    if (this.ownLibrary || this.reached) return false; // the library is for all programs
+    if (this.now) this.walkers.add(this.now);
+    const r = this.lookup(this.clsOf(this.realm.ObjectPrototype), 'return');
+    return !(r.f & O) && !r.o.length;
+  }
+  // only a program that asks for what unknown things inherit from can change what the language's iterators do
+  checkIterators() {
+    if (!this.walkers.size || this.reached) return;
+    this.now = null;
+    this.reached = [ 'Object', 'Reflect' ].some(x => this.byObj.get(this.realm.functions.get(x + '.getPrototypeOf'))?.leaked);
+    for (const c of new Set(this.clones.values())) for (const i of c.ssa.asks ??= c.ssa.instrs.filter(i => i.op === 'call' || i.op === 'callm' || i.op === 'getprop' && ABOVE.has(i.x) || i.op === 'global' && ABOVE.has(i.x.name ?? i.x)))
+      if (!this.reached && c.reach[i.b.id] && this.reaches(c, i)) this.reached = true;
+    if (this.reached) for (const n of this.walkers) this.push(n);
+  }
+  reaches(c, i) {
+    const above = f => f.o.some(x => GET_PROTOTYPE.test(x.native)), known = (c.vals[i.id].f & O) === 0;
+    if (i.op === 'getprop' && i.x === '__proto__') return !known && this.changes(c, i);
+    if (i.op === 'getprop' || i.op === 'global') return !known && i.uses.some(u => c.reach[u.b.id] && (u.op === 'getprop' ? u.x === 'prototype' && this.changes(c, u) : i.x !== 'constructor' && u.op !== 'typeof' && u.op !== 'callm'));
+    const o = c.vals[i.a[0].id], given = i.a.slice(1).some(x => above(c.vals[x.id]));
+    if (i.op === 'call') return above(o) && !known && this.changes(c, i) || given && (o.f !== 0 || o.o.some(x => x.kind !== 'func'));
+    return given || above(o) || !known && (o.f & O && i.x.key === 'getPrototypeOf' || o.o.some(x => i.x.key !== '__proto__' && above(this.lookup(x, i.x.key)))) && this.changes(c, i);
+  }
+  // whether p could get other methods for iterating, or go where that isn't seen
+  changes(c, p, seen = new Set()) {
+    const n = this.node(c, p);
+    if (seen.has(n)) return false;
+    seen.add(n);
+    const looks = (f, at) => !f.f && f.o.length > 0 && f.o.every(x => LOOKS.test(x.native) || /^(Object|Reflect)\.setPrototypeOf$/.test(x.native) && at === 1);
+    return p.uses.some(u => {
+      if (!c.reach[u.b.id]) return false;
+      const at = u.a.lastIndexOf(p), o = c.vals[u.a[0].id];
+      switch (u.op) {
+        case 'phi': case 'refine': case 'tdz': return this.changes(c, u, seen);
+        case 'bin': case 'un': case 'br': case 'typeof': case 'instanceof': case 'in': case 'getprop': case 'getelem': return false;
+        case 'setvar': case 'setmem': return [ ...new Set(this.clones.values()) ].some(d => d.ssa.instrs.some(x => (x.op === 'getvar' || x.op === 'getmem') && x.x === u.x && d.reach[x.b.id] && this.changes(d, x, seen)));
+        case 'setprop': return at > 0 || u.x === 'next' || u.x === 'return' || u.x === this.ITERATOR;
+        case 'rt': return u.x.name !== 'setproto';
+        case 'call': return !looks(o, at - 2);
+        case 'callm': return at === 0 ? /^__define/.test(u.x.key) : !looks(u.x.key === 'call' ? o : o.o.reduce((r, x) => join(r, this.lookup(x, u.x.key)), V.withFlags(o, -1, [])), at - 1);
+      }
+      return true;
+    });
+  }
   onlyLanguage(name, on) {
     const l = this.methodUsers.get(name);
     if (this.now) if (l) l.add(this.now); else this.methodUsers.set(name, new Set([ this.now ]));
@@ -1356,6 +1405,7 @@ export class Analysis {
       this.run();
       const n = this.loosenings;
       this.checkLayouts();
+      this.checkIterators();
       if (!this.work.length && n === this.loosenings) return;
     }
   }
@@ -1873,6 +1923,10 @@ export class Analysis {
           this.writeField(this.field(x, 'done'), BOOLEAN, true);
           for (const y of o.o) this.asking(y);
           return objOf(x);
+        }
+        if (this.walks(i, o)) {
+          if (o.f) this.throws('TypeError');
+          return iterator(this, i, o.o.reduce((r, x) => join(r, this.stepped(x, i.x.key, i.x.node)), BOT));
         }
         if (this.given.has(i.x.key) && general(o)) this.giveOut(i.x.key, null, this.realm.global);
         let known = o;
@@ -2795,19 +2849,41 @@ export class Analysis {
       if (v.f) this.throws('TypeError');
       return v.o.reduce((r, x) => join(r, this.nth(x, constAV(at))), BOT);
     }
+    if (at !== undefined) r = UNDEF;
     if (v.f & O) { this.unknown(); r = ANY; }
     if (v.f & S) r = join(r, STRING);
     if (v.f & ~(S | O)) this.throws('TypeError');
     for (const o of v.o) {
       if (o.kind === 'array' && this.goneOver(o)) { this.loosen(o); this.unknown(); r = join(r, ANY); }
-        else if (o.kind === 'array') r = join(r, this.read(o.elem));
-        else if (o.kind === 'host' && o.type === 'Set' && !o.loose) { this.asking(o); r = join(r, this.read(o.held)); }
-        else if (o.kind === 'host' && o.type === 'Map' && !o.loose) { this.asking(o); r = join(r, pairs(this, o.pairsAt ??= { _site: undefined }, this.read(o.held), this.read(o.kept))); }
-        else if (o.gives && !o.leaked) { this.asking(o); this.unknown(); r = join(r, this.read(o.gives)); }
+        else if (V.isWalked(o)) r = join(r, this.stepped(o));
+        else if (o.gives && !o.leaked) { this.asking(o); if (!this.plainIterators()) this.unknown(); r = join(r, this.read(o.gives)); }
         else if (known(o) && !this.has(o, this.ITERATOR) && !this.finds(o, this.ITERATOR)) { this.expose(o); this.throws('TypeError'); }
         else { this.loosen(o); this.unknown(); r = join(r, ANY); }
     }
     return r;
+  }
+  // what comes from going over it, how: as keys(), values() or entries() do
+  stepped(o, how = o.type === 'Map' ? 'entries' : 'values', node = null) {
+    let key = LENGTH, value;
+    if (o.kind === 'array') value = this.read(o.elem);
+      else if (o.type in V.ELEMENTS) { value = V.ELEMENTS[o.type].av; this.throws('TypeError'); }
+      else {
+        this.asking(o);
+        key = o.leaked ? ANY : this.read(o.held);
+        value = o.type === 'Set' ? key : o.leaked ? ANY : this.read(o.kept);
+        node = o.pairsAt ??= { _site: undefined };
+      }
+    return how === 'entries' ? pairs(this, node, key, value) : how === 'keys' ? key : value;
+  }
+  // keys(), values() and entries() only the loop, pattern or spread right after goes over: that needs no iterator
+  walks(i, o) {
+    const { key } = i.x, [ u ] = i.uses;
+    if (key !== 'keys' && key !== 'values' && key !== 'entries' || i.a.length > 1 || i.uses.length !== 1 || u.op !== 'rt' || u.x.name !== 'getiter' && u.x.name !== 'pushall' || u.a.at(-1) !== i || i.b.ins[i.b.ins.indexOf(i) + 1] !== u) return false;
+    return !(o.f & ~NIL) && o.o.length > 0 && o.o.every(x => {
+      if (!V.isWalked(x)) return false;
+      const f = this.lookup(x, key);
+      return !f.f && f.o.length === 1 && f.o[0].native === `${x.type ?? 'Array'}.prototype.${key}`;
+    }) && this.plainIterators();
   }
   goneOver(o) {
     const all = this.field(this.clsOf(this.realm.ArrayPrototype), this.ITERATOR);
@@ -2834,7 +2910,7 @@ export class Analysis {
       }
       case 'iterstep': this.iterated(this.read(v[0].o[0].over)); return BOOLEAN;
       case 'itervalue': return this.iterated(this.read(v[0].o[0].over));
-      case 'iternext': return join(this.iterated(this.read(v[0].o[0].over), i.x.at), UNDEF);
+      case 'iternext': return this.iterated(this.read(v[0].o[0].over), i.x.at);
       case 'iterrest': {
         const cls = this.arrayAt(this.nodeOf(i));
         this.write(cls.elem, this.iterated(this.read(v[0].o[0].over)));

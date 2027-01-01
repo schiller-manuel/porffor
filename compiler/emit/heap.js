@@ -399,11 +399,17 @@ static NOINLINE int box_lt(u64 a, u64 b, int orequal) {
   const double x = box_num(a), y = box_num(b);
   return orequal ? x <= y : x < y;
 }
-// 0 for holes, past the end and what has to be taken apart
+// 0 for holes, past the end (the slots there are empty) and what has to be taken apart
 static inline __attribute__((always_inline)) u64 arr_stored(u32 a, u64 i) {
-  if (i >= (u32)PORF_ARR_LEN(a) || i >= (u32)PORF_ARR_CAP(a)) return 0;
+  if (i >= (u32)PORF_ARR_CAP(a)) return 0;
   const u64 b = *(const u64*)(MEM + PORF_ARR_ENT(a) + (i << 3));
   return (b & (JV_PATTERN | 1ull << 42)) == (JV_PATTERN | 1ull << 42) ? 0 : b;
+}
+// the same, objects first
+static inline __attribute__((always_inline)) u64 arr_object(u32 a, u64 i) {
+  if (i >= (u32)PORF_ARR_CAP(a)) return 0;
+  const u64 b = *(const u64*)(MEM + PORF_ARR_ENT(a) + (i << 3));
+  return LIKELY((b >> 43) == (NULL_B >> 43)) || (b & (JV_PATTERN | 1ull << 42)) != (JV_PATTERN | 1ull << 42) ? b : 0;
 }
 ${Object.keys(KEPT).some(x => used.has(TYPES[x])) ? `// one of a typed array, when it is there
 #define ISBUFFER(b) (((b) >> 43) - ${hex(tag(TYPES.uint8clampedarray) >> 43n)} < ${TYPES.float64array - TYPES.uint8clampedarray + 1}u)
@@ -432,6 +438,7 @@ ${Object.keys(KEPT).filter(x => used.has(TYPES[x]) && x !== 'uint8clampedarray')
 #define typed_put(o, i, v) 0`}
 static NOINLINE u64 arr_bits_slow(u32 a, u32 i) { return porf_pack(porf_arr_get(a, i)); }
 static inline __attribute__((always_inline)) u64 arr_bits(u32 a, u32 i) { const u64 b = arr_stored(a, i); return LIKELY(b != 0) ? b : arr_bits_slow(a, i); }
+static inline __attribute__((always_inline)) u64 arr_bits_object(u32 a, u32 i) { const u64 b = arr_object(a, i); return LIKELY(b != 0) ? b : arr_bits_slow(a, i); }
 static NOINLINE int iter_done(u64 r) { return box_true(arr_bits((u32)r, 2)); }
 static NOINLINE u64 box_add_slow(u64 a, u64 b) { return porf_pack(porf_add(porf_unpack(a), porf_unpack(b))); }
 static inline __attribute__((always_inline)) u64 box_add(u64 a, u64 b) { return LIKELY(ISNUM(a) && ISNUM(b)) ? BDC(UD(a) + UD(b)) : box_add_slow(a, b); }
