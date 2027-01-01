@@ -106,15 +106,18 @@ export const __Porffor_using_disposeAsync = async (resources: any[], hasError: b
 
 // [ resources @0, state u8 @8 (0 pending, 1 disposed) ]
 export const __Porffor_disposable_new = (): DisposableStack => {
+  // made first: a collection in between could promote obj, and the raw store has no barrier
+  const resources: any[] = Porffor.array.new(0);
   const obj: DisposableStack = Porffor.malloc(16);
-  Porffor.IR.storeJv(obj, 0, Porffor.array.new(0));
+  Porffor.IR.storeJv(obj, 0, resources);
   Porffor.IR.storeU8(obj, 8, 0);
   return obj;
 };
 
 export const __Porffor_disposable_newAsync = (): AsyncDisposableStack => {
+  const resources: any[] = Porffor.array.new(0);
   const obj: AsyncDisposableStack = Porffor.malloc(16);
-  Porffor.IR.storeJv(obj, 0, Porffor.array.new(0));
+  Porffor.IR.storeJv(obj, 0, resources);
   Porffor.IR.storeU8(obj, 8, 0);
   return obj;
 };
@@ -142,6 +145,7 @@ export const __Porffor_disposable_defer = (stack: any, type: i32, onDispose: any
 export const __Porffor_disposable_move = (stack: any, out: any): any => {
   Porffor.IR.storeJv(out, 0, __Porffor_disposable_resources(stack));
   Porffor.IR.storeJv(stack, 0, Porffor.array.new(0));
+  Porffor.IR.gcBarrier(stack, Porffor.type(stack));
   Porffor.IR.storeU8(stack, 8, 1);
   return out;
 };
