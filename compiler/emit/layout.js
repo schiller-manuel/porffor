@@ -239,6 +239,12 @@ export class Layout {
     for (const c of a.classes) {
       if (!isTyped(c)) continue;
       if (c.kind === 'array') this.group(c.elem);
+      if (c.accessors) for (const f of c.fields.values()) if (f.accessor) for (const s of [ f.getter, f.setter ]) if (!isBot(s.av) && !this.isConst(s.av)) {
+        s.cls = c;
+        s.exists = s.stored = true;
+        (c.live ??= []).push(s);
+        this.group(s);
+      }
       if (c.kind === 'func' && c.protoSlot) {
         const f = c.up = new Field('#up', c);
         f.exists = f.stored = f.absent = true;
@@ -328,6 +334,7 @@ export class Layout {
   fieldsOf(c) {
     const out = [];
     if (c.kind !== 'array') for (const f of c.fields.values()) if (f.exists && f.stored) out.push(f);
+    if (c.live) out.push(...c.live);
     if (c.more) out.push(c.more);
     if (c.up) out.push(c.up);
     return out;

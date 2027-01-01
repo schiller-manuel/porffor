@@ -1106,7 +1106,10 @@ export default (Body, Emitter) => {
   B.defMethod = function (o, key, f, { kind, e }) {
     if (kind !== 'get' && kind !== 'set' && key.type === 'Literal' && o.av.o.some(isTyped)) return this.define1(o, key.value, f);
     const hidden = key.type === 'Literal' && isPrivate(key.value);
-    this.split(o, () => {}, o => {
+    this.split(o, o => this.dispatch(o.av.o, o.code, c => {
+      const s = key.type === 'Literal' && this.a.field(c, key.value)[kind + 'ter'];
+      return s?.stored ? { text: 's' + s.id, v: s } : { text: '', v: null };
+    }, s => { if (s) this.store(s, o.code, this.layout.group(s).off, f); }), o => {
       if (hidden && kind !== 'get' && kind !== 'set') return this.builtinVoid('__Porffor_private_define', [ o, this.em.constV(key.value), f ]);
       if (hidden) return this.builtinVoid('__Porffor_private_accessor', [ o, this.em.constV(key.value), f, this.em.constV(kind === 'set') ]);
       this.builtinVoid(`__Porffor_object_${e ? 'expr' : 'class'}_${kind === 'get' || kind === 'set' ? kind : e ? 'init' : 'method'}`, [ o, key.type === 'Literal' ? this.em.constV(isSymbolName(key.value) ? symbolOf(key.value) : key.value) : key, f ]);

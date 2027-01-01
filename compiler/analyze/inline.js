@@ -111,6 +111,8 @@ const LOOKS = /^(map|filter|forEach|some|every|find\w*|reduce\w*|includes|indexO
 const MAKES = /^(map|filter|slice|splice|concat|flat|flatMap)$/;
 // symbols are copied too, but not found by for in
 const plain = (v, kinds = [ 'object' ]) => typed(v, kinds) && !v.o.some(x => x.symbols);
+// a spread defines what is there already, where assigning would call a setter
+const sets = (a, x) => { a.asking(x); for (let p = x; p && !p.realm; p = p.proto) if (p.accessors || p.protoSlot) return true; return false; };
 
 export const covers = (a, name, thisv, args) => {
   if (name.startsWith('Array.prototype.')) {
@@ -131,7 +133,7 @@ export const covers = (a, name, thisv, args) => {
     return goneOver(args[0]) ? 'Array.from over' : !args[0].f && args[0].o.length > 0 && args[0].o.every(x => justLength(a, x)) && 'Array.from length';
   }
   if (name.startsWith(IN_CONTEXT)) return Object.hasOwn(CONTEXT, name.slice(IN_CONTEXT.length)) && !thisv.f && thisv.o.length > 0 && thisv.o.every(x => x.type === '__Porffor_AsyncLocalStorage' && !x.loose) && callable(a, args[name.endsWith('run') ? 1 : 0]);
-  if (name === 'spread') return !args[0].f && plain(args[0]) && !(args[1].f & ~(NIL | NUM)) && plain(args[1]);
+  if (name === 'spread') return !args[0].f && plain(args[0]) && !(args[1].f & ~(NIL | NUM)) && plain(args[1]) && !args[0].o.some(x => sets(a, x));
   if (!name.startsWith('Object.') || !Object.hasOwn(OBJECT, name.slice(7)) || !args.length || args[0].f & ~NIL || !args[0].o.length || !plain(args[0])) return false;
   return name !== 'Object.assign' || args.slice(1).every(x => !(x.f & ~(NIL | NUM)) && plain(x));
 };

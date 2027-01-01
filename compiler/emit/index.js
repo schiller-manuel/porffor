@@ -100,7 +100,7 @@ class Image {
       this.set(p, c.cid);
       if (c.kind === 'func' && c.env && layout.dynamic(c.env)) this.env(c.env, p + 4);
       for (const f of layout.fieldsOf(c)) {
-        const g = layout.group(f), q = f === c.more ? null : o.props.get(f.name);
+        const g = layout.group(f), [ kind, name ] = c.live?.includes(f) ? f.name.split(/ (.*)/s) : [], prop = f === c.more ? null : o.props.get(name ?? f.name), q = kind ? prop && { v: prop[kind] ?? undefined } : prop;
         this.put(p + g.off, q ? q.v : f.absent ? this.valueOf(f.def) : undefined, layout.repOf(g));
       }
       if (c.kind === 'array') {
@@ -1290,13 +1290,20 @@ export class Body {
   legacy(av) { return av.o.some(x => { while (x && !x.realm) x = x.proto; return x?.single?.native === 'RegExp'; }); }
   found(i, v, classes, o, done) {
     if (!v.getter) return done(v);
-    if (isBot(v.getter)) return done(this.em.constV(undefined));
-    this.callValue(i, this.constSource(v.getter).v, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, [], done);
+    if (isBot(v.getter.av)) return done(this.em.constV(undefined));
+    this.callValue(i, v.getter, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, [], done);
+  }
+  // a getter or setter found by accessor()
+  live(cls, s, obj) {
+    if (isBot(s.av)) return { av: BOT };
+    if (this.layout.isConst(s.av)) return this.constSource(s.av).v;
+    const g = this.layout.group(s);
+    return { av: s.av, rep: this.layout.repOf(g), code: `M(G${g.id}, ${this.above(cls, s.cls, obj)}, ${g.off})` };
   }
   source(cls, key, obj, raw = false) {
     const { a, layout, em } = this;
     const get = this.accessor(cls, key);
-    if (get) return { text: `get${get.id} ${cls.id}`, v: { getter: get.getter.av, av: ANY } };
+    if (get) return { text: `get${get.id} ${cls.id}`, v: { getter: this.live(cls, get.getter, obj), av: ANY } };
     if (cls.match && (key === 'index' || key === 'input')) return key === 'index' ? { text: 'index', v: { av: LENGTH, rep: 'i32', code: `M(Any_int, ${obj}, 16)` } } : { text: 'input', v: { av: STRING, rep: 'box', code: `M(Raw8, ${obj}, 24)` } };
     if (key === 'length' && cls.kind === 'array') return { text: 'len', v: { av: a.lookup(cls, key), rep: 'i32', code: `(int)LEN(${obj})` } };
     const av = a.lookup(cls, key);
@@ -1438,15 +1445,15 @@ export class Body {
       const f = this.a.field(c, key);
       if (f.ro && c.realm) return { text: 'ro', v: 'ro' };
       const set = f.accessor ? f : !f.exists || f.absent ? this.accessor(c, key) : null;
-      if (set) return { text: `set${set.id} ${c.id}`, v: { sets: set.setter.av } };
+      if (set) return { text: `set${set.id} ${c.id}`, v: { sets: this.live(c, set.setter, o.code) } };
       if (!f.stored || this.layout.isConst(this.a.lookup(c, key))) return { text: '', v: null };
       return { text: 'g' + this.layout.group(f).id, v: f };
     }, (f, classes) => {
       if (!f) return;
       if (f === 'ro') { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot assign to read only property '${key}'`)); return; }
       if (f.sets) {
-        if (isBot(f.sets)) return this.line(this.throwText('TypeError', `Cannot set property ${key} which has only a getter`));
-        return this.callValue(i, this.constSource(f.sets).v, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, [ v ], () => {});
+        if (isBot(f.sets.av)) { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot set property ${key} which has only a getter`)); return; }
+        return this.callValue(i, f.sets, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, [ v ], () => {});
       }
       if (f === 'more') return this.line(`${this.em.typedSet()}(TYPED_B | ${o.code}, ${this.em.str(key)}, ${this.em.conv(v, 'box')});`);
       if (f.kind === 'array') { this.line(`arr_setlen(${o.code}, ${KIND[this.em.rep(f.elem)]}, ${this.f64(v)});`); return; }
@@ -1950,7 +1957,8 @@ export class Body {
       return { text: !t ? `${src.text} ${c.id}` : own ? `c${t.id} ${f.o[0].id}` : `c${t.id}`, v: { f: held ? this.constSource(held).v : src.v, thisAv } };
     }, (v, classes) => {
       const av = classes.length === 1 ? v.thisAv : withFlags(o.av, 0, classes);
-      if (v.get) return this.found(i, v.get, classes, o, f => this.callValue(i, f, { av, rep: 'ref', code: o.code }, args, done));
+      // the getter runs even when nothing of the function it gives is needed
+      if (v.get) return this.found(i, v.get, classes, o, f => this.callValue(i, f.effect ? { av: f.av, rep: f.rep, code: this.temp(CTYPE[f.rep], f.code) } : f, { av, rep: 'ref', code: o.code }, args, done));
       this.callValue(i, v.f, { av, rep: 'ref', code: o.code }, args, done);
     });
   }

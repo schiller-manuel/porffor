@@ -309,7 +309,7 @@ export default B => {
         };
         return this.split(home, h => this.dispatch(h.av.o, h.code, c => this.parent(c, h.code), p => this.split(p,
           q => this.dispatch(q.av.o, q.code, c => this.source(c, String(k.v), q.code), r => {
-            if (r?.getter) return isBot(r.getter) ? done(em.constV(undefined)) : this.callValue(i, this.constSource(r.getter).v, self, [], done);
+            if (r?.getter) return isBot(r.getter.av) ? done(em.constV(undefined)) : this.callValue(i, r.getter, self, [], done);
             done(r);
           }),
           q => from(q))), h => from(this.builtin('__Object_getPrototypeOf', [ h ])));

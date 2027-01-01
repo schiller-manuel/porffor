@@ -88,7 +88,7 @@ export class Cls {
     this.linked = this.symbols = this.listed = this.named = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.going = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = undefined;
-    this.how = this.callers = this.callable = this.bound = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.pairsAt = this.more = this.maker = this.value = undefined;
+    this.how = this.callers = this.callable = this.bound = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.pairsAt = this.more = this.live = this.maker = this.value = undefined;
   }
 }
 
@@ -1369,7 +1369,7 @@ export class Analysis {
       if (!l.has(key)) { l.add(key); this.reachable(x, key); }
     };
     for (const c of this.classes) if (isTyped(c) && c.accessors) for (const f of c.fields.values())
-      if (f.accessor && (!isBot(f.av) || [ f.getter, f.setter ].some(s => !isBot(s.av) && !(V.isStatic(s.av) && s.av.o[0]?.kind === 'func')))) { this.loosen(c); break; }
+      if (f.accessor && (!isBot(f.av) || [ f.getter, f.setter ].some(s => s.av.f || !s.av.o.every(x => x.kind === 'func')))) { this.loosen(c); break; }
     for (const c of this.classes) if (isTyped(c) && c.protoSlot) {
       const p = c.protoSlot.av;
       if (p.f || p.o.length !== 1) this.expose(c); else c.proto = p.o[0];
@@ -1422,7 +1422,7 @@ export class Analysis {
             for (const x of v.o) if (isTyped(x) && x.kind !== 'array' && this.keyStrings(k) === null && !this.named(x)) this.expose(x);
             break;
           }
-          case 'setprop': for (const x of v.o) if (isTyped(x) && x.kind === 'func' && i.x === 'length') this.expose(x); break;
+          case 'setprop': for (const x of v.o) if (isTyped(x)) if (x.kind === 'func' && i.x === 'length') this.expose(x); else this.settable(x, i.x); break;
           case 'delete': {
             const k = c.vals[i.a[1].id], key = k.sym ? symbolName(k.sym) : constOf(k) ? String(constOf(k).v) : null;
             for (const x of v.o) if (isTyped(x) && (this.field(x, key).accessor || this.wild(x, key))) this.expose(x);
@@ -1469,12 +1469,20 @@ export class Analysis {
     for (let p = x, first = true; p; p = p.proto, first = false) {
       const f = this.field(p, key);
       if (!f.exists) continue;
-      if (f.accessor) { if (!p.single || p.realm) this.expose(x); return; }
+      if (f.accessor) { if (p.realm || !first && !p.single && !this.link(x, p)) this.expose(x); return; }
       if (!first && !p.single && !this.link(x, p)) return this.expose(x);
       if (!f.absent) return;
       // what is above it, for objects that do not have it yet
       if (p.proto && !V.isStatic(this.find(x, p.proto, key))) this.expose(x);
       return;
+    }
+  }
+
+  settable(x, key) {
+    for (let p = x; p && isTyped(p); p = p.proto) {
+      const f = this.field(p, key);
+      if (f.accessor) { if (p !== x && !p.single && !V.isStatic(f.setter.av) && !this.link(x, p)) this.expose(x); return; }
+      if (f.exists && !f.absent) return;
     }
   }
 
@@ -2345,12 +2353,16 @@ export class Analysis {
       if (x.anyAccess && this.wild(x, key)) { const f = this.read(x.anyAccess.setter); if (!isBot(f)) this.callBack(f, objOf(x, x.single), [ v ]); }
       if (x.loose) this.throws('TypeError');
       if (own.ro) { this.readOnly(x); if (x.realm && !own.redefined) continue; } // it can be written before that
-      if (!own.exists || own.absent) {
-        const set = this.setterFor(x, key);
-        if (set === null) { this.loosen(x); this.escape(v); continue; }
-        if (set) {
-          this.callSetter(c, i, set, x, v);
-          if (!own.exists && !set.maybe) continue;
+      // only literals and static objects are sure to have it before a write
+      if (!own.exists || own.absent || !x.insts.length && !x.keys?.includes(key)) {
+        const sets = new Set(), sure = this.settersFor(x, key, sets);
+        if (sure === null) { this.loosen(x); this.escape(v); continue; }
+        if (sets.size) {
+          for (const s of sets) this.callSetter(c, i, s, x, v);
+          if (sure && !own.exists) continue;
+          // only known when it runs, some then don't have it themselves
+          this.expose(x);
+          this.lacks(own);
         }
       }
       this.putOn(x, key, v);
@@ -2372,26 +2384,29 @@ export class Analysis {
     const s = this.read(f.setter);
     if (isBot(s)) this.throws('TypeError'); else if (x.loose && known(x)) this.callBack(s, objOf(x, x.single), [ v ]); else this.invoke(c, i, s, objOf(x, x.single), [ v ]);
   }
-  // false for none, null when unknown
-  setterFor(x, key, seen = new Set()) {
+  // sets: the ones a write to x can reach. true when it always is one of them, null when unknown
+  settersFor(x, key, sets, seen = new Set()) {
     // a class can stand for several objects of one chain
     if (seen.has(x)) return false;
     seen.add(x);
     const list = this.protosOf(x);
     if (list === null) return null;
-    let any = false;
+    let sure = list.length > 0;
     const before = this.fixedSeen;
     for (const p of list) {
       const f = this.field(p, key);
       this.read(f);
       if (p.loose && !p.realm && !known(p)) return null;
       if (f.ro) this.fixedSeen++;
-      const r = f.accessor ? f : p.anyAccess && this.wild(p, key) ? p.anyAccess : f.exists && !f.absent ? false : this.setterFor(p, key, seen);
-      if (r === null) return null;
-      if (r) any = r;
+      const any = f.accessor ? f : p.anyAccess && this.wild(p, key) ? p.anyAccess : null;
+      if (any) sets.add(any);
+      if (any !== p.anyAccess && f.exists && !f.absent) { sure &&= f.accessor; continue; }
+      const above = this.settersFor(p, key, sets, seen);
+      if (above === null) return null;
+      sure &&= above;
     }
     if (this.fixedSeen !== before) this.readOnly(x);
-    return any;
+    return sure;
   }
   define(o, key, v, e) {
     if (isBot(v)) return;
@@ -2583,7 +2598,7 @@ export class Analysis {
   anyAccessor(x, get, set) {
     this.expose(x);
     if (!x.anyAccess) {
-      x.anyAccess = { getter: new Slot(x.name + '[get ?]'), setter: new Slot(x.name + '[set ?]'), maybe: true };
+      x.anyAccess = { getter: new Slot(x.name + '[get ?]'), setter: new Slot(x.name + '[set ?]') };
       for (const n of x.askers ?? []) this.push(n);
       for (const f of x.fields.values()) for (const n of f.readers) this.push(n);
       for (const s of [ x.anyAccess.getter, x.anyAccess.setter ]) { s.loose = s.keep = s.deep = true; s.leaked = x.leaked; }
