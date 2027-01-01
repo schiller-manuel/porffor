@@ -136,6 +136,27 @@ static NOINLINE u64 str_wider(u64 s, u64 n) {
   const u32 p = porf_str_again((u32)s, n);
   return LIKELY(p) ? (SLEN(p) = SLEN(s), STR_B(p, 0)) : str_wider_far(s, n);
 }`;
+// a part of a text where there is no room for it. as the only thing it is a text of its own when it is all of that
+const ADDS_PART = `
+static NOINLINE u64 str_adds_far(u64 s, slice v) {
+  const u32 from = SWIDE(v.s), wide = SWIDE(s) | from, n = SLEN(s);
+  if (v.n == SLEN(v.s) || !v.n) return str_grow(s, slice_text(v));
+  s = porf_pack(porf_str_widen(porf_unpack(s), v.n, wide));
+  u8 *const o = (u8*)SCHARS(s) + ((size_t)n << wide);
+  if (wide == from) memcpy(o, SCHARS(v.s) + ((size_t)v.at << wide), (size_t)v.n << wide);
+    else for (u32 k = 0; k < v.n; k++) ((u16*)o)[k] = slice_chars(v)[k];
+  SLEN(s) = n + v.n;
+  return s;
+}
+static NOINLINE u64 str_adds_part(u64 s, slice v) {
+  const u32 n = SLEN(s), narrow = (s & v.s) >> 50 & 1;
+  if (narrow && !n && v.n == 1) return STR_B(porf_char_str(*slice_chars(v)), 0);
+  const u32 p = narrow && (n || (v.n && v.n != SLEN(v.s))) ? porf_str_again((u32)s, v.n) : 0;
+  if (UNLIKELY(!p)) return str_adds_far(s, v);
+  for (u32 k = 0; k < v.n; k += 16) memcpy(MEM + p + 4 + n + k, slice_chars(v) + k, 16);
+  SLEN(p) = n + v.n;
+  return STR_B(p, 0);
+}`;
 // a text added to nothing is taken as it is
 const FIRST = `
 static NOINLINE u64 str_first(u64 s, u64 room, u64 x, int last) {
@@ -566,10 +587,10 @@ export default (B, E) => {
         this.line(`${s} = str_append(${s}, ${parts[0].str});`);
         return own;
       }
-      const [ one ] = parts, single = parts.length === 1 && !!(one.chr || one.text);
+      const [ one ] = parts, single = parts.length === 1 && !!(one.part || one.chr || one.text);
       extra(PARTS);
       extra(SHORT);
-      extra(ADDS);
+      extra(single && one.part ? ADDS_PART : ADDS);
       if (!parts.some(p => LONG.test(p.text))) {
         const size = this.temp('const u64', this.sizeOf(parts, true)), room = this.temp('const u32', `PORF_STR_ROOM((u32)${s})`), n = this.temp('const u32', `SLEN(${s})`);
         const fits = [ ...narrow(parts), `(${[ s, ...parts.filter(p => p.str).map(p => p.str) ].join(' & ')}) >> 50 & 1` ], has = `${n} + ${size} + 20 <= 1ull << ${room}`;
@@ -581,7 +602,7 @@ export default (B, E) => {
         this.line(`SLEN(${s}) = ${parts.every(p => !p.most) ? `${n} + (u32)${size}` : `(u32)(o - SCHARS(${s}))`};`);
         this.line('} else');
       }
-      this.line(`${s} = ${single ? `str_grow(${s}, ${one.chr ? one.box : this.em.str(one.text)})` : `str_adds(${s}, ${parts.length}, ${this.boxesOf(parts)})`};`);
+      this.line(`${s} = ${single ? one.part ? `str_adds_part(${s}, ${one.part})` : `str_grow(${s}, ${one.chr ? one.box : this.em.str(one.text)})` : `str_adds(${s}, ${parts.length}, ${this.boxesOf(parts)})`};`);
       return own;
     }
     extra(PARTS);

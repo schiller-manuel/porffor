@@ -179,7 +179,7 @@ export default (B, E) => {
       case 'new': return this.givesPart(i, x);
       case 'bin': {
         const y = this.av(i.a[i.a[0] === x ? 1 : 0]);
-        if (i.x === '+') return only(y, ~(O | ARGS)) && !(i.a[0] === x && this.extended.has(i)) && !this.c.appends?.has(i) && !this.tabled.has(i);
+        if (i.x === '+') return only(y, ~(O | ARGS)) && !(i.a[0] === x && (this.extended.has(i) || this.tabled.has(i) || this.c.appends?.has(i))) && !this.c.appends?.get(i)?.general;
         if (/^([-*/%&|^]|\*\*|<<|>>>?)$/.test(i.x)) return only(y, NUM | NZ | S | NIL | BOOL);
         return /^[!=]==$/.test(i.x) || /^[!=]=$/.test(i.x) && only(y, S | NIL);
       }
