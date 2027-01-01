@@ -25,7 +25,7 @@ export const __Porffor_AsyncLocalStorage_prototype_getStore = function (this: an
 
 export const __Porffor_AsyncLocalStorage_prototype_enterWith = function (this: any, store: any): void {
   const context: any = __Porffor_promise_getContext(), next: Map = new Map();
-  if (Porffor.type(context) == Porffor.TYPES.map) for (const x of context) Porffor.callThis(__Map_prototype_set, next, x[0], x[1]);
+  if (Porffor.type(context) == Porffor.TYPES.map) for (const x of context as Map) Porffor.callThis(__Map_prototype_set, next, x[0], x[1]);
   Porffor.callThis(__Map_prototype_set, next, this, store);
   __Porffor_promise_setContext(next);
 };

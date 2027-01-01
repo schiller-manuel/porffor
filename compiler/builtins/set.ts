@@ -108,19 +108,13 @@ export const __Porffor_set_learn = (map: i32, own: i32): i32 => {
     else if ((__Porffor_object_slotFlags(proto, sizeSlot - 1) & 0b0001) == 0) hasSlot = 0;
     else if (Porffor.IR.ptr(__Porffor_object_slotGetter(proto, sizeSlot - 1)) != Porffor.IR.ptr(size)) hasSlot = 0;
 
-  __Porffor_set_keep(map, 1, proto, hasSlot, has);
-  __Porffor_set_keep(map, 3, proto, keysSlot, keys);
-  __Porffor_set_keep(map, 5, iterators, nextSlot, next);
+  __Porffor_object_keep(map, 1, proto, hasSlot, has);
+  __Porffor_object_keep(map, 3, proto, keysSlot, keys);
+  __Porffor_object_keep(map, 5, iterators, nextSlot, next);
   const epoch: i32 = __Porffor_object_icEpoch() + 1;
   let how: i32 = 0;
-  Porffor.c`porf_set_methods[${map}][0] = (u32)${epoch}; ${how} = porf_set_how(${map}, (u32)${epoch}, ${own});`;
+  Porffor.c`porf_methods[${map}][0] = (u32)${epoch}; ${how} = porf_set_how(${map}, (u32)${epoch}, ${own});`;
   return how;
-};
-
-export const __Porffor_set_keep = (map: i32, k: i32, own: any, slot: i32, method: any): void => {
-  const at: i32 = slot == 0 ? 0 : __Porffor_object_valueAt(Porffor.IR.loadI32(own, 12), slot - 1);
-  const f: i32 = Porffor.IR.ptr(method);
-  Porffor.c`{ u32* const e = porf_set_methods[${map}] + ${k}; e[0] = (u32)${at}; e[1] = (u32)${f}; }`;
 };
 
 // GetSetRecord(obj) as [ set, size, has, keys ], 0 for a set or map when nobody notices that it is looked into directly
@@ -154,7 +148,7 @@ export const __Porffor_set_record = (obj: any): any[] => {
     const hasPtr: i32 = Porffor.IR.ptr(has);
     const keysPtr: i32 = Porffor.IR.ptr(keys);
     const table: i32 = Porffor.IR.ptr(obj);
-    Porffor.c`${how} = porf_set_how(${map}, (u32)${epoch}, 1) == 1 && porf_set_methods[${map}][2] == (u32)${hasPtr} && porf_set_methods[${map}][4] == (u32)${keysPtr} && ${intSize} == (f64)porf_table_live((u32)${table});`;
+    Porffor.c`${how} = porf_set_how(${map}, (u32)${epoch}, 1) == 1 && porf_methods[${map}][2] == (u32)${hasPtr} && porf_methods[${map}][4] == (u32)${keysPtr} && ${intSize} == (f64)porf_table_live((u32)${table});`;
     if (how != 0) return direct;
   }
 

@@ -3924,6 +3924,10 @@ export class Analysis {
       }
     return how === 'entries' ? pairs(this, node, key, value) : how === 'keys' ? key : value;
   }
+  // whether an object is a map or set when its class extends one
+  isTable(x) {
+    return x.kind === 'object' && x.leaked && this.chain(x).some(p => this.protosOf(p) === null || p.single && (p.single === this.realm.MapPrototype || p.single === this.realm.SetPrototype));
+  }
   // whether only one loop, pattern, spread or Array.from goes over what a call gives, soon: the one right after it
   onlyWalked(c, i, soon = true) {
     const [ u ] = i.uses;

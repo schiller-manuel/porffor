@@ -1,7 +1,7 @@
 import { AV, ARGS, BOT, U, S, NUM, NZ, O, SYM, TDZ, NIL, ANY, UNDEF, OBJECT, STRING, BOOLEAN, NULL, LENGTH, ELEMENTS, join, constOf, isBot, isTyped, isWalked, withFlags, objOf, symbolName } from '../analyze/value.js';
 import { goesOver } from '../analyze/index.js';
 import { argRep, valueRep, isWord, SIZE, CTYPE } from './layout.js';
-import { declared, doubles, isInt } from '../library/annotations.js';
+import { declared, doubles, isInt, single } from '../library/annotations.js';
 import { known, repOf } from './intrinsics.js';
 import { TYPES } from '../types.js';
 import { C, piece, num32, callValue, written } from './c.js';
@@ -92,19 +92,29 @@ export default B => {
   };
 
   const NONE = { typed: false, array: false, str: false, other: false, own: [], record: false, bad: false };
-  // kinds: 0 typed array, 1 array, 2 string, 3 anything else through its iterator, from 4 on those of own
-  B.kindsOf = function (av, how) {
+  // kinds: 0 typed array, 1 array, 2 string, 3 anything else through its iterator, from 4 on those of own.
+  // 'Table' is a map or set only the running loop can tell, 'Pair' an entry of one that is taken apart without being made
+  // what the language's own functions declare is that: they see what it has, not what it says it has
+  const DECLARED = { [TYPES.array]: { array: true, own: [] }, [TYPES.set]: { array: false, own: [ 'Set' ] }, [TYPES.map]: { array: false, own: [ 'Map' ] } };
+  B.kindsOf = function (av, how, loop = false, t = null) {
+    const is = t && !t.narrowed && DECLARED[single(t)];
+    if (is) return { ...NONE, array: is.array, own: [ ...is.own ] };
     const typed = av.o.some(isTyped), all = (av.f & O) !== 0, rest = av.o.filter(x => !isTyped(x)), array = all || rest.some(x => x.kind === 'array');
-    const own = all ? [] : [ ...new Set(rest.filter(x => x.kind === 'host' && isWalked(x)).map(x => x.type)) ];
+    const table = all || rest.some(x => this.a.isTable(x)), own = all ? [] : [ ...new Set(rest.filter(x => x.kind === 'host' && isWalked(x) && !(table && isTable(x.type))).map(x => x.type)) ];
     const others = rest.filter(x => x.kind !== 'array' && !own.includes(x.type)), other = all || others.some(x => this.a.iterates(x));
+    if (table && loop) own.unshift('Table');
     return { typed, array, str: (av.f & (S | O)) !== 0, other, own, bad: (av.f & ~(S | O)) !== 0 || others.length > 0, record: other || array && how === null && this.link.ownArrayIterator() };
   };
   const onlyText = ({ typed, array, str, own, record }) => str && !typed && !array && !own.length && !record;
   const tagged = (b, type) => `ISTAG(${b}, ${type})`;
   const sole = ({ typed, array, str, own, bad, record }) => !record && !bad && typed + array + str + own.length === 1;
-  const tests = (em, b, { typed, array, str, own }) => [ typed && [ `ISTYPED(${b})`, 0 ], array && [ tagged(b, TYPES.array), 1 ], str && [ `ISSTR(${b})`, 2 ], ...own.map((x, n) => [ tagged(b, em.hostType(x)), 4 + n ]) ].filter(Boolean);
+  const tests = (em, b, { typed, array, str, own }) => [ typed && [ `ISTYPED(${b})`, 0 ], array && [ tagged(b, TYPES.array), 1 ], str && [ `ISSTR(${b})`, 2 ], ...own.map((x, n) => x !== 'Table' && [ tagged(b, em.hostType(x)), 4 + n ]) ].filter(Boolean);
+  const isTable = type => type !== 'Pair' && !(type in ELEMENTS);
+  const loops = g => g.uses.some(u => u.op === 'rt' && u.x.name === 'iterstep');
+  const howOf = (it, type) => it.how ?? (type === 'Map' || type === 'Table' ? 'entries' : 'values');
+  const HOW = { null: 0, keys: 1, values: 2, entries: 3 };
   // how: as keys(), values() or entries() of it do
-  B.iterOn = function (id, av, how) { const k = this.kindsOf(av, how); return { k, kind: `ik${id}`, of: `io${id}`, at: `ii${id}`, val: `iv${id}`, char: onlyText(k) && `ic${id}`, list: `iq${id}`, half: `iw${id}`, elem: `ie${id}`, how, av }; };
+  B.iterOn = function (id, av, how, loop, t) { const k = this.kindsOf(av, how, loop, t); return { k, kind: `ik${id}`, of: `io${id}`, at: `ii${id}`, val: `iv${id}`, char: onlyText(k) && `ic${id}`, list: `iq${id}`, half: `iw${id}`, elem: `ie${id}`, how, av }; };
   // what i iterates: the value, or what its own iterator makes
   B.over = function (i, v) { const to = this.a.opens(this.v, i, v.av); return to ? { av: to.av, rep: isBot(to.av) ? 'x' : 'box', code: `io${i.id}`, i } : v; };
   B.open = function (i, v) {
@@ -125,14 +135,15 @@ export default B => {
     }
     return this.over(i, v);
   };
-  B.iterStart = function (id, v, how = null) {
-    const it = this.iterOn(id, v.av, how), { typed, array, str, own, record } = it.k, b = it.of, some = own.map((x, n) => [ x, 4 + n ]), only = sole(it.k);
+  B.iterStart = function (id, v, how = null, loop = false) {
+    const it = this.iterOn(id, v.av, how, loop, v.t), { typed, array, str, own, record } = it.k, b = it.of, some = own.map((x, n) => [ x, 4 + n ]), only = sole(it.k), table = own.includes('Table');
     if (v.av.f === ARGS) { this.line(`${this.variableOf('u32', it.at)} = 0;`); return it; }
     for (const [ t, n ] of [ [ 'int', it.kind ], [ 'u64', it.of ], [ 'u32', it.at ], it.char ? [ 'int', it.char ] : [ 'u64', it.val ] ]) this.variableOf(t, n);
-    this.line(`${it.at} = 0; ${it.of} = ${this.em.conv(v, 'box')};`);
+    this.line(`${it.at} = 0; ${table && howOf(it, 'Table') === 'entries' ? `${this.variableOf('u64', it.half)} = 0; ` : ''}${it.of} = ${this.em.conv(v, 'box')};`);
     if (only) this.line(`${it.kind} = ${typed ? 0 : array ? 1 : str ? 2 : 4};`);
       else {
         const list = tests(this.em, b, how === null && this.link.ownArrayIterator() ? { ...it.k, array: false } : it.k);
+        if (table) { this.em.walksTables(); list.push([ `porf_walk_start(${b}, ${HOW[how]}, &${this.variableOf('u32', it.list)}, &${it.at})`, 4 ]); }
         this.line(list.map(([ t, k ]) => `if (${t}) ${it.kind} = ${k}; else`).join(' ') + ' {');
         if (!record) this.line(this.throwText('TypeError', 'value is not iterable'));
           else {
@@ -141,14 +152,13 @@ export default B => {
           }
         this.line('}');
       }
-    for (const [ x, k ] of some) if (!(x in ELEMENTS)) {
+    for (const [ x, k ] of some) if (isTable(x) && !table) {
       this.variableOf('u32', it.list);
       this.line(`${only ? '' : `if (${it.kind} == ${k}) `}{ ${it.list} = *(u32*)(MEM + (u32)${b}); ${it.at} = *(u32*)(MEM + (u32)${b} + 20); }`);
     }
     return it;
   };
   const recordDone = it => `iter_done(${it.of})`;
-  const howOf = (it, type) => it.how ?? (type === 'Map' ? 'entries' : 'values');
   // loop: nothing asks again after the last one
   B.iterStep = function (it, loop = true, bits = 'arr_bits') {
     const t = 'x' + this.temps++, { typed, array, str, own, record } = it.k, both = it.how === 'entries', p = `(u32)${it.of}`;
@@ -169,6 +179,8 @@ export default B => {
     if (str) parts.push([ 2, () => this.line(`${t} = ${it.at} >= SLEN(${it.of}); if (!${t}) { ${it.char ? `${it.char} = ${this.withChars('chr_point')}(${it.of}, ${it.at}); ${it.at} += 1 + (${it.char} > 0xffff)` : `${it.val} = str_point_at(${it.of}, ${it.at}); ${it.at} += SLEN(${it.val})`}; }`) ]);
     own.forEach((type, n) => parts.push([ 4 + n, () => {
       const how = howOf(it, type);
+      if (type === 'Table') return this.line(`${t} = porf_walk_step(${it.of}, ${HOW[it.how]}, &${it.list}, &${it.at}, &${it.val}, ${how === 'entries' ? `&${it.half}` : 0});`);
+      if (type === 'Pair') return this.line(`${t} = ${it.at} > 1; if (!${t} && ${it.at}++) ${it.val} = ${it.half};`);
       if (type in ELEMENTS) {
         if (it.view) return step(it.view.n, how === 'entries' ? `${this.variableOf(CTYPE[ELEMENTS[type].rep], `${it.elem}_${n}`)} = ${this.elemIn(it, type, at).code};` : '');
         this.line(`{ i32 n = BUFLEN(${p}); if (UNLIKELY(n < 0 || M(BufLen, M(BufAt, ${p}, 4) - M(BufAt, ${p}, 8) - 4, 0) < 0)) n = ${this.em.viewLength()}(${it.of});`);
@@ -188,10 +200,10 @@ export default B => {
     return t;
   };
   // whether the last one was already
-  B.iterOver = it => [ it.k.record && `${it.kind} == 3 && ${recordDone(it)}`, ...it.k.own.map((x, n) => `${it.kind} == ${4 + n} && ${x in ELEMENTS ? `${it.at} == ~0u` : `!${it.list}`}`) ].filter(Boolean).join(' || ');
+  B.iterOver = it => [ it.k.record && `${it.kind} == 3 && ${recordDone(it)}`, ...it.k.own.map((x, n) => x !== 'Pair' && `${it.kind} == ${4 + n} && ${x in ELEMENTS ? `${it.at} == ~0u` : `!${it.list}`}`) ].filter(Boolean).join(' || ');
   B.cases = function (it, parts) {
     parts.forEach(([ k, fn ], n) => {
-      if (parts.length > 1) this.line(`${n ? '} else ' : ''}${n === parts.length - 1 ? '' : `if (${it.kind} == ${k}) `}{`);
+      if (parts.length > 1) this.line(`${n ? '} else ' : ''}${n === parts.length - 1 ? '' : `if (${[ 'Table', 'Pair' ].includes(it.k.own[k - 4]) ? 'PORF_TABLES && ' : ''}${it.kind} == ${k}) `}{`);
       fn();
     });
     if (parts.length > 1) this.line('}');
@@ -213,8 +225,8 @@ export default B => {
     const from = it.av.o.filter(x => x.type === type), of = slot => it.av.f & O ? ANY : from.reduce((r, x) => join(r, x.leaked ? ANY : x[slot].av), BOT);
     return [ any(it.val, of('held')), any(howOf(it, type) === 'entries' ? it.half : it.val, of(type === 'Map' ? 'kept' : 'held')) ];
   };
-  // ints: all are integers there, which is what's expected
-  B.iterValue = function (it, done, ints = null) {
+  // ints: all are integers there, which is what's expected. apart: a pair isn't made, both halves are in the iterator
+  B.iterValue = function (it, done, ints = null, apart = false) {
     if (it.place?.finds) return done(this.foundOne(it.place.finds));
     if (it.place) return isBot(it.place.value.av) ? this.line('__builtin_unreachable();') : done(it.place.value);
     const at = it.n ?? `(${it.at} - 1)`;
@@ -231,9 +243,10 @@ export default B => {
       if (isBot(e.av)) return this.line('__builtin_unreachable();');
       done(ints ? { av: ints, rep: 'i32', code: `(int)${e.code}` } : e);
     } ]);
-    own.forEach((type, n) => parts.push([ 4 + n, () => type in ELEMENTS && howOf(it, type) === 'values' ? done(this.elemIn(it, type, at)) : one(4 + n, howOf(it, type)) ]));
+    own.forEach((type, n) => type !== 'Table' && type !== 'Pair' && parts.push([ 4 + n, () => type in ELEMENTS && howOf(it, type) === 'values' ? done(this.elemIn(it, type, at)) : one(4 + n, howOf(it, type)) ]));
+    const val = !apart && own.includes('Table') && howOf(it, 'Table') === 'entries' ? `(PORF_TABLES && ${it.half} ? porf_pair(${it.val}, ${it.half}) : ${it.val})` : it.val;
     if (array && (it.how === 'keys' || it.how === 'entries')) parts.push([ 1, () => one(1, it.how) ]);
-      else if (array || str || record) parts.push([ 1, () => done(it.char ? any(this.withChars(`chr_text(${it.char})`), STRING) : any(it.val, record || array ? ANY : STRING)) ]);
+      else if (array || str || record) parts.push([ 1, () => done(it.char ? any(this.withChars(`chr_text(${it.char})`), STRING) : any(val, record || array ? ANY : STRING)) ]);
     this.cases(it, parts);
   };
   B.iterClose = function (it) {
@@ -254,7 +267,7 @@ export default B => {
     let x = this.walked.get(g);
     if (!x) {
       const [ from ] = g.a, walks = this.walks(from), base = walks ? from.a[0] : from, how = walks ? from.x.key : null, av = walks ? withFlags(this.av(base), 0) : this.over(g, { av: this.av(base) }).av;
-      this.walked.set(g, x = { base, how, args: av.f === ARGS, ...this.kindsOf(av, how) });
+      this.walked.set(g, x = { base, how, args: av.f === ARGS, ...this.kindsOf(av, how, loops(g), base.t) });
     }
     return x;
   };
@@ -267,7 +280,6 @@ export default B => {
   };
   // the array a loop reads the elements of by number
   B.countedOver = function (i) { return i.op === 'rt' && (i.x.name === 'iterstep' || i.x.name === 'itervalue') && this.counts(i.a[0]) ? this.goesOver(i.a[0]).base : null; };
-  const isTable = type => !(type in ELEMENTS);
   // whether nothing it does can change an array
   B.iterQuiet = function (i) {
     const g = i.x.name === 'getiter' ? i : i.a[0];
@@ -306,6 +318,7 @@ export default B => {
     vars.push([ 'u64', it.of ]);
     if (!counts || str || tables) vars.push([ 'u32', it.at ]);
     if (tables) vars.push([ 'u32', it.list ]);
+    if (own.includes('Pair')) vars.push([ 'u64', it.val ], [ 'u64', it.half ]);
     if (!this.untaken(g, e)) return vars;
     if (array || str || record || tables) vars.push(it.char ? [ 'int', it.char ] : [ 'u64', it.val ]);
     if (typed && it.how === 'entries') vars.push([ CTYPE[this.elemOf(it, 0).rep], it.elem ]);
@@ -317,7 +330,7 @@ export default B => {
     const use = name => g.uses.find(u => u.x.name === name), step = use('iterstep'), value = use('itervalue'), at = x => x.b.ins.indexOf(x);
     if (!step || !value) return false;
     if (i.b === step.b) return at(i) > at(step);
-    const last = Math.max(...(this.folded.has(value) ? value.uses[0].uses : [ value ]).map(u => u.b === value.b ? at(u) : Infinity));
+    const last = Math.max(...(this.unpaired.has(value) ? value.uses : this.folded.has(value) ? value.uses[0].uses : [ value ]).map(u => u.b === value.b ? at(u) : Infinity));
     return i.b === value.b ? at(i) + after <= last : last === Infinity;
   };
   // and what the fast version has for them
@@ -328,10 +341,11 @@ export default B => {
     const match = this.slow.hitTaken(g);
     if (match) return [ [ 'u64', `(uintptr_t)&${this.hitOf(match, this.hit(match).type)}` ] ];
     // kinds only this one can tell
-    for (const x of it.k.own) if (!to.k.own.includes(x)) to.k.own.push(x);
+    const at = x => to.k.own.indexOf(isTable(x) && to.k.own.includes('Table') ? 'Table' : x);
+    for (const x of it.k.own) if (at(x) < 0) to.k.own.push(x);
     const has = name => this.moreVars?.has(name) ? name : '0';
     return this.slow.openVars(g, e).map(([ type, name ]) => {
-      const { own } = it.k, kind = own.map(x => 4 + to.k.own.indexOf(x)), of = own.indexOf(to.k.own[name.slice(it.elem.length + 1)]);
+      const { own } = it.k, kind = own.map(x => 4 + at(x)), of = own.indexOf(to.k.own[name.slice(it.elem.length + 1)]);
       if (name === to.kind) return [ type, sole(it.k) ? String(it.k.typed ? 0 : it.k.array ? 1 : it.k.str ? 2 : kind[0]) : kind.reduceRight((r, k, n) => k === 4 + n ? r : `(${name} == ${4 + n} ? ${k} : ${r})`, name) ];
       if (name === to.val && it.char) return [ type, `chr_text(${has(it.char)})` ];
       return [ type, name.startsWith(it.elem + '_') ? of < 0 ? '0' : has(`${it.elem}_${of}`) : has(name) ];
@@ -344,22 +358,27 @@ export default B => {
     if (i.x.name === 'asynciter') return this.iterOn(i.id, OBJECT, null);
     const place = this.placed(from) ?? this.placed(i);
     if (place) return { av: BOT, k: NONE, how: null, place };
-    return this.folded.has(from) ? this.iterOn(i.id, withFlags(this.av(from.a[0]), 0), from.x.key) : this.iterOn(i.id, this.over(i, { av: this.av(from) }).av, null);
+    const it = this.folded.has(from) ? this.iterOn(i.id, withFlags(this.av(from.a[0]), 0), from.x.key, loops(i)) : this.iterOn(i.id, this.over(i, { av: this.av(from) }).av, null, loops(i), from.t);
+    if (this.unpaired.has(from)) it.k.own.push('Pair');
+    return it;
   };
   // iterators and pairs only made to be taken apart
   B.findWalks = function () {
+    this.unpaired = new Set();
     if (!this.c.ssa.ops.has('rt') && !this.c.ssa.ops.has('callm')) return;
     for (const i of this.c.ssa.instrs) {
       if (!this.v.reach[i.b.id] || !this.used.has(i)) continue;
       if (this.walks(i)) this.folded.add(i);
       if (i.op === 'callm' && i.x.key === 'join') this.unsplit(i);
-      if (i.op !== 'rt' || i.x.name !== 'itervalue' || i.uses.length !== 1 || this.link.ownArrayIterator() || this.slow && !this.slow.folded.has(i)) continue;
+      if (i.op !== 'rt' || i.x.name !== 'itervalue' || i.uses.length !== 1 || this.link.ownArrayIterator() || this.slow && !this.slow.folded.has(i) && !this.slow.unpaired.has(i)) continue;
       const [ of ] = i.a, from = this.av(of.a[0]);
       if (from.o.some(x => x.sent) || this.a.opens(this.v, of, from)) continue;
       const [ u ] = i.uses;
       if (u.op !== 'rt' || u.x.name !== 'getiter' || !u.uses.every(x => x.op === 'rt' && (x.x.name === 'iternext' || x.x.name === 'iterclose'))) continue;
       const { k: { typed, array, str, own, record }, how } = this.iterOf(i);
-      if (!str && !record && typed + array + own.length === 1 && (how ?? (own[0] === 'Map' && 'entries')) === 'entries') this.folded.add(i).add(u);
+      if (!str && !record && typed + array + own.length === 1 && (how ?? (own[0] === 'Map' && 'entries')) === 'entries') { if (!this.slow?.unpaired.has(i)) this.folded.add(i).add(u); }
+        // only the running loop knows whether it is one
+        else if (own.includes('Table') && !this.slow?.folded.has(i) && !this.a.opens(this.v, u, this.av(i))) this.unpaired.add(i);
     }
   };
   // at most how many there are to go over, 0 when only that tells
@@ -367,7 +386,7 @@ export default B => {
   B.countOf = function (v, how) {
     if (v.av.f === ARGS) return this.argCount();
     if (v.i && this.placed(v.i) || v.av.o.some(x => isTyped(x) && x.kind !== 'array')) return '0';
-    const k = this.kindsOf(v.av, how), only = sole(k), b = only ? this.em.conv(v, 'box') : this.temp('u64', this.em.conv(v, 'box')), list = tests(this.em, b, k).map(([ t, n ]) => [ t, count(b, n, k.own[n - 4]) ]);
+    const k = this.kindsOf(v.av, how, false, v.t), only = sole(k), b = only ? this.em.conv(v, 'box') : this.temp('u64', this.em.conv(v, 'box')), list = tests(this.em, b, k).map(([ t, n ]) => [ t, count(b, n, k.own[n - 4]) ]);
     return only ? list[0][1] : `(${list.map(([ t, n ]) => `${t} ? ${n} : `).join('')}0)`;
   };
   // how much an array literal gets after its own elements, and after those of u, as far as that can be told by now
@@ -526,7 +545,11 @@ export default B => {
         if (this.folded.has(i) || this.placed(x)) return;
         if (this.hitTaken(i)) return this.av(x).f ? this.line(`if (UNLIKELY(${this.hitAt(x)}.s < 2)) ${this.throwText('TypeError', 'value is not iterable')}`) : undefined;
         const from = walked ? this.receiver(x) : this.open(i, v(0));
-        if (!this.placed(i)) this.iterStart(i.id, from, walked ? x.x.key : null);
+        if (this.placed(i)) return;
+        const entry = this.unpaired.has(x) && this.iterFor(x.a[0]), it = this.iterFor(i);
+        if (entry) this.line(`if (PORF_TABLES && ${entry.half}) { ${it.kind} = ${4 + it.k.own.indexOf('Pair')}; ${it.at} = 0; ${it.val} = ${entry.val}; ${this.variableOf('u64', it.half)} = ${entry.half}; } else {`);
+        this.iterStart(i.id, from, walked ? x.x.key : null, loops(i));
+        if (entry) this.line('}');
         return;
       }
       case 'iterstep': {
@@ -540,7 +563,7 @@ export default B => {
         if (it.place?.finds) return done(this.foundOne(it.place.finds, i));
         const ints = this.clean && it.view?.m && this.fast && this.v.checks.has(i);
         if (ints && !this.clean.steady) this.line(`if (UNLIKELY(${it.n} >= ${it.view.m})) ${this.fall(i)}`);
-        return this.iterValue(it, done, ints ? this.av(i) : null);
+        return this.iterValue(it, done, ints ? this.av(i) : null, this.unpaired.has(i));
       }
       case 'iternext': {
         const match = this.hitTaken(i.a[0]);
@@ -1137,6 +1160,12 @@ export default B => {
     // an element that is not there can be in the array's object or its prototypes
     iterHole() {
       return this.helper('#iter_hole', [ { name: '#v', type: C.u64 }, { name: '#k', type: C.i32 } ], C.u64, b => b.line(`return ${b.builtin('__Porffor_array_undefinedGet', [ any('tv'), { av: LENGTH, rep: 'i32', code: 'tk' } ]).code};`));
+    },
+    // for loops that may meet maps or sets
+    walksTables() {
+      const em = this.main ?? this;
+      if (!em.walking) for (const x of [ 'map', 'set' ]) this.link.whenFlag('hasType.' + x, () => this.link.include('__Porffor_iterator_plain'));
+      em.walking = true;
     },
     tableForward() {
       this.link.include('__Porffor_hashtableForward');

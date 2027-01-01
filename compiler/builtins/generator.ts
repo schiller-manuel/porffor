@@ -49,15 +49,38 @@ export const __Porffor_iterator_inPlace = (t: i32): boolean => {
 
 export const __Porffor_iterator_get = (obj: any): any[] => {
   const t: i32 = Porffor.type(obj);
-  if (!__Porffor_iterator_inPlace(t)) {
-    const method: any = obj[Symbol.iterator];
-    if (typeof method != 'function') throw new TypeError('Object is not iterable');
-    const iter: any = method.call(obj);
-    if (!Porffor.object.isObject(iter)) throw new TypeError('Iterator is not an object');
-    return __Porffor_iterator_new(iter, iter.next, 1);
+  if (Porffor.comptime.flag`hasType.set`) {
+    if (t == Porffor.TYPES.set) return __Porffor_iterator_getTable(obj, 0);
   }
+  if (Porffor.comptime.flag`hasType.map`) {
+    if (t == Porffor.TYPES.map) return __Porffor_iterator_getTable(obj, 1);
+  }
+  if (__Porffor_iterator_inPlace(t)) return __Porffor_iterator_inPlaceRecord(obj, 0);
+  return __Porffor_iterator_getBy(obj, obj[Symbol.iterator]);
+};
 
-  return __Porffor_iterator_inPlaceRecord(obj, 0);
+export const __Porffor_iterator_getBy = (obj: any, method: any): any[] => {
+  if (typeof method != 'function') throw new TypeError('Object is not iterable');
+  const iter: any = method.call(obj);
+  if (!Porffor.object.isObject(iter)) throw new TypeError('Iterator is not an object');
+  return __Porffor_iterator_new(iter, iter.next, 1);
+};
+
+// maps and sets are gone over in place when the program has no part in it
+export const __Porffor_iterator_getTable = (obj: any, map: i32): any[] => {
+  if (__Porffor_iterator_plain(obj, 0) != 0) return __Porffor_iterator_inPlaceRecord(obj, 0);
+
+  let native: any = undefined;
+  if (Porffor.comptime.flag`hasFunc.__Set_prototype_values`) native = __Set_prototype_values;
+  if (Porffor.comptime.flag`hasType.map`) {
+    if (map != 0) {
+      native = undefined;
+      if (Porffor.comptime.flag`hasFunc.__Map_prototype_entries`) native = __Map_prototype_entries;
+    }
+  }
+  const method: any = obj[Symbol.iterator];
+  if (Porffor.fastAnd(method === native, __Porffor_iterator_walks(map, 0) != 0)) return __Porffor_iterator_inPlaceRecord(obj, 0);
+  return __Porffor_iterator_getBy(obj, method);
 };
 
 // async generators with an underlying object may have own next/return/throw
