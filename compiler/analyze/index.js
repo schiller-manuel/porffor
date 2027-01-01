@@ -1089,7 +1089,7 @@ export class Analysis {
   askedFrom(c, from) {
     let r = BOT;
     for (const o of from ?? this.holding) if (this.holding.has(o) && (from || o !== this.realm.global)) r = join(r, this.read(this.askedOf(o)));
-    if (c.ssa.ops.has('forinkeys')) for (const [ k, l ] of [ ...this.given ]) if (l.some(x => x.o.props.get(k)?.e)) r = join(r, this.givenAs(k, from));
+    if (c.ssa.ops.has('forinkeys')) for (const [ k, l ] of [ ...this.given ]) if (l.some(x => x.o.props.get(k)?.e)) r = join(r, this.givenAs(k, from ?? this.elsewhere));
     return r;
   }
   // numbers: only what stands under one
