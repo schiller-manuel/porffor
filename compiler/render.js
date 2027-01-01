@@ -42,7 +42,7 @@ const SPLIT_BYTES = 128 * 1024;
 // programs with this many functions compile while they render
 export const STREAM_FUNCS = 2000;
 const INLINE_BYTES = 2048;
-const CALLS = [ 'porf_call_dynamic', 'porf_call_dynamic_arr', 'porf_call_args', 'porf_call_lead', 'porf_invoke', 'porf_async_call_sync', 'porf_coro_start', 'porf_coro_dispatch', 'porf_coro_frame_bytes', 'porf_promise_resolve', 'porf_promise_of', 'porf_promise_of_error', 'porf_promise_run', 'porf_promise_element', 'porf_promise_combine', 'porf_thk_rel', 'porf_thk_ptr', 'porf_thk_count', 'porf_thk_slow',
+const CALLS = [ 'porf_call_dynamic', 'porf_call_dynamic_arr', 'porf_call_args', 'porf_call_lead', 'porf_invoke', 'porf_async_call_sync', 'porf_coro_start', 'porf_coro_dispatch', 'porf_coro_frame_bytes', 'porf_promise_resolve', 'porf_promise_of', 'porf_promise_of_error', 'porf_promise_then_of', 'porf_promise_catch_of', 'porf_promise_run', 'porf_promise_element', 'porf_promise_combine', 'porf_thk_rel', 'porf_thk_ptr', 'porf_thk_count', 'porf_thk_slow',
   '__Porffor_coroutine_resume', '__Porffor_coroutine_value', '__Porffor_coroutine_raw', '__Porffor_coroutine_awaiting', '__Porffor_coroutine_setRaw', '__Porffor_coroutine_callee',
   ...Array.from({ length: REGISTERS + 1 }, (_, n) => [ `porf_call${n}`, `porf_call_nonfn${n}` ]).flat() ];
 // matchers of regular expressions take four times as long to compile as other C
@@ -337,6 +337,13 @@ ${st}jsval porf_promise_of_error(jsval reason) {
   return porf_box((f64)p, ${TYPES.promise});
 }
 
+// p.then(ok, error) and p.catch(error) of known promises. ok is 0 for what is no function
+${[ [ 'then', 'isPlain', 'u32 ok, u32 error', 'ok, error', 'porf_promise_given(ok), porf_promise_given(error)' ], [ 'catch', 'isStandard', 'jsbits error', '0, porf_promise_handler(porf_unpack(error))', 'porf_unpack(error)' ] ].map(([ name, asked, params, known, given ]) => { const all = funcByName.get('__Promise_prototype_' + name); return all ? `${st}PORF_NOINLINE jsbits porf_promise_${name}_of(u32 p, ${params}) {
+  const jsval self = porf_box_ptr(p, ${TYPES.promise});
+  if (__builtin_expect(${promiseFunc(asked)}(self) != 0, 1)) return porf_pack(porf_box_ptr(porf_promise_after(p, ${known}, PORF_JOB_THEN), ${TYPES.promise}));
+  return porf_pack(${fnSym(all)}(self, ${given}));
+}
+` : ''; }).join('')}
 ${combining ? `// an element of what Promise.all and the like combine was settled. the last one, or one that decides, queues the promise for them
 ${st}void porf_promise_element(u32 p, u32 i, jsbits value, u32 state, u32 decides) {
   porf_promise* const a = PORF_PROMISE(p);
@@ -9097,6 +9104,8 @@ static i32 porf_local_zone_id(char* out, i32 cap) {
 const PROMISE_RUNTIME = combining => `static void porf_promise_resolve(u32 p, jsval v);
 static jsval porf_promise_of(jsval v);
 static jsval porf_promise_of_error(jsval reason);
+static jsbits porf_promise_then_of(u32 p, u32 ok, u32 error);
+static jsbits porf_promise_catch_of(u32 p, jsbits error);
 static u32 porf_promise_run(u32 until);
 ${combining ? `static void porf_promise_element(u32 p, u32 i, jsbits value, u32 state, u32 decides);
 static jsval porf_promise_combine(u32 from, u32 decides);
@@ -9236,16 +9245,19 @@ static inline void porf_promise_attach(u32 p, u32 job) {
 }
 
 // a job for when a promise is settled. ok, error: functions, 0 for none
-static PORF_NOINLINE u32 porf_promise_after(u32 of, u32 ok, u32 error, u32 job) {
-  const u32 p = porf_promise_new(error == 0 ? 0 : porf_pack(porf_box_ptr(error, ${TYPES.function})), 0);
+static inline u32 porf_promise_after(u32 of, u32 ok, u32 error, u32 job) {
+  const i32 ready = PORF_PROMISE(of)->state == 1u;
+  const u32 p = porf_promise_new(ready ? PORF_PROMISE(of)->result : error == 0 ? 0 : porf_pack(porf_box_ptr(error, ${TYPES.function})), 0);
   porf_promise* const a = PORF_PROMISE(p);
   a->job = (u8)job;
   a->context = porf_async_context;
   a->handler = ok;
-  porf_promise_attach(of, p);
+  if (ready) porf_promise_enqueue(p);
+    else porf_promise_attach(of, p);
   return p;
 }
 static inline u32 porf_promise_handler(jsval f) { return porf_jv_is(f, ${TYPES.function}) ? porf_jv_ptr(f) : 0; }
+static inline jsval porf_promise_given(u32 f) { return f == 0 ? JV_UNDEFINED : porf_box_ptr(f, ${TYPES.function}); }
 // any other value is as good as fulfilled
 static jsval porf_promise_then(jsval value, jsval ok, jsval error, u32 job) {
   const u32 of = porf_jv_is(value, ${TYPES.promise}) ? porf_jv_ptr(value) : porf_promise_new(porf_pack(value), 1);

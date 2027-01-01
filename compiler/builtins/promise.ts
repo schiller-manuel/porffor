@@ -406,6 +406,7 @@ export const __Promise_Symbol_species$get = function (this: any): any {
 };
 
 export const __Promise_prototype_then = function (this: any, onFulfilled: any, onRejected: any): this extends Promise ? Promise : object {
+  if (__Porffor_promise_isPlain(this)) return __Porffor_then(this, onFulfilled, onRejected);
   if (!__ecma262_IsPromise(this)) throw new TypeError('Promise.prototype.then called on non-Promise');
 
   const C: any = __Porffor_promise_speciesConstructor(this);

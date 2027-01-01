@@ -1063,6 +1063,33 @@ for (const x of TYPED) table[x] = (b, i, t, [ list ]) => {
   return r;
 };
 
+// what the runtime does for promises when their functions are known, whatever the analysis says about the call
+const promises = { __proto__: null }, PROMISE = hex(boxBits(TYPES.promise));
+const onPromise = (name, given) => {
+  promises['Promise.prototype.' + name] = (b, i, t, args) => {
+    if (t.av.f || !t.av.o.length || t.av.o.some(x => x.type !== 'Promise')) none();
+    for (const { av: { f, o } } of args) if (f & O && b.link.definesKey('Proxy') || o.some(x => isTyped(x) || x.kind !== 'func' && x.kind !== 'native' && x.type !== 'bound')) none();
+    const all = given(b, args);
+    b.link.include('__Promise_prototype_' + name);
+    return box(b.av(i), `porf_promise_${name}_of((u32)${b.em.conv(t, 'box')}, ${all.join(', ')})`);
+  };
+};
+// the function a promise will call, 0 for none
+const handler = (b, v) => {
+  if (!v || !(v.av.f & ~NIL) && !v.av.o.length) return '0';
+  const x = b.temp('u64', b.em.conv(v, 'box'));
+  return v.av.f ? `(ISFUNC(${x}) ? (u32)${x} : 0)` : `(u32)${x}`;
+};
+onPromise('then', (b, [ ok, error ]) => [ handler(b, ok), handler(b, error) ]);
+onPromise('catch', (b, args) => [ b.em.conv(arg(b, args, 0), 'box') ]); // a then of the program gets it as it is
+const ofPromise = f => (b, i, t, args) => {
+  if (t.av.f || !t.av.o.length || t.av.o.some(x => x.native !== 'Promise')) none();
+  b.link.include('__Porffor_promise_resolve');
+  return box(b.av(i), f(b, arg(b, args, 0)));
+};
+promises['Promise.resolve'] = ofPromise((b, v) => b.a.thenless(v.av) ? `(${PROMISE} | porf_promise_new(${b.em.conv(v, 'box')}, 1))` : none());
+promises['Promise.reject'] = ofPromise((b, v) => `pk_obj(porf_promise_of_error(porf_unpack(${b.em.conv(v, 'box')})))`);
+
 // see __Math_hypot
 const HYPOT = `
 static NOINLINE double js_hypot_of(const double* l, int n) {
@@ -1141,6 +1168,7 @@ export const emitNative = (b, i, name, thisv, args, isNew) => {
   if (f && how.apart && name in ASKS && !isNew) return apart(b, i, name, f, thisv, args);
   const mapped = f ? forTyped(b, i, name, args) : args;
   if (mapped.some(x => isBot(x.av))) { b.line('__builtin_unreachable();'); return b.em.constV(undefined); }
+  if (name in promises && !isNew) try { return promises[name](b, i, thisv, args); } catch (e) { if (e !== NONE) throw e; }
   if (name === 'Array' && how.general) return box(b.full(i), anyArray(b, args));
   if (f) {
     try { return f(b, i, thisv, mapped, isNew, name); } catch (e) { if (e !== NONE) throw e; }
