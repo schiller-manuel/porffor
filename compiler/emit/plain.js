@@ -92,7 +92,8 @@ export default B => {
   // what x stands for, one for all reads that give the same
   const baseOf = (b, x, i) => { const v = b.viewBase(x, i); return b.same.get(v) ?? v; };
   const isFixed = (b, x) => b.isConst(x) && !b.av(x).o.length;
-  const idOf = (b, x, i) => { if (isFixed(b, x)) return `#${String(constOf(b.av(x))?.v)}`; const v = baseOf(b, x, i); return v.variable ? `${v.x.id}v${v.a[0].id}` : String(v.id); };
+  const nameOf = v => !v.variable ? String(v.id) : v.op === 'this' ? 'this' : `${v.x.id}v${v.a[0].id}`;
+  const idOf = (b, x, i) => isFixed(b, x) ? `#${String(constOf(b.av(x))?.v)}` : nameOf(baseOf(b, x, i));
   const placeOf = (b, i) => element(b, i) || i.op === 'rt' ? `${idOf(b, i.a[0], i)}[${idOf(b, i.a[1], i)}]` : property(b, i) && i.x !== 'length' ? `${idOf(b, i.a[0], i)}.${i.x}` : null;
 
   // what is known about the place i reads or writes. key starts with # when it's the same index each time
@@ -502,10 +503,10 @@ export default B => {
     if (region.keeps || base.variable && !b.steady(base, region.set)) return null;
     let counts = b.plainly.counts;
     if (!counts) {
-      const names = new Map(), nameOf = (x, i) => { const v = b.viewBase(x, i); return names.get(v) ?? (isFixed(b, v) ? `#${String(constOf(b.av(v))?.v)}` : v.variable ? `${v.x.id}v${v.a[0].id}` : String(v.id)); };
+      const names = new Map(), called = (x, i) => { const v = b.viewBase(x, i); return names.get(v) ?? (isFixed(b, v) ? `#${String(constOf(b.av(v))?.v)}` : nameOf(v)); };
       counts = b.plainly.counts = new Map();
       for (const x of b.c.ssa.blocks) if (region.set.has(x)) for (const i of x.ins) if (b.v.vals[i.id] && (element(b, i) || property(b, i)) && (/^set/.test(i.op) || b.used.has(i))) {
-        const of = nameOf(i.a[0], i), list = element(b, i) || i.x === 'length', place = list ? i.op === 'getprop' ? 'length' : `${of}[${nameOf(i.a[1], i)}]` : `${of}.${i.x}`;
+        const of = called(i.a[0], i), list = element(b, i) || i.x === 'length', place = list ? i.op === 'getprop' ? 'length' : `${of}[${called(i.a[1], i)}]` : `${of}.${i.x}`;
         names.set(i, place);
         const all = counts.get(of + list) ?? new Set();
         counts.set(of + list, all.add(list ? i : place)); counts.set(i, all);

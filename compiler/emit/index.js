@@ -1386,20 +1386,21 @@ export class Body {
       const x = origin(v), from = this.av(x), av = this.av(v);
       if (x !== v && from instanceof AV && !(from.f & ~(av.f | NIL)) && from.o.length === av.o.length) v = x;
     }
-    const known = this.isConst(v), one = known && (this.av(v).inst ?? this.av(v).o[0]?.single);
-    if (!one && (known || v.op !== 'getvar' || !this.stillHolds(v, i))) return v;
-    const key = one || `${v.x.id} ${v.a[0].id}`, x = (this.reads ??= new Map()).get(key) ?? (one ? v : { ...v, variable: true });
+    const known = this.isConst(v), one = known && (this.av(v).inst ?? this.av(v).o[0]?.single), own = v.op === 'this';
+    if (!one && (known || !own && (v.op !== 'getvar' || !this.stillHolds(v, i)))) return v;
+    const key = one || (own ? 'this' : `${v.x.id} ${v.a[0].id}`), x = (this.reads ??= new Map()).get(key) ?? (one ? v : { ...v, variable: true });
     this.reads.set(key, x);
     return x;
   }
   steady(base, set) {
-    if (this.isConst(base)) return true;
+    if (this.isConst(base) || base.op === 'this') return true;
     if (!base.variable) return !set.has(base.b);
     return !(set.has(base.a[0].b) && this.layout.dynamic(this.a.rootEnv(this.av(base.a[0])))) && ![ ...set ].some(b => b.ins.some(i => i.op === 'setvar' && i.x === base.x));
   }
   baseVal(base) {
     if (base.op === 'rt' && base.x.name === 'getiter') return { av: OBJECT, rep: 'box', code: this.iterFor(base).of };
     if (!base.variable) return this.val(base);
+    if (base.op === 'this') { const rep = this.rep(base); return { av: this.av(base), rep, code: this.em.conv(this.thisValue(), rep) }; }
     const { obj, slot } = this.variable(base.a[0], base.x);
     return { av: slot.av, rep: this.em.rep(slot), code: `M(${this.em.struct(slot)}, ${obj}, ${slot.off})` };
   }
@@ -1423,7 +1424,7 @@ export class Body {
   // whether one of them is made after the other was there
   differ(x, y) {
     const isNew = i => !i.variable && (i.op === 'array' || i.op === 'rt' && i.x.name === 'room');
-    const before = (x, y) => isNew(x) || this.isConst(x) || !x.variable && (x.b === y.b ? x.b.ins.indexOf(x) < y.b.ins.indexOf(y) : this.dominates(x.b, y.b));
+    const before = (x, y) => isNew(x) || this.isConst(x) || x.op === 'this' || !x.variable && (x.b === y.b ? x.b.ins.indexOf(x) < y.b.ins.indexOf(y) : this.dominates(x.b, y.b));
     return isNew(x) && before(y, x) || isNew(y) && before(x, y);
   }
   // the view of the list that i makes longer or shorter
@@ -1791,7 +1792,7 @@ export class Body {
       return { av: likely, rep: 'box', code: v.code };
     }
     if (likely !== v.av && likely.o.every(isTyped)) {
-      const code = this.em.conv({ ...v, av: withFlags(v.av, ~NIL) }, 'ref'), from = sourceOf(i.a[0]), base = this.viewBase(from, i), at = base.variable ? this.changeOf(from.x, i) : 0;
+      const code = this.em.conv({ ...v, av: withFlags(v.av, ~NIL) }, 'ref'), from = sourceOf(i.a[0]), base = this.viewBase(from, i), at = base.variable && from.op === 'getvar' ? this.changeOf(from.x, i) : 0;
       // checked before, where this always comes after
       if (this.proofs.some(p => (p.from === from || p.base === base && p.at === at) && this.dominates(p.b, i.b) && p.o.every(x => likely.o.includes(x)))) return { av: likely, rep: 'ref', code };
       this.proofs.push({ from, base, at, b: i.b, o: likely.o });
