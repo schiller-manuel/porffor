@@ -173,6 +173,7 @@ export const __Object_keys = (obj: any): (string | bytestring)[] => {
 // whether getters can change which keys obj has while they are read
 export const __Porffor_object_listChanges = (obj: any): boolean => {
   if (Porffor.type(obj) == Porffor.TYPES.object) return true;
+  if (Porffor.type(obj) == Porffor.TYPES.array) return __Porffor_array_hasGetters(obj);
   return __Porffor_object_hasUnderlying(obj) != 0;
 };
 export const __Porffor_object_stillListed = (obj: any, key: any): boolean => {
@@ -491,6 +492,12 @@ export const __Porffor_object_hasGetters = (obj: object): boolean => {
   for (let n: i32 = 0; n < size; n++) if ((__Porffor_object_slotFlags(obj, n) & 0b0001) != 0) return true;
   return false;
 };
+// those of an array aren't where its other elements are
+export const __Porffor_array_hasGetters = (arr: any): boolean => {
+  const own: i32 = Porffor.IR.loadI32(arr, 12);
+  if (own == 0) return false;
+  return __Porffor_object_hasGetters(own as object);
+};
 
 export const __Object_assign = <T>(target: T, ...sources: any[]): T | NumberObject | StringObject | BooleanObject => {
   target = ecma262.ToObject(target);
@@ -508,6 +515,10 @@ export const __Object_assign = <T>(target: T, ...sources: any[]): T | NumberObje
     }
 
     if (Porffor.type(src) == Porffor.TYPES.array) {
+      if (__Porffor_array_hasGetters(src)) {
+        for (const key of __Porffor_object_ownKeys(src, 0b111)) if (__Porffor_object_stillListed(src, key)) target[key] = __Porffor_object_get(src, key);
+        continue;
+      }
       const arrayLen: i32 = (src as any[]).length;
       for (let j: i32 = 0; j < arrayLen; j++) {
         if (!__Porffor_array_has(src as any[], j)) continue;
@@ -1428,6 +1439,10 @@ export const __Porffor_object_spread = (dst: object, src: any): object => {
   }
 
   if (Porffor.type(src) == Porffor.TYPES.array) {
+    if (__Porffor_array_hasGetters(src)) {
+      for (const key of __Porffor_object_ownKeys(src, 0b111)) if (__Porffor_object_stillListed(src, key)) Porffor.object.expr.init(dst, key, __Porffor_object_get(src, key));
+      return dst;
+    }
     const arrayLen: i32 = (src as any[]).length;
     for (let j: i32 = 0; j < arrayLen; j++) {
       if (!__Porffor_array_has(src as any[], j)) continue;
@@ -1478,6 +1493,13 @@ export const __Porffor_object_rest = (dst: object, src: any, ...blocklist: any[]
   }
 
   if (Porffor.type(src) == Porffor.TYPES.array) {
+    if (__Porffor_array_hasGetters(src)) {
+      for (const key of __Porffor_object_ownKeys(src, 0b111)) {
+        if (Porffor.callThis(__Array_prototype_includes, blocklist, key)) continue;
+        if (__Porffor_object_stillListed(src, key)) Porffor.object.expr.init(dst, key, __Porffor_object_get(src, key));
+      }
+      return dst;
+    }
     const arrayLen: i32 = (src as any[]).length;
     for (let j: i32 = 0; j < arrayLen; j++) {
       if (!__Porffor_array_has(src as any[], j)) continue;

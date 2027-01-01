@@ -4816,7 +4816,7 @@ static u8 porf_own_props[256];
 static u8 porf_underlying_seen[8192];
 static inline i32 porf_underlying_maybe(jsval v) {
   const u32 p = porf_jv_low(v);
-  if ((u32)porf_jv_type(v) - ${TYPED_ARRAY_TYPES[0]}u < ${TYPED_ARRAY_TYPES.length}u) return *(u32*)(MEM + p + 12) != 0;
+  if (porf_jv_is(v, ${TYPES.array}) || (u32)porf_jv_type(v) - ${TYPED_ARRAY_TYPES[0]}u < ${TYPED_ARRAY_TYPES.length}u) return *(u32*)(MEM + p + 12) != 0;
   return porf_jv_is(v, ${TYPES.function}) || porf_underlying_seen[(p >> 4 ^ p >> 17) & 8191u];
 }
 // whether the buffer of a view was moved away. it still says how long it is then, but has nothing any more
