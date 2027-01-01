@@ -213,7 +213,7 @@ export class Emitter {
     this.makers = main?.makers ?? new Map();
     this.allocs = new Map();
     this.moments = [];
-    this.shifts = this.frames = this.walking = false;
+    this.shifts = this.frames = this.walking = this.defining = false;
     this.walk = this.steppers = null; // see stepper in ops.js
     this.stepped = 0;
     this.statics = new Map();
@@ -629,7 +629,7 @@ export class Emitter {
       seg: image.seg, types: Array.from({ length: last.cid }, (_, i) => types[i] ?? '{0}'), slots: slots.length ? slots : [ 0 ], roots: [ 0, ...image.roots ], used: this.link.types, shifts: this.shifts,
       tables: regexps.done.size ? regexps.tables() : null, matchers: regexps.text, extra: [ ...this.extra.map(x => x.text), ...regexps.listed.size ? [ regexps.lookup() ] : [] ].join('\n')
     });
-    return { text, matchers: this.regexps.text, kinds: new Map(groups.map(g => [ g.id, CTYPE[layout.repOf(g)] ])), makers: this.makers, shifts: this.shifts, frames: this.frames, walking: this.walking, slices: this.extra.some(x => x.slices) };
+    return { text, matchers: this.regexps.text, kinds: new Map(groups.map(g => [ g.id, CTYPE[layout.repOf(g)] ])), makers: this.makers, shifts: this.shifts, frames: this.frames, walking: this.walking, defining: this.defining, slices: this.extra.some(x => x.slices) };
   }
 }
 
@@ -1921,8 +1921,8 @@ export class Body {
       this.genericGet(i, o, key);
       return this.line('}');
     }
-    if (isPrivate(key)) { o = this.ownPrivate(o, key); if (isBot(o.av)) return; }
     const grows = this.used.has(i) && !this.known(i) && this.appendOf(i);
+    if (isPrivate(key)) { o = this.ownPrivate(o, key, !!grows); if (isBot(o.av)) return; }
     if (grows) return this.split(o, o => {
       this.dispatch(o.av.o, o.code, c => this.source(c, key, o.code, grows.own && 'own'), (v, l) => this.found(i, v, l, o, v => this.assign(i, v)));
       if (grows.own) this.lengthOf(i, grows.general);
@@ -1934,7 +1934,8 @@ export class Body {
     const skip = (!this.used.has(i) || this.known(i)) && !this.legacy(o.av);
     this.split(o, o => { if (!skip || this.accessible(o.av, key)) { this.dispatch(o.av.o, o.code, c => this.source(c, key, o.code, i.op === 'getprop' && this.glanced(i)), (v, l) => this.found(i, v, l, o, v => { if (!skip) this.assign(i, v); })); if (i.op === 'getprop') this.lengthOf(i); } }, o => this.restProp(i, o, key));
   }
-  ownPrivate(o, key) {
+  // checks: whether that is to be asked for objects nobody knows too, as what reads or writes them does it
+  ownPrivate(o, key, checks) {
     const text = 'Cannot access a private member of an object whose class did not declare it';
     if (!(o.av.f & O) && o.av.o.every(isTyped)) {
       const list = o.av.o.filter(x => this.a.owns(x, key));
@@ -1947,7 +1948,7 @@ export class Body {
     this.split(o, t => {
       const list = t.av.o.filter(x => !this.a.owns(x, key));
       if (list.length) this.line(`if (UNLIKELY(${list.map(x => `CID(${t.code}) == ${x.cid}`).join(' || ')})) ${this.throwText('TypeError', text)}`);
-    }, r => this.privateCheck(r, key));
+    }, r => { if (checks || !(r.av.f & O) && !r.av.o.length) this.privateCheck(r, key); });
     return { ...o, av: withFlags(o.av, O | (o.av.f & NIL), o.av.o.filter(x => !isTyped(x) || this.a.owns(x, key))) };
   }
   restProp(i, o, key) {
@@ -1998,8 +1999,8 @@ export class Body {
   }
   setprop(i, key = i.x, v = this.val(i.a[1]), o = this.receiver(i, !isPrivate(key))) {
     if (isBot(o.av)) return;
-    if (isPrivate(key)) { o = this.ownPrivate(o, key); if (isBot(o.av)) return; }
     const grows = i.op === 'setprop' && this.appendOf(i), rope = grows?.general;
+    if (isPrivate(key)) { o = this.ownPrivate(o, key, !!rope); if (isBot(o.av)) return; }
     this.split(o, o => { if (rope) this.ropeFlat(grows.sum); this.dispatch(o.av.o, o.code, c => {
       if (c.kind === 'array') return key === 'length' ? { text: 'len' + this.em.rep(c.elem), v: c } : { text: 'more', v: 'more' };
       const f = this.a.field(c, key);

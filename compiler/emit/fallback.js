@@ -178,19 +178,7 @@ export default (Body, Emitter) => {
     this.line(`seen = (u32)${this.em.conv(this.builtin('__Porffor_private_check', [ { av: o.av, rep: 'box', code }, this.em.constV(key) ], NUMBER), 'f64')};`);
     this.line('} }');
   };
-  B.byProxy = function (o, proxy, other) {
-    const x = { ...o, rep: 'box', code: this.temp('u64', this.em.conv(o, 'box')) };
-    this.line(`if (UNLIKELY(ISTAG(${x.code}, ${TYPES.proxy}))) {`);
-    proxy(x);
-    this.line('} else {');
-    other(x);
-    this.line('}');
-  };
   B.genericGet = function (i, o, key) {
-    if (isPrivate(key) && this.link.proxies()) return this.byProxy(o, o => {
-      const v = this.builtin('__Porffor_private_load', [ o, this.em.constV(key) ], this.full(i));
-      if (this.used.has(i) && !this.known(i)) this.assign(i, v); else this.line(`(void)${v.code};`);
-    }, o => this.give(i, member(this.operand(o), key)));
     this.near = this.often(i);
     this.sight = this.sights?.get(i) ?? null;
     this.real = this.asksNumber(i);
@@ -267,23 +255,29 @@ export default (Body, Emitter) => {
     this.assign(i, { ...r, rep: 'box', code: b });
   };
   B.genericSet = function (i, o, key, v) {
-    if (isPrivate(key) && this.link.proxies()) return this.byProxy(o, o => this.builtinVoid('__Porffor_private_store', [ o, this.em.constV(key), v ]),
-      o => this.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(this.operand(o), key), right: this.operand(v) }));
     const at = this.operand(o), base = at.type === 'Value' || at.type === 'Identifier' && at.name === 'globalThis' ? at : { type: 'Value', v: { ...this.gen(at), av: OBJECT, type: typeOfAV(o.av) } };
     this.near = this.often(i);
     this.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(base, key), right: this.operand(v) });
     this.near = false;
   };
-  // writes that give a new object properties, one after the other, are one. so are those of properties it got one after the other
+  // writes that give a new object properties, one after the other, are one. so are those of properties it got one after the other,
+  // and fields of a class
   const isNew = (c, x) => /^(object|super|superspread)$/.test(x.op) || x.op === 'this' && (c.fn.kind === 'constructor' || c.newt.av.o.length > 0 && !(c.newt.av.f & U));
   const hasSetter = (o, key) => { for (let p = o.proto; p; p = p.proto) if (p.fields?.has(key)) return !!p.fields.get(key).accessor; return false; };
-  B.joins = function (i) {
-    if (i.op !== 'setprop' || /^(\0|\d|length$|lastIndex$)/.test(i.x) || hashOf(i.x) === null || this.appendOf(i) || this.folded.has(i.a[1]) || this.fast && this.leaves(i)) return false;
-    const x = origin(i.a[0]), o = this.av(i.a[0]);
-    return isNew(this.c, x) && !(x.op === 'object' && x.x.keys.includes(i.x)) && !isBot(this.av(i.a[1])) && ((o.f & O) !== 0 || o.f === 0 && o.o.length > 0) &&
-      o.o.every(x => x.kind === 'object' && !isTyped(x) && !hasSetter(x, i.x)) && (!this.fast || this.a.likely(o, i, undefined) === o);
-  };
   const sameNew = (x, y) => x === y || x.op === 'this' && y.op === 'this';
+  // methods that are data like any other: private ones and those of object literals
+  const isData = i => i.op === 'defprop' || i.op === 'defmethod' && !/^[gs]et$/.test(i.x.kind) && (i.x.e || isPrivate(i.x.key));
+  const keyOf = i => i.op === 'defmethod' ? i.x.key : i.x;
+  const DEFINED = 1, AGAIN = 2, ADDED = 3;
+  B.joins = function (i) {
+    const defines = isData(i), key = defines || i.op === 'setprop' ? keyOf(i) : null, hidden = isPrivate(key);
+    if (key === null || (defines ? !this.hasSite(key) : /^(\0|\d|length$|lastIndex$)/.test(hidden ? '' : key) || hashOf(key) === null || this.appendOf(i)) || this.folded.has(i.a[1]) || this.fast && this.leaves(i)) return 0;
+    const x = origin(i.a[0]), o = this.av(i.a[0]);
+    if (isBot(this.av(i.a[1])) || !(o.f & O) && (o.f !== 0 || !o.o.length) || !o.o.every(x => x.kind === 'object' && !isTyped(x)) || this.fast && this.a.likely(o, i, undefined) !== o) return 0;
+    if (defines) return DEFINED;
+    if (!isNew(this.c, x) || x.op === 'object' && x.x.keys.includes(key) || o.o.some(x => hasSetter(x, key))) return 0;
+    return this.writesAgain(i) ? AGAIN : hidden ? 0 : ADDED;
+  };
   // its class declares the key, or it was written before
   B.writesAgain = function (i) {
     const x = origin(i.a[0]);
@@ -291,19 +285,22 @@ export default (Body, Emitter) => {
   };
   // whether a setter can't tell if it comes before or after this
   B.passive = function (i) {
-    return !this.used.has(i) || !this.effect(i) && !(this.fast && this.leaves(i)) && (this.isConst(i) || /^(const|param|this|self|env|refine|tdz|un|toprim|object|array|func|typeof)$/.test(i.op) || i.op === 'bin' && !(this.av(i).f & S));
+    return !this.used.has(i) || !this.effect(i) && !(this.fast && this.leaves(i)) && (this.isConst(i) || /^(const|param|this|self|env|refine|tdz|un|toprim|object|array|func|typeof)$/.test(i.op) || i.op === 'getvar' && i.x.kind === 'const' || i.op === 'bin' && !(this.av(i).f & S));
   };
   B.findRows = function (ins) {
-    if (!Prefs.ic || this.em.main || this.c.fn.program || this.c.steps || !this.c.ssa.ops.has('setprop')) return null;
+    const { ops } = this.c.ssa, order = this.c.fn.cls?._fieldKeys;
+    if (!Prefs.ic || this.em.main || this.c.fn.program || this.c.steps || ![ 'setprop', 'defprop', 'defmethod' ].some(x => ops.has(x))) return null;
     const rows = new Map();
-    let row = [], again = false;
+    let row = [], kind = 0;
     const end = () => { if (row.length > 1) for (const i of row) rows.set(i, row); row = []; };
+    // fields are where their class has them
+    const follows = (x, y) => { const n = kind === AGAIN && order ? order.indexOf(x) : -1; return n === -1 || order[n + 1] === y; };
     for (const i of ins) {
       if (this.cuts?.has(i) || this.unsure?.has(i) || this.carried.has(i) || this.falls.has(i) || this.entries?.some(e => e.i === i)) { end(); continue; }
-      if (this.joins(i)) {
-        const known = this.writesAgain(i);
-        if (row.length && (known !== again || !sameNew(origin(i.a[0]), origin(row[0].a[0])) || row.some(m => m.x === i.x))) end();
-        again = known;
+      const k = this.joins(i);
+      if (k) {
+        if (row.length && (k !== kind || row.length === 31 || !follows(keyOf(row.at(-1)), keyOf(i)) || !sameNew(origin(i.a[0]), origin(row[0].a[0])) || row.some(m => keyOf(m) === keyOf(i)))) end();
+        kind = k;
         row.push(i);
       } else if (!this.passive(i)) end();
     }
@@ -311,28 +308,52 @@ export default (Body, Emitter) => {
     return rows.size ? rows : null;
   };
   B.setRow = function (row) {
-    const { em, link } = this;
+    const { em, link } = this, keys = row.map(keyOf);
     const values = row.map(i => {
       this.at = i;
       this.makeTexts(i);
-      const v = this.val(i.a[1]), code = v.rep === 'x' ? 'JV_UNDEFINED_BITS' : `porf_pack(${em.conv(v, 'jv')})`;
+      const x = this.rowValue(this.val(i.a[1]));
       this.made.clear();
-      return { code: this.isConst(i.a[1]) ? code : this.temp('u64', code), heap: this.heapValue(v) };
+      return { ...x, code: this.isConst(i.a[1]) ? x.code : this.temp('u64', x.code) };
     });
+    const o = this.hold(this.val(row.at(-1).a[0])).code;
+    if (row[0].op !== 'setprop') return this.defineRow(o, keys, values, row[0].a[0].uses.some(u => u.op === 'rt' && u.x.name === 'objspread'));
     link.include('__Porffor_object_set_ic');
-    const o = this.hold(this.val(row.at(-1).a[0])).code, site = link.site(this.f).text, to = this.temp('u32', this.writesAgain(row[0]) ? `porf_ic_over(${o}, ${site})` : `porf_ic_extend(${o}, ${site}, ${row.length})`);
+    const site = link.site(this.f).text, to = this.temp('u32', this.writesAgain(row[0]) ? `porf_ic_over(${o}, ${site})` : `porf_ic_extend(${o}, ${site}, ${row.length})`);
+    this.storeRow(o, to, values);
+    const at = keys.map(k => { link.demand(k); return `(u32)${this.siteKey(em.constV(k))}, ${link.site(this.f).text}`; });
+    this.line(`static const u32 at[] = { ${at.join(', ')} };`);
+    this.line(`porf_ic_run(${o}, ${site}, ${row.length}, ${+!!this.f.strict + hiddenOf(keys) * 2}u, at, (const jsbits[]){ ${values.map(v => v.code).join(', ')} });`);
+    this.line('}');
+    if (keys.some(isPrivate)) this.asksPrivate();
+  };
+  B.rowValue = function (v) { return { code: v.rep === 'x' ? 'JV_UNDEFINED_BITS' : `porf_pack(${this.em.conv(v, 'jv')})`, heap: this.heapValue(v) }; };
+  // to: where values go, and what follows is for when that isn't known
+  B.storeRow = function (o, to, values) {
     this.line(`if (LIKELY(${to} != 0)) {`);
     values.forEach((v, n) => this.line(`((jsbits*)(MEM + ${to}))[${n}] = ${v.code};`));
     if (values.some(v => v.heap)) this.line(`porf_gc_card_inline(porf_jv_ptr(${o}));`);
     this.line('} else {');
-    const at = row.map(i => { link.demand(i.x); return `(u32)${this.siteKey(em.constV(i.x))}, ${link.site(this.f).text}`; });
-    this.line(`static const u32 at[] = { ${at.join(', ')} };`);
-    this.line(`porf_ic_run(${o}, ${site}, ${row.length}, ${+!!this.f.strict}, at, (const jsbits[]){ ${values.map(v => v.code).join(', ')} });`);
+  };
+  // bit n when the key n is a private name
+  const hiddenOf = keys => keys.reduce((r, k, n) => r | (isPrivate(k) ? 1 << n : 0), 0);
+  // whether a site can keep where an object has the key
+  B.hasSite = function (key) { return Prefs.ic && !this.em.main && !this.once() && !/^\d/.test(key) && (isSymbolName(key) || hashOf(key) !== null); };
+  // properties an object nobody knows gets, or has one after the other, whatever is above it
+  // some: whether it can have only some of them
+  B.defineRow = function (o, keys, values, some = false) {
+    const { em, link } = this, site = link.site(this.f).text, texts = keys.map(k => `(u32)${this.siteKey(em.constV(isSymbolName(k) ? symbolOf(k) : k))}`);
+    em.defining = true;
+    for (const x of [ 'object_set_ic', 'object_expr_init', 'object_keyIndex', ...keys.some(isPrivate) ? [ 'private_define' ] : [] ]) link.include('__Porffor_' + x);
+    this.storeRow(o, this.temp('u32', `porf_ic_place(${o}, ${site}, ${keys.length})`), values);
+    this.line(`${keys.some(isSymbolName) ? '' : 'static '}const u32 keys[] = { ${texts.join(', ')} };`);
+    if (some && keys.length > 1) this.line(`static const u32 sites[] = { ${keys.map(() => link.site(this.f).text).join(', ')} };`);
+    this.line(`porf_ic_init(${o}, ${site}, ${keys.length}, ${hiddenOf(keys)}u, keys, (const jsbits[]){ ${values.map(v => v.code).join(', ')} }, ${some && keys.length > 1 ? 'sites' : 'NULL'});`);
     this.line('}');
   };
   // whether only asking the runtime can change something
   B.onlyReads = function (i) {
-    if (i.op !== 'getprop' || !this.used.has(i) || isPrivate(i.x) || /^(length|lastIndex)$/.test(i.x) || !isSymbolName(i.x) && hashOf(i.x) === null) return false;
+    if (i.op !== 'getprop' || !this.used.has(i) || /^(length|lastIndex)$/.test(i.x) || !isSymbolName(i.x) && hashOf(i.x) === null) return false;
     const x = i.a[0], v = this.av(x);
     return v instanceof AV && ((v.f & O) !== 0 || v.o.some(x => !isTyped(x))) && !this.isConst(x) && !this.hit(x) && !this.accessible(v, i.x) && !this.legacy(v) && !this.appendOf(i);
   };
@@ -703,6 +724,7 @@ export default (Body, Emitter) => {
     this.assign(i, x);
   };
 
+  // { ...x, … }: the first copy makes the object, with room for what follows
   B.genericObject = function (i) {
     const properties = [];
     for (const k of i.x.keys) properties.push({ type: 'Property', kind: 'init', method: false, shorthand: false, computed: false, key: IDENT.test(k) ? ident(k) : literal(k), value: this.operand(this.val(i.a[properties.length])) });
@@ -1634,8 +1656,8 @@ export default (Body, Emitter) => {
           : this.dispatch(o.av.o, o.code, c => { const yes = this.a.contains(c, key); return { text: String(yes), v: yes }; }, yes => done(this.em.constV(yes))),
           o => give({ type: 'BinaryExpression', operator: 'in', left: this.operand(v(0)), right: this.operand(o) }));
       }
-      case 'defprop': return this.define1(v(0), i.x, v(1), false, i.a[0].op === 'this');
-      case 'defmethod': return this.defMethod(v(0), literal(i.x.key), v(1), i.x);
+      case 'defprop': return this.define1(v(0), i.x, v(1), false, i.a[0].op === 'this' ? 'field' : 'own');
+      case 'defmethod': return this.defMethod(v(0), literal(i.x.key), v(1), i.x, true);
       case 'class': return this.makeClass(i);
       case 'protoof': return this.split(v(0), o => this.dispatch(o.av.o, o.code, c => this.source(c, 'prototype', o.code), r => done(r)), o => give(member(this.operand(o), 'prototype')));
       case 'callspread': return this.callList(i, v(0), v(1), this.listOf(i, 2), done);
@@ -1647,23 +1669,31 @@ export default (Body, Emitter) => {
     }
     throw new Error('emit ' + i.op);
   };
-  B.define1 = function (o, key, v, made = false, field = false) {
+  // kind: of what the program wrote, 'field' or 'own'
+  B.define1 = function (o, key, v, made = false, kind = null) {
     this.split(o, o => this.dispatch(o.av.o, o.code, c => {
       const f = this.a.field(c, key);
       const kept = f.stored && !this.layout.isConst(this.a.lookup(c, key)), mark = c.marks?.names.indexOf(f) ?? -1;
       if (mark >= 0) return { text: `m${mark} ${this.layout.group(c.marks).id} ${kept && this.layout.group(f).id}`, v: { marks: c.marks, mark, f: kept ? f : null } };
       if (!kept) return { text: '', v: null };
       return { text: 'g' + this.layout.group(f).id, v: f };
-    }, f => { if (f?.marks) this.adds(f, o.code, key, v, true); else if (f) this.store(f, o.code, this.layout.group(f).off, v, made); }), o => this.builtinVoid(isPrivate(key) ? '__Porffor_private_define' : field && /^\d/.test(key) ? '__Porffor_object_initElement' : '__Porffor_object_expr_init', [ o, isSymbolName(key) ? this.em.constV(symbolOf(key)) : this.em.constV(key), v ]));
+    }, f => { if (f?.marks) this.adds(f, o.code, key, v, true); else if (f) this.store(f, o.code, this.layout.group(f).off, v, made); }), o => this.defineAny(o, key, v, kind));
   };
-  B.defMethod = function (o, key, f, { kind, e }) {
+  B.defineAny = function (o, key, v, kind) {
+    if (kind && this.hasSite(key)) {
+      const x = this.rowValue(v);
+      return this.defineRow(this.hold(o).code, [ key ], [ { ...x, code: /^\w+$/.test(x.code) ? x.code : this.temp('u64', x.code) } ]);
+    }
+    this.builtinVoid(isPrivate(key) ? '__Porffor_private_define' : kind === 'field' && /^\d/.test(key) ? '__Porffor_object_initElement' : '__Porffor_object_expr_init', [ o, isSymbolName(key) ? this.em.constV(symbolOf(key)) : this.em.constV(key), v ]);
+  };
+  B.defMethod = function (o, key, f, { kind, e }, own = false) {
     if (kind !== 'get' && kind !== 'set' && key.type === 'Literal' && o.av.o.some(isTyped)) return this.define1(o, key.value, f);
     const hidden = key.type === 'Literal' && isPrivate(key.value);
     this.split(o, o => this.dispatch(o.av.o, o.code, c => {
       const s = key.type === 'Literal' && this.a.field(c, key.value)[kind + 'ter'];
       return s?.stored ? { text: 's' + s.id, v: s } : { text: '', v: null };
     }, s => { if (s) this.store(s, o.code, this.layout.group(s).off, f); }), o => {
-      if (hidden && kind !== 'get' && kind !== 'set') return this.builtinVoid('__Porffor_private_define', [ o, this.em.constV(key.value), f ]);
+      if (key.type === 'Literal' && kind !== 'get' && kind !== 'set' && (e || hidden)) return this.defineAny(o, key.value, f, own && 'own');
       if (hidden) return this.builtinVoid('__Porffor_private_accessor', [ o, this.em.constV(key.value), f, this.em.constV(kind === 'set') ]);
       this.builtinVoid(`__Porffor_object_${e ? 'expr' : 'class'}_${kind === 'get' || kind === 'set' ? kind : e ? 'init' : 'method'}`, [ o, key.type === 'Literal' ? this.em.constV(isSymbolName(key.value) ? symbolOf(key.value) : key.value) : key, f ]);
     });

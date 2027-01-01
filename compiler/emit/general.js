@@ -1,5 +1,5 @@
 // values nothing is known about: quick checks inline, the rest in library functions
-import { ANY, U, O, S, NUM, NZ, SYM, NIL, BOOL, OBJECT, STRING, NUMBER, BOOLEAN, LENGTH, constOf, constAV, isPlain } from '../analyze/value.js';
+import { ANY, U, O, S, NUM, NZ, SYM, NIL, BOOL, OBJECT, STRING, NUMBER, BOOLEAN, LENGTH, constOf, constAV, isPlain, isPrivate } from '../analyze/value.js';
 import { takes } from '../analyze/realm.js';
 import { TYPES, TYPE_NAMES, TYPE_FLAGS } from '../types.js';
 import { C, piece, num32, undef, convert, callValue, packedList, REGISTERS } from './c.js';
@@ -220,11 +220,23 @@ export default (Body, Emitter, typeOfAV) => {
     if (k === '__proto__') return;
     this.link.demand(k, !this.em.main && t == null && !!o.maybeGlobal, !this.em.main && (t == null || t === TYPES.proxy || t === TYPES.object || t === TYPES.__porffor_generator), !!this.c?.fn?.library);
   };
+  // whether k is a private name, which only the program has
+  B.isHidden = function (k) { return typeof k === 'string' && !this.em.main && isPrivate(k); };
+  // for porf_ic_private and porf_ic_private_put
+  B.asksPrivate = function () { for (const x of [ 'object_get_ic', 'object_set_ic', 'private_check', 'private_load', 'private_store' ]) this.link.include('__Porffor_' + x); };
   const hasProperties = t => t == null || t > TYPES.symbol && !isText(t);
   B.getNamed = function (o, k, t = null, av = ANY) {
-    const text = typeof k === 'string', key = text ? this.em.constV(k) : k, hash = text ? hashOf(k) : null;
+    const text = typeof k === 'string', key = text ? this.em.constV(k) : k, hash = text ? hashOf(k) : null, hidden = this.isHidden(k);
     const site = (hash !== null || !text) && !this.once() && hasProperties(t) ? this.sight?.of.sites.pop() ?? this.link.site(this.f) : null;
-    if (!site) this.unsee(); else if (this.sight) return this.getSeen(o, this.siteKey(key), site.text, av);
+    if (!site) this.unsee(); else if (this.sight) return this.getSeen(o, this.siteKey(key), site.text, av, hidden);
+    if (hidden) {
+      if (!site) {
+        this.builtinVoid('__Porffor_private_check', [ o = this.hold(o), key ]);
+        return this.lib('__Porffor_private_load', [ o, key ], av);
+      }
+      if (this.near && this.em.near-- > 0) return this.getNear(o, this.siteKey(key), site.text, av, true);
+      return this.result(piece(C.jsval, `${this.inPlace(o, true)[0]}, ${this.siteKey(key)}, (i32)${site.text})`), av);
+    }
     if (!site) return hash === null ? this.lib('__Porffor_object_get', [ o, key ], av) : this.lib('__Porffor_object_get_withHash', [ o, key, num32(hash) ], av);
     if (this.near && this.em.near-- > 0) return this.getNear(o, this.siteKey(key), site.text, av);
     return this.lib('__Porffor_object_get_ic', [ o, piece(C.i32, this.siteKey(key)), site ], av);
@@ -237,36 +249,37 @@ export default (Body, Emitter, typeOfAV) => {
     return { b, of: `(u32)${b}`, isObject: `(${b} >> 43) == (NULL_B >> 43)` };
   };
   // what asks the runtime for a property of o, where o is and whether it is an object
-  B.inPlace = function (o) {
-    this.link.include('__Porffor_object_get_ic');
+  B.inPlace = function (o, hidden = false) {
+    if (hidden) this.asksPrivate(); else this.link.include('__Porffor_object_get_ic');
     const { v, b, of, isObject } = this.asObject(o);
-    return [ v ? `porf_ic_miss(${v}` : `porf_ic_miss_packed(${b}`, of, isObject ];
+    return [ hidden ? `porf_ic_private(${b ?? `porf_pack(${v})`}` : v ? `porf_ic_miss(${v}` : `porf_ic_miss_packed(${b}`, of, isObject ];
   };
   // the same where its shape is known from another read, see findSights
-  B.getSeen = function (o, key, site, av) {
-    const { of, stale } = this.sight, { name, from } = of, [ miss, ptr, isObject ] = this.inPlace(o);
+  B.getSeen = function (o, key, site, av, hidden) {
+    const { of, stale } = this.sight, { name, from } = of, [ miss, ptr, isObject ] = this.inPlace(o, hidden);
     if (!of.asked) this.line(`${name} = porf_ic_see(${isObject} ? ${ptr} : 0u, ${from});`);
     of.asked = true;
     const at = this.temp('u32', `*(const u32*)(${name}.sites + (i32)(${site} - ${from}))`), known = this.temp('u32', `${at} ^ ${name}.word`);
-    return this.lookedUp(`LIKELY(${known} >= PORF_IC_OWN)`, `${name}.values[porf_ic_index(${at})]`, known, `(${stale ? stale + ', ' : ''}${miss}, ${key}, (i32)${site}))`, av);
+    return this.lookedUp(`LIKELY(${known} >= PORF_IC_OWN)`, `${name}.values[porf_ic_index(${at})]`, known, `(${stale ? stale + ', ' : ''}${miss}, ${key}, (i32)${site}))`, av, hidden);
   };
   // what a read gives: the value that is there, undefined, or what the runtime finds. as a double where only numbers go on
-  B.lookedUp = function (own, bits, known, miss, av) {
-    if (!this.real) return this.result(piece(C.jsval, `${own} ? (jsval){ ${bits} } : ${known} >= PORF_IC_ABSENT ? JV_UNDEFINED : ${miss}`), av);
-    const real = this.temp('double', `${own} ? DB(${bits}) : ${known} >= PORF_IC_ABSENT ? DB(JV_UNDEFINED_BITS) : JUD(${miss})`);
+  B.lookedUp = function (own, bits, known, miss, av, hidden) {
+    const none = x => hidden ? '' : `${known} >= PORF_IC_ABSENT ? ${x} : `;
+    if (!this.real) return this.result(piece(C.jsval, `${own} ? (jsval){ ${bits} } : ${none('JV_UNDEFINED')}${miss}`), av);
+    const real = this.temp('double', `${own} ? DB(${bits}) : ${none('DB(JV_UNDEFINED_BITS)')}JUD(${miss})`);
     return { av, rep: 'box', code: `BD(${real})`, real, done: true };
   };
   // before what could change it
   B.unsee = function () { if (this.sight?.stale) this.line(this.sight.stale + ';'); };
   // the site asked in place
-  B.getNear = function (o, key, site, av) {
-    const [ miss, of, isObject ] = this.inPlace(o), at = this.temp('u32', '0u'), known = this.temp('u32', '0u');
-    return this.lookedUp(`LIKELY(${isObject} && (${known} = porf_ic_ask(${of}, ${site}, &${at})) >= PORF_IC_OWN)`, `porf_ic_own(${of}, ${at}).b`, known, `${miss}, ${key}, (i32)${site})`, av);
+  B.getNear = function (o, key, site, av, hidden) {
+    const [ miss, of, isObject ] = this.inPlace(o, hidden), at = this.temp('u32', '0u'), known = this.temp('u32', '0u');
+    return this.lookedUp(`LIKELY(${isObject} && (${known} = porf_ic_ask(${of}, ${site}, &${at})) >= PORF_IC_OWN)`, `porf_ic_own(${of}, ${at}).b`, known, `${miss}, ${key}, (i32)${site})`, av, hidden);
   };
-  B.setNear = function (o, key, v, site, strict) {
-    this.link.include('__Porffor_object_set_ic');
+  B.setNear = function (o, key, v, site, strict, hidden) {
+    if (hidden) this.asksPrivate(); else this.link.include('__Porffor_object_set_ic');
     const to = this.asObject(o), x = this.hold(v).code, at = this.temp('u32', '0u'), may = v.av.o.length || v.av.f & ~(NUM | NZ | BOOL | NIL) ? 1 : 0;
-    this.line(`if (LIKELY(${to.isObject} && porf_ic_has(${to.of}, ${site}, &${at}))) porf_ic_write(${to.of}, ${at}, ${x}, ${may}); else porf_ic_write_far(${to.v ?? `porf_unpack(${to.b})`}, ${key}, ${x}, (i32)${site}, ${strict});`);
+    this.line(`if (LIKELY(${to.isObject} && porf_ic_has(${to.of}, ${site}, &${at}))) porf_ic_write(${to.of}, ${at}, ${x}, ${may}); else ${hidden ? 'porf_ic_private_put' : 'porf_ic_write_far'}(${to.v ?? `porf_unpack(${to.b})`}, ${key}, ${x}, (i32)${site}${hidden ? '' : `, ${strict}`});`);
   };
   B.pointerOf = function (key) { const [ , seg ] = this.link.string(constOf(key.av).v); return seg === null ? '0u' : `\x01D${seg}\x01`; };
   // see __Porffor_object_icKey
@@ -331,8 +344,13 @@ export default (Body, Emitter, typeOfAV) => {
       this.line(`if (${at} <= 2147483647u) *(u32*)(MEM + porf_jv_ptr(${o.code}) + 8) = ${at};`);
       this.line('else {');
     }
-    const site = (hash !== null || !text) && !this.once() && hasProperties(t) && t !== TYPES.function ? this.link.site(this.f) : null;
-    if (site && this.near && this.em.near-- > 0) this.setNear(o, this.siteKey(key), v, site.text, strict ? 1 : 0);
+    const site = (hash !== null || !text) && !this.once() && hasProperties(t) && t !== TYPES.function ? this.link.site(this.f) : null, hidden = this.isHidden(k);
+    if (hidden && !site) {
+      this.builtinVoid('__Porffor_private_check', [ o = this.hold(o), key ]);
+      return void this.lib('__Porffor_private_store', [ o, key, v ]);
+    }
+    if (site && this.near && this.em.near-- > 0) this.setNear(o, this.siteKey(key), v, site.text, strict ? 1 : 0, hidden);
+      else if (hidden) { this.asksPrivate(); this.line(`porf_ic_private_put(${this.jv(o)}, ${this.siteKey(key)}, ${this.jv(v)}, (i32)${site.text});`); }
       else if (site) this.lib('__Porffor_object_set_ic', [ o, piece(C.i32, this.siteKey(key)), v, site, num32(strict ? 1 : 0) ]);
       else if (hash === null) this.lib(set, [ o, key, v ]);
       else this.lib(set + '_withHash', [ o, key, v, num32(hash) ]);

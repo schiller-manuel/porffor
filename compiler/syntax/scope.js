@@ -432,7 +432,8 @@ export default (program, { module = false, outside = null, shared = null } = {})
       node._fields = fnNode([ ...(privateMethods.length ? [ { type: 'PrivateMethods', cls: node } ] : []), ...fields ]);
       for (const x of privateMethods) if (!x._priv.binding) x._priv.binding = s.declare('%method' + x._priv.key, 'const');
       for (const x of privateMethods) x._holder = s.declare(`%${x.kind}${x._priv.key}`, 'const');
-      node._fieldKeys = fields.filter(x => x.field && !x.field.computed && !x.field._priv).map(({ field: { key } }) => key.name ?? String(key.value));
+      // null for names only known when it runs
+      node._fieldKeys = fields.filter(x => x.field).map(({ field: { key, computed, _priv } }) => _priv ? _priv.key : computed ? null : key.name ?? String(key.value));
       func(node._fields, f, s, 'fields', node);
       node._fieldsBinding = s.declare('%fields', 'const');
     }
