@@ -991,7 +991,7 @@ export default (fn, body, rootScope, g = null, keeps = () => false) => {
       case 'AwaitExpression': return await_(expr(node.argument));
       case 'YieldExpression': {
         let v = node.argument ? expr(node.argument) : undef();
-        if (node.delegate) return emit('yieldstar', [ v ]);
+        if (node.delegate) return node._each ? yieldEach(node, v) : emit('yieldstar', [ v ], { node });
         if (fn.async) v = await_(v);
         return emit('yield', [ v ]);
       }
@@ -1258,6 +1258,30 @@ export default (fn, body, rootScope, g = null, keeps = () => false) => {
     rt('push', [ arr, element(own, end) ]);
     jump(head);
     seal(head);
+  };
+  // yield* over what takes nothing from next(), throw() and return()
+  const yieldEach = (node, o) => {
+    const head = block(), body = block(), last = block(), end = block(), n = {}, own = node._owns ? opened(node, o) : null;
+    const it = rt('getiter', own ? [ o, own.is ] : [ o ], { node });
+    write(n, constant(0));
+    jump(head); start(head);
+    if (own) {
+      const mine = block(), other = block();
+      branch(own.is, mine, other);
+      start(mine);
+      emit('yield', [ element(own, end) ], 'each');
+      jump(head);
+      start(other);
+    }
+    branch(rt('iterstep', [ it, read(n) ]), last, body);
+    start(last); jump(end);
+    start(body);
+    const at = emit('refine', [ read(n) ], 'index');
+    emit('yield', [ rt('itervalue', [ it, at ]) ], 'each');
+    write(n, emit('bin', [ at, constant(1) ], '+'));
+    jump(head);
+    seal(head); seal(end); start(end);
+    return undef();
   };
   // what a pattern takes from it, other: from those of others, rest: where it takes all that is left
   const taken = (own, other, rest = null) => {
@@ -1672,7 +1696,7 @@ export default (fn, body, rootScope, g = null, keeps = () => false) => {
   const ssa = finish(blocks, guards, read, unset);
   if (!lib && ssa.ops.has('bin')) exactly(ssa);
   if ((!lib || g) && ssa.ops.has('br') && (ssa.ops.has('getelem') || ssa.ops.has('getprop') || ssa.ops.has('getvar'))) rereads(ssa);
-  ssa.kept = !lib && ssa.instrs.some(i => i.op === 'rt' ? (i.x.name === 'getiter' || i.x.name === 'pushall') && i.x.node : i.x?.over) && keeps();
+  ssa.kept = !lib && ssa.instrs.some(i => i.op === 'yieldstar' ? !fn.async : i.op === 'rt' ? (i.x.name === 'getiter' || i.x.name === 'pushall') && i.x.node && (i.x.node.type === 'YieldExpression' || keeps()) : i.x?.over && keeps());
   // inline c looks at what its variables are given
   if (!lib && !ssa.ops.has('rawc')) {
     tests(fn);

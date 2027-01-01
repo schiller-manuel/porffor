@@ -1108,7 +1108,13 @@ export default B => {
         if (early) this.line('}');
         return;
       }
-      case 'yield': return done(any(this.leave(i, this.em.conv(this.val(i.a[0]), 'box'))));
+      case 'yield': {
+        const each = i.x === 'each', got = this.leave(i, this.em.conv(this.val(i.a[0]), 'box'), { delegate: +each });
+        if (!each) return done(any(got));
+        // nothing there has a method for what throw() and return() are given
+        this.line(`if (UNLIKELY(porf_yield_mode())) { if (porf_yield_mode() == 2) { porf_fr->result = porf_unpack(${got}); porf_throw(PORF_CORO_RETURN); } ${this.throwText('TypeError', 'Iterator does not have a throw method')} }`);
+        return done(this.em.constV(undefined));
+      }
       case 'genstart': {
         if (!bindsFirst(fn)) return;
         this.leave(i, 'JV_UNDEFINED_BITS');

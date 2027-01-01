@@ -1421,10 +1421,8 @@ export class Analysis {
     return !this.reached;
   }
   // nothing of the program is called by the language's iterators
-  plainIterators() {
-    if (!this.untouched()) return false;
-    const r = this.lookup(this.clsOf(this.realm.ObjectPrototype), 'return');
-    return !(r.f & O) && !r.o.length;
+  plainIterators(...others) {
+    return this.untouched() && [ 'return', ...others ].every(k => { const r = this.lookup(this.clsOf(this.realm.ObjectPrototype), k); return !(r.f & O) && !r.o.length; });
   }
   // only a program that asks for what unknown things inherit from can do that
   checkTouched() {
@@ -1484,7 +1482,7 @@ export class Analysis {
           const vars = u.op === 'makeenv' ? u.x.env.filter((_, n) => u.a[n + 2] === p) : [ u.x ];
           return [ ...new Set(this.clones.values()) ].some(d => d.ssa.instrs.some(x => (x.op === 'getvar' || x.op === 'getmem') && vars.includes(x.x) && d.reach[x.b.id] && this.changes(d, x, seen)));
         }
-        case 'setprop': return at > 0 || [ 'next', 'return', this.ITERATOR, 'valueOf', this.TO_PRIMITIVE ].includes(u.x);
+        case 'setprop': return at > 0 || [ 'next', 'return', 'throw', this.ITERATOR, 'valueOf', this.TO_PRIMITIVE ].includes(u.x);
         case 'rt': return u.x.name !== 'setproto';
         case 'call': return !looks(o, at - 2);
         case 'callm': return at === 0 ? /^__define/.test(u.x.key) : !looks(u.x.key === 'call' ? o : o.o.reduce((r, x) => join(r, this.lookup(x, u.x.key)), V.withFlags(o, -1, [])), at - 1);
@@ -2574,7 +2572,9 @@ export class Analysis {
         return r;
       }
       case 'yield': case 'yieldstar': {
-        const over = i.op === 'yieldstar', v = over && !c.fn.async && this.opens(c, i, val(0))?.av || val(0), [ g ] = this.result(c).o, from = over && !v.f && v.o.every(x => x.sent && !x.leaked) ? v.o : null;
+        const over = i.op === 'yieldstar';
+        if (over && this.yieldsEach(c, i, val(0))) return BOT;
+        const v = over && !c.fn.async && this.opens(c, i, val(0))?.av || val(0), [ g ] = this.result(c).o, from = over && !v.f && v.o.every(x => x.sent && !x.leaked) ? v.o : null;
         if (isBot(v)) return BOT;
         if (!g || g.leaked || over && !from) {
           this.escape(v);
@@ -2584,7 +2584,11 @@ export class Analysis {
           return ANY;
         }
         this.asking(g);
-        if (!from) { this.write(g.gives, v); return join(UNDEF, this.read(g.sent)); }
+        if (!from) {
+          this.write(g.gives, v);
+          if (i.x === 'each') this.throws('TypeError');
+          return i.x === 'each' ? UNDEF : join(UNDEF, this.read(g.sent));
+        }
         let r = BOT;
         for (const x of from) {
           this.resumes(x);
@@ -4300,6 +4304,19 @@ export class Analysis {
     this.renewing.add(fn);
     return true;
   }
+  // yield* is a loop that gives each as long as all it goes over does the same whatever next(), throw() and return() are given
+  yieldsEach(c, i, v) {
+    const { node } = i.x, loop = i.op === 'rt', fn = this.textOf(c, i);
+    if (node?.type !== 'YieldExpression' || isBot(v) || !loop && (this.frozen || node._each === false || !(fn === c.fn ? c.ssa : this.ssaOf(fn)).kept)) return false;
+    const each = !(v.f & ~(S | NIL)) && !(v.f & S && this.iteratorChanged(this.clsOf(this.realm.StringPrototype))) && this.plainIterators('throw') &&
+      v.o.every(x => x.gives ? !x.sent && !x.leaked : V.isWalked(x) ? !this.goneOver(x) : x.iter !== null && x.iter.cls === x);
+    if (each === loop) return false;
+    if (this.frozen) throw new NoClone('yield* over others');
+    node._each = each;
+    if (!each) node._owns = undefined;
+    this.renewing.add(fn);
+    return true;
+  }
   // the function i was built from
   textOf(c, i) { return c.fn.part && i.b.left ? c.fn.part : c.fn; }
   renew() {
@@ -4364,7 +4381,7 @@ export class Analysis {
       }
       case 'isobject': if (v[0].f & ~O) this.throws('TypeError'); return;
       case 'getiter': case 'asynciter': {
-        if (name === 'getiter' && this.renews(c, i, v[0])) return;
+        if (name === 'getiter' && (this.yieldsEach(c, i, v[0]) || this.renews(c, i, v[0]))) return;
         const cls = this.keyed(`iter ${this.place(c, i)} ${c.id}`, () => {
           const x = this.newCls('iter', null, 'iter');
           x.over = new Slot('over');
