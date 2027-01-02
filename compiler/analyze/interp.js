@@ -79,6 +79,13 @@ const makes = x => {
 // what can be left on its own
 const parts = x => x._parts ??= x.type === 'VariableDeclaration' && x.declarations.length > 1 && !x.declare ? x.declarations.map(d => ({ ...x, declarations: [ d ], start: d.start, end: d.end })) :
   x.type === 'ExpressionStatement' && x.expression.type === 'SequenceExpression' ? x.expression.expressions.map(e => ({ ...x, expression: e, start: e.start, end: e.end })) : [ x ];
+// a handler that only sets variables before it throws on: catch (e) { a = 0; throw e; }, also throw a = 0, e
+const passesOn = x => x._passesOn ??= passes(x);
+const passes = ({ handler, finalizer }) => {
+  if (finalizer || handler.param?.type !== 'Identifier' || handler.body.body.at(-1)?.type !== 'ThrowStatement') return false;
+  const list = handler.body.body.flatMap(x => { const e = x.argument ?? x.expression; return e?.type === 'SequenceExpression' ? e.expressions : [ e ]; }), last = list.pop();
+  return last._b === handler.param._b && list.every(x => x?.type === 'AssignmentExpression' && x.operator === '=' && !!x.left._b && x.right.type === 'Literal');
+};
 const isCallThis = c => c.type === 'MemberExpression' && c.object.type === 'Identifier' && c.object.name === 'Porffor' && !c.object._b && !c.computed && c.property.name === 'callThis';
 // whether a statement means the same outside of the function it is in, whose variables it can still use
 const movable = x => x._movable ??= moves(x, false, false, []);
@@ -736,17 +743,15 @@ export class Interp {
       this.wasted += this.steps - steps;
       this.limit = Math.max(500000, Math.min(5000000, 20000000 - this.wasted));
       this.steps = steps;
-      const inside = env !== this.rootEnv;
-      if (inside) {
+      if (env !== this.rootEnv) {
         const n = this.times.get(node) ?? 0;
         if (n === (isSmall(node) ? 64 : 8)) stop('left too often');
         this.times.set(node, n + 1);
-        for (let x = env; x.parent; x = x.parent) for (const b of x.scope.bindings) if (!b.kept) { b.kept = true; this.undo.push(() => { b.kept = false; }); }
       }
       this.later ??= new Later(this);
       const place = this.later.placeFor(node, env);
       this.later.add(node, env, !frame.fn.strict, frame.fn === this.root ? this.installing : this.root.ours.has(frame.fn.unit));
-      this.left.push(inside ? { type: 'Left', node, env, fn: frame.fn } : node);
+      this.leave(node, env, frame);
       this.firstNew = firstNew;
       if (place && !this.later.sees(...place)) {
         const [ o, key ] = place;
@@ -756,6 +761,11 @@ export class Interp {
     }
     this.firstNew = firstNew;
     return r;
+  }
+  leave(node, env, frame) {
+    if (env === this.rootEnv) { this.left.push(node); return; }
+    for (let x = env; x.parent; x = x.parent) for (const b of x.scope.bindings) if (!b.kept) { b.kept = true; this.undo.push(() => { b.kept = false; }); }
+    this.left.push({ type: 'Left', node, env, fn: frame.fn });
   }
   sizeOf(from) {
     let n = 0;
@@ -899,13 +909,16 @@ export class Interp {
         return 0;
       }
       case 'TryStatement': {
-        if (this.open) {
+        const along = this.open && passesOn(node), from = this.left.length;
+        if (this.open && !along) {
           this.open = false;
           try { return this.stmt(node, env, frame, labels); } finally { this.open = true; }
         }
         let r = 0, thrown = null;
         try {
           r = this.stmt(node.block, env, frame);
+          // what was left in it stays inside of it
+          if (this.left.length > from) this.leave({ ...node, block: { type: 'BlockStatement', body: this.left.splice(from) } }, env, frame);
         } catch (e) {
           if (!(e instanceof Thrown)) throw e;
           thrown = e;

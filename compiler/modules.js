@@ -2,6 +2,7 @@ import './prefs.js';
 import parse from './parser/index.js';
 import lowerTs from './syntax/typescript.js';
 import { ident, literal, call } from './syntax/walk.js';
+import Requires, { apiOf, askedTexts } from './requires.js';
 
 const fs = (typeof process?.version !== 'undefined' ? (await import('node:fs')) : undefined);
 
@@ -737,85 +738,6 @@ const firstRequires = statement => {
   return out;
 };
 
-const isCreateRequire = x => (x.spec === 'module' || x.spec === 'node:module') && x.name === 'createRequire';
-// names bound to createRequire() results (createRequire being its local names)
-const createdRequires = (node, createRequire, out) => {
-  if (!node || typeof node !== 'object') return out;
-  if (Array.isArray(node)) { for (const x of node) createdRequires(x, createRequire, out); return out; }
-  if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && node.init?.type === 'CallExpression' &&
-    (createRequire.has(node.init.callee.name) || node.init.callee.property?.name === 'createRequire')) out.add(node.id.name);
-  for (const key in node) if (key !== 'start' && key !== 'end') createdRequires(node[key], createRequire, out);
-  return out;
-};
-
-// one of those requires called with a non-literal or used as a value (not just require.resolve)
-const requiresDynamically = (node, names) => {
-  if (!node || typeof node !== 'object') return false;
-  if (Array.isArray(node)) return node.some(x => requiresDynamically(x, names));
-  switch (node.type) {
-    case 'Identifier': return names.has(node.name);
-    case 'VariableDeclarator': return requiresDynamically(node.init, names);
-    case 'CallExpression':
-      if (node.callee.type === 'Identifier' && names.has(node.callee.name) && node.arguments.length === 1 && typeof node.arguments[0].value === 'string') return false;
-      break;
-    case 'MemberExpression':
-      return (node.object.type !== 'Identifier' && requiresDynamically(node.object, names)) || (node.computed && requiresDynamically(node.property, names));
-    case 'Property':
-    case 'PropertyDefinition':
-    case 'MethodDefinition':
-    case 'AccessorProperty':
-      return (node.computed && requiresDynamically(node.key, names)) || requiresDynamically(node.decorators, names) || requiresDynamically(node.value, names);
-  }
-  for (const key in node) if (key !== 'start' && key !== 'end' && requiresDynamically(node[key], names)) return true;
-  return false;
-};
-
-// always such a require (1), or a function giving one (2) like bundlers' __require
-const madeRequires = (body, createRequire) => {
-  const out = new Map();
-  const makes = x => x?.type === 'CallExpression' && (createRequire.has(x.callee.name) || x.arguments.length === 0 && x.callee.type === 'ArrowFunctionExpression' && makes(x.callee.body));
-  const gives = (x, name) => x?.type === 'Identifier' && x.name === name;
-  for (const node of body) {
-    if (node.type === 'VariableDeclaration') {
-      for (const d of node.declarations) if (d.id.type === 'Identifier' && makes(d.init)) out.set(d.id.name, 1);
-    } else if (node.type === 'FunctionDeclaration' && node.params.length === 0 && !node.async && !node.generator) {
-      // function f() { const r = createRequire(..); f = () => r; return r; }
-      const [ first, ...rest ] = node.body.body, d = first?.type === 'VariableDeclaration' && first.kind === 'const' && first.declarations.length === 1 ? first.declarations[0] : null;
-      if (d?.id.type !== 'Identifier' || !makes(d.init) || rest.length === 0 || rest.length > 2) continue;
-      const last = rest.at(-1), kept = rest.length === 2 ? rest[0].expression : null, name = d.id.name;
-      if (last.type !== 'ReturnStatement' || !gives(last.argument, name)) continue;
-      if (rest.length === 2 && !(kept?.type === 'AssignmentExpression' && kept.operator === '=' && gives(kept.left, node.id.name) && kept.right.type === 'ArrowFunctionExpression' && kept.right.params.length === 0 && gives(kept.right.body, name))) continue;
-      out.set(node.id.name, 2);
-      node._makes = kept?.left;
-    }
-  }
-  if (out.size === 0) return out;
-  const own = new Set(body.map(x => x._makes).filter(x => x));
-  const visit = node => {
-    if (!node || typeof node !== 'object') return;
-    if (Array.isArray(node)) { for (const x of node) visit(x); return; }
-    if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression' || node.type === 'ForInStatement' || node.type === 'ForOfStatement') {
-      const to = node.left ?? node.argument;
-      if (!own.has(to)) for (const name of to.type === 'Identifier' ? [ to.name ] : to.type === 'MemberExpression' || to.type === 'VariableDeclaration' ? [] : patternNames(to, [])) out.delete(name);
-    }
-    for (const key in node) if (key !== 'start' && key !== 'end' && key !== '_makes') visit(node[key]);
-  };
-  visit(body);
-  return out;
-};
-
-// rolldown writes __require()("util")
-const askedBuiltins = (node, runtime, out = new Set()) => {
-  if (!node || typeof node !== 'object') return out;
-  if (Array.isArray(node)) { for (const x of node) askedBuiltins(x, runtime, out); return out; }
-  if (node.type === 'CallExpression' && node.callee.type !== 'MemberExpression' && node.arguments.length === 1 && typeof node.arguments[0].value === 'string') {
-    const name = node.arguments[0].value.replace(/^node:/, '');
-    if (runtime && (RUNTIME_ROOT + '/node/' + name + '.js') in runtime) out.add('node:' + name);
-  }
-  for (const key in node) if (key !== 'start' && key !== 'end') askedBuiltins(node[key], runtime, out);
-  return out;
-};
-
 // vm sources known at compile time: literals and string vars built up in source order, ignoring scopes
 const VM_CALLS = new Set([ 'Script', 'createScript', 'runInThisContext', 'runInContext', 'runInNewContext', 'compileFunction', 'SourceTextModule' ]);
 const stringKey = node => node.type === 'Identifier' ? node.name :
@@ -1106,7 +1028,6 @@ export default (entrySource, entryFile, opts = {}) => {
   packages = new Map();
   const vmSources = new Map();
   const requireSites = [];
-  const made = new Map(); // names that are a require of node's module system, see madeRequires
   const runtimeImportSites = [];
   const runtime = opts.runtimeImports ?? null;
   const entryDir = dirname(entryFile);
@@ -1174,12 +1095,12 @@ export default (entrySource, entryFile, opts = {}) => {
   };
 
   // 'dynamic'/'deferred' targets are evaluated when first needed unless something imports them normally
-  const dep = (mod, node, lazy = false, as = null) => {
+  const dep = (mod, node, lazy = false, as = null, from = mod.file, cjs = !mod.esm) => {
     const attrs = node.attributes ?? [];
     const type = attrs.find(x => (x.key.name ?? x.key.value) === 'type')?.value.value;
     let file;
     try {
-      file = resolve(node.source.value, mod.file, !mod.esm, runtime);
+      file = resolve(node.source.value, from, cjs, runtime);
     } catch (e) {
       // dynamic import() and require() of something unresolvable fail when they run
       if (!lazy) throw Object.assign(e, { unresolved: true });
@@ -1470,19 +1391,22 @@ export default (entrySource, entryFile, opts = {}) => {
       return call(resolveExport(moduleRuntime, 'requireLinked').global, [ ident(globalName(mod, 'module')), literal(key) ]);
     };
     const requireTarget = node => {
-      if (node.callee.type !== 'Identifier' || node.callee.name !== 'require' || shadowed('require') || node.arguments.length !== 1 || typeof node.arguments[0].value !== 'string') return null;
-      const d = dep(mod, { source: node.arguments[0] }, true);
-      if (moduleRuntime && !d.error && !d.json && !(d.esm && asyncGraph(d))) return requireLinked(d, d.file.startsWith(RUNTIME_ROOT) ? node.arguments[0].value : d.file);
+      if (node.callee.type !== 'Identifier' || node.callee.name !== 'require' || shadowed('require') || (mod.esm && map.has('require')) || node.arguments.length !== 1 || typeof node.arguments[0].value !== 'string') return null;
+      return required(node.arguments[0].value);
+    };
+    const required = (spec, from = mod.file) => {
+      const d = dep(mod, { source: literal(spec) }, true, null, from, true);
+      if (moduleRuntime && !d.error && !d.json && !(d.esm && asyncGraph(d))) return requireLinked(d, d.file.startsWith(RUNTIME_ROOT) ? spec : d.file);
       // cjs fails like node, at runtime with its module system's error (a missing module's is the one below)
       if (d.error && !d.notFound && !d.errorType && !mod.esm && runtime) return null;
-      if (d.error) return d.notFound ? throwExpr(`Cannot find module '${node.arguments[0].value}'\nRequire stack:\n- ${mod.file}`, 'Error', { code: 'MODULE_NOT_FOUND', requireStack: [ mod.file ] }) : throwExpr(d.error, d.errorType, d.code && { code: d.code });
+      if (d.error) return d.notFound ? throwExpr(`Cannot find module '${spec}'\nRequire stack:\n- ${from}`, 'Error', { code: 'MODULE_NOT_FOUND', requireStack: [ from ] }) : throwExpr(d.error, d.errorType, d.code && { code: d.code });
       if (d.json) return ident(globalName(d, 'default'));
       // node builtins' module.exports is their default export
       if (d.esm && d.file.startsWith(RUNTIME_ROOT) && d.exports.has('default')) return exportExpr(resolveExport(d, 'default'));
       if (d.esm && asyncGraph(d)) {
         // node only requires synchronous esm graphs, this one is not evaluated
         mod.deps.splice(mod.deps.indexOf(d), 1);
-        return throwExpr(`require() cannot be used on an ESM graph with top-level await. Use import() instead. To see where the top-level await comes from, use --experimental-print-required-tla.\n  From ${mod.file} \n  Requiring ${d.file} `, 'Error', { code: 'ERR_REQUIRE_ASYNC_MODULE', requireStack: [ mod.file ] });
+        return throwExpr(`require() cannot be used on an ESM graph with top-level await. Use import() instead. To see where the top-level await comes from, use --experimental-print-required-tla.\n  From ${from} \n  Requiring ${d.file} `, 'Error', { code: 'ERR_REQUIRE_ASYNC_MODULE', requireStack: [ from ] });
       }
       if (d.esm) {
         // require(esm) gives its 'module.exports' export when it has one
@@ -1496,13 +1420,12 @@ export default (entrySource, entryFile, opts = {}) => {
       requireSites.push([ site, d ]);
       return site;
     };
-    const madeTarget = node => {
-      const giver = node.callee.type === 'CallExpression' && node.callee.arguments.length === 0, f = giver ? node.callee.callee : node.callee, spec = node.arguments[0]?.value;
-      if (made.size === 0 || f.type !== 'Identifier' || typeof spec !== 'string' || node.arguments.length !== 1 || shadowed(f.name) || made.get(map.get(f.name)) !== (giver ? 2 : 1)) return null;
-      const key = builtinKey(spec.replace(/^node:/, ''), mod.file, spec.startsWith('node:'));
-      if (!key || !(key in runtime)) return null;
-      const d = dep(mod, { source: node.arguments[0] });
-      return d.exports.has('default') ? exportExpr(resolveExport(d, 'default')) : null;
+    // a require made by createRequire, however it got there
+    const askedTarget = node => {
+      const asked = mod.requires?.asked.get(node);
+      if (!asked) return null;
+      const target = required(asked.spec, asked.from);
+      return target && (asked.quiet ? target : { type: 'SequenceExpression', expressions: [ walk(node.callee), target ] });
     };
     // process.getBuiltinModule('x') links the builtin like require, undefined when there is none
     const builtinModuleTarget = node => {
@@ -1645,10 +1568,7 @@ export default (entrySource, entryFile, opts = {}) => {
           // eval of a lone identifier reads that binding, so it links like one (eval('require'))
           const code = node.callee.type === 'Identifier' && node.callee.name === 'eval' && !shadowed('eval') && node.arguments.length === 1 ? constString(node.arguments[0], {}) : null;
           if (code != null && /^\s*[A-Za-z_$][\w$]*\s*$/.test(code)) return walk(ident(code.trim()));
-          // a created require (bundlers' __require) loading a builtin at runtime needs it linked
-          const spec = node.callee.type === 'Identifier' && /require$/i.test(node.callee.name) && typeof node.arguments[0]?.value === 'string' ? node.arguments[0].value : null;
-          if (spec && runtime && builtinKey(spec.replace(/^node:/, ''), mod.file, spec.startsWith('node:')) in runtime) dep(mod, { source: literal(spec) }, true, 'required');
-          return requireTarget(node) ?? madeTarget(node) ?? builtinModuleTarget(node) ?? walkKeys(node);
+          return requireTarget(node) ?? askedTarget(node) ?? builtinModuleTarget(node) ?? walkKeys(node);
         }
         case 'NewExpression':
           vmSource(node);
@@ -1742,8 +1662,6 @@ export default (entrySource, entryFile, opts = {}) => {
       }
     };
     const classes = mod.body.filter(x => x.type === 'ClassDeclaration').map(x => [ x, x.id.name ]);
-    const createRequire = new Set(mod.imports.filter(isCreateRequire).map(x => x.local));
-    const dynamicRequire = mod.esm && mod.imports.some(x => x.spec === 'module' || x.spec === 'node:module') && requiresDynamically(mod.body, createdRequires(mod.body, createRequire, new Set()));
     if (!mod.esm && /\brequire\b/.test(mod.src)) mod.body = splitLists(mod.body);
     const n = requireSites.length;
     for (let i = 0; i < mod.body.length; i++) mod.body[i] = walk(mod.body[i]);
@@ -1759,10 +1677,8 @@ export default (entrySource, entryFile, opts = {}) => {
       mod.later = new Set(sites.values());
     }
     if (mod.requireUsed || mod.metaResolve) dep(mod, { source: literal('node:module') });
-    if (mod.requireUsed || dynamicRequire) {
-      for (const x of askedBuiltins(mod.body, runtime)) dep(mod, { source: literal(x) }, true, 'required');
-      requireCandidates(mod);
-    }
+    if (mod.requireUsed || mod.metaResolve || moduleRuntime) mod.moduleSystem = true;
+    if (mod.requireUsed) mayAsk(mod);
 
     // classes used before their declaration become hoisted vars
     for (const [ decl, name ] of classes) {
@@ -1826,21 +1742,111 @@ export default (entrySource, entryFile, opts = {}) => {
       if (plainPath(name) && !(runtime && (RUNTIME_ROOT + '/node/' + name + '.js') in runtime)) for (const dir of dirs) paths.push(candidatePath(dir, name));
       for (const p of paths) {
         const file = mayExist(p) && resolveFile(p);
-        if (!file || file.endsWith('.json') || /\.d\.[cm]?ts$/.test(file) || modules.has(file) || badCandidates.has(file)) continue;
-        // candidates that do not load are left out, with what they pulled in
-        const before = new Set(modules.keys());
-        let failed;
-        try {
-          failed = dep(mod, { source: literal(file) }, true, 'required').error;
-        } catch {
-          failed = true;
-        }
-        if (failed) {
-          badCandidates.add(file);
-          for (const k of modules.keys()) if (!before.has(k)) modules.delete(k);
-        }
+        if (file && !file.endsWith('.json')) linkCandidate(mod, file);
       }
     }
+  };
+  const linkCandidate = (mod, file) => {
+    if (/\.d\.[cm]?ts$/.test(file) || badCandidates.has(file)) return;
+    if (modules.has(file)) return;
+    // candidates that do not load are left out, with what they pulled in
+    const before = new Set(modules.keys());
+    let failed;
+    try {
+      failed = dep(mod, { source: literal(file) }, true, 'required').error;
+    } catch {
+      failed = true;
+    }
+    if (failed) {
+      badCandidates.add(file);
+      for (const k of modules.keys()) if (!before.has(k)) modules.delete(k);
+    }
+  };
+
+  // links what a require may be asked for while the program runs: files named near the module and what the program calls things with, from where the require was made
+  const mayAsk = (mod, froms = [ mod.file ]) => {
+    const inPackage = mod.file.includes('/node_modules/') ? nearestPackage(dirname(mod.file)) : null, texts = askedTexts(mod.body);
+    if (mod.requires) for (const m of [ ...modules.values() ]) {
+      if (m !== mod && !m.json && !m.file.startsWith(RUNTIME_ROOT) && (inPackage ? nearestPackage(dirname(m.file)) === inPackage : !m.file.includes('/node_modules/'))) askedTexts(m.body, texts);
+    }
+    for (const x of texts) {
+      const name = x.replace(/^node:/, '');
+      if (runtime && /^[\w/]+$/.test(name) && builtinKey(name, mod.file, x !== name) in runtime) dep(mod, { source: literal(x) }, true, 'required');
+        else if (mod.requires && /^(?:\.{0,2}\/|[@\w#])[^\s:]*$/.test(x)) for (const from of froms) {
+          let file = null;
+          try { file = resolve(x, from, true, runtime); } catch {}
+          if (file && /\.[cm]?[jt]sx?$/.test(file)) linkCandidate(mod, file);
+        }
+    }
+    requireCandidates(mod);
+  };
+
+  // where an import comes from as far as requires go
+  const byId = new Map();
+  const originOf = imp => {
+    const builtin = mod => mod.file.startsWith(RUNTIME_ROOT + '/node/') ? mod.file.slice(RUNTIME_ROOT.length + 6, -3) : null;
+    const known = (mod, name) => builtin(mod) !== null ? { api: apiOf(builtin(mod), name), module: builtin(mod) === 'module' } : mod.requires ? { requires: mod.requires, name } : null;
+    const space = mod => builtin(mod) !== null ? known(mod, '*') : { space: mod };
+    if (imp.name === '*') return space(imp.dep);
+    const r = resolveExport(imp.dep, imp.name);
+    // node builtins also export each property of their module.exports
+    if (!r) return builtin(imp.dep) !== null ? known(imp.dep, imp.name) : null;
+    if (r.ns) return space(r.ns);
+    if (!r.global) return null;
+    const at = r.global.lastIndexOf('#m');
+    return known(byId.get(r.global.slice(at + 2)), r.global.slice(0, at));
+  };
+  // requires made by createRequire, in modules mentioning it and those which import one
+  let anyRequires = false;
+  const findAsked = pending => {
+    for (const mod of modules.values()) byId.set(mod.id, mod);
+    const own = mod => !mod.requires && !mod.json && mod.body && !mod.file.startsWith(RUNTIME_ROOT) && !(mod.entry && opts.script);
+    const cached = [ ...modules.values() ].some(mod => own(mod) && /\.\s*cache\b/.test(mod.src));
+    const find = mod => {
+      anyRequires = true;
+      mod.requires.find((spec, from) => {
+        const name = spec.replace(/^node:/, ''), key = builtinKey(name, mod.file, spec !== name);
+        return key != null && key in runtime || (from !== null && !cached && !spec.startsWith('node:') && !spec.endsWith('.node'));
+      });
+    };
+    // a module's own first, then those it is given by others
+    const makers = pending.filter(mod => own(mod) && /\b(?:createRequire|getBuiltinModule)\b/.test(mod.src));
+    for (const mod of makers) mod.requires = new Requires(mod, originOf);
+    for (const mod of makers) find(mod);
+    for (let more = anyRequires; more;) {
+      more = false;
+      for (const mod of pending) if (mod.esm && own(mod)) {
+        const requires = new Requires(mod, originOf);
+        if (!mod.imports.some(imp => requires.concerns(originOf(imp)))) continue;
+        mod.requires = requires;
+        find(mod);
+        more = true;
+      }
+    }
+  };
+  // once everything is renamed: which requires are still asked for something while the program runs, and whether node:module is needed for them
+  const settleRequires = () => {
+    if (!anyRequires) return;
+    for (let more = true; more;) {
+      more = false;
+      const makers = [ ...modules.values() ].filter(mod => mod.requires);
+      for (const mod of makers) mod.requires.start();
+      for (const mod of makers) mod.requires.take(mod.requires.own);
+      // exports can be read by any name
+      for (const mod of makers) if (mod.nsUsed || mod.dynamic || mod.required || runtimeImportSites.length > 0) mod.requires.useAll();
+      for (const mod of makers) if (mod.requires.links && !mod.asksAny) {
+        mod.asksAny = more = true;
+        mayAsk(mod, mod.requires.bases.size > 0 ? [ ...mod.requires.bases ] : undefined);
+      }
+      renamePending();
+    }
+    const system = modules.get(RUNTIME_ROOT + '/node/module.js');
+    if (!system) return;
+    for (const mod of modules.values()) if (mod.requires) mod.usesModule = mod.requires.module || mod.moduleSystem || !!mod.sideDeps?.includes(system) || mod.imports.some(imp => imp.dep === system && imp.name !== '*' && !resolveExport(system, imp.name));
+    for (const mod of modules.values()) if (mod.esm && mod.requires && !mod.usesModule) mod.deps = mod.deps.filter(d => d !== system);
+    const reached = new Set([ entryMod, ...[ ...modules.values() ].filter(mod => mod.dynamic || mod.deferred || mod.required) ]);
+    for (const mod of reached) for (const d of [ ...mod.deps, ...(mod.cjsDeps ?? []) ]) reached.add(d);
+    if (!reached.has(system)) for (const mod of modules.values()) mod.requires?.dropRest();
   };
 
   const entryMod = load(entryFile, entrySource, null, true);
@@ -1894,10 +1900,7 @@ export default (entrySource, entryFile, opts = {}) => {
     for (;;) {
       const pending = [ ...modules.values() ].filter(m => !m.renamed);
       if (pending.length === 0) break;
-      for (const mod of pending) if (mod.esm && runtime) {
-        const names = new Set(mod.imports.filter(isCreateRequire).map(x => x.local));
-        if (names.size !== 0) for (const [ name, kind ] of madeRequires(mod.body, names)) made.set(globalName(mod, name), kind);
-      }
+      if (runtime) findAsked(pending);
       for (const mod of pending) {
         mod.renamed = true;
         const map = new Map();
@@ -1978,6 +1981,7 @@ export default (entrySource, entryFile, opts = {}) => {
     }
   }
 
+  settleRequires();
 
   // `export default { fetch }` entries serve it once they ran
   if (runtime && entryMod.esm && entryMod.exports.has('default') && entrySource.includes('fetch')) {
