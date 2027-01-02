@@ -374,7 +374,7 @@ export class Emitter {
     if (c.sig) return c.sig;
     const { layout, link } = this, { fn } = c;
     const has = op => c.ssa.ops.has(op) && c.ssa.instrs.some(i => i.op === op && c.reach[i.b.id]);
-    const p = [], sig = c.sig = { params: p, ret: null, generic: c.generic || fn.async || fn.generator };
+    const p = [], sig = c.sig = { params: p, ret: null, generic: c.generic || (fn.async || fn.generator) && !c.steps };
     const dynamic = c.env && layout.dynamic(c.env);
     const name = (fn.name || fn.label || (fn.program ? 'main' : 'anonymous')).replace(/[^\w$]/g, '_');
     if (sig.generic) {
@@ -414,13 +414,13 @@ export class Emitter {
     }
     for (const x of p) x.code = x.name[0] === '#' ? 't' + x.name.slice(1) : 'v_' + x.name;
     const f = sig.f = link.newFunc({
-      name: fn.program ? null : `${name}${c.id}${c.lent ? `_${c.lent.join('_')}` : ''}${c.suffix ?? ''}`, params: p.map(x => ({ name: x.name, type: x.type })), retType: sig.generic || sig.wide ? C.jsval : sig.ret ? IRT[sig.ret] : C.none,
-      jsName: fn.jsName, jsLength: fn.length, strict: fn.strict, internal: !!this.main, async: !!fn.async, generator: !!fn.generator, arrow: !!fn.arrow || fn.kind === 'method',
+      name: fn.program ? null : `${name}${c.id}${c.lent ? `_${c.lent.join('_')}` : ''}${c.steps ? '_step' : ''}${c.suffix ?? ''}`, params: c.steps ? [ { name: '#at', type: 'void*' } ] : p.map(x => ({ name: x.name, type: x.type })), retType: c.steps ? C.i32 : sig.generic || sig.wide ? C.jsval : sig.ret ? IRT[sig.ret] : C.none,
+      jsName: fn.jsName, jsLength: fn.length, strict: fn.strict, internal: !!this.main, async: !!fn.async, generator: !!fn.generator && !c.steps, arrow: !!fn.arrow || fn.kind === 'method',
       constr: !!sig.constructs, method: !!sig.method, program: !!fn.program, unit: fn.unit ?? null, onlyConstr: !!fn.cls && sig.constructs, bound: !!fn.bound
     });
     sig.call = `\x01F${f.index}\x01`;
     if (fn.bound && sig.generic) link.include('__Porffor_function_isBound');
-    this.queue.push(c);
+    if (!c.steps) this.queue.push(c);
     return sig;
   }
   restOf(c) {
@@ -602,10 +602,10 @@ export class Body {
     this.fast = slow !== null;
     // all are set here so objects have one shape
     this.f = this.first = this.used = this.at = this.out = this.liveIn = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
-    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.tests = undefined;
+    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.tests = this.places = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
-    this.over = new Map(); // see ops.js
+    this.walked = new Map(); // see ops.js
     this.near = false; // reads check the shape in place
     this.added = null;
     this.homes = c.fn ? em.homesOf(c) : null; // see local.js
@@ -624,7 +624,7 @@ export class Body {
     b.growing = this.growing; b.spares = this.spares; b.tried = this.tried; b.tabled = this.tabled; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
     b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
     b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on; b.handed = this.handed; b.starts = this.starts;
-    b.safe = this.safe; b.tests = this.tests; b.keeps = this.keeps;
+    b.safe = this.safe; b.tests = this.tests; b.keeps = this.keeps; b.places = this.places;
     b.shown = null;
     return b;
   }
@@ -639,6 +639,7 @@ export class Body {
     const av = this.av(i);
     if (!(av instanceof AV)) return 'env';
     if (i.t) { const r = repOf(i.t); if (r) return r; }
+    if (this.used && av.o.length === 1 && av.o[0].sent && this.placed(i)) return 'x';
     return this.low(i) ? 'i32' : this.fullRep(i);
   }
   fullRep(i) { return valueRep(this.av(i), !!this.c.nz?.[i.id]); }
@@ -2043,8 +2044,9 @@ export class Body {
     if (x.kind !== 'func') { this.line(this.throwText('TypeError', 'value is not a function')); return; }
     if (opts.list) args = this.spread(opts.list, x.fn);
     if (!opts.isNew && !opts.isSuper && x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) { this.line(this.throwText('TypeError', `Class constructor ${x.fn.jsName} cannot be invoked without 'new'`)); return; }
-    const t = opts.list && !isTyped(x) && (this.c.general ?? this.c).nodes[i.id]?.blind ? a.cloneFor(x, ANY, 0, null, true) : this.versionOf(x, thisv, args, i, opts.list ? null : args.length);
-    if (t.fn.async || t.fn.generator) return this.callCoroutine(t, fv, thisv, args, done, opts);
+    let t = opts.list && !isTyped(x) && (this.c.general ?? this.c).nodes[i.id]?.blind ? a.cloneFor(x, ANY, 0, null, true) : this.versionOf(x, thisv, args, i, opts.list ? null : args.length);
+    const place = t.fn.generator ? this.placed(i) : null;
+    if (place) t = place.steps; else if (t.fn.async || t.fn.generator) return this.callCoroutine(t, fv, thisv, args, done, opts);
     if (this.often(i)) t.often = true;
     if (!t.sig) t.given = args.map(x => x.rep === 'box' && !this.wideCode(x.code));
     const sig = em.signature(t);
@@ -2079,6 +2081,7 @@ export class Body {
       }
       return em.conv(args[p.n] ?? em.constV(undefined), p.rep, p.slot?.av ?? null);
     });
+    if (place) return this.begins(place, list.map((x, n) => sig.params[n].jsval ? unpacked(x, sig.params[n].slot?.av) : x));
     const code = `${sig.call}(${list.map((x, n) => sig.params[n].jsval ? unpacked(x, sig.params[n].slot?.av) : x).join(', ')})`;
     if (sig.ret) { done({ av: t.ret.av, rep: sig.ret, code: sig.wide ? `${packer(t.ret.av)}(${code})` : code, effect: true }); return; }
     this.line(code + ';');
@@ -2703,6 +2706,7 @@ export class Body {
     if (sig.generic) return this.genericReturn(v);
     if (this.c.filled) return this.returnFilled(i);
     if (isBot(v.av) && !this.c.fn.program) return this.line('__builtin_unreachable();');
+    if (this.c.steps) return this.line(`${sig.ret ? `tF->ret = ${this.em.conv(v, sig.ret, this.c.ret.av)}; ` : ''}tF->at = -1; return 1;`);
     this.line(sig.ret ? `return ${(sig.wide ? unpacked : x => x)(this.em.conv(v, sig.ret, this.c.ret.av))};` : this.c.fn.program ? 'goto L_end;' : 'return;');
   }
 
@@ -2755,7 +2759,7 @@ export class Body {
     for (let n = 0; n < this.tries; n++) out.push(`i32 tf${n};`);
     for (const [ i, rep ] of this.results ?? []) out.push(`${CTYPE[rep]} r${i.id};`);
     for (const [ i, x ] of this.c.appends ?? []) if (x.get === i && !x.general) out.push(`u64 g${i.id} = 0;`);
-    for (const [ n, t ] of this.moreVars ?? []) out.push(`${t} ${n} = ${t === 'jsval' ? 'JV_UNDEFINED' : 0};`);
+    for (const [ n, t ] of this.moreVars ?? []) out.push(t.startsWith('struct') ? `${t} ${n};` : `${t} ${n} = ${t === 'jsval' ? 'JV_UNDEFINED' : 0};`);
     return out.join(' ');
   }
   // where little computed is needed any more, the rest goes into its own function
@@ -2771,6 +2775,7 @@ export class Body {
       if (i.op === 'trypush' || i.op === 'trypop' || i.op === 'catch') touch(i.x, i);
       if (i.op === 'rawc' || i.op === 'rt' && i.x.name === 'rawout') touch('raw' + (i.op === 'rawc' ? i.id : i.a[0].id), i);
       for (const x of [ i, i.a[0], this.folded.has(i.a[0]) && i.a[0].a[0]?.a[0] ]) if (x?.op === 'rt' && /^(get|async)iter$/.test(x.x.name)) touch('iter' + x.id, i);
+      for (const x of [ i, ...i.a ]) if (this.placed(x)) touch('place' + x.id, i);
     }
     for (const r of range.values()) if (r[1] > r[0]) busy.push(r);
     busy.sort((x, y) => x[0] - y[0]);
@@ -2841,7 +2846,7 @@ export class Body {
     if (this.c.fn.program) this.finishProgram();
     if (this.c.fn.generator) this.points ??= [];
     const { sig, fn } = this.c, check = sig.constructs && fn.cls ? `if (UNLIKELY(tnewtarget.type == 0)) ${this.throwText('TypeError', `Class constructor ${fn.jsName} cannot be invoked without 'new'`)}\n` : '';
-    this.end(check + (this.points ? this.coroutine() : 'goto Lb0;'));
+    this.end(check + (this.c.steps ? this.stepping() : this.points ? this.coroutine() : 'goto Lb0;'));
   }
   writeSlow(fast, f) {
     this.begin(f);
@@ -2863,7 +2868,7 @@ export class Body {
         s += ` v${x.id} = ${this.wide(x) ? `porf_unpack(L[${at++}])` : this.char(x) ? this.charOf(`L[${at++}]`) : unbits(this.rep(x), `L[${at++}]`)};`;
       }
       for (const x of this.grownOf(e.live)) s += ` g${x.id} = L[${at++}];`;
-      for (const g of this.openIters(e)) for (const [ type, name ] of this.openVars(g, e)) s += ` ${name} = ${unbits(WORDS[type], `L[${at++}]`)};`;
+      for (const g of this.openIters(e)) for (const [ type, name ] of this.openVars(g, e)) s += type in WORDS ? ` ${name} = ${unbits(WORDS[type], `L[${at++}]`)};` : ` memcpy(&${name}, (const void*)(uintptr_t)L[${at++}], sizeof(${name}));`;
       s += `${this.arriveWith(e, at)} goto Le${e.n};\n`;
     }
     this.end(s + '}\n__builtin_unreachable();');

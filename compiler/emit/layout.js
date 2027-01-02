@@ -1,5 +1,5 @@
 // how values are kept in C variables and in memory
-import { Field } from '../analyze/index.js';
+import { Field, goesOver } from '../analyze/index.js';
 import { AV, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, BOT, UNDEF, OBJECT, MAX_INT, join, objOf, isStatic, isTyped, isBot, isPrivate, isSymbolName, symbolName, constOf, unsigned } from '../analyze/value.js';
 
 const OTHER = U | N | T | F | S | ARGS | O | BIG | SYM | TDZ;
@@ -290,6 +290,8 @@ export class Layout {
       if (n?.lists) readAll(n.lists);
       n?.assigns?.forEach(x => readAll(x));
       for (const x of n?.prints ?? []) this.printed(x);
+      const over = goesOver(i);
+      if (over && a.opens(c, i, c.vals[over.id])) for (const [ x, f ] of a.methods(c, c.vals[over.id], a.ITERATOR)) if (!this.isConst(f)) readField(x.o, a.ITERATOR, f);
       switch (i.op) {
         case 'getprop': readField(i.x === 'length' ? v(0).o : [ ...v(0).o, ...a.primitiveProto(v(0).f) ], i.x, r); break;
         case 'getelem':
