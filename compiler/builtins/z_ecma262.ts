@@ -80,10 +80,14 @@ export const __ecma262_ToPrimitive_String = (input: any): any => __ecma262_ToPri
 // 7.1.4.1.1 StringToNumber (str)
 // https://tc39.es/ecma262/#sec-stringtonumber
 export const __ecma262_StringToNumber = (str: string|bytestring): number => {
+  let n: f64 = 0;
+  let plain: i32 = 0;
+  Porffor.c`${plain} = porf_text_num(${str}, &${n});`;
+  if (plain) return n;
+
   str = str.trim();
   if (str.length == 0) return 0;
 
-  let n: f64 = 0;
   Porffor.c`${n} = porf_str_to_num(${str}, 1);`;
   return n;
 };
@@ -93,6 +97,10 @@ export const __ecma262_StringToNumber = (str: string|bytestring): number => {
 export const __ecma262_ToNumber = (argument: unknown): number => {
   // 1. If argument is a Number, return argument.
   if (Porffor.type(argument) == Porffor.TYPES.number) return argument;
+
+  // 6. If argument is a String, return StringToNumber(argument).
+  if ((Porffor.type(argument) | 0b10000000) == Porffor.TYPES.bytestring)
+    return __ecma262_StringToNumber(argument);
 
   // 2. If argument is either a Symbol or a BigInt, throw a TypeError exception.
   if (Porffor.fastOr(
@@ -110,10 +118,6 @@ export const __ecma262_ToNumber = (argument: unknown): number => {
 
   // 5. If argument is true, return 1𝔽.
   if (argument === true) return 1;
-
-  // 6. If argument is a String, return StringToNumber(argument).
-  if ((Porffor.type(argument) | 0b10000000) == Porffor.TYPES.bytestring)
-    return __ecma262_StringToNumber(argument);
 
   // 7. Assert: argument is an Object.
   // 8. Let primValue be ? ToPrimitive(argument, number).
