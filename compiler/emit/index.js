@@ -558,8 +558,8 @@ const EFFECTS = new Set([ 'setprop', 'setelem', 'setvar', 'setmem', 'call', 'cal
 const COPIES = new Set([ 'toprim', 'refine' ]);
 const QUIET = new Set([ 'setname', 'restargs', 'privatein', 'rawout', 'protoget', 'ctorret', 'toobject', 'itervalue', 'template', 'importmeta' ]);
 
-// done once more they give the same, unless something they use can run code
-const AGAIN = new Set([ 'param', 'this', 'self', 'env', 'const', 'global', 'getvar', 'getmem', 'getprop', 'getelem', 'bin', 'un', 'refine', 'toprim', 'typeof', 'tdz', 'intrinsic' ]);
+// done once more they give the same, unless something they use can run code. The general version has no memory to read in handlers
+const AGAIN = new Set([ 'param', 'this', 'self', 'env', 'const', 'global', 'getvar', 'getprop', 'getelem', 'bin', 'un', 'refine', 'toprim', 'typeof', 'tdz', 'intrinsic' ]);
 
 const NO_LOOPS = new Uint16Array(0);
 // a whole library in a function
@@ -611,7 +611,7 @@ export class Body {
     this.temps = 0;
     this.fast = slow !== null;
     // all are set here so objects have one shape
-    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
+    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.catches = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
     this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.small = this.tests = this.places = this.part = this.handlers = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
@@ -629,7 +629,7 @@ export class Body {
   apart() {
     const b = new Body(this.em, this.c, this.v, this.slow);
     b.reps = this.reps; b.lows = this.lows; b.wides = this.wides; b.chars = this.chars; b.slices = this.slices; b.made = this.made; b.exits = this.exits; b.temps = this.temps; b.fast = this.fast;
-    b.f = this.f; b.first = this.first; b.used = this.used; b.at = this.at; b.out = this.out; b.liveIn = this.liveIn;
+    b.f = this.f; b.first = this.first; b.used = this.used; b.at = this.at; b.out = this.out; b.liveIn = this.liveIn; b.catches = this.catches;
     b.tracked = this.tracked; b.folded = this.folded; b.loops = this.loops; b.depths = this.depths; b.views = this.views; b.extended = this.extended;
     b.growing = this.growing; b.spares = this.spares; b.tried = this.tried; b.tabled = this.tabled; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
     b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
@@ -728,6 +728,8 @@ export class Body {
       return null;
     }
   }
+  // variables kept in memory and how
+  inMemory() { return [ ...this.c.mem ].filter(([ , s ]) => !isBot(s.av)).flatMap(([ b, s ]) => this.wideMem(s) ? [ [ `m${b.id}_v`, 'f64' ], [ `m${b.id}_t`, 'box' ] ] : [ [ 'm' + b.id, slotRep(s.av, !!s.nz) ] ]); }
   // as two of C's
   wideMem(s) { return slotRep(s.av, !!s.nz) === 'box' && (s.av.f & (O | BIG | SYM)) !== 0; }
   ctype(i) { return this.wide(i) ? 'jsval' : this.char(i) ? 'int' : this.sliced(i) ? 'slice' : CTYPE[this.rep(i)]; }
@@ -822,8 +824,9 @@ export class Body {
     const env = x => { const d = this.av(x); return !(d instanceof AV) && (x.op === 'env' || !d || !this.layout.dynamic(d)); };
     const tracked = x => this.used.has(x) && !env(x) && !(this.av(x) instanceof AV && (this.isConst(x) || isBot(this.av(x))));
     this.tracked = tracked;
-    const ins = blocks.map(() => new Set());
+    const ins = this.liveIn = blocks.map(() => new Set());
     this.out = blocks.map(() => new Set());
+    if (this.c.ssa.ops.has('trypush')) this.catches = new Map(blocks.filter(b => b.last().op === 'trypush').map(b => [ b.last().x, b.succs[1] ]));
     for (let changed = true; changed;) {
       changed = false;
       for (let n = blocks.length - 1; n >= 0; n--) {
@@ -835,16 +838,22 @@ export class Body {
           for (const x of ins[s.id]) live.add(x);
           s.preds.forEach((p, k) => { if (p === b && this.v.edges[s.first + k]) for (const phi of s.phis) if (this.used.has(phi) && tracked(phi.a[k])) live.add(phi.a[k]); });
         }
+        this.caught(b.last(), live);
         const set = new Set(live);
         for (let k = b.ins.length - 1; k >= 0; k--) this.step(b.ins[k], set);
         for (const p of b.phis) set.delete(p);
         if (set.size !== ins[n].size) { ins[n] = set; changed = true; }
       }
     }
-    this.liveIn = ins;
     return this.out;
   }
+  // in a try block, what its handler uses
+  caught(i, set = new Set()) {
+    if (this.catches) for (const t of tries(this.c.ssa).get(i)) for (const x of this.liveIn[this.catches.get(t).id]) set.add(x);
+    return set;
+  }
   step(i, set) {
+    if (i.op === 'trypop') { this.caught(i, set); return; }
     if (this.folded.has(i)) return;
     set.delete(i);
     if (!this.used.has(i) || this.isConst(i) && !this.effect(i)) return;
@@ -2457,15 +2466,22 @@ export class Body {
       }
       case 'getmem': {
         const s = this.c.mem.get(i.x);
-        if (this.wideMem(s)) return this.assign(i, { av: s.av, rep: 'jv', code: `((jsval){ m${i.x.id}_v, m${i.x.id}_t })` });
+        if (this.wideMem(s)) {
+          const v = `((jsval){ m${i.x.id}_v, m${i.x.id}_t })`;
+          this.assign(i, { av: s.av, rep: 'jv', code: this.inTable(i) && this.tried.shared.has(i) ? `porf_str_seal(${v})` : v });
+          if (this.spares.has(i)) this.line(`spare${i.id} = 0;`);
+          return;
+        }
         const m = 'm' + i.x.id;
-        return this.assign(i, { av: s.av, rep: slotRep(s.av, !!s.nz), code: this.tried.has(i.x) && !this.tried.has(i) && !this.glanced(i) ? `(${m}_r = 0, ${m})` : m });
+        this.assign(i, { av: s.av, rep: slotRep(s.av, !!s.nz), code: this.inTable(i) && this.tried.shared.has(i) ? this.seal(m) : m });
+        if (this.spares.has(i)) this.line(`spare${i.id} = ${this.tried.rooms.has(i.x) && !this.tried.shared.has(i) ? `${m}_r` : 0};`);
+        return;
       }
       case 'setmem': {
         const s = this.c.mem.get(i.x);
         if (this.wideMem(s)) { const t = this.temp('jsval', this.as(i.a[0], 'jv', s.av)); this.line(`m${i.x.id}_v = ${t}.val; m${i.x.id}_t = ${t}.type;`); return; }
         this.line(`m${i.x.id} = ${this.as(i.a[0], slotRep(s.av, !!s.nz), s.av)};`);
-        if (this.tried.has(i.x)) this.line(`m${i.x.id}_r = ${this.tried.has(i.a[0]) ? this.spareOf(i.a[0]) : 0};`);
+        if (this.tried.rooms.has(i.x)) this.line(`m${i.x.id}_r = ${this.spareOf(i.a[0]) ?? 0};`);
         return;
       }
       case 'closure': return this.closure(i);
@@ -2726,7 +2742,7 @@ export class Body {
         case 'trypush': {
           const n = i.x.n, { within, behind } = this.part ?? {}, to = this.jump(b, b.succs[0]);
           this.enters(n, behind);
-          this.unless(n, to, [ `tf${n} = porf_try_depth++;`, `if (_setjmp(porf_try_ensure()[tf${n}]) == 0) ${to}`, `Lh${n}:;`, `porf_try_depth = tf${n};` ]);
+          this.unless(n, to, [ `tf${n} = porf_try_depth++;`, `if (porf_try_save(porf_try_ensure()[tf${n}]) == 0) ${to}`, `Lh${n}:;`, `porf_try_depth = tf${n};` ]);
           this.enters(within, [ ...behind ?? [], n ]);
           // what has been changed since is unknown
           if (this.spares.size) for (const spare of new Set([ ...this.liveOut()[b.id] ].map(x => this.spareOf(x)))) if (spare) this.line(`${spare} = 0;`);
@@ -2810,7 +2826,7 @@ export class Body {
     for (const h of this.keeps) out.push(`int k${h.id} = 0;`);
     for (const [ b, s ] of this.c.mem) if (!isBot(s.av)) {
       const rep = slotRep(s.av, !!s.nz), start = s.av.f & U ? ` = ${this.em.conv(this.em.constV(undefined), rep, s.av)}` : '';
-      out.push(this.wideMem(s) ? `volatile f64 m${b.id}_v = 0; volatile u64 m${b.id}_t = 0;` : `volatile ${CTYPE[rep]} m${b.id}${start};${this.tried.has(b) ? ` volatile u64 m${b.id}_r = 0;` : ''}`);
+      out.push(this.wideMem(s) ? `f64 m${b.id}_v = 0; u64 m${b.id}_t = 0; PORF_IN_MEMORY(m${b.id}_v); PORF_IN_MEMORY(m${b.id}_t);` : `${CTYPE[rep]} m${b.id}${start}; PORF_IN_MEMORY(m${b.id});${this.tried.rooms.has(b) ? ` u64 m${b.id}_r = 0; PORF_IN_MEMORY(m${b.id}_r);` : ''}`);
     }
     for (let n = 0; n < this.tries; n++) out.push(`i32 tf${n};`);
     for (const [ i, rep ] of this.results ?? []) out.push(`${CTYPE[rep]} r${i.id};`);
@@ -2902,6 +2918,7 @@ export class Body {
         slots.push(this.measured(x) ? `g${x.id}` : `(ISSTR(${s}) ? SLEN(${s}) : 0xffffffffull)`);
       }
       for (const g of this.slow.openIters(e)) for (const [ type, code ] of this.openAt(g, e)) slots.push(bits({ rep: WORDS[type], code }));
+      if (this.triesAt(e.i).length) for (const [ code, rep ] of this.inMemory()) slots.push(bits({ rep, code }));
       this.leaveFor(n, e, slots);
     });
     if (this.c.fn.program) this.finishProgram();
@@ -2930,7 +2947,11 @@ export class Body {
       }
       for (const x of this.grownOf(e.live)) s += ` g${x.id} = L[${at++}];`;
       for (const g of this.openIters(e)) for (const [ type, name ] of this.openVars(g, e)) s += type in WORDS ? ` ${name} = ${unbits(WORDS[type], `L[${at++}]`)};` : ` memcpy(&${name}, (const void*)(uintptr_t)L[${at++}], sizeof(${name}));`;
-      s += `${this.arriveWith(e, at)} goto Le${e.n};\n`;
+      // the handlers it comes from are used
+      for (const k of this.handlers?.get(e.i.b) ?? []) (this.f.handled ??= new Set()).add(k);
+      const inside = this.triesAt(e.i);
+      if (inside.length) for (const [ name, rep ] of this.inMemory()) s += ` ${name} = ${unbits(rep, `L[${at++}]`)};`;
+      s += `${this.arriveWith(e, at)} ${this.retry(inside)} goto Le${e.n};\n`;
     }
     this.end(s + '}\n__builtin_unreachable();');
   }

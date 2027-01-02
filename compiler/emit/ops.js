@@ -893,14 +893,8 @@ export default B => {
     return `struct S${c.id} *const tF = tat; ${c.sig.params.map(p => `const ${written(p.type)} ${p.code} = tF->${p.code}; `).join('')}\nswitch (tF->at) { case 0: goto Lb0; ${points.map(p => `case ${p.k}: goto Lr${p.k}; `).join('')}case -1: return 1; default: __builtin_unreachable(); }`;
   };
   B.keepAt = function (i) {
-    const vars = [], live = new Set(this.liveAt(i, true));
-    // what the code catching a throw on resume uses
-    for (const n of this.triesAt(i)) for (const b of this.c.ssa.blocks) if (this.v.reach[b.id] && b.ins.at(-1)?.op === 'trypush' && b.ins.at(-1).x.n === n) {
-      const to = b.succs[1];
-      for (const x of this.liveIn[to.id]) live.add(x);
-      to.preds.forEach((p, k) => { if (p === b) for (const phi of to.phis) if (this.used.has(phi) && this.tracked(phi.a[k])) live.add(phi.a[k]); });
-    }
-    for (const x of live) {
+    const vars = [];
+    for (const x of this.liveAt(i, true)) {
       const env = this.rep(x) === 'env';
       if (env && (x.op === 'env' || !this.layout.dynamic(this.av(x)))) continue;
       if (!env && !CTYPE[this.rep(x)]) continue;
@@ -922,6 +916,7 @@ export default B => {
   };
   // outermost first
   B.triesAt = function (i) { return tries(this.c.ssa).get(i).map(x => x.n); };
+  B.retry = inside => inside.map(n => `tf${n} = porf_try_depth++; if (porf_try_save(porf_try_ensure()[tf${n}])) goto Lh${n};`).join(' ');
   B.suspend = function (i) {
     const done = r => this.assign(i, r), { fn, steps } = this.c;
     if (steps) {
@@ -996,11 +991,8 @@ export default B => {
     const { points } = this, vars = new Map();
     for (const p of points) for (const [ n, t ] of p.keep) vars.set(n, t);
     for (const [ n, t ] of this.moreVars ?? []) if (!/^(got|aw|as)$/.test(n) && !t.startsWith('struct')) vars.set(n, t);
-    for (const [ b, s ] of this.c.mem) if (!isBot(s.av)) {
-      if (this.wideMem(s)) { vars.set(`m${b.id}_v`, 'double'); vars.set(`m${b.id}_t`, 'u64'); }
-        else vars.set(`m${b.id}`, CTYPE[slotRep(s.av, !!s.nz)]);
-      if (this.tried.has(b)) vars.set(`m${b.id}_r`, 'u64');
-    }
+    for (const [ n, rep ] of this.inMemory()) vars.set(n, CTYPE[rep]);
+    for (const b of this.tried.rooms) vars.set(`m${b.id}_r`, 'u64');
     for (const [ i ] of this.c.appends ?? []) if (this.grown(i)) vars.set(`g${i.id}`, 'u64');
     for (const p of this.c.sig.params) vars.set(p.code, 'jsval');
     // two words each, and one for the rest the collector looks through
@@ -1016,7 +1008,7 @@ export default B => {
     const put = ({ n, t, at }) => t === 'jsval' ? `*(jsval*)(_f + ${at}) = ${n};` : `_f[${at}] = ${t === 'double' ? `BD(${n})` : t === 'u64' || t === 'i64' ? `(u64)${n}` : `(u64)(u32)${n}`};`;
     const get = ({ n, t, at }) => `${n} = ${t === 'jsval' ? `*(const jsval*)(_f + ${at})` : t === 'double' ? `DB(_f[${at}])` : `(${t})_f[${at}]`};`;
     let s = `${this.c.fn.async && !this.c.fn.generator ? 'const u8 *const direct = porf_direct; porf_direct = &porf_never;\n' : ''}if (porf_fr->resume) {\nconst u64 *_f = (const u64*)porf_coro_frame(porf_fr);\n${list.map(get).join(' ')}\nswitch (porf_fr->resume) {\n`;
-    for (const p of points) s += `case ${p.k}: ${p.tries.map(n => `tf${n} = porf_try_depth++; if (_setjmp(porf_try_ensure()[tf${n}])) goto Lh${n};`).join(' ')} goto Lr${p.k};\n`;
+    for (const p of points) s += `case ${p.k}: ${this.retry(p.tries)} goto Lr${p.k};\n`;
     s += '}\n}\ngoto Lb0;';
     this.line('L_save:;');
     this.line(`{ u64 *_f = (u64*)porf_coro_frame(porf_fr); ${list.map(put).join(' ')} }`);

@@ -19,7 +19,7 @@ export class Binding {
     this.scope = scope;
     this.captured = false;
     this.kept = false; // used by statements of the function that run later, see interp.js
-    this.inTry = false; // assigned in a try block, kept in memory so a handler sees the last value
+    this.inTry = false; // assigned in a try block it is not declared in, a handler can see the last value
     this.writes = 0;
     this.far = false; // written by functions inside
     this.sets = null; // null for something not known
@@ -549,7 +549,10 @@ export default (program, { module = false, outside = null, shared = null } = {})
     switch (node.type) {
       case 'FunctionDeclaration': case 'FunctionExpression': case 'ArrowFunctionExpression':
         if (!node.body) return;
-        if (node.type === 'FunctionDeclaration') refs.push([ node.id, scope, f, true, tries, true ]);
+        if (node.type === 'FunctionDeclaration') {
+          refs.push([ node.id, scope, f, true, tries, true ]);
+          if (tries > 0 && node._outer) node._outer.inTry = true;
+        }
         { const g = func(node, f, scope); if (node.type === 'FunctionDeclaration') node.id._declares = g; }
         return;
 

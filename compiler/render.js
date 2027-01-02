@@ -45,7 +45,7 @@ const CALLS = [ 'porf_call_dynamic', 'porf_call_dynamic_arr', 'porf_invoke', 'po
 const MATCHER_BYTES = 48 * 1024;
 
 // what C calls without anything being thrown
-const CALM = /^(if|for|while|switch|return|sizeof|[MP]|(UN)?LIKELY|J?IS[A-Z]+|[BUT]D|JUD|DB|B[ILN]|BNU|LOCAL|CID|S?LEN|CAP(_ALONE)?|ELS|ELKIND|WB[AES]?|[pu][kp]_\w+|new\d+_\w+|ALLOC|arr_few|str_new|put_int|int_len|STR_B|js_pow|porf_(box|box_num|pack|unpack)|__builtin_\w+|fabs|floor|ceil|trunc|sqrt)$/;
+const CALM = /^(if|for|while|switch|return|sizeof|[MP]|(UN)?LIKELY|J?IS[A-Z]+|[BUT]D|JUD|DB|B[ILN]|BNU|LOCAL|CID|S?LEN|CAP(_ALONE)?|ELS|ELKIND|WB[AES]?|PORF_IN_MEMORY|porf_try_(save|ensure)|[pu][kp]_\w+|new\d+_\w+|ALLOC|arr_few|str_new|put_int|int_len|STR_B|js_pow|porf_(box|box_num|pack|unpack)|__builtin_\w+|fabs|floor|ceil|trunc|sqrt)$/;
 
 const UNIT_HEAD = '#define PORF_SET_ONCE const\n#include "porf.h"\n';
 
@@ -383,7 +383,7 @@ ${st}u32 porf_promise_run(u32 until) {
   const i32 depth = porf_try_depth++;
   volatile u32 running = 0;
   u32 left = 0;
-  if (_setjmp(porf_try_ensure()[depth]) != 0) {
+  if (porf_try_save(porf_try_ensure()[depth]) != 0) {
     porf_try_depth = depth + 1;
     u32 p = running;
     porf_promise* const a = PORF_PROMISE(p);
@@ -682,14 +682,21 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
     const known = f.calm ??= [];
     if (known[n + 1] !== undefined) return known[n + 1];
     known[n + 1] = false;
-    return known[n + 1] = (n !== -1 || !closing.has(f.index) && !f.guard) && f.body.every(x => (x.within ?? -1) !== n || x.behind?.some(k => calm(f, k)) || quiet(x.of === n && n !== -1 ? x.bare : x.text));
+    return known[n + 1] = (n !== -1 || !closing.has(f.index) && !f.guard) && f.body.every(x => (x.within ?? -1) !== n || x.behind?.some(k => unused(f, k)) || quiet(x.of === n && n !== -1 ? x.bare : x.text));
   };
+  // the handler of try block n
+  const unused = (f, n) => !f.handled?.has(n) && calm(f, n);
   // try blocks nothing is thrown in need no handler
   for (const f of linkFuncs) if (f.tries) {
-    const none = Array.from({ length: f.tries }, (_, n) => calm(f, n));
+    const none = Array.from({ length: f.tries }, (_, n) => unused(f, n));
     if (!none.includes(true)) continue;
-    if (!none.includes(false)) for (const x of f.body) if (x.text.includes('i32 tf0;')) { x.text = x.text.replace(/volatile |i32 tf\d+; ?/g, ''); break; }
-    for (const x of f.body) if (x.behind?.some(k => none[k])) x.text = ''; else if (none[x.of]) x.text = x.bare;
+    if (!none.includes(false)) for (const x of f.body) if (x.text.includes('i32 tf0;')) { x.text = x.text.replace(/ ?PORF_IN_MEMORY\(\w+\);|i32 tf\d+; ?/g, ''); break; }
+    for (const x of f.body) {
+      if (x.behind?.some(k => none[k])) x.text = '';
+        else if (none[x.of]) x.text = x.bare;
+        // nor do the ways from the fast version into them
+        else if (x.within === undefined) x.text = x.text.replace(/tf(\d+) = porf_try_depth\+\+; if \(porf_try_save\(porf_try_ensure\(\)\[tf\d+\]\)\) goto Lh\d+;|porf_try_depth = tf(\d+);/g, (all, to, from) => none[to ?? from] ? '' : all);
+    }
     f.body = f.body.filter(x => x.text);
   }
   for (const f of linkFuncs) if (f.tried) calm(f);
@@ -699,7 +706,7 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
     let size = 0, calls = 0;
     for (const { text } of f.body) {
       size += text.length;
-      if (size > 2400 || text.includes('_setjmp(')) return false;
+      if (size > 2400 || text.includes('porf_try_save(')) return false;
       calls += text.split(`\x01F${f.index}\x01`).length - 1;
     }
     return calls > 0 && size * calls < 2400;
@@ -754,7 +761,7 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
     if (!f.tried) return '';
     const names = f.params.map(paramName), out = f.retType !== C.none, call = `${out ? '*out = ' : ''}${resolved('F', f.index)}(${names.join(', ')});`;
     const head = `i32 try_${resolved('F', f.index)}(${[ ...out ? [ written(f.retType) + '* out' ] : [], ...f.params.map((p, i) => `${written(p.type)} ${names[i]}`) ].join(', ') || 'void'}) {\n`;
-    return calm(f) ? `static inline __attribute__((always_inline)) ${head}  ${call}\n  return 1;\n}\n` : `static ${head}  const i32 depth = porf_try_depth++;\n  if (_setjmp(porf_try_ensure()[depth]) == 0) {\n    ${call}\n    porf_try_depth = depth;\n    return 1;\n  }\n  porf_try_depth = depth;\n  return 0;\n}\n`;
+    return calm(f) ? `static inline __attribute__((always_inline)) ${head}  ${call}\n  return 1;\n}\n` : `static ${head}  const i32 depth = porf_try_depth++;\n  if (porf_try_save(porf_try_ensure()[depth]) == 0) {\n    ${call}\n    porf_try_depth = depth;\n    return 1;\n  }\n  porf_try_depth = depth;\n  return 0;\n}\n`;
   };
   const guard = f => {
     if (!guarded(f)) return '';
@@ -1376,7 +1383,7 @@ const u32 porf_thk_count = ${linkFuncs.length}u;
       emit(`
 ${st}jsval porf_async_call_sync(u32 idx, const u8* direct, jsval callee, u32 env, jsval thisv, jsval newtv, i32 argc, jsbits* argv) {
   const i32 try_idx = porf_try_depth++;
-  if (_setjmp(porf_try_ensure()[try_idx]) == 0) {
+  if (porf_try_save(porf_try_ensure()[try_idx]) == 0) {
     const jsval result = porf_invoke(idx, callee, env, thisv, newtv, argc, argv);
     porf_try_depth = try_idx;
     return direct != 0 && (${simpleValue('result')}) ? result : porf_promise_of(result);
@@ -1420,7 +1427,7 @@ ${st}i32 __Porffor_coroutine_resume(jsval gen, jsval value, i32 mode) {
 
   // an exception escaping the body finishes it, re-raise to the caller
   const i32 try_idx = porf_try_depth++;
-  if (_setjmp(porf_try_ensure()[try_idx]) == 0) {
+  if (porf_try_save(porf_try_ensure()[try_idx]) == 0) {
     const i32 done = porf_coro_call_step(call, value, mode == 1);
     porf_try_depth = try_idx;
     return done;
@@ -1466,7 +1473,7 @@ ${st}jsval porf_coro_start(u8 flags, u32 idx, const u8* direct, jsval callee, u3
     porf_coro_init(call, call->heap, frame, idx, callee, env, thisv, newtv, argc, argv);
     if (flags & ${FN_CORO_INIT}u) {
       const i32 try_idx = porf_try_depth++;
-      if (_setjmp(porf_try_ensure()[try_idx]) == 0) {
+      if (porf_try_save(porf_try_ensure()[try_idx]) == 0) {
         (void)porf_coro_call_step(call, JV_UNDEFINED, 0);
         porf_try_depth = try_idx;
       } else {
@@ -1484,7 +1491,7 @@ ${promiseResolveFunc ? `  // record on the C stack until it first suspends
   porf_coro_init(call, bytes <= 1024u ? 0 : call->heap, frame, idx, callee, env, thisv, newtv, argc, argv);
   call->job = (porf_promise){ .result = JV_UNDEFINED_BITS, .context = JV_UNDEFINED_BITS, .job = PORF_JOB_CORO };
   const i32 try_idx = porf_try_depth++;
-  if (_setjmp(porf_try_ensure()[try_idx]) == 0) {
+  if (porf_try_save(porf_try_ensure()[try_idx]) == 0) {
 ${movesContext ? '' : `    PORF_SP(sp);
     if (direct != 0 && sp > porf_direct_low) porf_direct = direct;
 `}\
@@ -3739,7 +3746,7 @@ ${parses ? 'static void parse_mark(void);\n' : ''}static void porf_gc_mark_cons_
   if ((uintptr_t)lo < porf_gc_stack_lo) porf_gc_stack_lo = (uintptr_t)lo;
   if (lo < hi) porf_gc_cons_scan_range(lo, hi);
   if (porf_try_depth > 0) {
-#if defined(__x86_64__) && defined(__GLIBC__)
+#if defined(PORF_TRY_LIBC) && defined(__x86_64__) && defined(__GLIBC__)
     // all but the scrambled ones
     for (i32 i = 0; i < porf_try_depth; i++) {
       const u64* const saved = (const u64*)(porf_try_data + i);
@@ -4762,8 +4769,50 @@ ${dates ? '' : `${sti}void porf_tz_changed(void) { tzset(); }
 PORF_UN(u16) PORF_UN(u32) PORF_UN(u64) PORF_UN(f32) PORF_UN(f64)
 #endif
 
-// exceptions: setjmp-based, exception is a jsval
-${st}jmp_buf* porf_try_data;
+// exceptions: a try saves its registers and a throw loads them again, exception is a jsval
+#if defined(__LP64__) && (defined(__x86_64__) || (defined(__aarch64__) && defined(__clang__))) && \\
+    !defined(__TINYC__) && !defined(__CYGWIN__) && !defined(__CET__) && !defined(__ARM_FEATURE_GCS_DEFAULT)
+// setjmp without libc's call, pointer mangling and shadow stack
+#ifdef __aarch64__
+typedef u64 porf_try_regs[22];
+__attribute__((naked, noinline, returns_twice)) ${st}i32 porf_try_save(u64* regs) {
+  __asm__("stp x19, x20, [x0]\\n stp x21, x22, [x0, #16]\\n stp x23, x24, [x0, #32]\\n stp x25, x26, [x0, #48]\\n stp x27, x28, [x0, #64]\\n"
+          "stp d8, d9, [x0, #80]\\n stp d10, d11, [x0, #96]\\n stp d12, d13, [x0, #112]\\n stp d14, d15, [x0, #128]\\n"
+          "mov x1, sp\\n stp x29, x30, [x0, #144]\\n str x1, [x0, #160]\\n mov w0, #0\\n ret");
+}
+#define porf_try_load(regs) do { \\
+    register const u64* _regs __asm__("x1") = (regs); \\
+    __asm__ volatile("ldp x19, x20, [x1]\\n ldp x21, x22, [x1, #16]\\n ldp x23, x24, [x1, #32]\\n ldp x25, x26, [x1, #48]\\n ldp x27, x28, [x1, #64]\\n" \\
+                     "ldp d8, d9, [x1, #80]\\n ldp d10, d11, [x1, #96]\\n ldp d12, d13, [x1, #112]\\n ldp d14, d15, [x1, #128]\\n" \\
+                     "ldp x29, x30, [x1, #144]\\n ldr x1, [x1, #160]\\n mov sp, x1\\n mov w0, #1\\n br x30" : : "r"(_regs) : "memory"); \\
+    __builtin_unreachable(); \\
+  } while (0)
+#else
+typedef u64 porf_try_regs[8];
+__attribute__((naked, noinline, returns_twice)) ${st}i32 porf_try_save(u64* regs) {
+  __asm__("movq %rbx, (%rdi)\\n movq %rbp, 8(%rdi)\\n movq %r12, 16(%rdi)\\n movq %r13, 24(%rdi)\\n movq %r14, 32(%rdi)\\n movq %r15, 40(%rdi)\\n"
+          "leaq 8(%rsp), %rax\\n movq %rax, 48(%rdi)\\n movq (%rsp), %rax\\n movq %rax, 56(%rdi)\\n xorl %eax, %eax\\n ret");
+}
+#define porf_try_load(regs) do { \\
+    register const u64* _regs __asm__("rdi") = (regs); \\
+    __asm__ volatile("movq (%%rdi), %%rbx\\n movq 8(%%rdi), %%rbp\\n movq 16(%%rdi), %%r12\\n movq 24(%%rdi), %%r13\\n movq 32(%%rdi), %%r14\\n movq 40(%%rdi), %%r15\\n" \\
+                     "movq 48(%%rdi), %%rsp\\n movl $1, %%eax\\n jmpq *56(%%rdi)" : : "r"(_regs) : "memory"); \\
+    __builtin_unreachable(); \\
+  } while (0)
+#endif
+#else
+typedef jmp_buf porf_try_regs;
+#define PORF_TRY_LIBC
+#define porf_try_save _setjmp
+#define porf_try_load(regs) _longjmp(regs, 1)
+#endif
+// a throw would bring back what a register held at the try
+#ifdef __TINYC__
+#define PORF_IN_MEMORY(x)
+#else
+#define PORF_IN_MEMORY(x) __asm__ volatile("" : : "r"(&(x)) : "memory")
+#endif
+${st}porf_try_regs* porf_try_data;
 // what is left below is for throwing
 ${st}uintptr_t porf_stack_low = 0;
 ${promises ? `${st}uintptr_t porf_direct_low = UINTPTR_MAX; // below it functions wait instead of going on
@@ -4792,11 +4841,11 @@ ${st}jsval porf_exception = {0.0, ${TYPES.undefined}};
 ${st}void porf_try_grow(void) {
   const i32 was = porf_try_cap;
   while (porf_try_depth > porf_try_cap) porf_try_cap = porf_try_cap ? porf_try_cap << 1 : 8;
-  porf_try_data = (jmp_buf*)realloc(porf_try_data, (size_t)porf_try_cap * sizeof(jmp_buf));
+  porf_try_data = (porf_try_regs*)realloc(porf_try_data, (size_t)porf_try_cap * sizeof(porf_try_regs));
   if (!porf_try_data) abort();
-  memset(porf_try_data + was, 0, (size_t)(porf_try_cap - was) * sizeof(jmp_buf)); // a gc looks through them
+  memset(porf_try_data + was, 0, (size_t)(porf_try_cap - was) * sizeof(porf_try_regs)); // a gc looks through them
 }
-${sti}jmp_buf* porf_try_ensure(void) {
+${sti}porf_try_regs* porf_try_ensure(void) {
   if (porf_try_depth > porf_try_cap) porf_try_grow();
   return porf_try_data;
 }
@@ -4832,7 +4881,7 @@ PORF_NORETURN ${st}void porf_throw(jsval v) {
   porf_exception = v;
 ${iterClose ? `  porf_iter_unwind();
 ` : ''}\
-  if (porf_try_depth > 0) _longjmp(porf_try_data[porf_try_depth - 1], 1);
+  if (porf_try_depth > 0) porf_try_load(porf_try_data[porf_try_depth - 1]);
 ${fatal ? `  ${fatal}(v);
 ` : ''}\
 ${toStr ? `
@@ -5067,7 +5116,7 @@ static void porf_iter_unwind(void) {
     const jsval rec = porf_iter_open;
     porf_iter_open = porf_arr_get((u32)rec.val, 4);
     const i32 depth = porf_try_depth++;
-    if (_setjmp(porf_try_ensure()[depth]) == 0) ${iterClose}(rec);
+    if (porf_try_save(porf_try_ensure()[depth]) == 0) ${iterClose}(rec);
       else if (porf_jv_eq(exception, porf_box(0.0, ${TYPES.__porffor_generator}))) exception = porf_exception;
     porf_try_depth = depth;
   }
