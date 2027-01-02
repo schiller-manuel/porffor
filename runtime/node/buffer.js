@@ -31,13 +31,13 @@ const decodeHex = s => {
 
 // encode: string -> bytes, unit: bytes per code unit when writing (utf16le never splits one)
 const encodingOps = {
-  utf8: { encoding: 'utf8', byteLength: utf8Length, encode: encodeUtf8, unit: 1 },
-  utf16le: { encoding: 'utf16le', byteLength: s => s.length * 2, encode: encodeUtf16le, unit: 2 },
-  latin1: { encoding: 'latin1', byteLength: s => s.length, encode: encodeLatin1, unit: 1 },
-  ascii: { encoding: 'ascii', byteLength: s => s.length, encode: encodeLatin1, unit: 1 },
-  base64: { encoding: 'base64', byteLength: s => base64ByteLength(s), encode: decodeBase64, unit: 1 },
-  base64url: { encoding: 'base64url', byteLength: s => base64ByteLength(s), encode: decodeBase64, unit: 1 },
-  hex: { encoding: 'hex', byteLength: s => s.length >>> 1, encode: decodeHex, unit: 1 }
+  utf8: { encoding: 'utf8', encode: encodeUtf8, unit: 1 },
+  utf16le: { encoding: 'utf16le', encode: encodeUtf16le, unit: 2 },
+  latin1: { encoding: 'latin1', encode: encodeLatin1, unit: 1 },
+  ascii: { encoding: 'ascii', encode: encodeLatin1, unit: 1 },
+  base64: { encoding: 'base64', encode: decodeBase64, unit: 1 },
+  base64url: { encoding: 'base64url', encode: decodeBase64, unit: 1 },
+  hex: { encoding: 'hex', encode: decodeHex, unit: 1 }
 };
 
 const getEncodingOps = encoding => {
@@ -105,12 +105,14 @@ Object.defineProperty(Buffer, Symbol.species, { enumerable: false, configurable:
 Buffer.poolSize = 64 * 1024;
 
 const fromString = (string, encoding) => {
-  let ops = encodingOps.utf8;
   if (encoding && encoding !== 'utf8' && typeof encoding === 'string') {
-    ops = getEncodingOps(encoding);
+    const ops = getEncodingOps(encoding);
     if (ops === undefined) throw errUnknownEncoding(encoding);
+    if (ops !== encodingOps.utf8) return Object.setPrototypeOf(ops.encode(string), Buffer.prototype);
   }
-  return Object.setPrototypeOf(ops.encode(string), Buffer.prototype);
+  const n = utf8Length(string), buf = new FastBuffer(n);
+  Porffor.c`porf_node_utf8_write(${string}, (u8*)porf_node_u8(${buf}), (size_t)porf_jv_val(${n}));`;
+  return buf;
 };
 
 const fromArrayBuffer = (obj, byteOffset, length) => {
@@ -234,7 +236,13 @@ const byteLength = (string, encoding) => {
     throw errInvalidArgType('string', [ 'string', 'Buffer', 'ArrayBuffer' ], string);
   }
   if (string.length === 0) return 0;
-  return (getEncodingOps(encoding) ?? encodingOps.utf8).byteLength(string);
+  if (encoding && encoding !== 'utf8') switch (normalizeEncoding(encoding + '')) {
+    case 'latin1': case 'ascii': return string.length;
+    case 'utf16le': return string.length * 2;
+    case 'hex': return string.length >>> 1;
+    case 'base64': case 'base64url': return base64ByteLength(string);
+  }
+  return utf8Length(string);
 };
 Buffer.byteLength = byteLength;
 
