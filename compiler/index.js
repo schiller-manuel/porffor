@@ -333,6 +333,10 @@ export default (code, module = Prefs.module, opts = {}) => {
       if (isTinyCC) libs.ldflags = libs.ldflags.map(x => x.endsWith('.a') ? `-l${x.split('/').at(-1).slice(3, -2)}` : x);
       // fields written one by one and read as a pair stall, and the first waits for the second
       const codeArgs = realClang ? [ '-slp-threshold=5', '-misched-cluster=false' ] : [];
+      // for arm64 clang 15 and newer drop needless copies once more at the very end. `mov w8, w9` goes when w9 came from w8,
+      // though it also clears the upper half of x8: a (u32) is lost. older ones don't know the switch
+      if (realClang && /^Target: (arm|aarch)64/m.test(ccVersion) && +ccVersion.match(/version (\d+)/)?.[1] >= 15)
+        codeArgs.push('-aarch64-enable-copy-propagation=false');
       const compileOnlyArgs = [
         ...libs.cflags,
         '-fno-exceptions',

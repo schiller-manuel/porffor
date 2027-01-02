@@ -63,7 +63,7 @@ export const __Number_prototype_toString = function (this: number, radix: any): 
   }
 
   let out: bytestring = '';
-  Porffor.c`${out} = porf_num_to_radix(${n}, (i32)${radix}.val);`;
+  Porffor.c`${out} = porf_num_to_radix(${n}, (i32)porf_jv_val(${radix}));`;
   return out;
 };
 
@@ -75,7 +75,7 @@ export const __Number_prototype_toFixed = function (this: number, fractionDigits
   }
 
   let out: bytestring = '';
-  Porffor.c`${out} = porf_num_to_fixed(${n}, (i32)${fractionDigits}.val);`;
+  Porffor.c`${out} = porf_num_to_fixed(${n}, (i32)porf_jv_val(${fractionDigits}));`;
   return out;
 };
 
@@ -128,7 +128,7 @@ export const parseInt = (input: any, radix: any): f64 => {
   if (!Number.isFinite(radix)) radix = 0;
 
   let n: f64 = 0;
-  Porffor.c`${n} = porf_parse_int(${input}, (i32)${radix}.val);`;
+  Porffor.c`${n} = porf_parse_int(${input}, (i32)porf_jv_val(${radix}));`;
   return n;
 };
 

@@ -116,10 +116,10 @@ const anyArray = (b, args) => {
   if (args.length !== 1 || !(n.av.f & NUM)) return general(b, args);
   extra(b, `
 static NOINLINE u32 any_array(jsval n) {
-  if (n.type != ${TYPES.number}) return porf_arr_of(1, &n);
-  if (UNLIKELY(!(n.val >= 0 && n.val <= 4294967295.0 && trunc_f64(n.val) == n.val))) ${b.throwText('RangeError', 'Invalid array length')}
-  const u32 a = porf_arr_new(0, n.val <= (PORF_HEAP_LIMIT >> 3) ? (i32)n.val : 4);
-  porf_arr_set_len(a, (u32)n.val);
+  if (!porf_jv_is_num(n)) return porf_arr_of(1, &n);
+  if (UNLIKELY(!(porf_jv_val(n) >= 0 && porf_jv_val(n) <= 4294967295.0 && trunc_f64(porf_jv_val(n)) == porf_jv_val(n)))) ${b.throwText('RangeError', 'Invalid array length')}
+  const u32 a = porf_arr_new(0, porf_jv_val(n) <= (PORF_HEAP_LIMIT >> 3) ? (i32)porf_jv_val(n) : 4);
+  porf_arr_set_len(a, (u32)porf_jv_num(n));
   return a;
 }`);
   return `(${ARRAY_B} | (u64)${b.temp('u32', `any_array(${b.em.conv(n, 'jv')})`)})`;

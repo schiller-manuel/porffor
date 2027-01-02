@@ -7,7 +7,7 @@ export const WeakRef = function (target: any): WeakRef {
   const out: WeakRef = Porffor.malloc(16);
   Porffor.IR.storeJv(out, 0, target);
   Porffor.IR.storeI32(out, 8, 0);
-  Porffor.c`porf_weak_keep((u32)${out}.val);`;
+  Porffor.c`porf_weak_keep(porf_jv_ptr(${out}));`;
 
   return out;
 };

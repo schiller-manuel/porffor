@@ -115,26 +115,30 @@ static inline __attribute__((always_inline)) double CANON(double d) { if (UNLIKE
 static inline __attribute__((always_inline)) u64 BDC(double d) { return BD(CANON(d)); }
 static inline __attribute__((always_inline)) u64 BDU(double d) { return BD(d) == UNDEF_N ? JV_UNDEFINED_BITS : BDC(d); }
 static inline __attribute__((always_inline)) double UD(u64 x) { return x == JV_ZERO_BITS ? 0.0 : DB(x); }
-static inline __attribute__((always_inline)) u64 pk_obj(jsval v) { return JV_PATTERN | (u64)v.type << 43 | (u32)v.val; }
-static inline __attribute__((always_inline)) jsval up_obj(u64 b) { return (jsval){ (f64)(u32)b, (b >> 43) & 0xFF }; }
-static inline __attribute__((always_inline)) u64 pk_num(jsval v) { return v.val == v.val ? BD(v.val) : 0x7FF8000000000000ull; }
-static inline __attribute__((always_inline)) jsval up_num(u64 b) { return porf_box_num(UD(b)); }
+static inline __attribute__((always_inline)) u64 pk_obj(jsval v) { return v.b; }
+static inline __attribute__((always_inline)) jsval up_obj(u64 b) { return (jsval){ b }; }
+static inline __attribute__((always_inline)) u64 pk_num(jsval v) { return v.b; }
+static inline __attribute__((always_inline)) jsval up_num(u64 b) { return porf_unpack(b); }
 static COLD __attribute__((noreturn)) void throw_nil(u64 null, u64 name, int sets) { porf_throw_nil(null != 0, porf_unpack(name), sets); __builtin_unreachable(); }
-static inline __attribute__((always_inline)) int JISTYPED(jsval x) { return x.type == ${TYPES.__porffor_typed}; }
-static inline __attribute__((always_inline)) int JISSTR(jsval x) { return (x.type | 0x80) == ${TYPES.bytestring}; }
-static inline __attribute__((always_inline)) int JISBOOL(jsval x) { return x.type == ${TYPES.boolean}; }
-static inline __attribute__((always_inline)) int JISNUM(jsval x) { return x.type == ${TYPES.number}; }
-static inline __attribute__((always_inline)) int JISFUNC(jsval x) { return x.type == ${TYPES.function}; }
+static inline __attribute__((always_inline)) int JISTYPED(jsval x) { return porf_jv_is(x, ${TYPES.__porffor_typed}); }
+static inline __attribute__((always_inline)) int JISSTR(jsval x) { return porf_jv_is_str(x); }
+static inline __attribute__((always_inline)) int JISBOOL(jsval x) { return porf_jv_is(x, ${TYPES.boolean}); }
+static inline __attribute__((always_inline)) int JISNUM(jsval x) { return porf_jv_is_num(x); }
+static inline __attribute__((always_inline)) int JISFUNC(jsval x) { return porf_jv_is(x, ${TYPES.function}); }
 // false when no conversion to a primitive is needed, null can still be there
-static inline __attribute__((always_inline)) int JMAYOBJECT(jsval x) { return x.type > ${TYPES.symbol} && (x.type | 0x80) != ${TYPES.bytestring}; }
-static inline __attribute__((always_inline)) int JISNULL(jsval x) { return x.type == ${TYPES.object} && x.val == 0; }
-static inline __attribute__((always_inline)) int JISNIL(jsval x) { return x.type == ${TYPES.undefined} || (x.type == ${TYPES.object} && x.val == 0); }
-static inline __attribute__((always_inline)) int JISOBJECT(jsval x) { return x.type > ${TYPES.symbol} && (x.type | 0x80) != ${TYPES.bytestring} && !(x.type == ${TYPES.object} && x.val == 0); }
-#define JSLEN(x) (*(u32*)(MEM + (u32)(x).val))
-#define JUD(x) ((x).val)
-#define JUDU(x) ((x).type == ${TYPES.undefined} ? UNDEF_D : (x).val)
-// everything but texts has its answer in the value, NaN is no number above 0
-static inline __attribute__((always_inline)) int Jbox_true(jsval x) { return ${used.has(TYPES.bigint) ? `x.type == ${TYPES.bigint} ? porf_big_of(x) != 0 : ` : ''}(x.type & 0x7f) != ${TYPES.string} ? fabs(x.val) > 0 : porf_truthy_call(x); }
+static inline __attribute__((always_inline)) int JMAYOBJECT(jsval x) { return porf_jv_type(x) > ${TYPES.symbol} && !porf_jv_is_str(x); }
+static inline __attribute__((always_inline)) int JISNULL(jsval x) { return x.b == NULL_B; }
+static inline __attribute__((always_inline)) int JISNIL(jsval x) { return x.b == JV_UNDEFINED_BITS || x.b == NULL_B; }
+static inline __attribute__((always_inline)) int JISOBJECT(jsval x) { return ISOBJECT(x.b); }
+#define JSLEN(x) (*(u32*)(MEM + porf_jv_ptr((x))))
+#define JUD(x) (porf_jv_num((x)))
+// a jsval never has the other zero
+static inline __attribute__((always_inline)) f64 JUDU(jsval x) { return x.b == JV_UNDEFINED_BITS ? UNDEF_D : DB(x.b); }
+static inline __attribute__((always_inline)) int box_true(u64 x) {
+  if (x < JV_PATTERN) return fabs(DB(x)) > 0; // NaN isn't
+  return ISSTR(x) ? porf_truthy_call((jsval){ x }) : ${used.has(TYPES.bigint) ? `ISTAG(x, ${TYPES.bigint}) ? x != PORF_BIG_NONE : ` : ''}(u32)x != 0;
+}
+#define Jbox_true(x) box_true((x).b)
 static inline __attribute__((always_inline)) double UDU(u64 x) { return x == JV_UNDEFINED_BITS ? UNDEF_D : UD(x); }
 
 // integers that are sometimes undefined or another number
@@ -235,7 +239,7 @@ ${shifts ? `    // for a distance of 4 the kind is there twice
     for (u32 i = 0; i < t->boxes; i++) {
       const u16 s = typed_slots[t->refs + i];
       if (s & 0x8000) GC_BITS(M(Raw8, p, (s & 0x7FFF) * 4));
-        else if (s & 0x4000) { const jsval v = *(jsval*)P(p, (s & 0x3FFF) * 4); porf_gc_mark_js(v.val, (i32)v.type); }
+        else if (s & 0x4000) GC_BITS(M(Raw8, p, (s & 0x3FFF) * 4));
         else { const u32 r = M(Raw, p, s * 4); porf_gc_mark_typed(r); }
     }
     return;
@@ -253,7 +257,7 @@ static void porf_gc_mark_typed_roots(void) {
   for (u32 i = 1; i < ${roots.length}; i++) {
     const u32 at = ${image} + (typed_roots[i] & ~3u);
     if (typed_roots[i] & 1) porf_gc_mark_jsbits(M(Raw8, at, 0));
-      else if (typed_roots[i] & 2) { const jsval v = *(jsval*)P(at, 0); porf_gc_mark_js(v.val, (i32)v.type); }
+      else if (typed_roots[i] & 2) porf_gc_mark_jsbits(M(Raw8, at, 0));
       else { ${shifts ? 'u32 r = M(Raw, at, 0); if (r > 1 && M(Raw, r, 0) >> 30 == 3) r = LEN(r);' : 'const u32 r = M(Raw, at, 0);'} if (r > 1) porf_gc_mark_js((f64)r, ${TYPES.__porffor_typed}); }
   }
 }
@@ -549,19 +553,19 @@ static double str_num(u64 s) {
 }
 static NOINLINE double key_num(u64 x) { return ISNUM(x) ? UD(x) : ISSTR(x) ? str_num(x) : porf_to_num(porf_unpack(x)); }
 static NOINLINE double box_num_slow(u64 x) {
-  if (!ISSTR(x)) { const i32 t = porf_unpack(x).type; if (t == ${TYPES.bigint} || t == ${TYPES.symbol}) porf_throw_text(${TYPES.typeerror}, t == ${TYPES.symbol} ? "Cannot convert a Symbol value to a number" : "Cannot convert a BigInt value to a number"); }
+  if (!ISSTR(x)) { const i32 t = porf_jv_type(porf_unpack(x)); if (t == ${TYPES.bigint} || t == ${TYPES.symbol}) porf_throw_text(${TYPES.typeerror}, t == ${TYPES.symbol} ? "Cannot convert a Symbol value to a number" : "Cannot convert a BigInt value to a number"); }
   return key_num(x);
 }
 static inline __attribute__((always_inline)) double box_num(u64 x) { return LIKELY(ISNUM(x)) ? UD(x) : box_num_slow(x); }
-static inline __attribute__((always_inline)) int box_true(u64 x) { return ISTYPED(x) || porf_truthy(porf_unpack(x)); }
 static NOINLINE int box_seq_slow(u64 a, u64 b) { return porf_strict_eq(porf_unpack(a), porf_unpack(b)); }
 static NOINLINE int jv_seq_slow(jsval a, jsval b) { return porf_strict_eq(a, b); }
 // only texts and BigInts can be equal without being the same
 static inline __attribute__((always_inline)) int jv_seq(jsval a, jsval b) {
-  if (a.type == b.type && (a.val == b.val || !a.type)${used.has(TYPES.bigint) ? ` && a.type != ${TYPES.bigint}` : ''}) return 1;
-  return ${used.has(TYPES.bigint) ? `a.type == ${TYPES.bigint} || ` : ''}(JISSTR(a) && JISSTR(b)) ? jv_seq_slow(a, b) : 0;
+  if (a.b == b.b) return a.b != 0x7FF8000000000000ull;
+  if (JISNUM(a)) return !(a.b << 1 | b.b << 1); // two zeros
+  return ${used.has(TYPES.bigint) ? `porf_jv_is(a, ${TYPES.bigint}) || ` : ''}(JISSTR(a) && JISSTR(b)) ? jv_seq_slow(a, b) : 0;
 }
-static inline __attribute__((always_inline)) int jv_same(jsval a, jsval b) { return a.type == b.type && (a.val == b.val || !a.type); }
+static inline __attribute__((always_inline)) int jv_same(jsval a, jsval b) { return a.b == b.b ? a.b != 0x7FF8000000000000ull : JISNUM(a) && !(a.b << 1 | b.b << 1); }
 static inline __attribute__((always_inline)) int box_seq(u64 a, u64 b) {
   if (a == b) return a != 0x7FF8000000000000ull;
   // there are several zeros
@@ -607,13 +611,13 @@ ${Object.keys(KEPT).filter(x => used.has(TYPES[x])).map(x => `    case ${TYPES[x
   }
   return 0;
 }
-#define ISBUFFER_J(v) ((u32)(v).type - ${TYPES.uint8clampedarray}u < ${TYPES.float64array - TYPES.uint8clampedarray + 1}u)
+#define ISBUFFER_J(v) ((u32)porf_jv_type((v)) - ${TYPES.uint8clampedarray}u < ${TYPES.float64array - TYPES.uint8clampedarray + 1}u)
 static inline int typed_put(jsval o, u32 i, double v) {
-  const u32 p = (u32)o.val;
+  const u32 p = porf_jv_ptr(o);
   const i32 n = *(const i32*)(MEM + p);
   if (n < 0 || i >= (u32)n) return 0;
   u8* const d = MEM + *(const u32*)(MEM + p + 4) + 4;
-  switch (o.type) {
+  switch (porf_jv_type(o)) {
 ${Object.keys(KEPT).filter(x => used.has(TYPES[x]) && x !== 'uint8clampedarray').map(x => `    case ${TYPES[x]}: ((${KEPT[x]}*)d)[i] = (${KEPT[x]})${/^f/.test(KEPT[x]) ? 'v' : 'd2i(v)'}; return 1;`).join('\n')}
   }
   return 0;

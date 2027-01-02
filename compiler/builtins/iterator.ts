@@ -494,7 +494,7 @@ export const __Porffor_WrapForValidIterator_prototype_return = function (this: a
 export const __Porffor_iterator_inPlaceRecord = (iter: any, kind: i32): any[] => {
   let spare: i32 = 0;
   Porffor.c`${spare} = porf_iter_spare; porf_iter_spare = 0;`;
-  const rec: any[] = spare != 0 ? spare : Porffor.array.new(8);
+  const rec: any[] = spare != 0 ? Porffor.as(spare, Porffor.TYPES.array) : Porffor.array.new(8);
   rec[0] = iter;
   rec[1] = 0;
   rec[2] = false;

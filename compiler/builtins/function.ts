@@ -151,15 +151,15 @@ export const __Function_prototype_bind = function (this: Function, thisArg: any,
   let bound: any = undefined;
   // nothing may allocate while it is filled
   Porffor.c`{
-    const u32 list = (u32)${args}.val, n = (u32)PORF_ARR_LEN(list);
-    const u32 held = porf_alloc(40u + n * 16u, ${kind});
+    const u32 list = porf_jv_ptr(${args}), n = (u32)PORF_ARR_LEN(list);
+    const u32 held = porf_alloc(24u + n * 8u, ${kind});
     *(u32*)(MEM + held) = 0;
     *(u32*)(MEM + held + 4) = n + 2u;
     jsval* const to = (jsval*)(MEM + held + 8);
     to[0] = ${target};
     to[1] = ${thisArg};
     for (u32 i = 0; i < n; i++) to[i + 2u] = porf_arr_get(list, i);
-    ${bound} = porf_box((f64)porf_fn_new(*(u32*)(MEM + (u32)${code}.val), held), ${code}.type);
+    ${bound} = porf_box((f64)porf_fn_new(*(u32*)(MEM + porf_jv_ptr(${code})), held), porf_jv_type(${code}));
   }`;
   // has the name and length its target has now. nobody can change them without giving it an object
   if (Porffor.type(target) == Porffor.TYPES.function) if (__Porffor_object_underlyingPtr(target) == 0) return bound;

@@ -222,7 +222,7 @@ export const __Porffor_regex_runsMap = (base: i32, n: i32, cp: i32): i32 => {
 };
 
 // write cp's multi-cp case mapping at out, returns its utf-16 length
-export const __Porffor_regex_caseSpecial = (upper: boolean, cp: i32, out: i32): i32 => {
+export const __Porffor_regex_caseSpecial = (upper: i32, cp: i32, out: i32): i32 => {
   // n cps, then their mappings 3 units each, 0 padded
   const data: i32 = Porffor.IR.ptr(upper ? __Porffor_regex_ucdUpperSpecial() : __Porffor_regex_ucdLowerSpecial());
   const n: i32 = Porffor.IR.loadI32(data, 0) >> 2;
@@ -4191,7 +4191,7 @@ export const __Porffor_regex_has = (regexp: RegExp, input: any): i32 => {
   if ((Porffor.IR.loadI32(blob, 40) & ~255) != 0) return -1; // a text or a matcher
   const anchored: i32 = Porffor.fastAnd(Porffor.IR.loadU8(blob, 2) == 1, (Porffor.IR.loadU16(regexp, 4) & 0b00000100) == 0) ? 1 : 0;
   let has: i32 = 0;
-  Porffor.c`${has} = porf_regex_has((u32)${blob}, (u32)${input}.val, ${anchored});`;
+  Porffor.c`${has} = porf_regex_has((u32)${blob}, porf_jv_ptr(${input}), ${anchored});`;
   return has;
 };
 
@@ -4306,7 +4306,7 @@ export const __Porffor_regex_seek = (regexp: RegExp, input: any, start: i32): i3
       const nCaps: i32 = Porffor.IR.loadU16(regexp, 6);
       const wide: i32 = Porffor.type(input) == Porffor.TYPES.string ? 1 : 0;
       let end: i32 = -1;
-      Porffor.c`const u64 s = STR_B((u32)${input}.val, ${wide});
+      Porffor.c`const u64 s = STR_B(porf_jv_ptr(${input}), ${wide});
       if ((u32)${start} <= SLEN(s) && rx_list[${matcher} - 1].match(s, (u32)${start})) {
         i32* const caps = (i32*)(MEM + (u32)${__Porffor_regex_capsPtr});
         ${__Porffor_regex_mStart} = rx_cap[0];
@@ -4375,21 +4375,20 @@ export const __Porffor_regex_result = (regexp: RegExp, input: any, end: i32): an
   const names: i32 = Porffor.IR.loadI32(regexp, 16);
   const groups: any = names == 0 ? undefined : __Porffor_regex_groupsObj(names, __Porffor_regex_capsPtr, input, Porffor.type(input), false);
   const wide: i32 = Porffor.type(input) == Porffor.TYPES.string ? 1 : 0;
-  const numberType: i32 = Porffor.TYPES.number, objectType: i32 = Porffor.TYPES.object, arrayType: i32 = Porffor.TYPES.array;
+  const objectType: i32 = Porffor.TYPES.object, arrayType: i32 = Porffor.TYPES.array;
   let out: i32 = 0;
-  Porffor.c`const u64 s = STR_B((u32)${input}.val, ${wide});
+  Porffor.c`const u64 s = STR_B(porf_jv_ptr(${input}), ${wide});
   const i32* const caps = (const i32*)(MEM + (u32)${__Porffor_regex_capsPtr});
   const u32 n = (u32)${nCaps} + 1, room = n < 4 ? 4 : n;
   u64 parts[32];
   parts[0] = str_sub(s, (u32)${__Porffor_regex_mStart}, (u32)${end});
   for (u32 k = 1; k < n; k++) parts[k] = (caps[k * 2 - 2] | caps[k * 2 - 1]) < 0 ? JV_UNDEFINED_BITS : str_sub(s, (u32)caps[k * 2 - 2], (u32)caps[k * 2 - 1]);
 
-  const u32 more = porf_alloc(24 + ((u32)${__Porffor_regex_resultHead} >> 16) * 8, ${objectType});
+  const u32 more = porf_alloc(16 + ((u32)${__Porffor_regex_resultHead} >> 16) * 8, ${objectType});
   u32* const o = (u32*)(MEM + more);
   o[0] = (u32)${__Porffor_regex_resultHead}; o[1] = (u32)${__Porffor_regex_resultShape}; o[2] = (u32)${__Porffor_regex_resultProto}; o[3] = more + 16;
-  o[4] = (u32)${numberType} * 257u | (u32)${input}.type << 16 | (u32)${groups}.type << 24; o[5] = 0;
-  f64* const values = (f64*)(o + 6);
-  values[0] = n; values[1] = ${__Porffor_regex_mStart}; values[2] = ${input}.val; values[3] = ${groups}.val;
+  jsbits* const values = (jsbits*)(o + 4);
+  values[0] = porf_f64_to_bits((f64)n); values[1] = porf_f64_to_bits((f64)${__Porffor_regex_mStart}); values[2] = porf_pack(${input}); values[3] = porf_pack(${groups});
 
   ${out} = (i32)porf_alloc(16 + room * 8, ${arrayType});
   u32* const a = (u32*)(MEM + (u32)${out});
@@ -4815,11 +4814,9 @@ export const __Porffor_regex_asMade = (which: i32, key: any, method: any): boole
   let same: i32 = -1;
   Porffor.c`const u32 at = (u32)${__Porffor_regex_protoAt};
   if (at != 0 && *(const u16*)(MEM + at + 6) == ${__Porffor_regex_protoShape}) {
-    const u8* const values = MEM + *(const u32*)(MEM + at + 12);
-    const u32* const slots = (const u32*)(MEM + (u32)${__Porffor_regex_protoSlots}.val);
-    const u32 i = slots[0] - 1, k = slots[${which}] - 1;
-    if (slots[0] != 0 && slots[${which}] != 0) ${same} = ((const f64*)values)[i + (i >> 3) + 1] == ${__RegExp_prototype_exec}.val && values[i + (i >> 3) * 64] == (u8)${__RegExp_prototype_exec}.type &&
-      ((const f64*)values)[k + (k >> 3) + 1] == ${method}.val && values[k + (k >> 3) * 64] == (u8)${method}.type;
+    const jsbits* const values = (const jsbits*)(MEM + *(const u32*)(MEM + at + 12));
+    const u32* const slots = (const u32*)(MEM + porf_jv_ptr(${__Porffor_regex_protoSlots}));
+    if (slots[0] != 0 && slots[${which}] != 0) ${same} = values[slots[0] - 1] == porf_pack(${__RegExp_prototype_exec}) && values[slots[${which}] - 1] == porf_pack(${method});
   }`;
   if (same == -1) return __Porffor_regex_asMadeNew(which, key, method) && (which == 0 || __Porffor_regex_asMadeNew(0, 'exec', __RegExp_prototype_exec));
   return same != 0;

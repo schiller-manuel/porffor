@@ -21,7 +21,7 @@ export const __Porffor_promise_isHandled = (promise: any): boolean => {
 };
 
 export const __Porffor_promise_setHandled = (promise: any): void => {
-  Porffor.c`porf_promise_handle((u32)${promise}.val);`;
+  Porffor.c`porf_promise_handle(porf_jv_ptr(${promise}));`;
 };
 
 export const __Porffor_promise_getContext = (): any => {
@@ -35,11 +35,11 @@ export const __Porffor_promise_setContext = (context: any): void => {
 };
 
 export const __ecma262_FulfillPromise = (promise: any, value: any): void => {
-  if (__Porffor_promise_state(promise) == 0) Porffor.c`porf_promise_settle((u32)${promise}.val, porf_pack(${value}), 1);`;
+  if (__Porffor_promise_state(promise) == 0) Porffor.c`porf_promise_settle(porf_jv_ptr(${promise}), porf_pack(${value}), 1);`;
 };
 
 export const __ecma262_RejectPromise = (promise: any, reason: any): void => {
-  if (__Porffor_promise_state(promise) == 0) Porffor.c`porf_promise_reject((u32)${promise}.val, porf_pack(${reason}));`;
+  if (__Porffor_promise_state(promise) == 0) Porffor.c`porf_promise_reject(porf_jv_ptr(${promise}), porf_pack(${reason}));`;
 };
 
 // what then of a promise nobody changed gives back
@@ -68,10 +68,9 @@ export const __Porffor_promise_methodSlot = (own: any, key: any): i32 => {
   return (__Porffor_object_slotFlags(own, slot - 1) & 0b0001) != 0 ? 0 : slot;
 };
 
-// ic epoch at which Promise.prototype was last searched for then, and where that keeps its value and type
+// ic epoch at which Promise.prototype was last searched for then, and where that keeps it
 let thenEpoch: i32 = -1;
 let thenAt: i32 = 0;
-let thenTypeAt: i32 = 0;
 
 export const __Porffor_promise_findThen = (): void => {
   const proto: any = __Porffor_object_underlying(__Porffor_object_getHiddenPrototype(Porffor.TYPES.promise));
@@ -81,13 +80,14 @@ export const __Porffor_promise_findThen = (): void => {
   if (slot == 0) return;
   const values: i32 = Porffor.IR.loadI32(proto, 12);
   thenAt = __Porffor_object_valueAt(values, slot - 1);
-  thenTypeAt = __Porffor_object_typeAt(values, slot - 1);
 };
 
 export const __Porffor_promise_isThenKept = (): i32 => {
   if (thenEpoch != __Porffor_object_icEpoch()) __Porffor_promise_findThen();
   if (thenAt == 0) return 0;
-  return Porffor.fastAnd(Porffor.IR.loadF64(thenAt, 0) == Porffor.IR.ptr(__Promise_prototype_then), Porffor.IR.loadU8(thenTypeAt, 0) == Porffor.TYPES.function) ? 1 : 0;
+  let kept: i32 = 0;
+  Porffor.c`${kept} = *(const jsbits*)(MEM + (u32)${thenAt}) == porf_pack(${__Promise_prototype_then});`;
+  return kept;
 };
 
 // whether the constructor, species and then of a promise are the standard ones, found without user code
@@ -148,7 +148,7 @@ export const __Porffor_promise_resolve = (value: any, promise: any): void => {
       return;
     }
     if (__Porffor_promise_isStandard(value)) {
-      Porffor.c`porf_promise_queue_thenable((u32)${promise}.val, ${value}, 0);`;
+      Porffor.c`porf_promise_queue_thenable(porf_jv_ptr(${promise}), ${value}, 0);`;
       return;
     }
   } else if (__Porffor_promise_isThenless(value)) {
@@ -165,7 +165,7 @@ export const __Porffor_promise_resolve = (value: any, promise: any): void => {
   }
 
   if (Porffor.comptime.flag`hasFunc.Proxy`) then = __Porffor_proxy_function(then);
-  if (Porffor.type(then) == Porffor.TYPES.function) Porffor.c`porf_promise_queue_thenable((u32)${promise}.val, ${value}, (u32)${then}.val);`;
+  if (Porffor.type(then) == Porffor.TYPES.function) Porffor.c`porf_promise_queue_thenable(porf_jv_ptr(${promise}), ${value}, porf_jv_ptr(${then}));`;
     else __ecma262_FulfillPromise(promise, value);
 };
 
@@ -190,7 +190,7 @@ export const __Porffor_promise_runThenable = (then: any, value: any, promise: an
       return;
     }
     if (C === Promise) {
-      Porffor.c`porf_promise_follow((u32)${promise}.val, (u32)${value}.val);`;
+      Porffor.c`porf_promise_follow(porf_jv_ptr(${promise}), porf_jv_ptr(${value}));`;
       return;
     }
   }
@@ -489,7 +489,6 @@ export const __Porffor_promise_getResolve = (C: any): any => {
 
 let resolveEpoch: i32 = -1;
 let resolveAt: i32 = 0;
-let resolveTypeAt: i32 = 0;
 
 // whether Promise and its prototype have all that Promise.all and the like look up, found without user code
 export const __Porffor_promise_isKept = (): i32 => {
@@ -507,11 +506,12 @@ export const __Porffor_promise_isKept = (): i32 => {
     if (slot != 0) {
       const values: i32 = Porffor.IR.loadI32(own, 12);
       resolveAt = __Porffor_object_valueAt(values, slot - 1);
-      resolveTypeAt = __Porffor_object_typeAt(values, slot - 1);
     }
   }
   if (resolveAt == 0) return 0;
-  return Porffor.fastAnd(Porffor.IR.loadF64(resolveAt, 0) == Porffor.IR.ptr(__Promise_resolve), Porffor.IR.loadU8(resolveTypeAt, 0) == Porffor.TYPES.function) ? 1 : 0;
+  let kept: i32 = 0;
+  Porffor.c`${kept} = *(const jsbits*)(MEM + (u32)${resolveAt}) == porf_pack(${__Promise_resolve});`;
+  return kept;
 };
 
 export const __Porffor_promise_outcome = (value: any, state: i32): any => {
@@ -575,7 +575,7 @@ export const __Porffor_promise_combinate = (C: any, cap: any[], promiseResolve: 
 export const __Porffor_promise_combinator = (C: any, promises: any, decides: i32, keyed: boolean): any => {
   if (Porffor.fastAnd(C === Promise, !keyed, Porffor.type(promises) == Porffor.TYPES.array)) if (__Porffor_iterator_inPlace(Porffor.TYPES.array)) if (__Porffor_promise_isKept()) {
     let out: any;
-    Porffor.c`${out} = porf_promise_combine((u32)${promises}.val, (u32)${decides});`;
+    Porffor.c`${out} = porf_promise_combine(porf_jv_ptr(${promises}), (u32)${decides});`;
     if (out !== undefined) return out;
   }
 
@@ -713,7 +713,7 @@ export const __Porffor_promise_awaitSync = (value: any): any => {
     __Porffor_promise_setHandled(promise);
     while (__Porffor_promise_state(promise) == 0) {
       let job: i32 = 0;
-      Porffor.c`${job} = (i32)porf_promise_run((u32)${promise}.val);`;
+      Porffor.c`${job} = (i32)porf_promise_run(porf_jv_ptr(${promise}));`;
       if (job != 0) {
         __Porffor_promise_runJob(job);
         continue;

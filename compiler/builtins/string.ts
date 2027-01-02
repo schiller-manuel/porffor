@@ -441,8 +441,8 @@ export const __Porffor_string_matches = (str: any, search: any, at: i32): boolea
   const len: i32 = Porffor.IR.loadI32(search, 0);
   let same: i32 = 0;
   Porffor.c`
-    const u8* a = MEM + (u32)${str}.val + 4 + (${at} << ${wide});
-    const u8* b = MEM + (u32)${search}.val + 4;
+    const u8* a = MEM + porf_jv_ptr(${str}) + 4 + (${at} << ${wide});
+    const u8* b = MEM + porf_jv_ptr(${search}) + 4;
     ${same} = ${len} == 0 || (*a == *b && memcmp(a, b, (size_t)${len} << ${wide}) == 0);`;
   return same != 0;
 };
@@ -661,7 +661,7 @@ export const __ByteString_prototype_concat = function (this: bytestring, ...vals
 export const __Porffor_string_fill = (to: i32, str: any, size: i32, total: i32): void => {
   Porffor.c`
     u8* out = MEM + (u32)${to} + 4;
-    const u8* in = MEM + (u32)${str}.val + 4;
+    const u8* in = MEM + porf_jv_ptr(${str}) + 4;
     u32 n = ${size} < ${total} ? ${size} : ${total};
     if (n == 1) { memset(out, *in, (size_t)${total}); n = (u32)${total}; } else porf_copy(out, in, n);
     for (; n < (u32)${total}; n *= 2) porf_copy(out + n, out, n < (u32)${total} - n ? n : (u32)${total} - n);`;
@@ -714,7 +714,7 @@ export const __Porffor_string_replaceCalling = (str: any, count: i32, groups: i3
   let places: any = '';
   Porffor.c`const size_t bytes = (size_t)(u32)${count} * (u32)${size};
   ${places} = up_obj(STR_B(str_new((u32)bytes, 0), 0));
-  memcpy(MEM + (u32)${places}.val + 4, str_spots, bytes);`;
+  memcpy(MEM + porf_jv_ptr(${places}) + 4, str_spots, bytes);`;
 
   const texts: any[] = Porffor.array.new(count);
   const many: boolean = Porffor.fastOr(groups > 1, names != 0);
@@ -740,8 +740,8 @@ export const __Porffor_string_replaceCalling = (str: any, count: i32, groups: i3
 
   const error: i32 = Porffor.TYPES.rangeerror;
   let out: any = '';
-  Porffor.c`const u64 s = pk_obj(${str}), *text = (const u64*)(MEM + PORF_ARR_ENT((u32)${texts}.val));
-  const i32 *const from = (const i32*)(MEM + (u32)${places}.val + 4);
+  Porffor.c`const u64 s = pk_obj(${str}), *text = (const u64*)(MEM + PORF_ARR_ENT(porf_jv_ptr(${texts})));
+  const i32 *const from = (const i32*)(MEM + porf_jv_ptr(${places}) + 4);
   const u32 n = SLEN(s), each = (u32)${size} / 4;
   u32 wide = SWIDE(s), last = 0;
   u64 total = n;

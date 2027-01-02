@@ -11,8 +11,8 @@ const INTEGERS = new Set([ C.i32, C.u32, C.i64, C.u64, C.ptr ]);
 export const convert = (to, { type, text }) => {
   if (type === to) return text;
   if (to === C.jsval) return `porf_box_num(${type === C.f64 ? text : `(f64)(${text})`})`;
-  const number = type === C.jsval ? `(${text}).val` : text;
-  if (to === C.ptr) return `(u32)${type === C.jsval ? number : `(${text})`}`;
+  const number = type === C.jsval ? `porf_jv_val((${text}))` : text;
+  if (to === C.ptr) return type === C.jsval ? `porf_jv_ptr(${text})` : `(u32)(${text})`;
   if (to === C.f64) return type === C.jsval ? number : `(f64)(${text})`;
   if (!INTEGERS.has(type) && (to === C.i32 || to === C.u32)) return `porf_f64_to_${to}(${number})`;
   return `(${to})${type === C.jsval ? number : `(${text})`}`;

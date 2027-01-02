@@ -74,7 +74,7 @@ const ffiWrapper = node => {
   return [ (${params}) => {
     const f = fn;
     let out, done = 0;
-    Porffor.c\`\${done} = porf_ffi_direct((u64)\${f}.val, 0x${sig.toString(16)}ull, ${cArgs}, &\${out});\`;
+    Porffor.c\`\${done} = porf_ffi_direct((u64)porf_jv_val(\${f}), 0x${sig.toString(16)}ull, ${cArgs}, &\${out});\`;
     return done ? out : generic(${params});
   }, () => { fn = 0; } ];
 }`).body[0].expression;

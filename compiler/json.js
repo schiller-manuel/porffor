@@ -249,10 +249,10 @@ static inline u8* json_num(u8* p, f64 d) { return json_number(p, d); }
 // 0 when it is something else
 static PORF_NOINLINE u8* json_box(u8* p, jsbits x) {
   const jsval v = porf_unpack(x);
-  if ((v.type | 128) == ${TYPES.bytestring}) return json_text(p, x);
-  if (v.type == ${TYPES.number}) return json_num(p, v.val);
-  if (v.type == ${TYPES.boolean}) return json_bool(p, v.val != 0);
-  return v.type == ${TYPES.object} && v.val == 0 ? json_null(p) : NULL;
+  if (porf_jv_is_str(v)) return json_text(p, x);
+  if (porf_jv_is_num(v)) return json_num(p, porf_jv_val(v));
+  if (porf_jv_is(v, ${TYPES.boolean})) return json_bool(p, porf_jv_val(v) != 0);
+  return porf_jv_is(v, ${TYPES.object}) && porf_jv_val(v) == 0 ? json_null(p) : NULL;
 }
 // an object or array begins, json.depth-- when it ends. until then something else at its address would look like a circle,
 // so it has to be kept. deep down it is not always seen the first time around that it is inside itself
@@ -278,8 +278,8 @@ static void json_lined(void) {
 }
 static void json_gap(jsbits x) {
   const jsval v = porf_unpack(x);
-  if (v.type == ${TYPES.number}) { json.gap_n = v.val >= 10 ? 10 : v.val >= 1 ? (u32)v.val : 0; memset(json.gap, ' ', 10); }
-  if ((v.type | 128) == ${TYPES.bytestring}) {
+  if (porf_jv_is_num(v)) { json.gap_n = porf_jv_num(v) >= 10 ? 10 : porf_jv_num(v) >= 1 ? (u32)porf_jv_num(v) : 0; memset(json.gap, ' ', 10); }
+  if (porf_jv_is_str(v)) {
     const u32 n = JSON_LEN(x) < 10 ? JSON_LEN(x) : 10, wide = JSON_WIDE(x);
     const u8* const q = JSON_CHARS(x);
     json.gap_n = n;
@@ -323,24 +323,24 @@ const OBJECT = lined => `static PORF_NOINLINE u8* json_object${lined ? '_lined' 
     return json_members(p, from, obj, shape, s, 0, level);
   }` : ''}
   for (const json_key* const last = k + s->count; k < last; k++) {
-    const u32 type = values[k->type_at];
-    const f64 v = *(const f64*)(values + k->value_at);
+    const jsbits b = *(const jsbits*)(values + k->value_at);
     if (__builtin_expect(p >= json_end, 0)) p = json_grow(p, 0);
     if (__builtin_expect(k->len != 0, 1)) {
       u8* const q = ${lined ? 'json_key_lined(p, k, level + 1)' : 'json_key_name(p, k)'};
-      if (type == ${TYPES.bytestring}) { ${lined ? `*q = '"'; ` : ''}p = json_str(q + 1, JSON_TEXT(v, type)); *p++ = '"'; continue; }
-      if (type == ${TYPES.number}) { p = json_number(q, v); continue; }
-      if (type == ${TYPES.boolean}) { p = json_bool(q, v != 0); continue; }
-      if (type == ${TYPES.object} && v == 0) { p = json_null(q); continue; }
+      if ((b & JV_PATTERN) != JV_PATTERN) { p = json_number(q, porf_bits_to_f64(b)); continue; }
+      const u32 type = (u32)(b >> 43) & 255u, o = (u32)b;
+      if (type == ${TYPES.bytestring}) { ${lined ? `*q = '"'; ` : ''}p = json_str(q + 1, b); *p++ = '"'; continue; }
+      if (type == ${TYPES.boolean}) { p = json_bool(q, o != 0); continue; }
+      if (type == ${TYPES.object} && o == 0) { p = json_null(q); continue; }
       if (type == ${TYPES.undefined}) continue;
       if (!open) { json_open(obj); open = 1; }
-      const json_shape* const in = type == ${TYPES.object} ? json_known((u32)v) : NULL;
-      if (in) p = json_object${lined ? '_lined' : ''}(q, (u32)v, in, level + 1);
-        else if (type == ${TYPES.array} && json_arrays == json_now && !PORF_ARR_UNDERLYING((u32)v)) p = json_array(q, (u32)v, level + 1);
-        else p = json_one(p, obj, k, (jsval){ v, type }, level + 1);
+      const json_shape* const in = type == ${TYPES.object} ? json_known(o) : NULL;
+      if (in) p = json_object${lined ? '_lined' : ''}(q, o, in, level + 1);
+        else if (type == ${TYPES.array} && json_arrays == json_now && !PORF_ARR_UNDERLYING(o)) p = json_array(q, o, level + 1);
+        else p = json_one(p, obj, k, (jsval){ b }, level + 1);
     } else {
       if (!open) { json_open(obj); open = 1; }
-      p = json_one(p, obj, k, (jsval){ v, type }, level + 1);
+      p = json_one(p, obj, k, (jsval){ b }, level + 1);
     }
     if (__builtin_expect(json_ran != ran, 0)) return json_members(p, from, obj, shape, s, (u32)(k + 1 - s->keys), level);
   }
@@ -361,7 +361,7 @@ PORF_CC i32 ${call('__Porffor_object_shapeDescriptors')}(i32);
 PORF_CC i32 ${call('__Porffor_object_icEpoch')}(void);
 // the enumerable keys of a shape, index keys first. text: ,"key":" with the last quote for texts, up to len without it.
 // 32 bytes can be read, len is 0 when it needs more or has to be quoted
-typedef struct { const u8* text; u32 len, key, key_type, value_at, type_at; i32 index; } json_key;
+typedef struct { const u8* text; u32 len, key, key_type, value_at; i32 index; } json_key;
 typedef struct { u32 count, to_json, clean, spare; json_key keys[]; } json_shape;
 static json_shape* json_shapes[65536];
 // what is known of prototypes holds while this stays
@@ -369,7 +369,7 @@ static u32 json_now = 1;
 static u32 json_epoch = 0;
 static u32 json_arrays = 0; // they have no toJSON
 static u32 json_ran = 0; // how often user code did
-#define JSON_READ ((jsval){ 0, 255 }) // still to get from the object, as accessors are
+#define JSON_READ (porf_box(0, 255)) // still to get from the object, as accessors are
 static u8* json_member(u8* p, jsval of, jsval key, jsval v, u32 level);
 static u8* json_slow(u8* p, jsval of, jsval key, jsval v, u32 level);
 static u8* json_array(u8* p, u32 arr, u32 level);
@@ -403,7 +403,7 @@ static PORF_NOINLINE json_shape* json_shape_new(u32 shape, u32 size) {
       memmove(s->keys + at + 1, s->keys + at, (s->count - 1 - at) * sizeof(json_key));
     }
     for (u32 k = 0; plain && k < n; k++) plain = !JSON_SPECIAL(q[k]);
-    s->keys[at] = (json_key){ text, plain ? n + 4 : 0, key, type, 8 + i * 8 + (i >> 3) * 8, i + (i >> 3) * 64, index };
+    s->keys[at] = (json_key){ text, plain ? n + 4 : 0, key, type, i * 8, index };
     if (!plain) continue;
     text[0] = ','; text[1] = '"'; memcpy(text + 2, q, n); memcpy(text + 2 + n, "\\":\\"", 3);
     text += 32;
@@ -425,7 +425,7 @@ static inline const json_shape* json_known(u32 obj) {
 static inline u8* json_name(u8* p, jsval key, u32 level) {
   *p++ = ',';
   if (json.gap_n) p = json_line(p, level);
-  p = json_text(p, JSON_TEXT(key.val, key.type));
+  p = json_text(p, JSON_TEXT(porf_jv_val(key), porf_jv_type(key)));
   *p++ = ':';
   if (json.gap_n) *p++ = ' ';
   return p;
@@ -473,8 +473,8 @@ static PORF_NOINLINE u8* json_back(const json_state* was, u64 at) {
 static PORF_NOINLINE u8* json_one(u8* p, u32 obj, const json_key* k, jsval v, u32 level) {
   if (p >= json_end) p = json_grow(p, 0);
   const u64 at = (u64)(p - json_buf), more = json.more;
-  const jsval key = { k->key, k->key_type };
-  p = json_member(!k->len ? json_name(p, key, level) : json.gap_n ? json_key_lined(p, k, level) : json_key_name(p, k), (jsval){ obj, ${TYPES.object} }, key, v, level);
+  const jsval key = porf_box_ptr(k->key, k->key_type);
+  p = json_member(!k->len ? json_name(p, key, level) : json.gap_n ? json_key_lined(p, k, level) : json_key_name(p, k), porf_box(obj, ${TYPES.object}), key, v, level);
   if (p) return p;
   json.more = more;
   return json_buf + at;
@@ -488,7 +488,7 @@ static PORF_NOINLINE u8* json_members(u8* p, u64 from, u32 obj, u32 shape, const
     jsval v = JSON_READ;
     if (*(const u16*)(MEM + obj + 6) == shape) {
       const u8* const values = MEM + *(const u32*)(MEM + obj + 12);
-      v = (jsval){ *(const f64*)(values + k->value_at), values[k->type_at] };
+      v = (jsval){ *(const jsbits*)(values + k->value_at) };
     }
     p = json_one(p, obj, k, v, level + 1);
   }
@@ -518,7 +518,7 @@ static PORF_NOINLINE u8* json_rest(u8* p, u64 from, u32 arr, u32 i, u32 level) {
       else {
         const u64 at = (u64)(p - json_buf);
         const jsval v = !b ? porf_arr_plain(arr) ? JV_UNDEFINED : JSON_READ : porf_unpack(b);
-        p = json_member(p, (jsval){ arr, ${TYPES.array} }, porf_box_num(i), v, level + 1);
+        p = json_member(p, porf_box(arr, ${TYPES.array}), porf_box_num(i), v, level + 1);
         if (!p) p = json_null(json_buf + at);
       }
     } while (++i < n && json_ran == ran);
@@ -551,14 +551,14 @@ static PORF_NOINLINE u8* json_array(u8* p, u32 arr, u32 level) {
 }
 // one with a replacer or a proxy of one
 static PORF_NOINLINE u8* json_elements(u8* p, jsval of, f64 n, u32 level) {
-  volatile u32 keep = (u32)of.val;
+  volatile u32 keep = porf_jv_ptr(of);
   const u64 from = (u64)(p - json_buf);
   for (f64 i = 0; i < n; i++) {
     if (p >= json_end) p = json_grow(p, 0);
     *p++ = ',';
     if (json.gap_n) p = json_line(p, level + 1);
     const u64 at = (u64)(p - json_buf);
-    const jsval v = of.type == ${TYPES.array} && porf_arr_has_own((u32)of.val, (u32)i) ? porf_arr_get((u32)of.val, (u32)i) : JSON_READ;
+    const jsval v = porf_jv_is(of, ${TYPES.array}) && porf_arr_has_own(porf_jv_ptr(of), (u32)i) ? porf_arr_get(porf_jv_ptr(of), (u32)i) : JSON_READ;
     p = json_member(p, of, porf_box_num(i), v, level + 1);
     if (!p) p = json_null(json_buf + at);
   }
@@ -568,15 +568,15 @@ static PORF_NOINLINE u8* json_elements(u8* p, jsval of, f64 n, u32 level) {
 // the value of an own property when it is found right after the last one
 static inline jsval json_next(u32 obj, jsval key, u32* next) {
   const u8* const values = MEM + *(const u32*)(MEM + obj + 12);
-  const u32 at = (u32)key.val;
+  const u32 at = porf_jv_ptr(key);
   if (*(const u16*)(MEM + obj + 6)) {
     const json_shape* const s = json_shape_of(obj);
     for (u32 n = s->count, i = *next; n; n--) {
       const json_key* const k = &s->keys[i < s->count ? i : 0];
       i = (u32)(k - s->keys) + 1;
-      if (k->key != at || k->key_type != key.type) continue;
+      if (k->key != at || k->key_type != porf_jv_type(key)) continue;
       *next = i;
-      return (jsval){ *(const f64*)(values + k->value_at), values[k->type_at] };
+      return (jsval){ *(const jsbits*)(values + k->value_at) };
     }
     return JSON_READ;
   }
@@ -584,22 +584,20 @@ static inline jsval json_next(u32 obj, jsval key, u32* next) {
   const u32 size = *(const u32*)(MEM + obj);
   for (u32 i = *next; i < size && i < *next + 8; i++) {
     const u8* const e = values + (u64)i * 20;
-    if (*(const u32*)(e + 4) != at || e[18] != (u8)key.type) continue;
+    if (*(const u32*)(e + 4) != at || e[18] != (u8)porf_jv_type(key)) continue;
     *next = i + 1;
     if (e[16] & 1) break;
-    f64 v;
-    memcpy(&v, e + 8, 8);
-    return (jsval){ v, e[17] };
+    return porf_entry_value(e);
   }
   return JSON_READ;
 }
 static PORF_NOINLINE u8* json_list(u8* p, jsval of, u32 keys, u32 level) {
-  volatile u32 keep[2] = { keys, (u32)of.val };
+  volatile u32 keep[2] = { keys, porf_jv_ptr(of) };
   const u64 from = (u64)(p - json_buf);
   const u32 n = (u32)PORF_ARR_LEN(keys);
   u32 next = 0;
   for (u32 i = 0; i < n; i++) {
-    const jsval key = porf_arr_get(keep[0], i), v = of.type == ${TYPES.object} ? json_next((u32)of.val, key, &next) : JSON_READ;
+    const jsval key = porf_arr_get(keep[0], i), v = porf_jv_is(of, ${TYPES.object}) ? json_next(porf_jv_ptr(of), key, &next) : JSON_READ;
     if (p >= json_end) p = json_grow(p, 0);
     const u64 at = (u64)(p - json_buf), more = json.more;
     p = json_member(json_name(p, key, level + 1), of, key, v, level + 1);
@@ -609,8 +607,8 @@ static PORF_NOINLINE u8* json_list(u8* p, jsval of, u32 keys, u32 level) {
   return json_close(p, from, '{', level);
 }
 static PORF_NOINLINE u8* json_listed(u8* p, jsval of, u32 level) {
-  json_open((u32)of.val);
-  return json_list(p, of, (u32)json.keys.val, level);
+  json_open(porf_jv_ptr(of));
+  return json_list(p, of, porf_jv_ptr(json.keys), level);
 }
 static u8* json_raw(u8* p, jsbits s) {
   const u32 n = JSON_LEN(s), wide = JSON_WIDE(s);
@@ -621,10 +619,10 @@ static u8* json_raw(u8* p, jsbits s) {
 }
 // a value after its toJSON and the replacer
 static PORF_NOINLINE u8* json_ready(u8* p, jsval v, u32 level) {
-  const u32 type = (u32)v.type, ptr = (u32)v.val;
+  const u32 type = (u32)porf_jv_type(v), ptr = porf_jv_low(v);
   if ((type | 128) == ${TYPES.bytestring}) return json_text(p, JSON_TEXT(ptr, type));
-  if (type == ${TYPES.number}) return json_num(p, v.val);
-  if (type == ${TYPES.boolean}) return json_bool(p, v.val != 0);
+  if (type == ${TYPES.number}) return json_num(p, porf_jv_val(v));
+  if (type == ${TYPES.boolean}) return json_bool(p, porf_jv_val(v) != 0);
   if (type == ${TYPES.undefined} || type == ${TYPES.symbol} || type == ${TYPES.function}) return NULL;
   if (type == ${TYPES.object} && !ptr) return json_null(p);
   if (type == ${TYPES.array} && json.mode != 2) return json_array(p, ptr, level);
@@ -639,14 +637,14 @@ static PORF_NOINLINE u8* json_ready(u8* p, jsval v, u32 level) {
   const json_state was = json;
   const jsval parts = ${call('__Porffor_json_parts')}(v, json.keys);
   p = json_back(&was, at);
-  if (parts.type == ${TYPES.number}) return json_elements(p, v, parts.val, level);
-  if (parts.type == ${TYPES.array}) return json_list(p, v, (u32)parts.val, level);
+  if (porf_jv_is_num(parts)) return json_elements(p, v, porf_jv_val(parts), level);
+  if (porf_jv_is(parts, ${TYPES.array})) return json_list(p, v, porf_jv_ptr(parts), level);
   json.depth--;
   return json_raw(p, porf_pack(parts));
 }
 // what can run user code
 static PORF_NOINLINE u8* json_slow(u8* p, jsval of, jsval key, jsval v, u32 level) {
-  const u32 type = (u32)v.type, ptr = (u32)v.val;
+  const u32 type = (u32)porf_jv_type(v), ptr = porf_jv_low(v);
   if (type == ${TYPES.__porffor_rope}) return json_member(p, of, key, porf_rope_flat(v), level);
   if (json.mode != 2) {
     if (type == ${TYPES.undefined} || type == ${TYPES.symbol}) return NULL;
@@ -667,7 +665,7 @@ static PORF_NOINLINE u8* json_slow(u8* p, jsval of, jsval key, jsval v, u32 leve
 // NULL when it has no text. level: how deep its own brackets are
 static PORF_NOINLINE u8* json_member(u8* p, jsval of, jsval key, jsval v, u32 level) {
   PORF_STACK();
-  const u32 type = (u32)v.type, ptr = (u32)v.val;
+  const u32 type = (u32)porf_jv_type(v), ptr = porf_jv_low(v);
   if (json.mode == 2) return json_slow(p, of, key, v, level);
   if (type == ${TYPES.object}) {
     if (!ptr) return json_null(p);
@@ -677,8 +675,8 @@ static PORF_NOINLINE u8* json_member(u8* p, jsval of, jsval key, jsval v, u32 le
   }
   if (type == ${TYPES.array} && json_arrays == json_now && !PORF_ARR_UNDERLYING(ptr)) return json_array(p, ptr, level);
   if ((type | 128) == ${TYPES.bytestring}) return json_text(p, JSON_TEXT(ptr, type));
-  if (type == ${TYPES.number}) return json_num(p, v.val);
-  if (type == ${TYPES.boolean}) return json_bool(p, v.val != 0);
+  if (type == ${TYPES.number}) return json_num(p, porf_jv_val(v));
+  if (type == ${TYPES.boolean}) return json_bool(p, porf_jv_val(v) != 0);
   return json_slow(p, of, key, v, level);
 }
 // something without a layout in an object that has one
@@ -690,10 +688,10 @@ static u8* json_inside(u8* p, jsbits x, jsbits key, u32 level) {
 static jsval porf_json_plain(jsval value) {
   const u64 at = json_start();
   json_look();
-  const u32 ptr = (u32)value.val;
-  const json_shape* const s = value.type == ${TYPES.object} && ptr ? json_known(ptr) : NULL;
+  const u32 ptr = porf_jv_low(value);
+  const json_shape* const s = porf_jv_is(value, ${TYPES.object}) && ptr ? json_known(ptr) : NULL;
   u8* p = json_buf + at;
-  p = s ? json_object(p, ptr, s, 0) : json_member(p, JV_UNDEFINED, (jsval){ 0, ${TYPES.bytestring} }, value, 0);
+  p = s ? json_object(p, ptr, s, 0) : json_member(p, JV_UNDEFINED, porf_box(0, ${TYPES.bytestring}), value, 0);
   return p ? porf_unpack(json_finish(p, at)) : JV_UNDEFINED;
 }
 // ready: value has been through its toJSON and the replacer
@@ -702,13 +700,13 @@ static jsval porf_json_stringify(jsval value, i32 ready, jsval replacer, jsval k
   volatile jsval keep[3];
   keep[0] = value; keep[1] = replacer; keep[2] = keys;
   const u64 at = json_start();
-  json.mode = replacer.type != ${TYPES.undefined} ? 2 : keys.type != ${TYPES.undefined};
+  json.mode = !porf_jv_is(replacer, ${TYPES.undefined}) ? 2 : !porf_jv_is(keys, ${TYPES.undefined});
   json.replacer = replacer;
   json.keys = keys;
-  if (space.type != ${TYPES.undefined}) json_gap(porf_pack(space));
+  if (!porf_jv_is(space, ${TYPES.undefined})) json_gap(porf_pack(space));
   json_look();
-  u8* const p = ready ? json_ready(json_buf + at, value, 0) : json_member(json_buf + at, JV_UNDEFINED, (jsval){ 0, ${TYPES.bytestring} }, value, 0);
-  (void)keep[0].val;
+  u8* const p = ready ? json_ready(json_buf + at, value, 0) : json_member(json_buf + at, JV_UNDEFINED, porf_box(0, ${TYPES.bytestring}), value, 0);
+  (void)porf_jv_val(keep[0]);
   return p ? porf_unpack(json_finish(p, at)) : JV_UNDEFINED;
 }
 `;

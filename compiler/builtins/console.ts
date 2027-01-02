@@ -263,10 +263,10 @@ export const __Porffor_print = (arg: any, colors: boolean = __Porffor_consoleCol
     case Porffor.TYPES.number:
       if (colors) Porffor.printStatic('\x1b[33m'); // yellow
       Porffor.c`
-      if (${arg}.val == 0 && signbit(${arg}.val)) fputs("-0", stdout);
+      if (porf_jv_val(${arg}) == 0 && signbit(porf_jv_val(${arg}))) fputs("-0", stdout);
         else {
-          const jsval s = porf_num_to_str(${arg}.val);
-          fwrite(MEM + (u32)s.val + 4, 1, *(u32*)(MEM + (u32)s.val), stdout);
+          const jsval s = porf_num_to_str(porf_jv_val(${arg}));
+          fwrite(MEM + porf_jv_ptr(s) + 4, 1, *(u32*)(MEM + porf_jv_ptr(s)), stdout);
         }
       `;
       if (colors) Porffor.printStatic('\x1b[0m');

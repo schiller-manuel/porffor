@@ -33,6 +33,7 @@ import carry from './carry.js';
 import early from './early.js';
 import narrow from './narrow.js';
 import words from './words.js';
+import numbers from './numbers.js';
 
 export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL4', i64: 'EL8', f64: 'EL8', ti: 'EL8', bi: 'EL8', bu: 'EL8' };
 const IRT = { __proto__: null, b: C.i32, i32: C.i32, ref: C.u32, i64: C.i64, f64: C.f64, ti: C.u64, big: C.u64, bi: C.i64, bu: C.u64, box: C.u64, slice: 'slice' };
@@ -86,21 +87,7 @@ class Image {
       case 'ti': this.set8(at, v === undefined ? UNDEF_NUM : isInt32(v) ? TI | BigInt(v >>> 0) : numBits(v)); return;
       case 'ref': this.ref(at, v); this.roots.push(at); return;
       case 'box': this.box(at, v); this.roots.push(at + 1); return;
-      case 'jv': {
-        this.roots.push(at + 2);
-        if (typeof v === 'bigint') {
-          const w = wordOf(v);
-          this.set8(at, w ?? 1n);
-          this.set8(at + 8, BigInt(TYPES.bigint));
-          if (w === null) this.relocs.push([ at + 4, 0, this.seg, false, this.big(v) ]);
-          return;
-        }
-        const type = v === undefined ? TYPES.undefined : v === null ? TYPES.object : typeof v === 'number' ? TYPES.number : typeof v === 'boolean' ? TYPES.boolean : -1;
-        this.set8(at, type < 0 ? 0n : numBits(Number(v ?? 0)));
-        this.set8(at + 8, BigInt(type < 0 ? TYPES.undefined : type));
-        if (type < 0) this.em.lateWides.push([ at, v ]);
-        return;
-      }
+      case 'jv': this.box(at, v); this.roots.push(at + 2); return;
     }
     throw new Error('put ' + rep);
   }
@@ -181,8 +168,7 @@ class Image {
           const c = e.env.cells.get(s.binding);
           const rep = this.em.layout.repOf(this.em.layout.group(s));
           this.put(p + s.off, c.tdz ? undefined : c.value, rep);
-          if (c.tdz && s.binding.early && rep === 'box') this.set8(p + s.off, boxBits(TYPES.__porffor_closureenv));
-          if (c.tdz && s.binding.early && rep === 'jv') this.set8(p + s.off + 8, BigInt(TYPES.__porffor_closureenv));
+          if (c.tdz && s.binding.early && (rep === 'box' || rep === 'jv')) this.set8(p + s.off, boxBits(TYPES.__porffor_closureenv));
         }
       });
     }
@@ -219,7 +205,6 @@ export class Emitter {
     this.cuts = null; // see parts.js
     this.makers = main?.makers ?? new Map();
     this.allocs = new Map();
-    this.lateWides = [];
     this.moments = [];
     this.shifts = this.frames = false;
     this.walk = this.steppers = null; // see stepper in ops.js
@@ -288,7 +273,7 @@ export class Emitter {
       case 'big': { const w = wordOf(v); return w === null ? `PORF_BIG_AT(IMG + ${this.image.big(v)})` : hex(w); }
       case 'bi': return BigInt.asIntN(64, v) === -(2n ** 63n) ? '(-9223372036854775807ll-1)' : `${BigInt.asIntN(64, v)}ll`;
       case 'bu': return `${BigInt.asUintN(64, v)}ull`;
-      case 'jv': return typeof v === 'bigint' ? `porf_big_box(${this.literal(av, 'big')})` : v === undefined ? 'JV_UNDEFINED' : unpacked(this.literal(av, 'box'), av);
+      case 'jv': return v === undefined ? 'JV_UNDEFINED' : unpacked(this.literal(av, 'box'), av);
       case 'i32': return v === -(2 ** 31) ? '(-2147483647-1)' : `${v}`;
       case 'i64': return `${v}ll`;
       case 'f64': return v === undefined ? 'UNDEF_D' : cnum(v);
@@ -698,7 +683,7 @@ export class Body {
     this.fast = slow !== null;
     // all are set here so objects have one shape
     this.f = this.first = this.used = this.at = this.out = this.liveIn = this.catches = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.heldIn = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
-    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.spots = this.unsure = this.small = this.tests = this.places = this.laters = this.part = this.handlers = undefined;
+    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.spots = this.unsure = this.passed = this.small = this.tests = this.places = this.laters = this.part = this.handlers = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
     this.carries = new Map(); // see carry.js
@@ -823,8 +808,7 @@ export class Body {
     }
   }
   // variables kept in memory and how
-  inMemory() { return [ ...this.c.mem ].filter(([ , s ]) => !isBot(s.av)).flatMap(([ b, s ]) => this.wideMem(s) ? [ [ `m${b.id}_v`, 'f64' ], [ `m${b.id}_t`, 'box' ] ] : [ [ 'm' + b.id, argRep(s.av, !!s.nz) ] ]); }
-  // as two of C's
+  inMemory() { return [ ...this.c.mem ].filter(([ , s ]) => !isBot(s.av)).flatMap(([ b, s ]) => [ [ 'm' + b.id, this.wideMem(s) ? 'jv' : argRep(s.av, !!s.nz) ] ]); }
   wideMem(s) { return argRep(s.av, !!s.nz) === 'box' && (s.av.f & (O | BIG | SYM)) !== 0; }
   ctype(i) { return this.wide(i) ? 'jsval' : this.char(i) ? 'int' : this.sliced(i) ? 'slice' : this.hit(i)?.type ?? CTYPE[this.rep(i)]; }
   val(i) {
@@ -1652,7 +1636,7 @@ export class Body {
     const { f } = v.av;
     this.named();
     // out of line, there are many of these
-    const isNull = !(f & U) ? 1 : !(f & N) ? 0 : v.rep === 'ref' ? `${v.code} == 0` : this.wideCode(v.code) ? `${this.wideCode(v.code)}.type` : `${v.code} == NULL_B`;
+    const isNull = !(f & U) ? 1 : !(f & N) ? 0 : v.rep === 'ref' ? `${v.code} == 0` : this.wideCode(v.code) ? `porf_jv_type(${this.wideCode(v.code)})` : `${v.code} == NULL_B`;
     this.line(`if (UNLIKELY(${test})) throw_nil(${isNull}, ${this.propertyOf(i)}, ${+/^set/.test(i.op)});`);
   }
   // how errors call the property that i reads or writes
@@ -2647,7 +2631,7 @@ export class Body {
   initEnv(i, d) {
     for (const s of d.slots) {
       const g = this.layout.group(s), rep = this.layout.repOf(g);
-      if (s.binding.early) this.line(`M(G${g.id}, v${i.id}, ${s.off}) = ${rep === 'box' ? 'TDZ_B' : rep === 'jv' ? `(jsval){ 0, ${TYPES.__porffor_closureenv} }` : '0'};`);
+      if (s.binding.early) this.line(`M(G${g.id}, v${i.id}, ${s.off}) = ${rep === 'box' ? 'TDZ_B' : rep === 'jv' ? `porf_box(0, ${TYPES.__porffor_closureenv})` : '0'};`);
         else if (!/^(b|i32|i64|bi|bu)$/.test(rep)) this.line(`M(G${g.id}, v${i.id}, ${s.off}) = ${this.em.literal(UNDEF, rep)};`);
     }
   }
@@ -2751,7 +2735,7 @@ export class Body {
       case 'getmem': {
         const s = this.c.mem.get(i.x);
         if (this.wideMem(s)) {
-          const v = `((jsval){ m${i.x.id}_v, m${i.x.id}_t })`;
+          const v = 'm' + i.x.id;
           this.assign(i, { av: s.av, rep: 'jv', code: this.inTable(i) && this.tried.shared.has(i) ? `porf_str_seal(${v})` : v });
           if (this.spares.has(i)) this.line(`spare${i.id} = 0;`);
           return;
@@ -2763,7 +2747,7 @@ export class Body {
       }
       case 'setmem': {
         const s = this.c.mem.get(i.x);
-        if (this.wideMem(s)) { const t = this.temp('jsval', this.as(i.a[0], 'jv', s.av)); this.line(`m${i.x.id}_v = ${t}.val; m${i.x.id}_t = ${t}.type;`); return; }
+        if (this.wideMem(s)) { this.line(`m${i.x.id} = ${this.as(i.a[0], 'jv', s.av)};`); return; }
         this.line(`m${i.x.id} = ${this.as(i.a[0], argRep(s.av, !!s.nz), told(s))};`);
         if (this.tried.rooms.has(i.x)) this.line(`m${i.x.id}_r = ${this.spareOf(i.a[0]) ?? 0};`);
         return;
@@ -3005,7 +2989,8 @@ export class Body {
     this.label(b);
     const { strict } = b.left?.fn ?? this.c.fn;
     this.f.strict = strict;
-    for (const i of this.ordered(b)) {
+    const ins = this.ordered(b);
+    for (const [ n, i ] of ins.entries()) {
       if (this.cuts?.has(i)) { this.cut(i, this.cuts.get(i)); this.f.strict = strict; }
       if (this.unsure?.has(i)) this.shakes(i);
       switch (i.op) {
@@ -3048,6 +3033,7 @@ export class Body {
           if (this.part) this.enters(tries(this.c.ssa).get(b.ins[b.ins.indexOf(i) + 1]).at(-1)?.n, this.part.behind);
           break;
         default: {
+          if (i.op === 'toprim') this.bothNumbers(i, ins, n);
           this.line('{');
           const at = this.count, from = this.lines.length;
           const r = this.carried.get(i);
@@ -3056,6 +3042,7 @@ export class Body {
           if (at === this.count) this.lines.pop();
             else if (at + 1 === this.count && this.lines.length === from + 1 && /^(?:v\d+ =|\*|\(void\))/.test(this.lines[from])) this.lines.splice(from - 1, 1);
             else this.line('}');
+          if (i.op === 'bin' && this.passed?.has(i)) { this.line(`${this.passed.get(i)}:;`); this.passed.delete(i); }
         }
       }
     }
@@ -3125,7 +3112,7 @@ export class Body {
     for (const h of this.keeps) out.push(`int k${h.id} = 0;`);
     for (const [ b, s ] of this.c.mem) if (!isBot(s.av)) {
       const rep = argRep(s.av, !!s.nz), start = s.av.f & U ? ` = ${this.em.conv(this.em.constV(undefined), rep, s.av)}` : '';
-      out.push(this.wideMem(s) ? `f64 m${b.id}_v = 0; u64 m${b.id}_t = 0; PORF_IN_MEMORY(m${b.id}_v); PORF_IN_MEMORY(m${b.id}_t);` : `${CTYPE[rep]} m${b.id}${start}; PORF_IN_MEMORY(m${b.id});${this.tried.rooms.has(b) ? ` u64 m${b.id}_r = 0; PORF_IN_MEMORY(m${b.id}_r);` : ''}`);
+      out.push(this.wideMem(s) ? `jsval m${b.id} = JV_UNDEFINED; PORF_IN_MEMORY(m${b.id});` : `${CTYPE[rep]} m${b.id}${start}; PORF_IN_MEMORY(m${b.id});${this.tried.rooms.has(b) ? ` u64 m${b.id}_r = 0; PORF_IN_MEMORY(m${b.id}_r);` : ''}`);
     }
     for (let n = 0; n < this.tries; n++) out.push(`i32 tf${n};`);
     for (const [ i, rep ] of this.results ?? []) out.push(`${CTYPE[rep]} r${i.id};`);
@@ -3241,7 +3228,7 @@ export class Body {
   }
   needsNew() {
     const { sig, fn } = this.c;
-    return sig.constructs && fn.cls ? `if (UNLIKELY(tnewtarget.type == 0)) ${this.throwText('TypeError', `Class constructor ${fn.jsName} cannot be invoked without 'new'`)}\n` : '';
+    return sig.constructs && fn.cls ? `if (UNLIKELY(porf_jv_is(tnewtarget, 0))) ${this.throwText('TypeError', `Class constructor ${fn.jsName} cannot be invoked without 'new'`)}\n` : '';
   }
   writeSlow(fast, f) {
     this.begin(f);
@@ -3301,18 +3288,18 @@ export const unpacked = (code, av = null) => {
 const tidy = s => s.replace(/\b(?:porf_unpack|up_obj|up_num)\((?:porf_pack|pk_obj|pk_num)\((\w+)\)\)/g, '$1')
   .replace(/\b(ISSTR|ISNIL|ISOBJECT|ISTYPED|ISNUM|ISBOOL|ISFUNC|SLEN|UD|UDU|box_true)\((?:porf_pack|pk_obj|pk_num)\((\w+)\)\)/g, 'J$1($2)')
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) (BOOL_B\b|\(BOOL_B \| 1\))(?! \|)/g, (_, x, op, k) => `${op === '==' ? '' : '!'}porf_is_const(${x}, ${TYPES.boolean}, ${k === 'BOOL_B' ? 0 : 1}u)`)
-  .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) JV_UNDEFINED_BITS\b/g, `$1.type $2 ${TYPES.undefined}`)
+  .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) JV_UNDEFINED_BITS\b/g, `porf_jv_type($1) $2 ${TYPES.undefined}`)
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) NULL_B\b/g, (_, x, op) => `${op === '==' ? '' : '!'}JISNULL(${x})`)
-  .replace(/\((?:porf_pack|pk_obj|pk_num)\((\w+)\) >> 43\) == \(PROXY_B >> 43\)/g, `$1.type == ${TYPES.proxy}`)
+  .replace(/\((?:porf_pack|pk_obj|pk_num)\((\w+)\) >> 43\) == \(PROXY_B >> 43\)/g, `porf_jv_is($1, ${TYPES.proxy})`)
   // the other way around clang warns about the parentheses around it
-  .replace(/\((?:porf_pack|pk_obj|pk_num)\((\w+)\) >> 43\) == \((0x[0-9a-f]+)ull >> 43\)/g, (_, x, bits) => `${Number(BigInt(bits) >> 43n & 0xFFn)} == ${x}.type`)
+  .replace(/\((?:porf_pack|pk_obj|pk_num)\((\w+)\) >> 43\) == \((0x[0-9a-f]+)ull >> 43\)/g, (_, x, bits) => `${Number(BigInt(bits) >> 43n & 0xFFn)} == porf_jv_type(${x})`)
   .replace(/\bISBUFFER\((?:porf_pack|pk_obj|pk_num)\((\w+)\)\)/g, 'ISBUFFER_J($1)')
-  .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) TDZ_B\b/g, `$1.type $2 ${TYPES.__porffor_closureenv}`)
-  .replace(/\(u32\)(?:porf_pack|pk_obj|pk_num)\((\w+)\)/g, '(u32)$1.val');
+  .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) TDZ_B\b/g, `porf_jv_type($1) $2 ${TYPES.__porffor_closureenv}`)
+  .replace(/\(u32\)(?:porf_pack|pk_obj|pk_num)\((\w+)\)/g, 'porf_jv_ptr($1)');
 // of C's types
 const WORDS = { __proto__: null, int: 'i32', u32: 'ref', u64: 'box', i64: 'i64', double: 'f64' };
-const bits = ({ rep, code }) => rep === 'f64' ? `BD(${code})` : rep === 'i64' || rep === 'box' || rep === 'ti' || rep === 'big' || isWord(rep) ? `(u64)(${code})` : `(u64)(u32)(${code})`;
-const unbits = (rep, code) => rep === 'f64' ? `DB(${code})` : rep === 'box' || rep === 'ti' ? code : `(${CTYPE[rep]})${code}`;
+const bits = ({ rep, code }) => rep === 'f64' ? `BD(${code})` : rep === 'jv' ? `porf_pack(${code})` : rep === 'i64' || rep === 'box' || rep === 'ti' || rep === 'big' || isWord(rep) ? `(u64)(${code})` : `(u64)(u32)(${code})`;
+const unbits = (rep, code) => rep === 'f64' ? `DB(${code})` : rep === 'jv' ? `porf_unpack(${code})` : rep === 'box' || rep === 'ti' ? code : `(${CTYPE[rep]})${code}`;
 
 fallback(Body, Emitter);
 json(Body, Emitter);
@@ -3329,3 +3316,4 @@ carry(Body.prototype);
 early(Body.prototype);
 narrow(Emitter);
 words(Body.prototype, Emitter.prototype);
+numbers(Body.prototype);
