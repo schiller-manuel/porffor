@@ -9,6 +9,7 @@ const NO_OBJS = [];
 const MAX_CLASSES = 48;
 const MAX_FUNCTIONS = 100;
 const MAX_MIXED = 40;
+export const MAX_TEXTS = 32;
 export const hooks = { lost: null, room: null };
 
 export class AV {
@@ -178,7 +179,7 @@ export const join = (a, b) => {
       else {
         const all = new Set(a.s);
         for (const x of b.s) all.add(x);
-        s = all.size === a.s.length ? a.s : all.size > 32 ? null : [ ...all ].sort();
+        s = all.size === a.s.length ? a.s : all.size > MAX_TEXTS ? null : [ ...all ].sort();
       }
     }
   } else s = a.f & S ? a.s : b.s;
@@ -455,6 +456,7 @@ export const refine = (how, a, b) => {
         if (a.lo === c.v) return new AV(a.f, a.lo + 1, a.hi, a.s, a.o, a.inst);
         if (a.hi === c.v) return new AV(a.f, a.lo, a.hi - 1, a.s, a.o, a.inst);
       }
+      if (c && typeof c.v === 'string' && a.f & S && a.s?.includes(c.v)) return a.s.length === 1 ? without(a, S) : new AV(a.f, a.lo, a.hi, a.s.filter(x => x !== c.v), a.o, a.inst);
       return a;
     }
     case '<': case '<=': case '>': case '>=': case '!<': case '!<=': case '!>': case '!>=': {

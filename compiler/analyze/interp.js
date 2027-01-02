@@ -150,10 +150,16 @@ export class Interp {
     o.elems = elems;
     return o;
   }
-  closure(node, env) {
+  closure(node, env, name) {
     const f = this.obj('function', this.realm.FunctionPrototype, node);
     f.fn = node._f;
     f.env = env;
+    if (typeof name === 'string') {
+      f.fn.called ??= name;
+      f.fn.name ||= name;
+      // the same code makes functions with different names under computed keys
+      if (f.fn.called !== name) f.props.set('name', { v: name, e: false, ro: true });
+    }
     if (f.fn.constructs) {
       const proto = this.obj('object', this.realm.ObjectPrototype, node);
       proto.protoOf = f;
@@ -569,14 +575,13 @@ export class Interp {
   klass(node, env, frame, name) {
     if (node._decorate || node._hidden?.length || node.decorators?.length) stop('decorators');
     const e = this.enter(node._scope, env), set = (b, v) => { const c = e.cells.get(b); c.value = v; c.tdz = false; };
-    if (name && !node.id) node._ctor._f.name ||= nameOf(name);
     let sup;
     if (node.superClass) {
       sup = this.expr(node.superClass, e, frame);
       if (sup === null) stop('extends null');
       if (!(sup instanceof HObj) || sup.kind !== 'function' || sup.fn && !sup.fn.constructs) this.throwError('TypeError', 'Class extends value is not a constructor or null');
     }
-    const self = this.closure(node._ctor, e), { v: proto } = self.props.get('prototype');
+    const self = this.closure(node._ctor, e, node.id ? undefined : name && nameOf(name)), { v: proto } = self.props.get('prototype');
     self.props.set('prototype', { v: proto, e: false, ro: true, fixed: true });
     if (sup) {
       self.proto = sup;
@@ -601,8 +606,7 @@ export class Interp {
         continue;
       }
       const k = x.computed ? keyFor(x) : keyOf(x);
-      x.value._f.name ||= named(x._priv ? '#' + x.key.name : k);
-      this.method(x.static ? self : proto, k, x.kind, this.closure(x.value, e));
+      this.method(x.static ? self : proto, k, x.kind, this.closure(x.value, e, named(x._priv ? '#' + x.key.name : k)));
     }
     if (node._inner) set(node._inner, self);
     if (node._fields) set(node._fieldsBinding, this.closure(node._fields, e));
@@ -981,8 +985,7 @@ export class Interp {
       case 'ChainExpression':
         try { return this.expr(node.expression, env, frame); } catch (e) { if (e !== MISSING) throw e; return undefined; }
       case 'FunctionExpression': case 'ArrowFunctionExpression':
-        if (name && !node.id) node._f.name ||= nameOf(name);
-        return this.closure(node, env);
+        return this.closure(node, env, node.id ? undefined : name && nameOf(name));
       case 'ArrayExpression': {
         const out = [];
         for (const x of node.elements) if (!x) out.push(HOLE); else if (x.type === 'SpreadElement') out.push(...this.iterate(this.expr(x.argument, env, frame))); else out.push(this.expr(x, env, frame));

@@ -288,10 +288,11 @@ export default (fn, body, rootScope) => {
     return emit('closure', [ env() ], node._f);
   };
   const FNS = new Set([ 'FunctionExpression', 'ArrowFunctionExpression', 'ClassExpression' ]);
-  const named = (node, k) => {
-    const v = expr(node);
-    return FNS.has(node.type) && !node.id ? rt('setname', [ v, k ]) : v;
+  const titled = (v, fn, k, kind) => {
+    fn.titled = true;
+    return rt('setname', [ v, k ], { prefix: kind === 'get' || kind === 'set' ? kind + ' ' : '' });
   };
+  const named = (node, k) => !FNS.has(node.type) || node.id ? expr(node) : node.type === 'ClassExpression' ? klass(node, null, k) : titled(expr(node), node._f, k);
 
   const skip = node => { while (TRANSPARENT.has(node.type)) node = node.expression; return node; };
 
@@ -459,13 +460,14 @@ export default (fn, body, rootScope) => {
     return { over: !own, args: [ expr(list[n].argument), ...lead ] };
   };
 
-  const klass = (node, name) => {
+  const klass = (node, name, title = null) => {
     const s = node._scope;
     if (name && !node.id) node._ctor._f.name ||= name;
     const entered = enterScope(s);
     tdz(s);
     const sup = node.superClass ? expr(node.superClass) : null;
-    const self = emit('class', sup ? [ emit('closure', [ env() ], node._ctor._f), sup ] : [ emit('closure', [ env() ], node._ctor._f) ], node);
+    let self = emit('class', sup ? [ emit('closure', [ env() ], node._ctor._f), sup ] : [ emit('closure', [ env() ], node._ctor._f) ], node);
+    if (title) self = titled(self, node._ctor._f, title);
     const proto = emit('protoof', [ self ]);
     writeBinding(node._self, self);
     writeBinding(node._home, proto);
@@ -490,7 +492,8 @@ export default (fn, body, rootScope) => {
       }
       const o = x.static ? self : proto;
       if (x.computed) {
-        rt('defmethod', [ o, keyFor(x), func(x.value) ], { kind: x.kind });
+        const k = keyFor(x);
+        rt('defmethod', [ o, k, titled(func(x.value), x.value._f, k, x.kind) ], { kind: x.kind });
       } else {
         const key = keyOf(x);
         emit('defmethod', [ o, func(x.value, accessorName(x.kind, x._priv ? '#' + x.key.name : key)) ], { key, kind: x.kind, e: false });
@@ -686,7 +689,7 @@ export default (fn, body, rootScope) => {
           if (p.computed) {
             const k = rt('tokey', [ expr(p.key) ]);
             if (p.kind === 'init') rt('defelem', [ o, k, named(p.value, k) ]);
-              else rt('defmethod', [ o, k, func(p.value) ], { kind: p.kind, e: true });
+              else rt('defmethod', [ o, k, titled(func(p.value), p.value._f, k, p.kind) ], { kind: p.kind, e: true });
             continue;
           }
           const key = keyOf(p);

@@ -1511,7 +1511,7 @@ export class Body {
     if (layout.isConst(av)) return this.constSource(av);
     if (key === 'name' && cls.kind === 'func' && !a.field(cls, key).exists && !a.wild(cls, key)) return this.constSource(constAV(cls.fn.jsName));
     if (key === a.SPECIES && a.givesSelf(cls)) return { text: 'self', v: { av: objOf(cls), rep: 'ref', code: obj } };
-    if (key === 'name' && cls.kind === 'func' || cls.kind === 'array' && a.field(cls, key).exists || a.inExtra(cls, key) || !a.field(cls, key).exists && a.wild(cls, key))
+    if (cls.kind === 'array' && a.field(cls, key).exists || a.inExtra(cls, key) || !a.field(cls, key).exists && a.wild(cls, key))
       return { text: 'more', v: { av, rep: 'box', code: `${em.typedGet({ o: [ cls ] })}(TYPED_B | ${obj}, ${em.str(key)})`, effect: true } };
     if (isSymbolName(key)) for (let p = cls; p && !a.field(p, key).exists; p = p.proto)
       if (p.realm && p.single && (!p.single.ownSymbols || p.single.ownSymbols.has(key))) return { text: 'r' + p.id + key, v: { av, rep: 'box', code: `\x01Q${em.realmRef(p.single, key)}\x01` } };

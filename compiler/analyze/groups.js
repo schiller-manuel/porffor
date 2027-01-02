@@ -62,7 +62,7 @@ OTHERS['Array.prototype.*'] = (a, c, i, t, args) => {
     } else if (known(x)) {
       a.setAny(x, join(held(a, c, i, objOf(x)), given), LENGTH);
       a.setProp(c, i, objOf(x), 'length', LENGTH);
-      (x.deleted ??= new Set()).add(NUMBERS);
+      a.removed(x, NUMBERS);
       for (const y of x.digits ?? []) if (y.exists) a.maybeGone(y);
     } else if (!x.realm) a.escape(given);
   }

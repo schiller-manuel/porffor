@@ -158,6 +158,7 @@ export default (Body, Emitter, typeOfAV) => {
         return this.getNamed(o, k, null, av);
       }
       if (this.em.main || isNumber(k)) return this.lib('__Porffor_get_at', [ o, k ], av);
+      for (const x of k.av.s ?? []) this.asked(x, o, t);
       this.link.include('__Porffor_get_at');
       return this.result(piece(C.jsval, `porf_key_get(${this.boxed(o)}, ${this.boxed(k)})`), av);
     }
