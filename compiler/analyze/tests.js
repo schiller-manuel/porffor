@@ -1,6 +1,6 @@
 // what functions that only look at what they are given tell about it: isObject(x), isString(x), Array.isArray(x)
 import { Instr } from './build.js';
-import { Clone, Slot } from './index.js';
+import { Clone, isTyped, Slot } from './index.js';
 import { constOf, constAV, join, mayFalse, mayTrue, refine, symbolName, withFlags, ANY as ANYTHING, BIG, BOOLEAN, BOT, F, N, NIL, NUM, NZ, O, objOf, S, SYM, T, U, UNDEF } from './value.js';
 
 const isFunc = x => x?.type === 'FunctionDeclaration' || x?.type === 'FunctionExpression' || x?.type === 'ArrowFunctionExpression';
@@ -190,19 +190,23 @@ const field = (a, v, key) => {
 };
 
 const running = new Set();
+// sees each instruction gone through, nothing for what isn't known
+let watch = null;
+const lost = () => { watch?.(); return ANYTHING; };
 // what a function without loops gives for these arguments, apart from what else it does
 const outcome = (a, x, thisv, args, depth) => {
   if (x.bound && !x.leaked && x.bound.f && !x.bound.takes) {
     a.asking(x);
     const f = a.read(x.bound.f), self = a.read(x.bound.self), all = [ ...x.bound.args.map(s => a.read(s)), ...args ];
-    return f.f & O ? ANYTHING : f.o.reduce((r, y) => join(r, outcome(a, y, self, all, depth + 1)), BOT);
+    return f.f & O ? lost() : f.o.reduce((r, y) => join(r, outcome(a, y, self, all, depth + 1)), BOT);
   }
   if (x.kind === 'native' && x.native === 'Array.isArray' && args[0]) {
     const v = args[0], yes = v.o.some(o => o.kind === 'array'), no = v.f || v.o.some(o => o.kind !== 'array');
+    if (v.f & O || v.o.some(o => !isTyped(o))) lost();
     return v.f & O || v.o.some(o => !/^(array|object|func|regexp|error)$/.test(o.kind)) || yes && no ? BOOLEAN : constAV(yes);
   }
   const c = x.kind === 'func' && depth < MOST ? trial(a, x.fn) : null;
-  if (!c || running.has(c) || running.size > MOST || (steps += c.vals.length) > 5000) return ANYTHING;
+  if (!c || running.has(c) || running.size > MOST || (steps += c.vals.length) > 5000) return lost();
   running.add(c);
   try { return run(a, x, c, thisv, args, depth); } finally { running.delete(c); }
 };
@@ -227,18 +231,20 @@ const run = (a, x, c, thisv, args, depth) => {
       case 'jmp': go(b, b.succs[0]); continue;
       case 'br': if (mayTrue(val(0))) go(b, b.succs[0]); if (mayFalse(val(0))) go(b, b.succs[1]); continue;
       case 'ret': r = join(r, val(0)); continue;
-      case 'throw': continue;
+      case 'throw': lost(); continue;
       case 'getprop': v = field(a, val(0), i.x); break;
       case 'getelem': { const k = val(1), key = k.sym ? symbolName(k.sym) : k.f === S && k.s?.length === 1 ? k.s[0] : null; if (key !== null) v = field(a, val(0), key); break; }
       case 'call': case 'callm': {
         const f = i.op === 'call' ? val(0) : typeof i.x.key === 'string' ? field(a, val(0), i.x.key) : ANYTHING;
+        if (f.f) lost();
         if (f.f & O) break;
         const given = i.a.slice(i.op === 'call' ? 2 : 1).map(y => c.vals[y.id]);
         v = f.o.reduce((r, y) => join(r, outcome(a, y, i.op === 'call' ? val(1) : val(0), given, depth + 1)), BOT);
       }
     }
-    if (v === undefined || v === null) return ANYTHING;
+    if (v === undefined || v === null) return lost();
     c.vals[i.id] = v;
+    watch?.(c, i);
   }
   return r;
 };
@@ -305,4 +311,12 @@ export const outcomes = (a, f, thisv) => {
   let r = BOT;
   for (const x of f.o) for (const o of thisv.o) r = join(r, answer(a, x, 'this', objOf(o, o.single)));
   return r.f & O ? null : r;
+};
+
+// goes through all that calling these with such arguments does
+export const watched = (a, f, thisv, args, seen) => {
+  if (f.f || !f.o.length) return seen();
+  watch = seen;
+  steps = 0;
+  try { quietly(a, () => f.o.forEach(x => outcome(a, x, thisv, args, 0))); } finally { watch = null; }
 };

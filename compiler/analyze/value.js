@@ -395,6 +395,13 @@ export const bigArith = (op, a, b) => {
 // null for either
 // functions of the language that were found under a name only known at runtime
 const mayBe = (x, v) => x.kind === 'native' && v.o.some(y => y.kind === 'native' && (x.some || y.some));
+// the objects that can be in a and in b. An unknown one can only be one that others know as well
+const common = (a, b) => {
+  if (b.f & O) return a.o;
+  if (a.f & O) return b.o.filter(x => !unseen(x) || a.o.includes(x));
+  const some = v => v.o.some(x => x.some), r = a.o.filter(x => b.o.includes(x) || x.kind === 'native' && some(b));
+  return joinObjs(r.length === a.o.length ? a.o : r, some(a) ? b.o.filter(x => x.kind === 'native' && !x.some) : NO_OBJS);
+};
 export const compare = (op, a, b) => {
   const ca = constOf(a), cb = constOf(b);
   if (ca && cb) return fold(op, ca.v, cb.v);
@@ -415,6 +422,7 @@ export const compare = (op, a, b) => {
   return r === true && (x.f | y.f) & NAN ? null : r;
 };
 const equal = (loose, a, b) => {
+  if (a.sym && b.sym) return a.sym === b.sym;
   const f = a.f | b.f;
   if (f & (O | BIG | SYM)) {
     if (loose) return null;
@@ -469,25 +477,30 @@ export const refine = (how, a, b) => {
     case '===': case '==': {
       const loose = how === '==';
       if ((b.f & ~NIL) === 0 && !b.o.length) return withFlags(a, loose ? NIL : b.f, NO_OBJS);
+      if (a.sym && b.sym) return a.sym === b.sym ? a : BOT;
       if (loose) return a;
-      const objs = b.f & O ? a.o : a.o.filter(x => b.o.includes(x) || mayBe(x, b));
-      let keep = b.f & NUM ? b.f | NUM | NZ : b.f;
-      if (b.o.length) keep |= O;
-      if (!(b.f & NAN)) keep &= ~NAN;
-      let r = withFlags(a, keep & ~NAN, objs.length === a.o.length ? a.o : objs);
+      if (b.sym) return a.f & SYM ? b : BOT;
+      let r = withFlags(a, (b.f & NUM ? b.f | NUM | NZ : b.f) & ~NAN, common(a, b));
       if (r.f & (I | D) && !(b.f & (I | D))) r = without(r, I | D | NZ);
       if (r.f & (I | D)) {
         const lo = Math.max(r.lo, b.lo), hi = Math.min(r.hi, b.hi);
         r = lo > hi ? without(r, I | D | NZ) : new AV(r.f, lo, hi, r.s, r.o, r.inst);
       }
       if (r.f & BIG && !((r.f | b.f) & (I | D)) && typeof b.lo === 'bigint') r = constOf(withFlags(r, BIG, NO_OBJS)) && r.lo !== b.lo ? without(r, BIG) : new AV(r.f, b.lo, b.hi, r.s, r.o, r.inst);
-      if (r.f & S && b.s) r = new AV(r.f, r.lo, r.hi, r.s ? r.s.filter(x => b.s.includes(x)) : b.s, r.o, r.inst);
-      if (r.o.length === 1 && b.inst) r = new AV(r.f, r.lo, r.hi, r.s, r.o, b.inst);
+      if (r.f & S && b.s) {
+        const s = r.s ? r.s.filter(x => b.s.includes(x)) : b.s;
+        r = s.length ? new AV(r.f, r.lo, r.hi, s, r.o, r.inst) : without(r, S);
+      }
+      if (r.o.length === 1) {
+        const inst = b.inst ?? (r.o[0] === a.o[0] ? a.inst : null);
+        if (inst !== r.inst) r = new AV(r.f, r.lo, r.hi, r.s, r.o, inst);
+      }
       return r;
     }
     case '!==': case '!=': {
       if ((b.f & ~NIL) === 0 && !b.o.length) return without(a, how === '!=' ? NIL : b.f === U || b.f === N ? b.f : 0);
       if (how === '!==' && !b.o.length && (b.f === T || b.f === F)) return without(a, b.f);
+      if (a.sym && a.sym === b.sym) return BOT;
       const c = constOf(b);
       if (c && typeof c.v === 'number' && a.f & I && !(a.f & D) && a.lo < a.hi) {
         if (a.lo === c.v) return new AV(a.f, a.lo + 1, a.hi, a.s, a.o, a.inst);

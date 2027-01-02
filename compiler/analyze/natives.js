@@ -547,7 +547,11 @@ export const written = (a, c, i, v, by) => {
     return !(t.f & O) && t.o.every(x => !callable(x) || x.kind === 'native' && (/^to(JSON|ISO)/.test(k) ? x.native === 'Date.prototype.' + k : !x.some));
   });
   const one = y => {
-    if (y.realm && !silent(a, y) && (!by || !callable(y))) bail();
+    if (y.realm && !silent(a, y) && (!by || !callable(y))) {
+      if (by || callable(y) || y.leaked || !plainly(y)) bail();
+      look(a.anyProp(y, null, true));
+      return false;
+    }
     if (!y.realm && a.now && !a.frozen) for (const k of [ 'enumerated', 'askers' ]) (y[k] ??= new Set()).add(a.now);
     if (callable(y)) {
       if (silent(a, y)) return true;

@@ -1,0 +1,41 @@
+// arrays written at numbers that are no indexes, and asked for them
+const later = process.argv.length > 100;
+const check = (actual, expected, what) => { if (actual !== expected) throw new Error(`${what}: ${actual}, not ${expected}`); };
+const far = later ? 0 : 4294967296;
+let at = far;
+const put = (list, v) => { list[at++] = v; };
+const list = [ 1, 2 ];
+for (let i = 0; i < 6; i++) put(list, i);
+let sum = 0;
+for (let k = far; k < far + 6; k++) sum = sum * 10 + list[k];
+check(`${list.length} ${sum} ${list[1]}`, '2 12345 2', 'behind the last index');
+check(Object.keys(list).join(), '0,1,4294967296,4294967297,4294967298,4294967299,4294967300,4294967301', 'their names');
+check(`${far + 1 in list} ${far + 6 in list} ${far - 1 in list}`, 'true false false', 'asked for');
+
+const edge = [ 1, 2, 3 ], last = later ? 0 : 4294967295;
+edge[last] = 'edge';
+check(`${edge.length} ${edge[last]} ${last in edge} ${Object.keys(edge)}`, '3 edge true 0,1,2,4294967295', 'the first that is none');
+const below = [ 1, 2, 3 ];
+let down = later ? 9 : 2;
+while (down >= -2) below[down--] = down;
+check(`${below} ${below.length} ${Object.keys(below)} ${-1 in below} ${-3 in below}`, '-1,0,1 3 0,1,2,-1,-2 true false', 'below the first');
+const between = [ 1, 2, 3 ];
+for (let i = later ? 5 : 0; i < 2; i += 0.5) between[i] = i;
+check(`${between} ${Object.keys(between)} ${0.5 in between} ${2.5 in between}`, '0,1,3 0,1,2,0.5,1.5 true false', 'between two');
+
+const has = (list, i) => i in list;
+const filled = n => { const a = []; for (let i = 0; i < n; i++) a[i] = i; return a; };
+const down1 = n => { const a = Array(n); while (n--) a[n] = { n }; return a; };
+const three = filled(later ? 9 : 3), four = down1(later ? 9 : 4);
+check([ 0, 2, 3, 4, 100 ].map(i => `${has(three, i)} ${i in four}`).join(), 'true true,true true,false true,false false,false false', 'in');
+delete four[1];
+check([ 0, 1, 2 ].map(i => i in four).join(), 'true,false,true', 'after a delete');
+four.sort((a, b) => b.n - a.n);
+check(four.map(x => x.n).join() + ' ' + four.length + ' ' + (3 in four), '3,2,0, 4 false', 'sorted');
+const odd = down1(later ? 9 : 3);
+odd.name = 'odd';
+check(`${'name' in odd} ${2 in odd} ${3 in odd} ${Object.keys(odd)}`, 'true true false 0,1,2,name', 'with a name');
+Array.prototype[7] = 'seven';
+check(`${has(three, 7)} ${has(three, 6)} ${7 in four} ${three[7]}`, 'true false true seven', 'in the prototype');
+delete Array.prototype[7];
+check(`${has(three, 7)} ${three[7]}`, 'false undefined', 'no longer');

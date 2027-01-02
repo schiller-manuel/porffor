@@ -551,8 +551,18 @@ static inline __attribute__((always_inline)) double box_num(u64 x) { return LIKE
 static inline __attribute__((always_inline)) int box_true(u64 x) { return ISTYPED(x) || porf_truthy(porf_unpack(x)); }
 static NOINLINE int box_seq_slow(u64 a, u64 b) { return porf_strict_eq(porf_unpack(a), porf_unpack(b)); }
 static NOINLINE int jv_seq_slow(jsval a, jsval b) { return porf_strict_eq(a, b); }
-static inline __attribute__((always_inline)) int jv_seq(jsval a, jsval b) { return a.type == b.type${used.has(TYPES.bigint) ? ` && a.type != ${TYPES.bigint}` : ''} && (a.val == b.val || porf_jv_is_num(a)) ? a.val == b.val : jv_seq_slow(a, b); }
-static inline __attribute__((always_inline)) int box_seq(u64 a, u64 b) { return a == b ? a != 0x7FF8000000000000ull : ISTYPED(a) ? 0 : box_seq_slow(a, b); }
+// only texts and BigInts can be equal without being the same
+static inline __attribute__((always_inline)) int jv_seq(jsval a, jsval b) {
+  if (a.type == b.type && (a.val == b.val || !a.type)${used.has(TYPES.bigint) ? ` && a.type != ${TYPES.bigint}` : ''}) return 1;
+  return ${used.has(TYPES.bigint) ? `a.type == ${TYPES.bigint} || ` : ''}(JISSTR(a) && JISSTR(b)) ? jv_seq_slow(a, b) : 0;
+}
+static inline __attribute__((always_inline)) int jv_same(jsval a, jsval b) { return a.type == b.type && (a.val == b.val || !a.type); }
+static inline __attribute__((always_inline)) int box_seq(u64 a, u64 b) {
+  if (a == b) return a != 0x7FF8000000000000ull;
+  // there are several zeros
+  if (a >= (JV_PATTERN | ${TYPES.symbol}ull << 43) ? !(ISSTR(a) && ISSTR(b)) : a < JV_PATTERN && a << 1) return 0;
+  return box_seq_slow(a, b);
+}
 static NOINLINE int box_eq(u64 a, u64 b) {
   if (ISTYPED(a) || ISTYPED(b)) return a == b;
   if (ISNIL(a) || ISNIL(b)) return ISNIL(a) && ISNIL(b);
