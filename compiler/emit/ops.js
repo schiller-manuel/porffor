@@ -20,6 +20,9 @@ const strict = new AV(S | SYM);
 // patterns and defaults can throw before the first next
 export const bindsFirst = fn => fn.generator && fn.node.params.some(p => p.type !== 'Identifier' && !(p.type === 'RestElement' && p.argument.type === 'Identifier'));
 
+// states of generators kept inside each other, more could need too much of the stack
+const MOST = 64;
+
 export default B => {
   B.variableOf = function (ctype, name) {
     (this.moreVars ??= new Map()).set(name, ctype);
@@ -371,7 +374,7 @@ export default B => {
   const count = (b, kind, type) => kind === 0 ? `LEN((u32)${b})` : kind < 3 ? `SLEN(${b})` : type in ELEMENTS ? `(BUFLEN((u32)${b}) > 0 ? BUFLEN((u32)${b}) : 0)` : `(PORF_ARR_LEN(*(u32*)(MEM + (u32)${b})) - *(i32*)(MEM + (u32)${b} + 16))`;
   B.countOf = function (v, how) {
     if (v.av.f === ARGS) return this.c.argcs ? 'targc' : String(this.c.list.length);
-    if (v.av.o.some(x => isTyped(x) && x.kind !== 'array')) return '0';
+    if (v.i && this.placed(v.i) || v.av.o.some(x => isTyped(x) && x.kind !== 'array')) return '0';
     const k = kinds(v.av, how), only = sole(k), b = only ? this.em.conv(v, 'box') : this.temp('u64', this.em.conv(v, 'box')), list = tests(this.em, b, k).map(([ t, n ]) => [ t, count(b, n, k.own[n - 4]) ]);
     return only ? list[0][1] : `(${list.map(([ t, n ]) => `${t} ? ${n} : `).join('')}0)`;
   };
@@ -854,23 +857,42 @@ export default B => {
   B.place = function (i) {
     const made = !/^call/.test(i.op), u = made ? i : i.uses[0], from = made && goesOver(i);
     const to = made && !isBot(this.av(from)) ? this.a.opens(this.v, i, this.av(from)) : null, av = made ? to?.av : this.av(i), g = av && av.o[0];
-    if (!av || !made && (u.b !== i.b || u.op !== 'yieldstar' && (u.op !== 'rt' || u.x.name !== 'getiter' && (u.x.name !== 'pushall' || u.a[1] !== i)))) return null;
+    if (!av || !made && (u.b !== i.b || goesOver(u) !== i && !this.a.takesAll(this.v, u))) return null;
     if (av.f || av.o.length !== 1 || !g.sent || g.leaked || g.loose) return null;
     // others can return one made before
     const makes = f => !(f.f & ~NIL) && f.o.every(x => x.kind === 'func' && x.fn.generator), o = made ? withFlags(this.av(from), 0, to.own) : this.av(i.a[0]);
     if (made || i.op === 'callm' ? o.f & O || !this.a.methods(this.v, o, made ? this.a.ITERATOR : i.x.key).every(([ , f ]) => makes(f)) : !makes(o)) return null;
-    const { c } = this, lasts = u.op === 'yieldstar' || c.ssa.instrs.some(x => /^(yield|yieldstar|await)$/.test(x.op) && this.v.reach[x.b.id] && this.liveAt(x, true).some(y => y === u || y === i));
-    if (lasts && !c.steps) return null;
+    const { c } = this, later = this.neededLater(), early = !made && later.has(i), whole = u.op === 'yieldstar' && !early, lasts = whole || early || later.has(u);
+    // what next() gets is for the innermost one
+    if (u.op === 'yieldstar' && !c.steps && (c.fn.async || this.a.result(c).o.some(x => x.sent.av.f & ~U || x.sent.av.o.length))) return null;
     const steps = this.em.stepper(g.owner);
     if (!steps) return null;
-    const { sig } = steps, type = `struct S${steps.id}`, name = lasts ? `tF->G${i.id}` : `G${i.id}`;
+    // its state is part of this one's, unless this one's is part of it
+    const inside = lasts && !!c.steps && steps.order < (c.order ?? Infinity) && steps.states < MOST;
+    const type = `struct S${steps.id}`, name = `${inside ? 'tF->' : ''}${whole ? inside ? 'gi.' : 'go.' : ''}G${i.id}`;
     const read = (s, n, rep) => ({ av: s.av, rep, code: isBot(s.av) ? '0' : this.layout.isConst(s.av) ? this.em.literal(s.av, rep) : `${name}.${n}` });
-    return { steps, name, type, lasts, step: `${sig.call}(&${name})`, value: read(g.gives, 'value', valueRep(g.gives.av, !!g.gives.nz)), result: read(steps.ret, 'ret', slotRep(steps.ret.av, !!steps.ret.nz)) };
+    return {
+      steps, name, type, whole, inside, kept: lasts && c.steps && !inside && (whole ? 'gk' : `gk${i.id}`), get step() { return `${steps.sig.call}(&${name})`; },
+      value: read(g.gives, 'value', valueRep(g.gives.av, !!g.gives.nz)), result: read(steps.ret, 'ret', slotRep(steps.ret.av, !!steps.ret.nz))
+    };
   };
-  B.begins = function ({ steps, name, type, lasts, step }, list) {
-    if (!lasts) this.variableOf(type, name);
-    this.line(`${list.map((x, n) => `${name}.${steps.sig.params[n].code} = ${x}; `).join('')}${name}.at = 0;`);
+  B.begins = function ({ steps, name, type, whole, inside, kept, step }, list) {
+    if (!inside && !whole) this.variableOf(type, name);
+    this.line(`${list.map((x, n) => `${name}.${steps.sig.params[n].code} = ${x}; `).join('')}${name}.at = 0;${kept ? ` ${this.variableOf('u32', kept)} = 0;` : ''}`);
     if (bindsFirst(steps.fn)) this.line(`(void)${step};`);
+  };
+  // the values used after something else ran
+  B.neededLater = function () {
+    return this.laters ??= new Set(this.c.ssa.instrs.filter(x => /^(genstart|yield|yieldstar|await)$/.test(x.op) && this.v.reach[x.b.id]).flatMap(x => this.liveAt(x, true)));
+  };
+  // those needed after i
+  B.goingOn = function (i) {
+    return [ ...i.op === 'yieldstar' ? [ i ] : [], ...this.liveAt(i, true) ].map(x => /^call/.test(x.op) ? this.placed(x) : x === i || x.op === 'rt' && x.x.name === 'getiter' ? this.placed(x.a[0]) ?? this.placed(x) : null).filter(Boolean);
+  };
+  // only one of what yield* goes over is there at a time
+  B.unionOf = function (inside) {
+    const l = [ ...this.places ?? [] ].filter(([ , p ]) => p?.whole && p.inside === inside);
+    return l.length ? `union { ${l.map(([ i, p ]) => `${p.type} G${i.id};`).join(' ')} }` : null;
   };
   B.pause = function (i) {
     const k = (this.points ??= []).length + 1, keep = this.keepAt(i), live = this.liveAt(i, true);
@@ -879,9 +901,14 @@ export default B => {
       if (x.op === 'rt' && x.x.name === 'getiter' && !this.placed(x.a[0]) && !this.placed(x)) for (const [ n, t ] of this.moreVars ?? []) if (/^i[a-z](\d+)/.exec(n)?.[1] === String(x.id)) keep.push([ n, t ]);
     }
     for (const x of this.grownOf(live)) if (this.measured(x)) keep.push([ `g${x.id}`, 'u64' ]);
+    const apart = this.goingOn(i).filter(p => p.kept);
+    for (const { name, kept } of apart) {
+      this.line(`${kept} = ${this.em.keepFrame()}(${kept}, &${name}, sizeof(${name}));`);
+      keep.push([ kept, 'u32' ]);
+    }
     this.points.push({ k, keep });
     this.line(`${keep.map(([ n ]) => `tF->${n} = ${n}; `).join('')}tF->at = ${k}; return 0;`);
-    this.line(`Lr${k}:; ${keep.map(([ n ]) => `${n} = tF->${n};`).join(' ')}`);
+    this.line(`Lr${k}:; ${keep.map(([ n ]) => `${n} = tF->${n};`).join(' ')}${apart.map(({ name, type, kept }) => ` ${name} = *(const ${type}*)(MEM + ${kept});`).join('')}`);
   };
   B.stepping = function () {
     const { points, c } = this, { gives } = c.steps, members = new Map([ [ 'at', 'i32' ] ]);
@@ -889,7 +916,10 @@ export default B => {
     if (c.sig.ret) members.set('ret', CTYPE[c.sig.ret]);
     for (const p of c.sig.params) members.set(p.code, written(p.type));
     for (const p of points) for (const [ n, t ] of p.keep) members.set(n, t);
-    for (const [ i, p ] of this.places ?? []) if (p?.lasts) members.set(`G${i.id}`, p.type);
+    for (const [ i, p ] of this.places ?? []) if (p?.inside && !p.whole) members.set(`G${i.id}`, p.type);
+    const inner = this.unionOf(true), outer = this.unionOf(false);
+    if (inner) members.set('gi', inner);
+    if (outer) this.variableOf(outer, 'go');
     this.em.extra.push({ text: `struct S${c.id} { ${[ ...members ].map(([ n, t ]) => `${t} ${n};`).join(' ')} };` });
     return `struct S${c.id} *const tF = tat; ${c.sig.params.map(p => `const ${written(p.type)} ${p.code} = tF->${p.code}; `).join('')}\nswitch (tF->at) { case 0: goto Lb0; ${points.map(p => `case ${p.k}: goto Lr${p.k}; `).join('')}case -1: return 1; default: __builtin_unreachable(); }`;
   };
@@ -906,10 +936,10 @@ export default B => {
     return vars;
   };
   B.leave = function (i, code, { awaiting = false, delegate = 0 } = {}) {
-    const k = (this.points ??= []).length + 1;
-    this.points.push({ k, tries: this.triesAt(i), keep: this.keepAt(i) });
+    const k = (this.points ??= []).length + 1, inner = this.goingOn(i);
+    this.points.push({ k, tries: this.triesAt(i), keep: this.keepAt(i), inner });
     const outer = this.triesAt(i)[0];
-    this.line(`porf_fr->channel = porf_unpack(${code});${awaiting ? ' porf_fr->awaiting = 1;' : ''} porf_fr->resume = ${k};${outer === undefined ? '' : ` porf_try_depth = tf${outer};`} goto L_save;`);
+    this.line(`porf_fr->channel = porf_unpack(${code});${awaiting ? ' porf_fr->awaiting = 1;' : ''} porf_fr->resume = ${k};${outer === undefined ? '' : ` porf_try_depth = tf${outer};`}${inner.map(({ name }) => ` tF->${name} = ${name};`).join('')} goto L_save;`);
     this.line(`Lr${k}:;`);
     const t = this.variableOf('jsval', 'got');
     this.line(`${t} = porf_coro_received(porf_fr, ${delegate});`);
@@ -919,12 +949,14 @@ export default B => {
   B.triesAt = function (i) { return tries(this.c.ssa).get(i).map(x => x.n); };
   B.retry = inside => inside.map(n => `tf${n} = porf_try_depth++; if (porf_try_save(porf_try_ensure()[tf${n}])) goto Lh${n};`).join(' ');
   B.suspend = function (i) {
-    const done = r => this.assign(i, r), { fn, steps } = this.c;
-    if (steps) {
-      const give = v => { const { gives } = steps, rep = valueRep(gives.av, !!gives.nz); if (!isBot(gives.av) && !this.layout.isConst(gives.av)) this.line(`tF->value = ${this.em.conv(v, rep, gives.av)};`); this.pause(i); };
-      if (i.op === 'genstart') { if (bindsFirst(fn)) this.pause(i); return; }
-      if (i.op === 'yield') { give(this.val(i.a[0])); return done(this.em.constV(undefined)); }
-      const from = this.placed(i.a[0]) ?? this.placed(i);
+    const done = r => this.assign(i, r), { fn, steps } = this.c, from = i.op === 'yieldstar' && (this.placed(i.a[0]) ?? this.placed(i));
+    const give = v => {
+      if (!steps) return this.leave(i, this.em.conv(v, 'box'));
+      const { gives } = steps, rep = valueRep(gives.av, !!gives.nz);
+      if (!isBot(gives.av) && !this.layout.isConst(gives.av)) this.line(`tF->value = ${this.em.conv(v, rep, gives.av)};`);
+      this.pause(i);
+    };
+    if (from) {
       if (from === this.placed(i)) this.open(i, this.val(i.a[0]));
       this.line(`Ly${i.id}:;`);
       this.line(`if (!${from.step}) {`);
@@ -932,6 +964,11 @@ export default B => {
       this.line(`goto Ly${i.id};`);
       this.line('}');
       return isBot(from.result.av) ? this.line('__builtin_unreachable();') : done(from.result);
+    }
+    if (steps) {
+      if (i.op === 'genstart') { if (bindsFirst(fn)) this.pause(i); return; }
+      give(this.val(i.a[0]));
+      return done(this.em.constV(undefined));
     }
     switch (i.op) {
       case 'await': {
@@ -992,6 +1029,8 @@ export default B => {
     const { points } = this, vars = new Map();
     for (const p of points) for (const [ n, t ] of p.keep) vars.set(n, t);
     for (const [ n, t ] of this.moreVars ?? []) if (!/^(got|aw|as|mi\d+)$/.test(n) && !t.startsWith('struct')) vars.set(n, t);
+    const outer = this.unionOf(false), inner = new Map(points.flatMap(p => p.inner).filter(p => !p.whole).map(p => [ p.name, p.type ]));
+    if (outer) this.variableOf(outer, 'go');
     for (const [ n, rep ] of this.inMemory()) vars.set(n, CTYPE[rep]);
     for (const b of this.tried.rooms) vars.set(`m${b.id}_r`, 'u64');
     for (const [ i ] of this.c.appends ?? []) if (this.grown(i)) vars.set(`g${i.id}`, 'u64');
@@ -1005,42 +1044,86 @@ export default B => {
       return { n, t, at };
     });
     this.f.hasAwait = true;
-    this.f.coroFrame = Math.max(words, 1) * 8;
+    this.f.coroFrame = `${Math.max(words, 1) * 8}u`;
+    let start = '(const u64*)porf_coro_frame(porf_fr)', head = '';
+    if (outer || inner.size) {
+      const type = `struct F${this.c.id}`;
+      this.em.extra.push({ text: `${type} { ${outer ? outer + ' go; ' : ''}${[ ...inner ].map(([ n, t ]) => `${t} ${n}; `).join('')}u64 rest[${Math.max(words, 1)}]; };` });
+      this.f.coroFrame = `sizeof(${type})`;
+      start = 'tF->rest';
+      head = `${type} *const tF = (${type}*)porf_coro_frame(porf_fr);\n`;
+    }
     const put = ({ n, t, at }) => t === 'jsval' ? `*(jsval*)(_f + ${at}) = ${n};` : `_f[${at}] = ${t === 'double' ? `BD(${n})` : t === 'u64' || t === 'i64' ? `(u64)${n}` : `(u64)(u32)${n}`};`;
     const get = ({ n, t, at }) => `${n} = ${t === 'jsval' ? `*(const jsval*)(_f + ${at})` : t === 'double' ? `DB(_f[${at}])` : `(${t})_f[${at}]`};`;
-    let s = `${this.c.fn.async && !this.c.fn.generator ? 'const u8 *const direct = porf_direct; porf_direct = &porf_never;\n' : ''}if (porf_fr->resume) {\nconst u64 *_f = (const u64*)porf_coro_frame(porf_fr);\n${list.map(get).join(' ')}\nswitch (porf_fr->resume) {\n`;
-    for (const p of points) s += `case ${p.k}: ${this.retry(p.tries)} goto Lr${p.k};\n`;
+    let s = `${this.c.fn.async && !this.c.fn.generator ? 'const u8 *const direct = porf_direct; porf_direct = &porf_never;\n' : ''}${head}if (porf_fr->resume) {\nconst u64 *_f = ${start};\n${list.map(get).join(' ')}\nswitch (porf_fr->resume) {\n`;
+    for (const p of points) s += `case ${p.k}: ${p.inner.map(({ name }) => `${name} = tF->${name}; `).join('')}${this.retry(p.tries)} goto Lr${p.k};\n`;
     s += '}\n}\ngoto Lb0;';
     this.line('L_save:;');
-    this.line(`{ u64 *_f = (u64*)porf_coro_frame(porf_fr); ${list.map(put).join(' ')} }`);
+    this.line(`{ u64 *_f = ${start.replace('const ', '')}; ${list.map(put).join(' ')} }`);
     this.line('porf_coro_touch(porf_fr); return JV_UNDEFINED;');
     return s;
   };
 
   return {
     superResult,
-    // the version of a generator that runs in the variables of a loop, null when it can not
+    // the version of a generator that runs in the variables of what goes over it, null when it can not
     stepper(t) {
       if (t.stepper !== undefined) return t.stepper;
-      t.stepper = null; // for one that gets back to itself
-      const { fn, ssa } = t, [ g ] = this.a.result(t).o;
-      if (t.generic || fn.async || fn.hasTry || !g?.sent || g.leaked || g.loose) return null;
-      const d = Object.assign(Object.create(Object.getPrototypeOf(t)), t, { steps: g, sig: null }), b = new B.constructor(this, d, d, null);
-      for (const i of ssa.instrs) {
-        if (!t.reach[i.b.id] || i.op !== 'yield' && i.op !== 'yieldstar') continue;
-        if (i.op === 'yieldstar' && !b.placed(i.a[0]) && !b.placed(i)) return null;
-        for (const x of b.liveAt(i, true)) if (x.op === 'rt' && x.x.name === 'getiter') {
-          // others have to be closed
-          const { k } = b.iterInfo(x);
-          if (k && (k.other || k.array && this.link.ownArrayIterator())) return null;
-        }
-      }
-      t.stepper = d;
-      const { f } = this.signature(d), { only } = this.a;
+      if (this.walk) return this.canStep(t);
+      const { only } = this.a, { done } = this.walk = { of: new Map(), done: [] };
       this.a.only = null;
-      b.write(f);
+      try { this.canStep(t); } finally { this.walk = null; }
+      for (const [ t, b ] of done) this.signature(t.stepper = b.c);
+      // the states in others come first, also of those found while writing
+      const first = !this.steppers;
+      (this.steppers ??= []).push(...done);
+      if (first) {
+        for (const [ , b ] of this.steppers) b.write(b.c.sig.f);
+        this.steppers = null;
+      }
       this.a.only = only;
-      return d;
+      return t.stepper;
+    },
+    // of those that get to each other all can or none
+    canStep(t) {
+      const { of, done } = this.walk, { fn } = t, [ g ] = this.a.result(t).o, n = done.length;
+      if (of.has(t)) return of.get(t);
+      if (t.generic || fn.async || fn.hasTry || !g?.sent || g.leaked || g.loose) return t.stepper = null;
+      const c = Object.assign(Object.create(Object.getPrototypeOf(t)), t, { steps: g, sig: null });
+      of.set(t, c);
+      const b = new B.constructor(this, c, c, null);
+      const can = c.ssa.instrs.every(i => !c.reach[i.b.id] || i.op !== 'yield' && i.op !== 'yieldstar' || (i.op === 'yield' || b.placed(i.a[0]) || b.placed(i)) && b.liveAt(i, true).every(x => {
+        if (/^call/.test(x.op)) b.placed(x);
+        if (x.op !== 'rt' || x.x.name !== 'getiter') return true;
+        // others have to be closed
+        const { k } = b.iterInfo(x);
+        return !k || !k.other && !(k.array && this.link.ownArrayIterator());
+      }));
+      if (can) {
+        const states = whole => [ ...b.places?.values() ?? [] ].filter(p => p?.inside && p.whole === whole).map(p => p.steps.states);
+        c.states = 1 + Math.max(0, ...states(true)) + states(false).reduce((x, y) => x + y, 0);
+        c.order = ++this.stepped;
+        done.push([ t, b ]);
+        return c;
+      }
+      for (const [ x ] of [ [ t ], ...done.splice(n) ]) of.delete(x);
+      return t.stepper = null;
+    },
+    // the state of one that can't be part of its caller's, while neither runs
+    keepFrame() {
+      if (!this.frames) this.extra.push({ text: `static NOINLINE u32 keep_frame(u32 at, const void *from, u32 size) {
+  if (at) porf_gc_card_fast(at);
+    else {
+      at = porf_alloc(size, 0);
+#if PORF_GC_ENABLED
+      porf_gc_set_kind((i32)at, PORF_GC_KIND_FRAME);
+#endif
+    }
+  memcpy(MEM + at, from, size);
+  return at;
+}` });
+      this.frames = true;
+      return 'keep_frame';
     },
     iterOpen() {
       return this.helper('#iter_open', [ { name: '#v', type: C.u64 } ], C.u64, b => {
