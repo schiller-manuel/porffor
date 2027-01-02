@@ -2,7 +2,7 @@ import process from './process.js';
 import { resolve as resolvePath } from './path.js';
 import querystring, { unescapeBuffer } from './querystring.js';
 import { encodeUtf8 } from './internal/bytes.js';
-import { errInvalidArgType, errInvalidArgValue, errInvalidFileUrlPath, errInvalidTuple, errInvalidUrl, errInvalidUrlScheme } from './internal/errors.js';
+import { errInvalidArgType, errInvalidArgValue, errInvalidFileUrlPath, errInvalidTuple, errInvalidUrl, errInvalidUrlScheme, errMissingArgs } from './internal/errors.js';
 import { validateObject, validateString } from './internal/validators.js';
 import { isURL, fileURLObjectPathname, fileURLObjectToPath } from './internal/file-url.js';
 import './c-helpers.js';
@@ -46,6 +46,183 @@ static jsval porf_ada_take(ada_url u, jsval comps, jsval input) {
   ada_free(u);
   return href;
 }
+
+// most urls are in their normal form already: http(s), a lower-case host, nothing to encode. those are only looked through,
+// ada gets all others. chars of a host's labels have bit 0, those that stay as they are in a path bit 1, in a query bit 2, in a hash
+// bit 3 and in a form bit 4. bit 5 marks & = % and +
+static const u8 porf_url_chars[256] = {
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 14, 0, 8, 14, 46, 46, 10, 14, 14, 30, 46, 14, 30, 30, 12, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 14, 14, 0, 46, 0, 12,
+  14, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 12, 12, 12, 12, 31,
+  4, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 12, 12, 12, 14, 0
+};
+#define PORF_URL_OMITTED 0xffffffffu
+
+// is it four numbers up to 255 without zeros in front
+static u32 porf_url_ipv4(const u8 *s, u32 n) {
+  u32 i = 0, parts = 0;
+  for (; parts < 4u; parts++) {
+    if (parts != 0u && (i == n || s[i++] != '.')) return 0u;
+    const u32 start = i;
+    u32 v = 0;
+    while (i < n && i - start < 3u && (u8)(s[i] - '0') < 10u) v = v * 10u + (u32)(s[i++] - '0');
+    if (i == start || v > 255u || (s[start] == '0' && i - start > 1u)) return 0u;
+  }
+  return i == n;
+}
+
+// the length of its scheme, host and port, with components into c. 0 if ada has to look
+static u32 porf_url_origin(const u8 *s, u32 n, u32 *c) {
+  if (n < 8u || memcmp(s, "http", 4) != 0) return 0u;
+  const u32 tls = s[4] == 's', from = 7u + tls;
+  if (s[4u + tls] != ':' || s[5u + tls] != '/' || s[6u + tls] != '/') return 0u;
+  u32 i = from, label = from;
+  for (;;) {
+    while (i < n && (porf_url_chars[s[i]] & 1u)) i++;
+    if (i == n) break;
+    if (s[i] == '.') label = ++i;
+      else if (s[i] != '-' || (i - label == 2u && s[label] == 'x' && s[label + 1u] == 'n')) break;
+      else i++;
+  }
+  if (i == label || i - from > 253u || s[from] == '.' || ((u8)(s[label] - '0') < 10u && !porf_url_ipv4(s + from, i - from))) return 0u;
+  c[0] = from - 2u;
+  c[1] = c[2] = from;
+  c[3] = i;
+  c[4] = PORF_URL_OMITTED;
+  if (i < n && s[i] == ':') {
+    const u32 start = ++i;
+    u32 port = 0;
+    while (i < n && i - start < 5u && (u8)(s[i] - '0') < 10u) port = port * 10u + (u32)(s[i++] - '0');
+    if (i == start || s[start] == '0' || port > 65535u || port == (tls ? 443u : 80u)) return 0u;
+    c[4] = port;
+  }
+  c[5] = i;
+  c[8] = tls ? 2u : 0u;
+  return i == n || s[i] == '/' || s[i] == '?' || s[i] == '#' ? i : 0u;
+}
+
+// the end of the path that starts behind a slash at i, n + 1 if it may have a . or ..
+static u32 porf_url_path(const u8 *s, u32 n, u32 i) {
+  for (;; i++) {
+    if (i < n && (s[i] == '%' || (s[i] == '.' && (i + 1u == n || !(porf_url_chars[s[i + 1u]] & 1u))))) return n + 1u;
+    while (i < n && (porf_url_chars[s[i]] & 2u)) i++;
+    if (i == n || s[i] != '/') return i;
+  }
+}
+
+// looks through path, query and hash from i on, which go by chars further back in the url
+static u32 porf_url_rest(const u8 *s, u32 n, u32 i, u32 by, u32 *c) {
+  c[6] = c[7] = PORF_URL_OMITTED;
+  if (i < n && s[i] == '/') i = porf_url_path(s, n, i + 1u);
+  if (i < n && s[i] == '?') {
+    c[6] = i++ + by;
+    while (i < n && (porf_url_chars[s[i]] & 4u)) i++;
+  }
+  if (i < n && s[i] == '#') {
+    c[7] = i++ + by;
+    while (i < n && (porf_url_chars[s[i]] & 8u)) i++;
+  }
+  return i == n;
+}
+
+// the url's href with components into c, or only something else than undefined without make
+static jsval porf_url_plain(jsval input, jsval base, u32 has_base, u32 *c, u32 make) {
+  if (porf_jv_type(input) != PORF_NODE_BYTESTRING || (has_base && porf_jv_type(base) != PORF_NODE_BYTESTRING)) return JV_UNDEFINED;
+  const volatile u32 keep = porf_jv_ptr(input), keep_base = porf_jv_ptr(base);
+  const u8 *const s = MEM + keep + 4, *const b = MEM + keep_base + 4;
+  const u32 n = *(const u32*)(s - 4);
+  u32 head = 0, from = 0;
+  if (has_base) head = porf_url_origin(b, *(const u32*)(b - 4), c);
+  if (!has_base || (head != 0u && n > 0u && s[0] == 'h')) head = from = porf_url_origin(s, n, c);
+    else if (n == 0u || s[0] != '/' || (n > 1u && (s[1] == '/' || s[1] == '\\'))) return JV_UNDEFINED;
+  const u32 slash = from == n || s[from] != '/';
+  if (head == 0u || !porf_url_rest(s, n, from, head - from + slash, c)) return JV_UNDEFINED;
+  if (!make || (from != 0u && !slash)) return input;
+  const u32 out = porf_bstr_new(head + slash + n - from);
+  u8 *const to = MEM + out + 4;
+  porf_copy(to, from != 0u ? s : b, head);
+  if (slash) to[head] = '/';
+  porf_copy(to + head + slash, s + from, n - from);
+  return porf_box(out, PORF_NODE_BYTESTRING);
+}
+
+// href with value as its path (set 2), query (4) or hash (8) instead of from to end
+static jsval porf_url_put(jsval href, u32 from, u32 end, jsval value, u32 set) {
+  if (porf_jv_type(href) != PORF_NODE_BYTESTRING || porf_jv_type(value) != PORF_NODE_BYTESTRING) return JV_UNDEFINED;
+  const volatile u32 keep = porf_jv_ptr(href), keep_value = porf_jv_ptr(value);
+  const u8 *const h = MEM + keep + 4, *v = MEM + keep_value + 4;
+  const u32 n = *(const u32*)(h - 4);
+  u32 len = *(const u32*)(v - 4), i = 0;
+  const u8 lead = set == 2u ? '/' : set == 4u ? '?' : '#';
+  if (len != 0u && v[0] == lead) v++, len--;
+  if (set == 2u) i = porf_url_path(v, len, 0);
+    else while (i < len && (porf_url_chars[v[i]] & set)) i++;
+  if (i != len || (len == 0u && set != 2u)) return JV_UNDEFINED;
+  const u32 out = porf_bstr_new(from + 1u + len + n - end);
+  u8 *const to = MEM + out + 4;
+  porf_copy(to, h, from);
+  to[from] = lead;
+  porf_copy(to + from + 1u, v, len);
+  porf_copy(to + from + 1u + len, h + end, n - end);
+  return porf_box(out, PORF_NODE_BYTESTRING);
+}
+
+// a name or value of a form from *at to the next & or stop
+static jsval porf_form_part(const u8 *s, u32 n, u32 *at, u8 stop, u32 ascii) {
+  const u32 from = *at;
+  u32 i = from, coded = 0, len = 0;
+  for (;; i++) {
+    while (i < n && !(porf_url_chars[s[i]] & 32u)) i++;
+    if (i == n || s[i] == '&' || s[i] == stop) break;
+    coded |= s[i] != '=';
+  }
+  *at = i;
+  if (!coded) return ascii ? porf_bstr_of((const char*)s + from, i - from) : porf_node_str((const char*)s + from, i - from);
+  char few[256], *const to = i - from <= sizeof(few) ? few : malloc(i - from);
+  for (u32 k = from; k < i; k++) {
+    if (s[k] == '%' && i - k > 2u && (porf_node_hex(s[k + 1u]) | porf_node_hex(s[k + 2u])) < 16u) {
+      to[len++] = (char)(porf_node_hex(s[k + 1u]) << 4 | porf_node_hex(s[k + 2u]));
+      k += 2u;
+    } else to[len++] = s[k] == '+' ? ' ' : (char)s[k];
+  }
+  const jsval out = porf_node_str(to, len);
+  if (to != few) free(to);
+  return out;
+}
+
+// the next pair that isn't empty
+static u32 porf_form_next(const u8 *s, u32 n, u32 i) {
+  while (i < n && s[i] == '&') i++;
+  return i;
+}
+
+static jsval porf_form_write(u32 list) {
+  const volatile u32 keep = list;
+  const u32 n = *(const u32*)(MEM + list);
+  const jsbits *const v = (const jsbits*)(MEM + *(const u32*)(MEM + keep + 4));
+  size_t room = n;
+  for (u32 i = 0; i < n; i++) room += (size_t)*(const u32*)(MEM + porf_jv_ptr(porf_unpack(v[i]))) * (porf_jv_type(porf_unpack(v[i])) == PORF_NODE_BYTESTRING ? 6u : 9u);
+  char few[1024], *const start = room <= sizeof(few) ? few : malloc(room), *to = start;
+  for (u32 i = 0; i < n; i++) {
+    size_t len;
+    char *owned;
+    const u8 *const s = (const u8*)porf_ada_in(porf_unpack(v[i]), &len, &owned);
+    if (i != 0u) *to++ = i & 1u ? '=' : '&';
+    for (size_t k = 0; k < len; k++) {
+      if (porf_url_chars[s[k]] & 16u) *to++ = (char)s[k];
+        else if (s[k] == ' ') *to++ = '+';
+        else {
+          *to++ = '%';
+          *to++ = "0123456789ABCDEF"[s[k] >> 4];
+          *to++ = "0123456789ABCDEF"[s[k] & 15u];
+        }
+    }
+    free(owned);
+  }
+  const jsval out = porf_bstr_of(start, (u32)(to - start));
+  if (start != few) free(start);
+  return out;
+}
 `;
 
 const OMITTED = 0xffffffff, NOT_SPECIAL = 1, HTTP = 0, HTTPS = 2, FILE = 6;
@@ -54,6 +231,8 @@ const comps = new Uint32Array(9);
 const adaParse = (input, base, hasBase) => {
   const out = comps;
   let href;
+  Porffor.c`${href} = porf_url_plain(${input}, ${base}, porf_jv_val(${hasBase}) != 0, (u32*)porf_node_u8(${out}), 1);`;
+  if (href !== undefined) return href;
   Porffor.c`{
   size_t il, bl;
   char *io, *bo;
@@ -67,6 +246,11 @@ const adaParse = (input, base, hasBase) => {
 
 const adaCanParse = (input, base, hasBase) => {
   let ok = 0;
+  Porffor.c`{
+  u32 c[9];
+  ${ok} = porf_jv_type(porf_url_plain(${input}, ${base}, porf_jv_val(${hasBase}) != 0, c, 0)) == PORF_NODE_BYTESTRING;
+}`;
+  if (ok === 1) return true;
   Porffor.c`{
   size_t il, bl;
   char *io, *bo;
@@ -125,51 +309,40 @@ const adaIdna = (domain, which) => {
 // application/x-www-form-urlencoded as a [ name, value, ... ] list and back
 const parseParams = query => {
   const list = [];
-  let params = 0, entries = 0, more = 0, key = '', value = '';
+  let bytes = 0, owned = 0, end = 0, at = 0, more = 0, key = '', value = '';
   Porffor.c`{
-  size_t ql;
-  char *qo;
-  const char *q = porf_ada_in(${query}, &ql, &qo);
-  ada_url_search_params p = ada_parse_search_params(q, ql);
-  ada_url_search_params_entries_iter it = ada_search_params_get_entries(p);
-  free(qo);
-  ${params} = (f64)(u64)p;
-  ${entries} = (f64)(u64)it;
-  ${more} = ada_search_params_entries_iter_has_next(it);
+  size_t n;
+  char *own;
+  const char *s = porf_ada_in(${query}, &n, &own);
+  const u32 i = porf_form_next((const u8*)s, (u32)n, n != 0u && s[0] == '?');
+  ${bytes} = (f64)(u64)s;
+  ${owned} = (f64)(u64)own;
+  ${end} = (f64)(u32)n;
+  ${at} = (f64)i;
+  ${more} = i < (u32)n;
 }`;
   while (more) {
+    // query is named so that it stays alive
     Porffor.c`{
-  ada_url_search_params_entries_iter it = (ada_url_search_params_entries_iter)(u64)${entries};
-  const ada_string_pair e = ada_search_params_entries_iter_next(it);
-  ${key} = porf_node_str(e.key.data, e.key.length);
-  ${value} = porf_node_str(e.value.data, e.value.length);
-  ${more} = ada_search_params_entries_iter_has_next(it);
+  const u32 n = (u32)${end}, ascii = ${owned} == 0;
+  const u8 *const s = ascii ? MEM + porf_jv_ptr(${query}) + 4 : (const u8*)(u64)${bytes};
+  u32 i = (u32)${at};
+  ${key} = porf_form_part(s, n, &i, '=', ascii);
+  if (i < n && s[i] == '=') i++;
+  ${value} = porf_form_part(s, n, &i, '&', ascii);
+  i = porf_form_next(s, n, i);
+  ${at} = (f64)i;
+  ${more} = i < n;
 }`;
     list.push(key, value);
   }
-  Porffor.c`ada_free_search_params_entries_iter((ada_url_search_params_entries_iter)(u64)${entries}); ada_free_search_params((ada_url_search_params)(u64)${params});`;
+  Porffor.c`free((void*)(u64)${owned});`;
   return list;
 };
 
 const serializeParams = list => {
   let out;
-  Porffor.c`{
-  ada_url_search_params p = ada_parse_search_params("", 0);
-  const u32 a = porf_jv_ptr(${list}), n = *(u32*)(MEM + a);
-  for (u32 i = 0; i + 1 < n; i += 2) {
-    size_t kl, vl;
-    char *ko, *vo;
-    const char *k = porf_ada_in(porf_unpack(*(jsbits*)(MEM + *(u32*)(MEM + a + 4) + i * 8)), &kl, &ko);
-    const char *v = porf_ada_in(porf_unpack(*(jsbits*)(MEM + *(u32*)(MEM + a + 4) + (i + 1) * 8)), &vl, &vo);
-    ada_search_params_append(p, k, kl, v, vl);
-    free(ko);
-    free(vo);
-  }
-  ada_owned_string s = ada_search_params_to_string(p);
-  ${out} = porf_bstr_of(s.data, (u32)s.length);
-  ada_free_owned_string(s);
-  ada_free_search_params(p);
-}`;
+  Porffor.c`${out} = porf_form_write(porf_jv_ptr(${list}));`;
   return out;
 };
 
@@ -196,6 +369,8 @@ export class URLSearchParams {
     if (init === undefined) return;
     if (init === null || (typeof init !== 'object' && typeof init !== 'function')) {
       this.#list = parseParams(toUSVString(init));
+    } else if (#list in init && init[Symbol.iterator] === this[Symbol.iterator]) {
+      this.#list = init.#list.slice();
     } else if (init[Symbol.iterator] != null) {
       for (const pair of init) {
         const entry = [ ...pair ];
@@ -323,32 +498,64 @@ export class URLSearchParams {
 URLSearchParams.prototype[Symbol.iterator] = URLSearchParams.prototype.entries;
 
 // a url's state, from ada's last parse of it: its href and where the components start
-const kContext = Symbol('context'), kSearchParams = Symbol('searchParams');
 const context = href => ({
   href, protocolEnd: comps[0], usernameEnd: comps[1], hostStart: comps[2], hostEnd: comps[3], port: comps[4],
   pathnameStart: comps[5], searchStart: comps[6], hashStart: comps[7], schemeType: comps[8], origin: null
 });
 // the start of the host, past the @ that ends any credentials
 const hostStart = c => c.href.charCodeAt(c.hostStart) === 0x40 ? c.hostStart + 1 : c.hostStart;
-const isURLInstance = value => typeof value === 'object' && value !== null && kContext in value;
-const searchParamsUpdated = (obj, query) => obj[kContext] = context(adaSet(obj[kContext].href, 8, query));
+
+const putPart = (href, from, end, value, part) => {
+  let out;
+  Porffor.c`${out} = porf_url_put(${href}, (u32)porf_jv_val(${from}), (u32)porf_jv_val(${end}), ${value}, (u32)porf_jv_val(${part}));`;
+  return out;
+};
+// c, which had old as its href, with value as its path (2), query (4) or hash (8). ada has to look at everything that isn't plain
+const contextWith = (c, old, part, value) => {
+  const end = part < 8 && c.hashStart !== OMITTED ? c.hashStart : old.length;
+  const from = part === 2 ? c.pathnameStart : part === 4 ? c.searchStart : c.hashStart;
+  const start = from === OMITTED ? end : from, stop = part === 2 && c.searchStart !== OMITTED ? c.searchStart : end;
+  const href = (c.schemeType === HTTP || c.schemeType === HTTPS) && c.href === old ? putPart(old, start, stop, value, part) : undefined;
+  if (href === undefined) return context(adaSet(old, part === 2 ? 7 : part === 4 ? 8 : 9, value));
+  const more = href.length - old.length;
+  if (part === 8) c.hashStart = start;
+    else if (c.hashStart !== OMITTED) c.hashStart += more;
+  if (part === 4) c.searchStart = start;
+    else if (part === 2 && c.searchStart !== OMITTED) c.searchStart += more;
+  c.href = href;
+  return c;
+};
+
+let isURLInstance, searchParamsUpdated;
 
 export class URL {
+  #context;
+  #searchParams = null;
+
+  static {
+    isURLInstance = value => typeof value === 'object' && value !== null && #context in value;
+    searchParamsUpdated = (obj, query) => obj.#context = contextWith(obj.#context, obj.#context.href, 4, query);
+  }
+
   constructor(input, base = undefined) {
+    if (arguments.length === 0) throw errMissingArgs('url');
     input = `${input}`;
     if (base !== undefined) base = `${base}`;
     const href = adaParse(input, base ?? '', base !== undefined);
     if (href === undefined) throw errInvalidUrl(input, base);
-    this[kContext] = context(href);
-    this[kSearchParams] = null;
+    this.#context = context(href);
   }
 
   static canParse(input, base = undefined) {
+    if (arguments.length === 0) throw errMissingArgs('url');
     return adaCanParse(`${input}`, base === undefined ? '' : `${base}`, base !== undefined);
   }
 
   static parse(input, base = undefined) {
-    return URL.canParse(input, base) ? new URL(input, base) : null;
+    if (arguments.length === 0) throw errMissingArgs('url');
+    input = `${input}`;
+    if (base !== undefined) base = `${base}`;
+    return adaCanParse(input, base ?? '', base !== undefined) ? new URL(input, base) : null;
   }
 
   [inspectCustom](depth, options, inspect) {
@@ -362,28 +569,25 @@ export class URL {
   }
 
   toString() {
-    return this[kContext].href;
-  }
-
-  toJSON() {
-    return this[kContext].href;
+    return this.#context.href;
   }
 
   get href() {
-    return this[kContext].href;
+    return this.#context.href;
   }
 
   set href(value) {
+    const old = this.#context.href;
     value = `${value}`;
-    const href = adaSet(this[kContext].href, 0, value);
+    const href = adaSet(old, 0, value);
     if (href === undefined) throw errInvalidUrl(value);
-    this[kContext] = context(href);
-    if (this[kSearchParams] !== null) setSearchParamsList(this[kSearchParams], this.search);
+    this.#context = context(href);
+    if (this.#searchParams !== null) setSearchParamsList(this.#searchParams, this.search);
   }
 
   // special (not file) schemes: scheme and host, blob: its http(s) path's origin, else opaque
   get origin() {
-    const c = this[kContext];
+    const c = this.#context;
     if (c.origin !== null) return c.origin;
     if (c.schemeType === FILE) return c.origin = 'null';
     if (c.schemeType !== NOT_SPECIAL) return c.origin = `${this.protocol}//${this.host}`;
@@ -395,95 +599,99 @@ export class URL {
   }
 
   get protocol() {
-    const c = this[kContext];
+    const c = this.#context;
     return c.href.slice(0, c.protocolEnd);
   }
 
   set protocol(value) {
-    this[kContext] = context(adaSet(this[kContext].href, 1, `${value}`));
+    this.#context = context(adaSet(this.#context.href, 1, `${value}`));
   }
 
   get username() {
-    const c = this[kContext];
+    const c = this.#context;
     return c.protocolEnd + 2 < c.usernameEnd ? c.href.slice(c.protocolEnd + 2, c.usernameEnd) : '';
   }
 
   set username(value) {
-    this[kContext] = context(adaSet(this[kContext].href, 2, `${value}`));
+    this.#context = context(adaSet(this.#context.href, 2, `${value}`));
   }
 
   get password() {
-    const c = this[kContext];
+    const c = this.#context;
     return c.hostStart - c.usernameEnd > 0 ? c.href.slice(c.usernameEnd + 1, c.hostStart) : '';
   }
 
   set password(value) {
-    this[kContext] = context(adaSet(this[kContext].href, 3, `${value}`));
+    this.#context = context(adaSet(this.#context.href, 3, `${value}`));
   }
 
   get host() {
-    const c = this[kContext], start = hostStart(c);
+    const c = this.#context, start = hostStart(c);
     return start === c.hostEnd ? '' : c.href.slice(start, c.pathnameStart);
   }
 
   set host(value) {
-    this[kContext] = context(adaSet(this[kContext].href, 4, `${value}`));
+    this.#context = context(adaSet(this.#context.href, 4, `${value}`));
   }
 
   get hostname() {
-    const c = this[kContext];
+    const c = this.#context;
     return c.href.slice(hostStart(c), c.hostEnd);
   }
 
   set hostname(value) {
-    this[kContext] = context(adaSet(this[kContext].href, 5, `${value}`));
+    this.#context = context(adaSet(this.#context.href, 5, `${value}`));
   }
 
   get port() {
-    const port = this[kContext].port;
+    const port = this.#context.port;
     return port === OMITTED ? '' : `${port}`;
   }
 
   set port(value) {
-    this[kContext] = context(adaSet(this[kContext].href, 6, `${value}`));
+    this.#context = context(adaSet(this.#context.href, 6, `${value}`));
   }
 
   get pathname() {
-    const c = this[kContext];
+    const c = this.#context;
     return c.href.slice(c.pathnameStart, c.searchStart !== OMITTED ? c.searchStart : c.hashStart !== OMITTED ? c.hashStart : c.href.length);
   }
 
   set pathname(value) {
-    this[kContext] = context(adaSet(this[kContext].href, 7, `${value}`));
+    this.#context = contextWith(this.#context, this.#context.href, 2, `${value}`);
   }
 
   get search() {
-    const c = this[kContext];
+    const c = this.#context;
     if (c.searchStart === OMITTED) return '';
     const end = c.hashStart === OMITTED ? c.href.length : c.hashStart;
     return end - c.searchStart <= 1 ? '' : c.href.slice(c.searchStart, end);
   }
 
   set search(value) {
-    this[kContext] = context(adaSet(this[kContext].href, 8, toUSVString(value)));
-    if (this[kSearchParams] !== null) setSearchParamsList(this[kSearchParams], this.search);
+    this.#context = contextWith(this.#context, this.#context.href, 4, toUSVString(value));
+    if (this.#searchParams !== null) setSearchParamsList(this.#searchParams, this.search);
   }
 
   get searchParams() {
-    if (this[kSearchParams] === null) {
-      this[kSearchParams] = new URLSearchParams(this.search);
-      setSearchParamsUrl(this[kSearchParams], this);
+    if (this.#searchParams === null) {
+      this.#searchParams = new URLSearchParams(this.search);
+      setSearchParamsUrl(this.#searchParams, this);
     }
-    return this[kSearchParams];
+    return this.#searchParams;
   }
 
   get hash() {
-    const c = this[kContext];
+    const c = this.#context;
     return c.hashStart === OMITTED || c.href.length - c.hashStart <= 1 ? '' : c.href.slice(c.hashStart);
   }
 
   set hash(value) {
-    this[kContext] = context(adaSet(this[kContext].href, 9, `${value}`));
+    this.#context = contextWith(this.#context, this.#context.href, 8, `${value}`);
+  }
+
+  toJSON() {
+    return this.#context.href;
   }
 }
 
