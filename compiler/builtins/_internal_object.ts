@@ -1190,7 +1190,7 @@ export const __Porffor_object_underlying = (_obj: any): any => {
       // the collector reaches these through their array or function, only static ones need the store
       const objPtr: i32 = Porffor.IR.ptr(_obj);
       let onHeap: i32 = 0;
-      Porffor.c`${onHeap} = porf_heap_base != 0 && (u32)${objPtr} >= porf_heap_base;`;
+      Porffor.c`${onHeap} = (u32)${objPtr} >= porf_heap_base;`;
       if (onHeap != 0) return objType == Porffor.TYPES.array ? __Porffor_object_underlyingOfArray(_obj) : __Porffor_object_underlyingOfFunction(_obj, __Porffor_object_new(4));
     }
 
