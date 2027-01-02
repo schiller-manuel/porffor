@@ -195,7 +195,7 @@ export default B => {
       this.line(`${t} = ${it.at} >= n; if (!${t}) { ${it.val} = ${how === 'values' ? value : key}; ${how === 'entries' ? `${this.variableOf('u64', it.half)} = ${value}; ` : ''}${it.at}++; }${loop ? '' : ` else ${it.list} = 0;`} }`);
     } ]));
     if (record) parts.push([ 3, () => {
-      this.line(`if (porf_table_step(${p}, &${it.val})) ${t} = 0; else { ${it.val} = ${this.em.iterNext()}(${it.of}); ${t} = ${recordDone(it)}; }`);
+      this.line(`${t} = porf_iter_step(${p}, &${it.val}); if (${t} < 0) { ${it.val} = ${this.em.iterNext()}(${it.of}); ${t} = ${recordDone(it)}; }`);
       if (loop) this.line(`if (${t}) porf_iter_done(${p});`);
     } ]);
     this.cases(it, parts);

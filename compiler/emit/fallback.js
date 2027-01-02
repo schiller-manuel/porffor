@@ -9,12 +9,12 @@ import { cnum, KIND, FUNC_B, ARRAY_B, unpacked, packer } from './index.js';
 import { libraryName, WAITING, kindOf } from '../library/names.js';
 import { PRINTS } from '../analyze/natives.js';
 import ops, { ident, literal, memberAt } from './ops.js';
-import general from './general.js';
+import general, { hashOf } from './general.js';
 
 const IDENT = /^[A-Za-z_$][\w$]*$/;
 // a function of the constructor owner does the same on v as on its owner, some make what they are called on
 const sameOn = (name, owner, { f, o }) => /^(Promise\.|\w+Array\.(from|of)$)/.test(name) ? !f && o.every(x => x.single === owner) :
-  f && !/^Array\.(from|of|fromAsync)$/.test(name) || !(f & O) && o.every(x => x.realm && (x.kind !== 'native' || x.single === owner));
+  !/^Array\.(from|of|fromAsync)$/.test(name) || !(f & O) && o.every(x => x.realm && (x.kind !== 'native' || x.single === owner));
 // the value x is, whatever was learned about it on the way
 export const origin = x => {
   while (x.op === 'refine' || x.op === 'tdz') x = x.a[0];
@@ -185,8 +185,10 @@ export default (Body, Emitter) => {
       if (this.used.has(i) && !this.known(i)) this.assign(i, v); else this.line(`(void)${v.code};`);
     }, o => this.give(i, member(this.operand(o), key)));
     this.near = this.often(i);
+    this.sight = this.sights?.get(i) ?? null;
     this.give(i, member(this.operand(o), key));
     this.near = false;
+    this.sight = null;
   };
   // instead of a shape, for objects that are one
   const DICTIONARY = 2; // no object has this shape
@@ -263,6 +265,107 @@ export default (Body, Emitter) => {
     this.near = this.often(i);
     this.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(base, key), right: this.operand(v) });
     this.near = false;
+  };
+  // writes that give a new object properties, one after the other, are one. so are those of properties it got one after the other
+  const isNew = (c, x) => /^(object|super|superspread)$/.test(x.op) || x.op === 'this' && (c.fn.kind === 'constructor' || c.newt.av.o.length > 0 && !(c.newt.av.f & U));
+  const hasSetter = (o, key) => { for (let p = o.proto; p; p = p.proto) if (p.fields?.has(key)) return !!p.fields.get(key).accessor; return false; };
+  B.joins = function (i) {
+    if (i.op !== 'setprop' || /^(\0|\d|length$|lastIndex$)/.test(i.x) || hashOf(i.x) === null || this.appendOf(i) || this.folded.has(i.a[1]) || this.fast && this.leaves(i)) return false;
+    const x = origin(i.a[0]), o = this.av(i.a[0]);
+    return isNew(this.c, x) && !(x.op === 'object' && x.x.keys.includes(i.x)) && !isBot(this.av(i.a[1])) && ((o.f & O) !== 0 || o.f === 0 && o.o.length > 0) &&
+      o.o.every(x => x.kind === 'object' && !isTyped(x) && !hasSetter(x, i.x)) && (!this.fast || this.a.likely(o, i, undefined) === o);
+  };
+  const sameNew = (x, y) => x === y || x.op === 'this' && y.op === 'this';
+  // its class declares the key, or it was written before
+  B.writesAgain = function (i) {
+    const x = origin(i.a[0]);
+    return /^(this|super|superspread)$/.test(x.op) && !!this.c.fn.cls?._fieldKeys?.includes(i.x) || this.c.ssa.blocks.some(b => (b === i.b || this.dominates(b, i.b)) && b.ins.some((p, n) => p !== i && p.op === 'setprop' && p.x === i.x && sameNew(origin(p.a[0]), x) && (b !== i.b || n < b.ins.indexOf(i))));
+  };
+  // whether a setter can't tell if it comes before or after this
+  B.passive = function (i) {
+    return !this.used.has(i) || !this.effect(i) && !(this.fast && this.leaves(i)) && (this.isConst(i) || /^(const|param|this|self|env|refine|tdz|un|toprim|object|array|func|typeof)$/.test(i.op) || i.op === 'bin' && !(this.av(i).f & S));
+  };
+  B.findRows = function (ins) {
+    if (!Prefs.ic || this.em.main || this.c.fn.program || this.c.steps || !this.c.ssa.ops.has('setprop')) return null;
+    const rows = new Map();
+    let row = [], again = false;
+    const end = () => { if (row.length > 1) for (const i of row) rows.set(i, row); row = []; };
+    for (const i of ins) {
+      if (this.cuts?.has(i) || this.unsure?.has(i) || this.carried.has(i) || this.falls.has(i) || this.entries?.some(e => e.i === i)) { end(); continue; }
+      if (this.joins(i)) {
+        const known = this.writesAgain(i);
+        if (row.length && (known !== again || !sameNew(origin(i.a[0]), origin(row[0].a[0])) || row.some(m => m.x === i.x))) end();
+        again = known;
+        row.push(i);
+      } else if (!this.passive(i)) end();
+    }
+    end();
+    return rows.size ? rows : null;
+  };
+  B.setRow = function (row) {
+    const { em, link } = this;
+    const values = row.map(i => {
+      this.at = i;
+      this.makeTexts(i);
+      const v = this.val(i.a[1]), code = v.rep === 'x' ? 'JV_UNDEFINED_BITS' : `porf_pack(${em.conv(v, 'jv')})`;
+      this.made.clear();
+      return { code: this.isConst(i.a[1]) ? code : this.temp('u64', code), heap: this.heapValue(v) };
+    });
+    link.include('__Porffor_object_set_ic');
+    const o = this.hold(this.val(row.at(-1).a[0])).code, site = link.site(this.f).text, to = this.temp('u32', this.writesAgain(row[0]) ? `porf_ic_over(${o}, ${site})` : `porf_ic_extend(${o}, ${site}, ${row.length})`);
+    this.line(`if (LIKELY(${to} != 0)) {`);
+    values.forEach((v, n) => this.line(`((jsbits*)(MEM + ${to}))[${n}] = ${v.code};`));
+    if (values.some(v => v.heap)) this.line(`porf_gc_card_inline(porf_jv_ptr(${o}));`);
+    this.line('} else {');
+    const at = row.map(i => { link.demand(i.x); return `(u32)${this.siteKey(em.constV(i.x))}, ${link.site(this.f).text}`; });
+    this.line(`static const u32 at[] = { ${at.join(', ')} };`);
+    this.line(`porf_ic_run(${o}, ${site}, ${row.length}, ${+!!this.f.strict}, at, (const jsbits[]){ ${values.map(v => v.code).join(', ')} });`);
+    this.line('}');
+  };
+  // whether only asking the runtime can change something
+  B.onlyReads = function (i) {
+    if (i.op !== 'getprop' || !this.used.has(i) || isPrivate(i.x) || /^(length|lastIndex)$/.test(i.x) || !isSymbolName(i.x) && hashOf(i.x) === null) return false;
+    const x = i.a[0], v = this.av(x);
+    return v instanceof AV && ((v.f & O) !== 0 || v.o.some(x => !isTyped(x))) && !this.isConst(x) && !this.hit(x) && !this.accessible(v, i.x) && !this.legacy(v) && !this.appendOf(i);
+  };
+  // reads of objects nobody knows that nothing comes between which could change one: those of the same look at its shape once.
+  // stale: what has to look again when one runs code
+  B.findSights = function (ins) {
+    if (!Prefs.ic || this.em.main || this.c.fn.program || this.c.steps || this.once() || ins.at(-1).op === 'throw') return null;
+    const sights = new Map(), loads = new Map();
+    let reads = [];
+    // a variable again, where only reads that make the look stale could have changed it
+    const same = (of, x) => of.x === x || loads.get(of.x) === of.start && loads.has(x) && of.x.op === x.op && of.x.x === x.x && of.x.a[0] === x.a[0];
+    const end = () => {
+      const all = [], ofs = reads.map((i, n) => {
+        const x = origin(i.a[0]);
+        let of = all.find(of => same(of, x));
+        if (!of) all.push(of = { x, first: i, start: n });
+        of.end = n;
+        return of;
+      });
+      if (all.some(of => of.start < of.end)) ofs.forEach((of, n) => {
+        if (of.start === of.end && !all.some(x => x.start < n && n < x.end)) return;
+        if (of.start === n) {
+          this.link.include('__Porffor_object_get_ic');
+          of.name = 'seen' + this.temps++;
+          of.sites = [ this.link.site(this.f) ];
+          of.from = of.sites[0].text;
+        }
+        sights.set(reads[n], { of, stale: all.filter(x => x.start <= n && n < x.end) });
+      });
+      reads = [];
+      loads.clear();
+    };
+    for (const i of ins) {
+      if (this.cuts?.has(i) || this.unsure?.has(i) || this.carried.has(i) || this.falls.has(i) || this.entries?.some(e => e.i === i)) end();
+        else if (this.onlyReads(i)) reads.push(i);
+        else if (this.used.has(i) && this.acts(i)) end();
+        else if (/^(this|getvar|getmem)$/.test(i.op)) loads.set(i, reads.length);
+    }
+    end();
+    for (const x of sights.values()) x.stale = x.stale.map(of => of.name + '.word = ').join('') + (x.stale.length ? 'PORF_IC_UNSEEN' : '');
+    return sights.size ? sights : null;
   };
   B.genericSetElem = function (i, o, k, v) {
     const name = nameOf(k);

@@ -196,12 +196,13 @@ export default (Body, Emitter, typeOfAV) => {
     if (GOTTEN.has(k)) {
       const gets = this.link.prototypeGetters(k);
       const own = t == null ? null : gets.find(x => typesOf(ownerOf(x)).some(y => TYPES[y] === t));
-      if (own) return this.callBuiltin(own, o, [], av);
+      if (own) { this.unsee(); return this.callBuiltin(own, o, [], av); }
       if (t == null && gets.length) {
         const r = this.hold(o), out = this.temp('jsval', 'JV_UNDEFINED');
         this.line(`if (porf_jv_type(${r.code}) == ${TYPES.object}) {`);
         this.line(`${out} = ${this.jv(this.getNamed(r, k, TYPES.object))};`);
         this.line('} else {');
+        this.unsee();
         const n = k === 'byteLength' ? this.temp('i32', `porf_typed_bytes(${r.code})`) : null;
         if (n) this.line(`if (${n} >= 0) ${out} = porf_box_num((double)${n}); else {`);
         this.line(`${out} = ${this.jv(this.lib(this.getter(k, gets), [ r ]))};`);
@@ -219,7 +220,8 @@ export default (Body, Emitter, typeOfAV) => {
   const hasProperties = t => t == null || t > TYPES.symbol && !isText(t);
   B.getNamed = function (o, k, t = null, av = ANY) {
     const text = typeof k === 'string', key = text ? this.em.constV(k) : k, hash = text ? hashOf(k) : null;
-    const site = (hash !== null || !text) && !this.once() && hasProperties(t) ? this.link.site(this.f) : null;
+    const site = (hash !== null || !text) && !this.once() && hasProperties(t) ? this.sight?.of.sites.pop() ?? this.link.site(this.f) : null;
+    if (!site) this.unsee(); else if (this.sight) return this.getSeen(o, this.siteKey(key), site.text, av);
     if (!site) return hash === null ? this.lib('__Porffor_object_get', [ o, key ], av) : this.lib('__Porffor_object_get_withHash', [ o, key, num32(hash) ], av);
     if (this.near && this.em.near-- > 0) return this.getNear(o, this.siteKey(key), site.text, av);
     return this.lib('__Porffor_object_get_ic', [ o, piece(C.i32, this.siteKey(key)), site ], av);
@@ -227,15 +229,30 @@ export default (Body, Emitter, typeOfAV) => {
   // in a variable, as it is there
   B.asObject = function (o) {
     const isVar = code => /^\w+$/.test(code), v = this.em.conv(o, 'jv'), box = this.em.conv(o, 'box');
-    if (isVar(v)) return { v, of: `porf_jv_ptr(${v})`, low: `porf_jv_low(${v})`, isObject: `porf_jv_is(${v}, ${TYPES.object})` };
+    if (isVar(v)) return { v, of: `porf_jv_ptr(${v})`, isObject: `porf_jv_is(${v}, ${TYPES.object})` };
     const b = isVar(box) ? box : this.temp('u64', box);
-    return { b, of: `(u32)${b}`, low: `(u32)${b}`, isObject: `(${b} >> 43) == (NULL_B >> 43)` };
+    return { b, of: `(u32)${b}`, isObject: `(${b} >> 43) == (NULL_B >> 43)` };
   };
+  // what asks the runtime for a property of o, where o is and whether it is an object
+  B.inPlace = function (o) {
+    this.link.include('__Porffor_object_get_ic');
+    const { v, b, of, isObject } = this.asObject(o);
+    return [ v ? `porf_ic_miss(${v}` : `porf_ic_miss_packed(${b}`, of, isObject ];
+  };
+  // the same where its shape is known from another read, see findSights
+  B.getSeen = function (o, key, site, av) {
+    const { of, stale } = this.sight, { name, from } = of, [ miss, ptr, isObject ] = this.inPlace(o);
+    if (!of.asked) this.line(`${name} = porf_ic_see(${isObject} ? ${ptr} : 0u, ${from});`);
+    of.asked = true;
+    const at = this.temp('u32', `*(const u32*)(${name}.sites + (i32)(${site} - ${from}))`), known = this.temp('u32', `${at} ^ ${name}.word`);
+    return this.result(piece(C.jsval, `LIKELY(${known} >= PORF_IC_OWN) ? (jsval){ ${name}.values[porf_ic_index(${at})] } : ${known} >= PORF_IC_ABSENT ? JV_UNDEFINED : (${stale ? stale + ', ' : ''}${miss}, ${key}, (i32)${site}))`), av);
+  };
+  // before what could change it
+  B.unsee = function () { if (this.sight?.stale) this.line(this.sight.stale + ';'); };
   // the site asked in place
   B.getNear = function (o, key, site, av) {
-    this.link.include('__Porffor_object_get_ic');
-    const { v, b, of, low, isObject } = this.asObject(o), at = this.temp('u32', '0u');
-    return this.result(piece(C.jsval, `LIKELY(${isObject} && porf_ic_has(${of}, ${site}, &${at})) ? porf_ic_own(${of}, ${at}) : porf_ic_none(${low}, ${at}) ? JV_UNDEFINED : ${v ? `porf_ic_miss(${v}` : `porf_ic_miss_packed(${b}`}, ${key}, (i32)${site})`), av);
+    const [ miss, of, isObject ] = this.inPlace(o), at = this.temp('u32', '0u'), known = this.temp('u32', '0u');
+    return this.result(piece(C.jsval, `LIKELY(${isObject} && (${known} = porf_ic_ask(${of}, ${site}, &${at})) >= PORF_IC_OWN) ? porf_ic_own(${of}, ${at}) : ${known} >= PORF_IC_ABSENT ? JV_UNDEFINED : ${miss}, ${key}, (i32)${site})`), av);
   };
   B.setNear = function (o, key, v, site, strict) {
     this.link.include('__Porffor_object_set_ic');
@@ -245,6 +262,7 @@ export default (Body, Emitter, typeOfAV) => {
   B.pointerOf = function (key) { const [ , seg ] = this.link.string(constOf(key.av).v); return seg === null ? '0u' : `\x01D${seg}\x01`; };
   // see __Porffor_object_icKey
   B.siteKey = function (key) { return key.av.sym ? `(i32)((u32)${this.em.conv(key, 'box')} | 1u)` : `(i32)${this.pointerOf(key)}`; };
+  B.isPrototype = function (x, name) { return `((${x} >> 43) == (NULL_B >> 43) && (u32)${x} != 0 && (u32)${x} == ${this.link.prototypeAddress(name).text})`; };
   // the library always means its own
   B.replaced = function (name) { return !this.em.main && this.link.replaced(name); };
   B.lengthAny = function (o, t, av) {
@@ -420,7 +438,7 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
   };
   B.pushAll = function (r, vals, av, other) {
     const out = this.temp('jsval', 'JV_UNDEFINED');
-    this.line(`if (porf_jv_type(${r.code}) == ${TYPES.array} && porf_arr_plain(porf_jv_ptr(${r.code}))) ${out} = porf_arr_push_all(porf_jv_ptr(${r.code}), ${vals.length}, (jsval[]){ ${vals.map(x => x.code).join(', ')} });`);
+    this.line(`if (porf_jv_type(${r.code}) == ${TYPES.array} && porf_arr_plain(porf_jv_ptr(${r.code}))) ${out} = ${vals.length === 1 ? `porf_arr_push(porf_jv_ptr(${r.code}), ${vals[0].code}` : `porf_arr_push_all(porf_jv_ptr(${r.code}), ${vals.length}, (jsval[]){ ${vals.map(x => x.code).join(', ')} }`});`);
     this.line('else {');
     this.line(`${out} = ${this.jv(other())};`);
     this.line('}');
