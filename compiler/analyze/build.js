@@ -53,6 +53,9 @@ const primitive = node => node.type === 'Literal' && !node.regex || NUMERIC_AST.
 const isNum = t => t?.type === TYPES.number, isText = t => !!t && (t.text || t.type === TYPES.string || t.type === TYPES.bytestring);
 // conversions that give values of these types back unchanged
 const SAME = { __proto__: null, __ecma262_ToNumber: isNum, __ecma262_ToNumeric: t => isNum(t) || t?.type === TYPES.bigint, __ecma262_ToString: isText, __ecma262_ToPropertyKey: t => isText(t) || t?.type === TYPES.symbol, __ecma262_ToObject: t => t?.ir === 'jsval' && t.type === TYPES.array };
+// captured, but only changed in the function it belongs to: known there as well as if it weren't
+export const isSteady = (b, fn) => !fn.library && b.captured && !b.kept && !b.inTry && !b.early && !b.before && !b.far && b.scope.func === fn && !fn.async && !fn.generator;
+
 export default (fn, body, rootScope) => {
   let blocks = [], cur, passed; // all its arguments
   const node = fn.node;
@@ -162,8 +165,7 @@ export default (fn, body, rootScope) => {
     return i;
   };
   const inEnv = b => b.captured || b.kept || top(b.scope);
-  // captured, but only changed here: known here as well as if it weren't
-  const steady = b => !lib && b.captured && !b.kept && !b.inTry && !b.early && !b.before && !b.far && !top(b.scope) && b.scope.func === fn && !fn.async && !fn.generator;
+  const steady = b => !top(b.scope) && isSteady(b, fn);
   // what a captured variable was just given, while nothing else could change it
   const given = b => {
     for (let n = cur.ins.length - 1; n >= 0; n--) {

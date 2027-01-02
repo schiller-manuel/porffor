@@ -7,6 +7,7 @@ import { TYPES } from '../types.js';
 import { C, piece, num32, callValue, written } from './c.js';
 import { tries } from '../analyze/build.js';
 import { KIND, ARRAY_B, FUNC_B, packer } from './index.js';
+import { told } from './told.js';
 
 // made here and not by syntax/walk.js: nodes of one place share a layout, and a program's have none
 export const ident = name => ({ type: 'Identifier', name });
@@ -456,7 +457,7 @@ export default B => {
         e = `const u32 l = *(u32*)(MEM + p), gone = *(u32*)(MEM + p + 16); const u64* const q = (const u64*)(MEM + PORF_ARR_ENT(l)); const u64* const e = ${first ? 'q' : '(const u64*)(MEM + PORF_ARR_ENT(*(u32*)(MEM + p + 4)))'};`;
       } else if (kind > 3) { v = this.loaded(type, 'e[k].v'); e = `const struct El_${ELEMENTS[type].c}* const e = (const struct El_${ELEMENTS[type].c}*)P(BUFELS(p), 0);`; }
     if (kind > 3 && !table) n = `(u32)(UNLIKELY(BUFLEN(p) < 0 || M(BufLen, M(BufAt, p, 4) - M(BufAt, p, 8) - 4, 0) < 0) ? ${em.viewLength()}(ts) : BUFLEN(p))`;
-    const item = isBot(v.av) ? null : em.conv({ ...v, code: 'x' }, rep, g?.av ?? null);
+    const item = isBot(v.av) ? null : em.conv({ ...v, code: 'x' }, rep, told(g));
     return em.helper(`#more ${[ 'typed', 'array', 'text' ][kind] ?? type}${from} ${it.how ?? ''} ${g?.id} ${item}`, [ { name: '#a', type: C.u32 }, { name: '#s', type: C.u64 }, { name: '#r', type: C.u32 } ], C.none, b => {
       if (item === null) return;
       const refs = (rep === 'ref' || rep === 'box') && (v.rep === 'ref' || v.rep === 'box') && kind !== 2, tell = rep === 'ti' && v.rep !== 'i32' && v.rep !== 'b', dense = kind === 1 && !keys;

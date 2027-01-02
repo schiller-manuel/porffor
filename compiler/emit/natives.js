@@ -546,7 +546,7 @@ const table = {
       b.line(less);
       return { ...last, code: v };
     }
-    const v = b.temp(CTYPE[rep], `${n} ? ${b.em.conv(last, rep, av)} : ${b.em.conv(b.em.constV(undefined), rep, av)}`);
+    const v = b.temp(CTYPE[rep], `${n} ? ${b.em.conv(last, rep, b.told(i))} : ${b.em.conv(b.em.constV(undefined), rep, av)}`);
     b.line(`if (${n}) { ${less} }`);
     return { av, rep, code: v };
   },
@@ -560,7 +560,7 @@ const table = {
       b.line(`arr_shift(${a.code}, ${a.kind});`);
       return { ...first, code: v };
     }
-    const v = b.temp(CTYPE[rep], `${n} ? ${b.em.conv(first, rep, av)} : ${b.em.conv(b.em.constV(undefined), rep, av)}`);
+    const v = b.temp(CTYPE[rep], `${n} ? ${b.em.conv(first, rep, b.told(i))} : ${b.em.conv(b.em.constV(undefined), rep, av)}`);
     b.line(`if (${n}) arr_shift(${a.code}, ${a.kind});`);
     return { av, rep, code: v };
   },

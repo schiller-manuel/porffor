@@ -12,6 +12,7 @@ import { single } from '../library/annotations.js';
 import { BLOCK, boxOf, wordOf } from '../bigint.js';
 import typedHeap, { boxBits, hex, UNDEF_NUM, EL, ELS_TAG, INTS, GAPS, OLD } from './heap.js';
 import { emitNative, finding, rejoin } from './natives.js';
+import { told } from './told.js';
 import intrinsics, { repOf } from './intrinsics.js';
 import library from '../library/index.js';
 import { takes } from '../analyze/effects.js';
@@ -26,6 +27,7 @@ import slices from './slices.js';
 import matches from './matches.js';
 import bounds from './bounds.js';
 import spots from './spots.js';
+import callees from './callees.js';
 import carry from './carry.js';
 import narrow from './narrow.js';
 
@@ -309,6 +311,7 @@ export class Emitter {
     return n;
   }
 
+  // toAv: what it's for, when that tells undefined from NaN
   conv(v, to, toAv = null) {
     if (v.rep === 'jv' && to === 'jv') return v.code;
     if (to === 'big') {
@@ -663,11 +666,12 @@ export class Body {
     this.temps = 0;
     this.fast = slow !== null;
     // all are set here so objects have one shape
-    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.catches = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
+    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.catches = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.heldIn = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
     this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.spots = this.unsure = this.small = this.tests = this.places = this.laters = this.part = this.handlers = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
     this.carries = new Map(); // see carry.js
+    this.callees = new Map(); // see callees.js
     this.carried = new Map();
     this.walked = new Map(); // see ops.js
     this.near = false; // reads check the shape in place
@@ -685,11 +689,11 @@ export class Body {
     b.reps = this.reps; b.lows = this.lows; b.wides = this.wides; b.chars = this.chars; b.slices = this.slices; b.hits = this.hits; b.made = this.made; b.exits = this.exits; b.temps = this.temps; b.fast = this.fast;
     b.f = this.f; b.first = this.first; b.used = this.used; b.at = this.at; b.out = this.out; b.liveIn = this.liveIn; b.catches = this.catches;
     b.tracked = this.tracked; b.folded = this.folded; b.loops = this.loops; b.depths = this.depths; b.views = this.views; b.extended = this.extended;
-    b.growing = this.growing; b.spares = this.spares; b.tried = this.tried; b.tabled = this.tabled; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
+    b.growing = this.growing; b.heldIn = this.heldIn; b.spares = this.spares; b.tried = this.tried; b.tabled = this.tabled; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
     b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
     b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on; b.handed = this.handed; b.starts = this.starts;
     b.safe = this.safe; b.small = this.small; b.tests = this.tests; b.keeps = this.keeps; b.places = this.places;
-    b.shown = null;
+    b.callees = this.callees; b.shown = null;
     return b;
   }
 
@@ -801,6 +805,7 @@ export class Body {
   }
   args(i, from) { return i.a.slice(from).map(x => ({ ...this.val(x), lit: litOf(x) })); }
   as(i, rep, toAv) { return this.em.conv(this.val(i), rep, toAv); }
+  told(i) { return this.c.told?.[i.id] === 0 ? null : this.av(i); }
 
   effect(i) { return this.checked(i) || this.acts(i); }
   // passed: it didn't throw the first time
@@ -989,13 +994,19 @@ export class Body {
     if (this.hit(i)) { if (raw.hit !== 'v' + i.id) this.line(`v${i.id} = ${raw.hit};`); return; }
     const check = this.fast && this.v.checks.has(i) && join(av, raw.av) !== av;
     if (check) {
-      const after = (this.after(i) || !!raw.done) && !this.again(i);
+      const none = av.f & U && av.f & NUM, after = (this.after(i) || !!raw.done) && !this.again(i), given = !(av.f & ~(none ? NUM | NZ | U : NUM | NZ)) && (!none || rep === 'f64') && !intish(av) && !after && raw.rep === 'box' && this.wideCode(raw.code);
+      if (given) {
+        this.line(`if (UNLIKELY(!JISNUM(${given})${none ? ` && ${given}.type != ${TYPES.undefined}` : ''})) ${this.exit(i)}`);
+        const n = this.em.conv({ av: NUMBER, rep: 'f64', code: given + '.val' }, rep, av);
+        if (!this.isConst(i)) this.set(i, none ? `JISNUM(${given}) ? ${n} : UNDEF_D` : n);
+        return;
+      }
       const char = raw.rep === 'box' && this.char(i), n = char && this.temp('int', this.charOf(raw.code)), t = char ? this.textOf(i, n) : this.temp(CTYPE[raw.rep], raw.code);
       const to = this.slow.rep(i), toAv = this.slow.av(i);
       const out = after ? this.exit(i, { av: toAv, rep: to, code: 'r' + i.id }) : this.exit(i);
       if (after && to !== 'x') (this.results ??= new Map()).set(i, to);
       const set = s => { if (!this.isConst(i)) this.set(i, s); };
-      const leave = after && to !== 'x' ? `{ r${i.id} = ${this.em.conv({ ...raw, code: t }, to, toAv)}; ${out} }` : out;
+      const leave = after && to !== 'x' ? `{ r${i.id} = ${this.em.conv({ ...raw, code: t }, to, this.slow.told(i))}; ${out} }` : out;
       if (intish(av)) {
         const wide = av.hi >= 2 ** 31 || av.lo < -(2 ** 31), known = !(raw.av.f & D) && raw.av.lo >= av.lo && raw.av.hi <= av.hi;
         const minus = d => this.c.nz?.[i.id] ? ` || BD(${d}) == 1ull << 63` : '';
@@ -1025,10 +1036,10 @@ export class Body {
         set(this.em.conv({ av, rep: 'box', code: t }, rep, av));
         return;
       }
-      if (!(av.f & ~(NUM | NZ)) && (raw.av.f & ~(NUM | NZ | U) || raw.av.o.length)) {
+      if (!(av.f & ~(none ? NUM | NZ | U : NUM | NZ)) && (raw.av.f & ~(NUM | NZ | U) || raw.av.o.length)) {
         if (raw.rep !== 'box') { this.line(leave); return; }
-        this.line(`if (UNLIKELY(!ISNUM(${t}))) ${leave}`);
-        set(this.em.conv({ av: NUMBER, rep: 'f64', code: `UD(${t})` }, rep, av));
+        this.line(`if (UNLIKELY(!ISNUM(${t})${none ? ` && ${t} != JV_UNDEFINED_BITS` : ''})) ${leave}`);
+        set(this.em.conv({ av: none ? av : NUMBER, rep: 'f64', code: `${none ? 'UDU' : 'UD'}(${t})` }, rep, av));
         return;
       }
       if (!(av.f & U) && raw.av.f & U) {
@@ -1037,11 +1048,11 @@ export class Body {
           else if (raw.rep === 'f64') this.line(`if (UNLIKELY(BD(${t}) == UNDEF_N)) ${leave}`);
           else if (raw.rep === 'ti') this.line(`if (UNLIKELY(${t} == UNDEF_N)) ${leave}`);
       }
-      set(this.em.conv({ ...raw, code: t }, rep, av));
+      set(this.em.conv({ ...raw, code: t }, rep, this.told(i)));
       return;
     }
     if (this.isConst(i)) { if (raw.effect) this.line(raw.code + ';'); return; }
-    this.set(i, this.em.conv(raw, rep, av));
+    this.set(i, this.em.conv(raw, rep, this.told(i)));
   }
 
   findLoops() {
@@ -1667,23 +1678,24 @@ export class Body {
       if (e) e.classes.push(c); else cases.set(text, { classes: [ c ], v });
     }
     if (cases.size === 1) { const [ e ] = cases.values(); fn(e.v, e.classes); return; }
-    const list = [ ...cases.values() ].sort((x, y) => x.classes.length - y.classes.length);
+    const list = [ ...cases.values() ].sort((x, y) => x.classes.length - y.classes.length), read = this.calleeOf(obj)?.kind, kind = read || `CID(${obj})`;
     if (list.length === 2) {
       const [ x, y ] = list;
-      this.line(`if (${x.classes.map(c => `CID(${obj}) == ${c.cid}`).join(' || ')}) {`);
+      this.line(`if (${x.classes.map(c => `${kind} == ${c.cid}`).join(' || ')}) {`);
       fn(x.v, x.classes);
       this.line('} else {');
       fn(y.v, y.classes);
       this.line('}');
       return;
     }
-    this.line(`switch (CID(${obj})) {`);
+    this.line(`switch (${kind}) {`);
     for (const e of list) {
-      this.line(e.classes.map(c => `case ${c.cid}:`).join(' ') + ' {');
+      // an unreachable default counts as one more loop to write
+      this.line((read && e === list.at(-1) ? 'default:' : e.classes.map(c => `case ${c.cid}:`).join(' ')) + ' {');
       fn(e.v, e.classes);
       this.line('break; }');
     }
-    this.line('default: __builtin_unreachable(); }');
+    this.line(read ? '}' : 'default: __builtin_unreachable(); }');
   }
 
   getprop(i, key = i.x) {
@@ -1757,7 +1769,7 @@ export class Body {
   // array: whose elements obj are
   store(slot, obj, off, v, made = false, array = null) {
     const g = this.layout.group(slot), rep = this.layout.repOf(g);
-    const code = this.em.conv(v, rep, g.av);
+    const code = this.em.conv(v, rep, told(g));
     this.line(`M(G${g.id}, ${obj}, ${off}) = ${code};`);
     if ((rep === 'ref' || rep === 'box' || rep === 'jv') && this.heapValue(v) && !/^(\(IMG \+ |LOCAL\()/.test(obj) && !(made && !(v.av.f & BIG) && (made === 'only' || /^(\w+\()?v\d+\)?$/.test(v.code)))) this.line(array ? `WBA(${array}, ${obj}, ${off});` : `WB(${obj}, ${off});`);
   }
@@ -1926,11 +1938,12 @@ export class Body {
         const names = o.av.o.map(x => this.a.namesOf(x, k.av));
         if (names.includes(null) || new Set(names.flat()).size > 8 && o.av.o.every(x => x.whole)) return any(o);
         const all = [ ...new Set(names.flat()) ];
-        const b = this.em.conv(k, 'box'), numeric = (k.av.f & NUM) !== 0 && !constOf(k.av);
+        const b = { ...k, rep: 'box', code: this.em.conv(k, 'box') };
         if (all.length === 1 && constOf(k.av)) return this.dispatch(o.av.o, o.code, c => this.source(c, all[0], o.code), (v, l) => this.found(i, v, l, o, v => this.assign(i, v)));
         for (const s of all) {
-          const n = String(Number(s)) === s && numeric, lit = n ? this.em.constV(Number(s)) : this.keyV(s, k.av);
-          this.line(`if (${this.compare('===', { ...k, rep: 'box', code: b }, lit)}) {`);
+          const is = this.keyIs(b, s);
+          if (!is) continue;
+          this.line(`if (${is}) {`);
           this.dispatch(o.av.o, o.code, c => this.source(c, s, o.code), v => this.assign(i, v));
           this.line('} else');
         }
@@ -1962,10 +1975,11 @@ export class Body {
       this.genericElem(i, o, k);
     });
   }
-  keyV(s, av) {
-    if (av.f & S && (!av.s || av.s.some(x => x === s))) return this.em.constV(s);
-    if (av.f & NUM && !/^[a-z]/.test(s)) return this.em.constV(Number(s));
-    return this.em.constV({ undefined: undefined, null: null, true: true, false: false }[s]);
+  // different values can have the same name
+  keyIs(k, s) {
+    const { av } = k, big = constOf(withFlags(av, BIG, [])), is = v => v === v ? this.compare('===', k, this.em.constV(v)) : this.compare('!==', k, k);
+    return [ s, Number(s), undefined, null, true, false, ...big ? [ big.v ] : [] ]
+      .filter(v => String(v) === s && av.f & constAV(v).f && (v !== s || !av.s || av.s.includes(s))).map(is).join(' || ');
   }
   element(i, o, k, arrays) {
     const slot = arrays[0].elem, g = this.layout.group(slot), rep = this.layout.repOf(g);
@@ -2028,7 +2042,7 @@ export class Body {
     const at = this.temp('i64', this.index(this.val(i.a[1])));
     if (!this.clean) this.line(`if (LIKELY((u64)${at} < ${view.n})) {`);
       else if (!this.safe.has(i)) this.line(`if (UNLIKELY((u64)${at} >= ${this.most(view)})) ${this.fall(i)}`);
-    const s = this.temp(CTYPE[rep], this.em.conv(v, rep, g.av));
+    const s = this.temp(CTYPE[rep], this.em.conv(v, rep, told(g)));
     this.line(`((struct G${g.id}*)(${view.p} + ${at} * ${SIZE[rep]}))->v = ${s};`);
     const els = `(u32)(${view.p} - 8 - (char*)MEM)`;
     this.notInts(rep, v, s, els);
@@ -2073,12 +2087,12 @@ export class Body {
         this.line('}');
       }, any);
       const object = list => {
-        const to = { ...o, av: withFlags(o.av, 0, list) }, names = this.a.keyStrings(k.av);
+        const to = { ...o, av: withFlags(o.av, 0, list) }, names = this.a.keyStrings(k.av) && [ ...new Set(this.a.keyStrings(k.av)) ];
         if (!names) return any();
         if (names.length === 1) return this.setprop(i, names[0], v, to);
-        const b = this.em.conv(k, 'box');
+        const b = { ...k, rep: 'box', code: this.em.conv(k, 'box') };
         for (const s of names) {
-          this.line(`if (${this.compare('===', { ...k, rep: 'box', code: b }, this.keyV(s, k.av))}) {`);
+          this.line(`if (${this.keyIs(b, s)}) {`);
           this.setprop(i, s, v, to);
           this.line('} else');
         }
@@ -2101,7 +2115,7 @@ export class Body {
     const slot = arrays[0].elem, rep = this.em.rep(slot);
     this.line('{');
     const at = this.temp('i64', index);
-    const s = this.temp(CTYPE[rep], this.em.conv(v, rep, this.layout.group(slot).av));
+    const s = this.temp(CTYPE[rep], this.em.conv(v, rep, told(this.layout.group(slot))));
     const grow = `arr_grow(${obj}, ${KIND[rep]}, ${at});`, one = `LEN(${obj}) = (u32)${at} + 1; else ${grow}`;
     if (append) this.line(`if (LIKELY(${at} < CAP_ALONE(${obj}))) ${one}`);
       else this.line(`if (UNLIKELY((u64)${at} >= LEN(${obj}))) ${i && !this.entries && this.often(i) ? `{ if (LIKELY(${at} == LEN(${obj}) && ${at} < CAP_ALONE(${obj}))) ${one} }` : grow}`);
@@ -2184,7 +2198,7 @@ export class Body {
     if (this.often(i)) t.often = true;
     if (!t.sig) t.given = args.map(x => x.rep === 'box' && !this.wideCode(x.code));
     const sig = em.signature(t);
-    const env = () => `M(Env, (u32)${fv.code}, 4)`;
+    const env = () => this.calleeOf(fv.code)?.env || `M(Env, (u32)${fv.code}, 4)`;
     const list = sig.params.map(p => {
       if (p.local) return p.kind === 'out' ? this.placeFor(i) : localOf(p.kind === 'this' ? thisv : args[p.n]);
       switch (p.kind) {
@@ -2216,7 +2230,7 @@ export class Body {
           return em.conv({ av: join(withFlags(thisv.av, ~NIL), g), rep: 'box', code: `(ISNIL(${b}) ? ${gv.code} : ${b})` }, p.rep, p.slot?.av ?? null);
         }
       }
-      return em.conv(args[p.n] ?? em.constV(undefined), p.rep, p.slot?.av ?? null);
+      return em.conv(args[p.n] ?? em.constV(undefined), p.rep, told(p.slot));
     });
     const given = list.map((x, n) => sig.params[n].jsval ? unpacked(x, sig.params[n].slot?.av) : x);
     if (place) return this.begins(place, given);
@@ -2543,13 +2557,15 @@ export class Body {
         const d = this.a.rootEnv(this.av(i));
         if (!this.layout.dynamic(d)) return;
         this.line(`v${i.id} = ALLOC(${d.size}); memcpy(P(v${i.id}, 0), P(v${i.a[0].id}, 0), ${d.size});`);
+        // a text can't grow in both
+        for (const s of d.slots) { const g = this.layout.group(s); if (g.grows) this.line(`${this.layout.repOf(g) === 'jv' ? 'porf_' : ''}str_seal(M(G${g.id}, v${i.id}, ${s.off}));`); }
         return;
       }
       case 'getvar': {
         const { obj, slot } = this.variable(i.a[0], i.x);
         if (slot.off === undefined) return isBot(slot.av) ? undefined : this.assign(i, this.constSource(slot.av).v);
         const code = `M(${em.struct(slot)}, ${obj}, ${slot.off})`, grows = this.layout.group(slot).grows;
-        this.assign(i, { av: slot.av, rep: em.rep(slot), code: grows && !this.appendOf(i) && !this.glanced(i) ? `str_seal(${code})` : code });
+        this.assign(i, { av: slot.av, rep: em.rep(slot), code: grows && !this.appendOf(i) && !this.glanced(i) ? `${em.rep(slot) === 'jv' ? 'porf_' : ''}str_seal(${code})` : code });
         this.lengthOf(i);
         return;
       }
@@ -2574,7 +2590,7 @@ export class Body {
       case 'setmem': {
         const s = this.c.mem.get(i.x);
         if (this.wideMem(s)) { const t = this.temp('jsval', this.as(i.a[0], 'jv', s.av)); this.line(`m${i.x.id}_v = ${t}.val; m${i.x.id}_t = ${t}.type;`); return; }
-        this.line(`m${i.x.id} = ${this.as(i.a[0], argRep(s.av, !!s.nz), s.av)};`);
+        this.line(`m${i.x.id} = ${this.as(i.a[0], argRep(s.av, !!s.nz), told(s))};`);
         if (this.tried.rooms.has(i.x)) this.line(`m${i.x.id}_r = ${this.spareOf(i.a[0]) ?? 0};`);
         return;
       }
@@ -2745,17 +2761,17 @@ export class Body {
       this.at = null;
       const hit = this.hit(p);
       if (hit) { moves.push([ hit.type, 'v' + p.id, this.hitOf(src, hit.type) ]); continue; }
-      let code = this.as(src, this.rep(p), this.av(p));
+      let code = this.as(src, this.rep(p), this.told(p));
       if (this.char(p)) code = this.charIn(src, code);
       if (this.sliced(p)) code = this.sliced(src) ? 'v' + src.id : this.sliceOf(code);
-      const same = x => this.ropeOf(x) === this.ropeOf(src), spare = this.spareOf(src);
-      if ((spare || this.inTable(src)) && ([ ...this.liveIn[to.id] ].some(same) || to.phis.some(x => x !== p && this.used.has(x) && same(x.a[k])))) if (spare) first += `${spare} = 0; `; else code = this.seal(code);
+      const same = x => this.ropeOf(x) === this.ropeOf(src), spare = this.spareOf(src), holder = this.heldIn.get(this.ropeOf(src));
+      if ((spare || this.inTable(src)) && (holder && holder !== this.heldIn.get(p) || [ ...this.liveIn[to.id] ].some(same) || to.phis.some(x => x !== p && this.used.has(x) && same(x.a[k])))) if (spare) first += `${spare} = 0; `; else code = this.seal(code);
       if (this.spares.has(p) && spare !== 'spare' + p.id) moves.push([ 'u64', 'spare' + p.id, spare ?? '0' ]);
       if (this.wide(p)) code = unpacked(code, this.av(p));
       if (code !== 'v' + p.id) moves.push([ this.ctype(p), 'v' + p.id, code ]);
     }
     moves.push(...this.bring(to, k));
-    const region = this.views.get(to), enters = region?.header === to && !region.set.has(from), enter = first + (enters ? this.setViews(region, region.own) + ' ' : '');
+    const region = this.views.get(to), enters = region?.header === to && !region.set.has(from), enter = first + (enters ? this.setViews(region, region.own) + ' ' : '') + (this.callees.size ? this.readCallees(from, to) : '');
     const clean = enters ? region.twice : !!this.clean?.set.has(to), [ keep, test ] = this.tests?.size && this.loops.has(to) && !this.loops.get(to).has(from) ? this.testOf(to, clean) : [ '', '' ];
     const go = `${keep}${test && `if (UNLIKELY(!(${test}))) goto Lb${to.id}; `}goto ${clean ? 'La' : 'Lb'}${to.id};`;
     if (!moves.length) return enter || keep || test ? `{ ${enter}${go} }` : go;
@@ -2877,7 +2893,7 @@ export class Body {
     if (this.c.filled) return this.returnFilled(i);
     if (isBot(v.av) && !this.c.fn.program) return this.line('__builtin_unreachable();');
     if (this.c.steps) return this.line(`${sig.ret ? `tF->ret = ${this.em.conv(v, sig.ret, this.c.ret.av)}; ` : ''}tF->at = -1; return 1;`);
-    this.line(sig.ret ? `return ${(sig.wide ? unpacked : x => x)(this.em.conv(v, sig.ret, this.c.ret.av))};` : this.c.fn.program ? 'goto L_end;' : 'return;');
+    this.line(sig.ret ? `return ${(sig.wide ? unpacked : x => x)(this.em.conv(v, sig.ret, told(this.c.ret)))};` : this.c.fn.program ? 'goto L_end;' : 'return;');
   }
 
   body() {
@@ -2893,6 +2909,7 @@ export class Body {
     this.cuts = null;
     if (this.em.main) return this.libraryBody();
     this.findCarried();
+    this.findCallees();
     this.findBounds();
     if (this.c.fn.program || isWrapper(this.c)) { this.range = [ 0, Infinity ]; this.findCuts(); }
     this.findSpots();
@@ -3005,9 +3022,10 @@ export class Body {
     this.body();
     // c compilers take minutes for a wrapped library's thousands of variables
     if (this.c.ssa.instrs.length - (this.range?.[0] ?? 0) > 4000 && !this.depths.some(x => x)) this.f.huge = true;
+    this.at = null;
     this.exits.forEach((e, n) => {
       const slots = this.c.sig.params.map(p => p.jsval ? `porf_pack(${p.code})` : bits({ rep: p.rep, code: p.code }));
-      if (e.after) slots.push(bits({ rep: this.slow.rep(e.i), code: this.slow.rep(e.i) === 'x' ? '0' : this.em.conv(e.raw, this.slow.rep(e.i), this.slow.av(e.i)) }));
+      if (e.after) slots.push(bits({ rep: this.slow.rep(e.i), code: this.slow.rep(e.i) === 'x' ? '0' : this.em.conv(e.raw, this.slow.rep(e.i), this.slow.told(e.i)) }));
       for (const x of e.live) {
         if (this.homes?.has(x)) continue;
         if (this.slow.openIter(x)) continue;
@@ -3015,7 +3033,7 @@ export class Body {
         if (hit) { slots.push(`(u64)(uintptr_t)(const ${hit.type}[1]){ ${this.hitOf(x, hit.type)} }`); continue; }
         const r = this.ropeOf(x), info = this.appendOf(r);
         if (info?.general && (x === r ? info.get === r : this.ropeCopy(x))) slots.push((x === r ? this.slow.appendOf(r)?.general : this.slow.ropeCopy(x)) ? `v${r.id}` : this.em.conv(this.builtin('__Porffor_rope_flat', [ { av: this.av(x), rep: 'box', code: `v${r.id}` } ], this.av(x)), 'box'));
-          else slots.push(this.rep(x) === 'env' ? `(u64)${this.envCode(x)}` : bits({ rep: this.slow.rep(x), code: this.em.conv(this.val(x), this.slow.rep(x), this.slow.av(x)) }));
+          else slots.push(this.rep(x) === 'env' ? `(u64)${this.envCode(x)}` : bits({ rep: this.slow.rep(x), code: this.em.conv(this.closed(x), this.slow.rep(x), this.slow.told(x)) }));
       }
       for (const x of this.grownOf(e.live)) {
         const s = this.em.conv(this.val(x), 'box');
@@ -3104,5 +3122,6 @@ slices(Body.prototype);
 matches(Body.prototype);
 bounds(Body.prototype);
 spots(Body.prototype);
+callees(Body.prototype);
 carry(Body.prototype);
 narrow(Emitter);

@@ -1,7 +1,7 @@
 // a second version of a function that assumes the likely: integers stay integers, indexes are in bounds
 // where that fails it carries on in the general version
 import { Clone, NoClone, added, tested, isTyped } from './index.js';
-import { buffers, ELEMENTS, AV, U, S, O, T, F, I, D, NAN, NZ, NUM, BIG, BIGINT, NUMBER, STRING, TIME, MAX_INT, constOf, join, unsigned, without } from './value.js';
+import { buffers, ELEMENTS, AV, U, S, O, T, F, I, D, NAN, NZ, NUM, BIG, BIGINT, NUMBER, STRING, TIME, UNDEF, MAX_INT, constOf, join, unsigned, without } from './value.js';
 
 const LOADS = new Set([ 'getprop', 'getelem', 'getvar', 'param', 'call', 'callm' ]), loads = i => LOADS.has(i.op) || i.op === 'rt' && (i.x.name === 'itervalue' || i.x.name === 'iternext');
 const MIN32 = -(2 ** 31), MAX32 = 2 ** 31 - 1;
@@ -28,6 +28,8 @@ const wantsInt = (c, i, av, depth = 0, seen = new Set()) => depth < 12 && seen.s
 // elements of lists are mostly there, those of other objects are looked up
 const listed = av => av.o.length > 0 && av.o.every(x => x.kind === 'array' || x.kind === 'host' && x.type in ELEMENTS);
 const asked = (c, i, depth = 0) => i.uses.some(u => u.op === 'refine' && depth < 3 ? asked(c, u, depth + 1) : u.op === 'typeof' || !(i.op === 'getelem' && listed(c.vals[i.a[0].id])) && (u.op === 'br' || u.op === 'un' && u.x === '!') || u.op === 'bin' && u.x[1] === '=' && /^[=!]/.test(u.x) && (y => y.op === 'const' && y.x == null)(u.a[u.a[0] === i ? 1 : 0]));
+// only looked at for whether it is there, as for a default
+const optional = i => i.uses.every(u => (u.op === 'refine' || u.op === 'bin' && /^[=!]==?$/.test(u.x)) && u.a[0] === i && u.a[1].op === 'const' && u.a[1].x == null);
 
 const TEXT = new Set([ 'charCodeAt', 'codePointAt', 'charAt', 'substring', 'substr', 'startsWith', 'endsWith', 'toLowerCase', 'toUpperCase', 'trim', 'trimStart', 'trimEnd', 'padStart', 'padEnd', 'split', 'replace', 'replaceAll', 'localeCompare', 'repeat' ]);
 const wantsString = (c, i, av) => (av.f & (S | O)) === (S | O) && i.uses.some(u => u.op === 'callm' && u.a[0] === i && TEXT.has(u.x.key) && inLoop(c.ssa).has(u.b));
@@ -38,7 +40,13 @@ const computed = (c, i, depth = 0) => depth < 5 && i.uses.some(u => {
   if (u.op === 'toprim' || u.op === 'refine') return computed(c, u, depth + 1);
   return u.op === 'un' ? u.x !== '!' && !u.steps : u.op === 'bin' && MATH.has(u.x) && c.vals[u.a[u.a[0] === i ? 1 : 0].id].f !== BIG;
 });
-const wantsNumber = (c, i, av) => (av.f & O) !== 0 && (av.f & NUM) !== 0 && inLoop(c.ssa).has(i.b) && computed(c, i);
+// what is put in order is numbers more often than texts, and those are only sent on
+const ordered = (c, i, depth = 0) => depth < 5 && i.uses.some(u => {
+  if (!c.vals[u.id]) return false;
+  if (u.op === 'toprim' || u.op === 'refine' || u.op === 'phi') return ordered(c, u, depth + 1);
+  return u.op === 'bin' && COMPARE.has(u.x) && (c.vals[u.a[u.a[0] === i ? 1 : 0].id].f & NUM) !== 0;
+});
+const wantsNumber = (c, i, av) => (av.f & O) !== 0 && (av.f & NUM) !== 0 && (inLoop(c.ssa).has(i.b) && computed(c, i) || i.op === 'param' && ordered(c, i));
 
 const nearLoop = (ssa, i, seen = new Set()) => {
   const loops = inLoop(ssa);
@@ -67,7 +75,7 @@ const assume = a => (c, i, av) => {
     if (av.f & I && (av.f & ~I || av.o.length) && !(av.f & (T | F)) && !(av.f & U && asked(c, i)) && c.general && wantsInt(c.general, i, av)) return new AV(I, Math.max(av.lo, MIN32), Math.min(av.hi, MAX32));
     if (c.general && wantsNumber(c.general, i, av)) {
       const kinds = i.op === 'getelem' ? c.vals[i.a[0].id].o.filter(x => x.kind === 'host' && x.type in ELEMENTS) : [];
-      return kinds.length && kinds.every(x => intish(ELEMENTS[x.type].av) && ELEMENTS[x.type].av.hi <= MAX32) ? new AV(I, MIN32, MAX32) : NUMBER;
+      return kinds.length && kinds.every(x => intish(ELEMENTS[x.type].av) && ELEMENTS[x.type].av.hi <= MAX32) ? new AV(I, MIN32, MAX32) : av.f & U && optional(i) ? join(NUMBER, UNDEF) : NUMBER;
     }
     if (i.op === 'getelem' && av.f & S && added(i)) return av;
     if (i.op === 'getelem' && av.f & U && (av.f !== U || av.o.length)) {
@@ -98,7 +106,7 @@ export default (a, c) => {
     if (!(e instanceof NoClone)) throw e;
     return null;
   } finally {
-    a.assume = a.only = null;
+    a.assume = a.only = a.now = null;
   }
 };
 const LARGE = 100;
@@ -115,7 +123,7 @@ const inLoop = ssa => {
 const copyOf = c => {
   const f = new Clone(c.id, c.cls, c.fn, c.ssa);
   f.thisv = c.thisv; f.args = c.args; f.argc = c.argc; f.ret = c.ret; f.env = c.env; f.custom = c.custom;
-  f.mem = c.mem; f.thrown = c.thrown; f.caught = c.caught; f.sloppy = c.sloppy; f.wraps = c.wraps; f.nz = c.nz; f.self = c.self; f.newt = c.newt;
+  f.mem = c.mem; f.thrown = c.thrown; f.caught = c.caught; f.sloppy = c.sloppy; f.wraps = c.wraps; f.nz = c.nz; f.told = c.told; f.self = c.self; f.newt = c.newt;
   f.rest = c.rest; f.all = c.all; f.argcs = c.argcs; f.generic = c.generic; f.merged = c.merged; f.within = c.within;
   return f;
 };
@@ -159,6 +167,8 @@ const specialize = (a, c) => {
   f.checks = new Set();
   for (const i of c.ssa.instrs) {
     if (!f.reach[i.b.id]) continue;
+    // calls left to the runtime are marked in it
+    a.now = f.nodes[i.id];
     if (loads(i) || i.op === 'bin' || i.op === 'refine' || i.op === 'tdz') {
       const raw = a.eval(f, i);
       if (raw instanceof AV && join(f.vals[i.id], raw) !== f.vals[i.id]) f.checks.add(i);
