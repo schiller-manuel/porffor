@@ -24,7 +24,7 @@ const find = (node, f, out = []) => {
 const specializeFunctionSources = program => {
   const funcs = new Map();
   for (const x of program.body) {
-    if (x.type !== 'FunctionDeclaration' || !x.params.every(p => p.type === 'Identifier')) continue;
+    if (x.type !== 'FunctionDeclaration' || x.params.length === 0 || !x.params.every(p => p.type === 'Identifier')) continue;
     const names = x.params.map(p => p.name);
     if (!find(x.body, n => (n.type === 'CallExpression' || n.type === 'NewExpression') && n.callee.name === 'Function').length ||
       find(x.body, n => n.name === 'arguments' || names.includes(n.type === 'AssignmentExpression' ? n.left.name : n.type === 'UpdateExpression' && n.argument.name)).length) continue;

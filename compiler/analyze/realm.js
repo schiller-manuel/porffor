@@ -215,18 +215,18 @@ natives['Object.setPrototypeOf'] = (it, _, [ o, p ]) => {
 };
 natives['Object.defineProperties'] = (it, _, [ o, list ]) => {
   if (!(list instanceof HObj) || list.kind !== 'object') throw new Stop('defineProperties');
-  for (const k of it.copied(list)) natives['Object.defineProperty'](it, _, [ o, k, it.get(list, k) ]);
+  for (const x of [ ...it.read(list, it.copied(list)) ]) natives['Object.defineProperty'](it, _, [ o, ...x ]);
   return o;
 };
 const plain = (v, what) => {
   if (!(v instanceof HObj) || v.kind !== 'object' && v.kind !== 'array') throw new Stop(what);
   return v;
 };
-natives['Object.values'] = (it, _, a) => it.array(it.keys(plain(a[0], 'Object.values')).map(k => it.get(a[0], k)), it.site);
-natives['Object.entries'] = (it, _, a) => it.array(it.keys(plain(a[0], 'Object.entries')).map(k => it.array([ k, it.get(a[0], k) ], it.siteOf('entry'))), it.site);
+natives['Object.values'] = (it, _, a) => it.array(Array.from(it.read(a[0], it.keys(plain(a[0], 'Object.values'))), x => x[1]), it.site);
+natives['Object.entries'] = (it, _, a) => it.array(Array.from(it.read(a[0], it.keys(plain(a[0], 'Object.entries'))), x => it.array(x, it.siteOf('entry'))), it.site);
 natives['Object.assign'] = (it, _, [ to, ...from ]) => {
   if (!(to instanceof HObj)) throw new Stop('Object.assign');
-  for (const x of from) if (x !== null && x !== undefined) for (const k of it.copied(plain(x, 'Object.assign'))) it.set(to, k, it.get(x, k));
+  for (const x of from) if (x !== null && x !== undefined) for (const [ k, v ] of it.read(x, it.copied(plain(x, 'Object.assign')))) it.set(to, k, v);
   return to;
 };
 natives['Object.fromEntries'] = (it, _, a) => {
@@ -510,8 +510,10 @@ natives['Array.prototype.fill'] = (it, t, a) => { if (a.length > 1) throw new St
 natives['Array.prototype.sort'] = (it, t, a) => {
   const l = whole(arr(t).elems);
   if (l.includes(undefined)) throw new Stop('sort');
-  if (a[0] !== undefined) replace(it, t, l.slice().sort((x, y) => it.toNum(it.call(a[0], undefined, [ x, y ]))));
-    else { const keyed = l.map(v => [ it.toStr(v), v ]); replace(it, t, keyed.sort((x, y) => x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0).map(x => x[1])); }
+  const sorted = a[0] !== undefined ? l.slice().sort((x, y) => it.toNum(it.call(a[0], undefined, [ x, y ]))) :
+    l.map(v => [ it.toStr(v), v ]).sort((x, y) => x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0).map(x => x[1]);
+  // what was added meanwhile stays
+  replace(it, t, [ ...sorted, ...t.elems.slice(sorted.length) ]);
   return t;
 };
 const usual = (it, t) => { if (t instanceof HObj && t !== it.realm.globals.get('Array')) throw new Stop('another kind of array'); };

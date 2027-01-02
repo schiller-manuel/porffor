@@ -9,6 +9,7 @@ import { COLLECTIONS, covers, looks, instance, binds, binder } from './inline.js
 import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, taken } from './effects.js';
 import { gives, resultOf } from './returns.js';
 import { ANOTHER, ERRORS } from '../library/names.js';
+import { TYPES } from '../types.js';
 import { canMatch } from '../emit/regex.js';
 import { SHARED, strings } from '../syntax/scope.js';
 import { MEMBERS } from '../library/names.js';
@@ -211,6 +212,8 @@ const PROTOCOL = new Set([ 'toString', 'valueOf', 'toJSON', 'then', 'constructor
 // of functions, others like Math aren't called
 const STATICS = new Set(Object.values(MEMBERS).filter(x => x[1].startsWith('length name')).flat().flatMap(x => x.split(' ')));
 const LANGUAGE = new Set([ ...Object.values(MEMBERS).flat().flatMap(x => x.split(' ')), ...PROTOCOL ]);
+// what a call by an instruction that isn't one makes has its own place
+const asCall = i => i.x?.node ? i : i.calls ??= { __proto__: i, x: { node: {} } };
 const isFrom = i => i.op === 'callm' && i.x.key === 'from' && i.a.length === 2;
 export const known = x => !x.leaked && !x.realm && (x.kind === 'object' || x.kind === 'array' || x.kind === 'func' || x.kind === 'regexp' || x.kind === 'error');
 const general = o => (o.f & O) !== 0 || o.o.some(x => !isTyped(x) && !x.realm);
@@ -2389,7 +2392,7 @@ export class Analysis {
   }
   // null when unknown, SOME when another of the class can be one
   isInstance(o, f) {
-    if (f.f & O || o.gives || o.leaked && o.kind === 'object' || f.o.some(x => this.has(x, this.HAS_INSTANCE))) return null;
+    if (f.f & O || o.gives || o.leaked && o.kind === 'object' || o.type === TYPES.proxy || f.o.some(x => this.has(x, this.HAS_INSTANCE))) return null;
     let any;
     for (const x of f.o) {
       if (x.kind !== 'func' && x.kind !== 'native') return null;
@@ -3458,7 +3461,7 @@ export class Analysis {
       if (o.kind === 'array' && this.goneOver(o)) { this.loosen(o); this.unknown(); r = join(r, ANY); }
         else if (V.isWalked(o)) r = join(r, this.stepped(o));
         else if (o.gives && !o.leaked) { this.resumes(o); if (!this.plainIterators()) { this.unknown(); if (o.sent) { this.loosen(o); r = ANY; } } r = join(r, this.read(o.gives)); }
-        else if (known(o) && !this.has(o, this.ITERATOR) && !this.finds(o, this.ITERATOR)) { this.expose(o); this.throws('TypeError'); }
+        else if (known(o) && this.contains(o, this.ITERATOR) === false) { this.expose(o); this.throws('TypeError'); }
         else if (o.kind === 'native' && !this.field(o, this.ITERATOR).exists && isBot(this.wildAt(this.ITERATOR)) && V.constOf(this.lookup(this.clsOf(this.realm.FunctionPrototype), this.ITERATOR))) this.throws('TypeError');
         else { this.loosen(o); this.unknown(); r = join(r, ANY); }
     }
@@ -3880,7 +3883,7 @@ export class Analysis {
     const own = f.o.filter(x => x.kind === 'func'), at = this.now;
     for (const x of own) this.expose(x);
     return f.o.reduce((r, x) => {
-      if (x.kind === 'native') return join(r, at ? generalCall(this, at.c, at.i, x.native, thisv, taken(x.native, args), false) : ANY);
+      if (x.kind === 'native') return join(r, at ? generalCall(this, at.c, asCall(at.i), x.native, thisv, taken(x.native, args), false) : ANY);
       return x.bound ? join(r, this.callBound(x, args)) : r;
     }, this.callKnown(own, thisv, args));
   }
@@ -4032,6 +4035,8 @@ export class Analysis {
     this.replace(av => av.o.reduce((r, x) => join(r, objOf(same.get(x) ?? x)), V.withFlags(av, -1, [])), same, true);
     this.classes = this.classes.filter(c => !same.has(c));
     for (const c of same.keys()) this.converted.delete(c);
+    // merging what they hold can have found more to merge
+    this.crowds = this.crowds.map(l => l.map(x => same.get(x) ?? x));
     this.forget();
   }
   lacks(f) {
@@ -4107,6 +4112,7 @@ export class Analysis {
     this.replace(av => V.withFlags(av, -1, av.o.filter(x => !dead.has(x))), dead, true);
     for (const [ k, c ] of this.byKey) if (dead.has(c)) this.byKey.delete(k);
     this.classes = this.classes.filter(c => !dead.has(c));
+    this.crowds = this.crowds.map(l => l.filter(x => !dead.has(x)));
     for (const c of dead) this.converted.delete(c);
   }
   result(t) {

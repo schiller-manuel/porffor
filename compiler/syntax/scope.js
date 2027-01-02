@@ -494,6 +494,8 @@ export default (program, { module = false, outside = null, shared = null } = {})
     if (!isEval) {
       if (values.at(-1) === UNKNOWN) values[values.length - 1] = wrapper(args.at(-1), scope);
       if (values.includes(UNKNOWN)) return false;
+      // a program that makes an empty function and drops it asks whether it can make any
+      if (node._asks && values.length && values.every(x => x === '')) return failed(node, new SyntaxError('Dynamic code evaluation is not supported'));
       const code = values.length ? String(values.pop()) : '';
       try {
         const fn = parse(`(function(${values.map(String).join(',')}\n) {\n${code}\n})`).body[0].expression;
@@ -766,8 +768,12 @@ export default (program, { module = false, outside = null, shared = null } = {})
         f.returns = true;
         break;
 
-      case 'ExpressionStatement': case 'IfStatement': case 'WhileStatement': case 'DoWhileStatement':
-      case 'ThrowStatement': case 'SequenceExpression': case 'ConditionalExpression': case 'LogicalExpression':
+      case 'ExpressionStatement': case 'SequenceExpression':
+        if (tries > 0) for (const x of node.expressions?.slice(0, -1) ?? [ node.expression ]) x._asks = true;
+        break;
+
+      case 'IfStatement': case 'WhileStatement': case 'DoWhileStatement':
+      case 'ThrowStatement': case 'ConditionalExpression': case 'LogicalExpression':
       case 'BinaryExpression': case 'UnaryExpression': case 'ArrayExpression': case 'SpreadElement':
       case 'Literal': case 'TemplateLiteral': case 'TaggedTemplateExpression': case 'ChainExpression': case 'ImportExpression':
         break;

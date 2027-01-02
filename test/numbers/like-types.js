@@ -1,0 +1,73 @@
+// the bits of 1 + t / 512 have the number of the type t where those of other values have it. no number is anything else
+const late = process.argv.length > 100;
+const nums = []; for (let t = 1; t < 256; t++) nums.push(1 + t / 512, -1 - t / 512, 2 ** 40 * (1 + t / 512));
+const any = [ late ? 'x' : 0, late ? Symbol() : 1, late ? 5n : 2, late ? {} : 3, late ? [] : 4 ];
+let bad = '';
+const check = (name, f) => {
+  let n = 0, first;
+  for (let i = 0; i < nums.length; i++) {
+    any[i % 5] = nums[i];
+    let ok = false;
+    try { ok = f(any[i % 5], nums[i], String(nums[i])); } catch (e) { first ??= `${e.name} ${e.message}`; }
+    if (!ok) { n++; first ??= nums[i]; }
+  }
+  if (n) bad += `${name}: ${n} (${first})\n`;
+};
+const list = [ 1, 2 ], object = { a: 1, b: 2 }, map = new Map(), set = new Set();
+check('array put', (v, n, s) => { list[v] = n; return list[v] === n && list[s] === n; });
+check('array has', (v, n, s) => v in list && s in list);
+check('array own', (v, n, s) => list.hasOwnProperty(v) && Object.hasOwn(list, s));
+check('array delete', (v, n, s) => delete list[v] && !(s in list) && list[v] === undefined);
+check('object put', (v, n, s) => { object[v] = n; return object[v] === n && object[s] === n; });
+check('object has', (v, n, s) => v in object && s in object);
+check('object own', (v, n, s) => object.hasOwnProperty(v) && Object.hasOwn(object, v));
+check('object delete', (v, n, s) => delete object[v] && !(s in object) && object[v] === undefined);
+const fresh = () => ({ a: 1 });
+check('fresh put', (v, n, s) => { const o = fresh(); o[v] = n; return o[v] === n && o[s] === n && Object.keys(o).join() === 'a,' + s; });
+check('literal', (v, n, s) => { const o = { [v]: n }; return o[s] === n; });
+check('typed array', (v, n, s) => { const o = new Uint8Array(4); o[v] = 5; return o[v] === undefined && !(v in o); });
+check('text index', (v, n, s) => 'abc'[v] === undefined);
+check('typeof', v => typeof v === 'number');
+check('kinds', v => (typeof v === 'string' ? 1 : typeof v === 'symbol' ? 2 : typeof v === 'bigint' ? 3 : typeof v === 'object' ? 4 : typeof v === 'function' ? 5 : typeof v === 'boolean' ? 6 : typeof v === 'undefined' ? 7 : 8) === 8);
+check('text', (v, n, s) => '' + v === s && `${v}` === s && String(v) === s && v.toString() === s && [ v ].join() === s);
+check('concat', (v, n, s) => 'a' + v + 'b' === 'a' + s + 'b' && ''.concat(v) === s);
+check('sum', (v, n) => v + 1 === n + 1 && v - 1 === n - 1 && v * 2 === n * 2 && -v === -n && v % 1 === n % 1);
+check('ints', (v, n) => (v | 0) === (n | 0) && v >>> 0 === n >>> 0 && ~v === ~n);
+check('truth', v => !!v && !(!v) && (v ? true : false) && (v || 5) === v && (v && 5) === 5 && (v ?? 5) === v);
+check('equal', (v, n, s) => v === n && v == n && v == s && !(v === s) && v != null && !(v == null) && v !== undefined);
+check('order', (v, n) => v < n + 1 && v > n - 1 && v <= n && v >= n && v < 'b' === false);
+check('member', v => v.foo === undefined && v?.foo === undefined && v.constructor === Number && v.toFixed(1).length > 2);
+check('method', (v, n) => Number.prototype.valueOf.call(v) === n && v.valueOf() === n);
+check('put on', v => { 'use strict'; try { v.foo = 1; } catch (e) { return e instanceof TypeError; } return v.foo === undefined; });
+check('instanceof', v => !(v instanceof Object) && !(v instanceof Array) && !(v instanceof Number));
+check('isArray', v => !Array.isArray(v) && !Buffer.isBuffer(v) && !ArrayBuffer.isView(v));
+check('spread', v => Object.keys({ ...v }).length === 0 && Object.keys(v).length === 0);
+check('iterate', v => { try { for (const x of v) return false; } catch (e) { return e instanceof TypeError; } return false; });
+check('spread list', v => { try { return [ ...v ].length < 0; } catch (e) { return e instanceof TypeError; } });
+check('array pattern', v => { try { const [ a ] = v; return false; } catch (e) { return e instanceof TypeError; } });
+check('object pattern', v => { const { a, toFixed } = v; return a === undefined && typeof toFixed === 'function'; });
+check('call', v => { try { v(); return false; } catch (e) { return e instanceof TypeError; } });
+check('call method', v => { try { v.foo(); return false; } catch (e) { return e instanceof TypeError; } });
+check('new', v => { try { new v(); return false; } catch (e) { return e instanceof TypeError; } });
+check('in it', v => { try { 'a' in v; return false; } catch (e) { return e instanceof TypeError; } });
+check('for in', v => { for (const k in v) return false; return true; });
+check('Array.from', v => Array.from(v).length === 0);
+check('map', (v, n) => { map.set(v, n); return map.get(v) === n && map.has(n); });
+check('set', (v, n) => { set.add(v); return set.has(n) && set.has(v); });
+check('indexOf', (v, n) => nums.indexOf(v) === nums.indexOf(n) && nums.includes(v) && [ 'a', v ].indexOf(n) === 1);
+check('json', (v, n, s) => JSON.stringify(v) === s && JSON.stringify([ v ]) === `[${s}]` && JSON.stringify({ a: v }) === `{"a":${s}}` && JSON.parse(s) === v);
+check('this', function (v, n) { function f() { return typeof this; } function g() { 'use strict'; return this; } return f.call(v) === 'object' && g.call(v) === n; });
+check('switch', (v, n) => { switch (v) { case 'x': return false; case n: return true; default: return false; } });
+check('flat', (v, n) => { const l = [ v, [ v ] ].flat(); return l.length === 2 && l[1] === n; });
+check('concat list', (v, n) => { const l = [ 1 ].concat(v, [ v ]); return l.length === 3 && l[1] === n; });
+check('sort', (v, n) => [ v, 0 ].sort((a, b) => a - b).includes(n));
+check('assign', v => Object.keys(Object.assign({}, v)).length === 0);
+check('proxy', v => { try { new Proxy(v, {}); return false; } catch (e) { return e instanceof TypeError; } });
+check('class', v => { try { class A extends v {} return false; } catch (e) { return e instanceof TypeError; } });
+check('private', v => { class A { #a = 1; static has(x) { try { return #a in x; } catch (e) { return e instanceof TypeError; } } static get(x) { try { return x.#a; } catch (e) { return e instanceof TypeError; } } } return A.has(v) === true && A.get(v) === true; });
+check('throw', (v, n) => { try { throw v; } catch (e) { return e === n; } });
+check('symbols', (v, n, s) => { const o = { [Symbol.iterator]: 1, [v]: 2 }; return o[v] === 2 && o[Symbol.iterator] === 1 && Object.getOwnPropertySymbols(o).length === 1; });
+check('entries', (v, n, s) => Object.entries({ [v]: v })[0].join() === s + ',' + s);
+check('define', (v, n, s) => { const o = {}; Object.defineProperty(o, v, { value: n, enumerable: true }); return o[s] === n && Object.getOwnPropertyDescriptor(o, v).value === n && Reflect.has(o, v) && Reflect.ownKeys(o)[0] === s; });
+check('group', (v, n, s) => Object.keys(Object.groupBy([ 1 ], () => v))[0] === s);
+if (bad) throw new Error(bad);

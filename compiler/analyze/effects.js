@@ -153,8 +153,8 @@ const ARRAY = {
   flatMap: goes((a, i, r) => expose(a, r) ?? list(a, i, r.o.reduce((s, x) => join(s, x.kind === 'array' ? a.read(x.elem) : objOf(x)), withFlags(r, -1, [])))),
   flat: (a, c, i, t, args) => { if (args.length) return null; const e = elements(a, t); expose(a, e); return list(a, i, e.o.reduce((s, x) => join(s, x.kind === 'array' ? a.read(x.elem) : objOf(x)), withFlags(e, -1, []))); },
   reduce, reduceRight: reduce,
-  sort: (a, c, i, t, args) => { const e = elements(a, t); if (args.length && (args[0].f !== U || args[0].o.length)) calls(a, args[0], UNDEF, [ e, e ]); else converts(a, e); return withFlags(t, 0); },
-  toSorted: (a, c, i, t, args) => { if (!args.length) return null; const e = elements(a, t); calls(a, args[0], UNDEF, [ e, e ]); return list(a, i, e); }
+  sort: (a, c, i, t, args) => { const e = elements(a, t); if (args.length && (args[0].f !== U || args[0].o.length)) converts(a, calls(a, args[0], UNDEF, [ e, e ])); else converts(a, e); return withFlags(t, 0); },
+  toSorted: (a, c, i, t, args) => { if (!args.length) return null; const e = elements(a, t); converts(a, calls(a, args[0], UNDEF, [ e, e ])); return list(a, i, e); }
 };
 
 // all it has, null when that is not known

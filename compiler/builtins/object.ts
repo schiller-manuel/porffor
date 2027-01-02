@@ -359,6 +359,15 @@ export const __Porffor_object_instanceof = (obj: any, constr: any): boolean => {
   if (proto == 0) {
     if (!Porffor.object.isObject(constr)) throw new TypeError('instanceof right-hand side is not an object');
 
+    if (Porffor.comptime.flag`hasFunc.Proxy`) {
+      if (Porffor.type(constr) == Porffor.TYPES.proxy) {
+        const handler: any = constr[Symbol.hasInstance];
+        if (handler != null) return !!Porffor.callThis(handler, constr, obj);
+        if (!__Porffor_proxy_isCallable(constr)) throw new TypeError('instanceof right-hand side is not a function');
+        return __Porffor_object_ordinaryHasInstance(constr, obj);
+      }
+    }
+
     // only programs mentioning Symbol.hasInstance can override it
     if (Porffor.comptime.flag`hasFunc.__Porffor_object_hasInstanceUsed`) {
       const handler: any = constr[Symbol.hasInstance];
@@ -381,7 +390,11 @@ export const __Porffor_object_instanceof = (obj: any, constr: any): boolean => {
 // 7.3.22 OrdinaryHasInstance (C, O)
 // https://tc39.es/ecma262/#sec-ordinaryhasinstance
 export const __Porffor_object_ordinaryHasInstance = (constr: any, obj: any): boolean => {
-  if (Porffor.fastOr(Porffor.type(constr) != Porffor.TYPES.function, !Porffor.object.isObject(obj))) return false;
+  let callable: boolean = Porffor.type(constr) == Porffor.TYPES.function;
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (Porffor.type(constr) == Porffor.TYPES.proxy) callable = __Porffor_proxy_isCallable(constr);
+  }
+  if (Porffor.fastOr(!callable, !Porffor.object.isObject(obj))) return false;
 
   const checkProto: any = constr.prototype;
   if (!Porffor.object.isObject(checkProto)) throw new TypeError('instanceof prototype is not an object');
@@ -458,6 +471,13 @@ export const __Porffor_object_instanceofTypeWalk = (obj: any, type: i32, proto: 
   }
 };
 
+// getters can change what is copied after them. All keys are listed first then, and asked for again
+export const __Porffor_object_hasGetters = (obj: object): boolean => {
+  const size: i32 = __Porffor_object_size(obj);
+  for (let n: i32 = 0; n < size; n++) if ((__Porffor_object_slotFlags(obj, n) & 0b0001) != 0) return true;
+  return false;
+};
+
 export const __Object_assign = <T>(target: T, ...sources: any[]): T | NumberObject | StringObject | BooleanObject => {
   target = ecma262.ToObject(target);
 
@@ -486,6 +506,7 @@ export const __Object_assign = <T>(target: T, ...sources: any[]): T | NumberObje
       continue;
     }
 
+    const of: any = src;
     src = __Porffor_object_underlying(src);
     if (Porffor.type(src) == Porffor.TYPES.object) {
       const plain: boolean = Porffor.type(target) == Porffor.TYPES.object;
@@ -497,9 +518,9 @@ export const __Object_assign = <T>(target: T, ...sources: any[]): T | NumberObje
       const had: i32 = plain ? __Porffor_object_size(target) : 0;
       const size: i32 = __Porffor_object_size(src);
       // indexes go first and ascend, however they were added
-      let sorted: boolean = true;
+      let sorted: boolean = !__Porffor_object_hasGetters(src);
       let last: i32 = -1;
-      for (let n: i32 = 0; n < size; n++) {
+      if (sorted) for (let n: i32 = 0; n < size; n++) {
         const key: any = __Porffor_object_slotKey(src, n);
         let index: i32 = -1;
         if (Porffor.type(key) == Porffor.TYPES.bytestring) if (Porffor.IR.loadU8(key, 4) <= 57) index = __Porffor_array_propertyKeyIndex(key);
@@ -510,8 +531,9 @@ export const __Object_assign = <T>(target: T, ...sources: any[]): T | NumberObje
           } else last = index;
       }
       if (!sorted) {
-        for (const key of __Porffor_object_ownKeys(src, 0b111)) target[key] = __Porffor_object_get(src, key);
+        for (const key of __Porffor_object_ownKeys(src, 0b111)) if (__Porffor_object_stillListed(src, key)) target[key] = __Porffor_object_get(of, key);
       } else for (let n: i32 = 0; n < size; n++) {
+        if (n >= __Porffor_object_size(src)) break; // a setter took some away
         if ((__Porffor_object_slotFlags(src, n) & 0b0100) == 0) continue; // not enumerable
 
         const key: any = __Porffor_object_slotKey(src, n);
@@ -1227,10 +1249,15 @@ export const __Porffor_object_spread = (dst: object, src: any): object => {
     return dst;
   }
 
+  const of: any = src;
   src = __Porffor_object_underlying(src);
   if (Porffor.type(src) == Porffor.TYPES.object) {
     if (__Porffor_object_merge(dst, src)) return dst;
     if (__Porffor_object_cloneEntries(dst, src, true)) return dst;
+    if (__Porffor_object_hasGetters(src)) {
+      for (const key of __Porffor_object_ownKeys(src, 0b111)) if (__Porffor_object_stillListed(src, key)) Porffor.object.expr.init(dst, key, __Porffor_object_get(of, key));
+      return dst;
+    }
     const from: i32 = Porffor.IR.loadU16(dst, 6);
     const had: i32 = __Porffor_object_size(dst);
     const size: i32 = __Porffor_object_size(src);
@@ -1277,8 +1304,16 @@ export const __Porffor_object_rest = (dst: object, src: any, ...blocklist: any[]
   }
 
   // todo: use ToPropertyKey on blocklist?
+  const of: any = src;
   src = __Porffor_object_underlying(src);
   if (Porffor.type(src) == Porffor.TYPES.object) {
+    if (__Porffor_object_hasGetters(src)) {
+      for (const key of __Porffor_object_ownKeys(src, 0b111)) {
+        if (Porffor.callThis(__Array_prototype_includes, blocklist, key)) continue;
+        if (__Porffor_object_stillListed(src, key)) Porffor.object.expr.init(dst, key, __Porffor_object_get(of, key));
+      }
+      return dst;
+    }
     const size: i32 = __Porffor_object_size(src);
     const blocklistLen: i32 = blocklist.length;
 

@@ -496,6 +496,8 @@ export class Emitter {
     if (c.generic && !c.awake) {
       const b = new Body(this, c, c, null);
       b.begin(c.sig.f);
+      // called without new it only throws, which needs no version of it
+      b.line(b.needsNew());
       b.line(b.throwText('Error', `${c.fn.jsName || 'a function'} was called by code taken not to`));
       b.line('__builtin_unreachable();');
       return b.flush();
@@ -1810,7 +1812,7 @@ export class Body {
     const kinds = buffers(o.av), b = this.em.conv(o, 'box'), at = this.temp('i64', this.index(k)), p = this.temp('u32', `(u32)${b}`), n = this.temp('i32', `BUFLEN(${p})`);
     this.line(`if (LIKELY(${at} >= 0 && ${at} < ${n})) {`);
     kinds.forEach((kind, x) => {
-      if (kinds.length > 1) this.line(`${x ? 'else ' : ''}${x === kinds.length - 1 ? '' : `if (((${b}) >> 43 & 0xFF) == ${this.em.hostType(kind)}) `}{`);
+      if (kinds.length > 1) this.line(`${x ? 'else ' : ''}${x === kinds.length - 1 ? '' : `if (ISTAG(${b}, ${this.em.hostType(kind)})) `}{`);
       what(kind, `M(El_${ELEMENTS[kind].c}, BUFELS(${p}), ${at} * ${ELEMENTS[kind].size})`);
       if (kinds.length > 1) this.line('}');
     });
@@ -2348,7 +2350,17 @@ export class Body {
     }, o => {
       if (!(o.av.f & O) && !o.av.o.length && f.o.length && !f.f && f.o.every(x => x.kind === 'native' || x.kind === 'func')) return this.assign(i, this.em.constV(false));
       const layout = x => { const p = isTyped(x) && this.a.lookup(x, 'prototype'); return p && !p.f && p.o.every(isTyped); };
-      if (!f.f && f.o.every(layout) || !(o.av.f & O) && o.av.o.every(x => this.a.isInstance(x, f) === false)) return this.assign(i, this.em.constV(false));
+      // not even proxies have such a prototype, but theirs is asked for
+      const none = () => {
+        if (this.link.proxies() && (o.av.f & O || o.av.o.some(x => x.type === TYPES.proxy))) {
+          const b = this.temp('u64', this.em.conv(o, 'box'));
+          this.line(`if ((${b} >> 43) == (PROXY_B >> 43)) {`);
+          this.genericNative(i, 'Object.prototype.isPrototypeOf', { av: OBJECT, rep: 'jv', code: this.link.object('__Object_prototype').text }, [ { ...o, rep: 'box', code: b } ], false, () => {});
+          this.line('}');
+        }
+        this.assign(i, this.em.constV(false));
+      };
+      if (!f.f && f.o.every(layout) || !(o.av.f & O) && o.av.o.every(x => this.a.isInstance(x, f) === false)) return none();
       const right = this.val(i.a[1]);
       this.split(right, r => this.dispatch(r.av.o, r.code, c => c.kind !== 'func' ? { text: 'no', v: null } : c.fn.prototyped || !isBot(this.a.field(c, 'prototype').av) ? this.source(c, 'prototype', r.code) : { text: 'none', v: { none: true } }, p => {
         // arrow functions and methods have no prototype unless given one
@@ -2357,10 +2369,10 @@ export class Body {
           return this.assign(i, this.em.constV(false));
         }
         if (!p) return this.line(this.throwText('TypeError', 'instanceof right-hand side is not a function'));
-        if (isBot(p.av) || !p.av.f && p.av.o.every(isTyped)) return this.assign(i, this.em.constV(false));
+        if (isBot(p.av) || !p.av.f && p.av.o.every(isTyped)) return none();
         const b = this.temp('u64', this.em.conv(p, 'box'));
         this.line(`if (ISTYPED(${b})) {`);
-        this.assign(i, this.em.constV(false));
+        none();
         if (p.av.f & ~O) {
           this.line(`} else if (!ISOBJECT(${b})) {`);
           this.line(`if (ISOBJECT(${this.em.conv(o, 'box')})) ${this.throwText('TypeError', "Function has non-object prototype in instanceof check")}`);
@@ -2610,7 +2622,7 @@ export class Body {
     return this.genericThisValue(v);
   }
   primitiveTest(f, x) {
-    return [ [ NUM | NZ, `ISNUM(${x})` ], [ S, `ISSTR(${x})` ], [ BOOL, `ISBOOL(${x})` ], [ SYM, `(${x} >> 43 & 0xFF) == ${TYPES.symbol}` ], [ BIG, `(${x} >> 43 & 0xFF) == ${TYPES.bigint}` ] ].filter(k => f & k[0]).map(k => k[1]).join(' || ');
+    return [ [ NUM | NZ, `ISNUM(${x})` ], [ S, `ISSTR(${x})` ], [ BOOL, `ISBOOL(${x})` ], [ SYM, `ISTAG(${x}, ${TYPES.symbol})` ], [ BIG, `ISTAG(${x}, ${TYPES.bigint})` ] ].filter(k => f & k[0]).map(k => k[1]).join(' || ');
   }
   typeOf(i) {
     const v = this.val(i.a[0]), av = this.av(i), str = s => this.em.constV(s);
@@ -2621,7 +2633,7 @@ export class Body {
     }, v => {
       if (v.av.f & O || v.av.o.length) return this.genericTypeof(i, v);
       const x = this.em.conv(v, 'box'), kinds = [ [ NUM, `ISNUM(${x})`, 'number' ], [ S, `ISSTR(${x})`, 'string' ], [ U, `${x} == JV_UNDEFINED_BITS`, 'undefined' ], [ BOOL, `ISBOOL(${x})`, 'boolean' ], [ N, `${x} == NULL_B`, 'object' ],
-        [ SYM, `(${x} >> 43 & 0xFF) == ${TYPES.symbol}`, 'symbol' ], [ BIG, '1', 'bigint' ] ].filter(k => v.av.f & k[0]);
+        [ SYM, `ISTAG(${x}, ${TYPES.symbol})`, 'symbol' ], [ BIG, '1', 'bigint' ] ].filter(k => v.av.f & k[0]);
       this.assign(i, { av, rep: 'box', code: kinds.reduceRight((r, [ , test, name ]) => r === null ? this.em.str(name) : `(${test} ? ${this.em.str(name)} : ${r})`, null) });
     });
   }
@@ -2894,7 +2906,7 @@ export class Body {
   end(text) {
     this.flush();
     const { first } = this;
-    first.text = `${this.locals()}\n${this.f.sloppyThis ? `tthis = ${this.f.sloppyThis}(tthis);\n` : ''}${text}`;
+    first.text = `${this.locals()}\n${this.f.sloppyThis ? `${this.points && !this.c.steps ? 'if (!porf_fr->resume) ' : ''}tthis = ${this.f.sloppyThis}(tthis);\n` : ''}${text}`;
     if (this.part) this.f.tries = this.tries;
   }
   write(f) {
@@ -2923,8 +2935,11 @@ export class Body {
     });
     if (this.c.fn.program) this.finishProgram();
     if (this.c.fn.generator) this.points ??= [];
-    const { sig, fn } = this.c, check = sig.constructs && fn.cls ? `if (UNLIKELY(tnewtarget.type == 0)) ${this.throwText('TypeError', `Class constructor ${fn.jsName} cannot be invoked without 'new'`)}\n` : '';
-    this.end(check + (this.c.steps ? this.stepping() : this.points ? this.coroutine() : 'goto Lb0;'));
+    this.end(this.needsNew() + (this.c.steps ? this.stepping() : this.points ? this.coroutine() : 'goto Lb0;'));
+  }
+  needsNew() {
+    const { sig, fn } = this.c;
+    return sig.constructs && fn.cls ? `if (UNLIKELY(tnewtarget.type == 0)) ${this.throwText('TypeError', `Class constructor ${fn.jsName} cannot be invoked without 'new'`)}\n` : '';
   }
   writeSlow(fast, f) {
     this.begin(f);

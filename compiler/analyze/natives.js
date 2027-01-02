@@ -61,8 +61,8 @@ const pure = {
   'console.log': () => UNDEF,
   'Array.prototype.join': (a, c, i, t) => {
     const e = elems(a, t);
-    if (e.f & BIG) bail();
-    if (e.f & (O | SYM) || e.o.some(x => !V.isTyped(x))) a.unknown();
+    if (e.f & (BIG | SYM)) bail();
+    if (e.f & O || e.o.some(x => !V.isTyped(x))) a.unknown();
     const outer = a.joining, seen = a.joining ??= new Set();
     try {
       for (const x of e.o) if (V.isTyped(x) && !seen.has(x)) {
