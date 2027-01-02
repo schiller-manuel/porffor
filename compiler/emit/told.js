@@ -61,7 +61,8 @@ export const tellUndefined = a => {
         if (i.x === '==' || i.x === '!=') return !differs(x, y) && !differs(y, x);
         return i.x !== '+' && !(x.f & y.f & U) || ask(0, 1);
       }
-      case 'getprop': case 'typeof': case 'instanceof': case 'coercible': case 'getiter': return ask(0);
+      case 'getprop': case 'typeof': case 'instanceof': case 'coercible': case 'isobject': case 'own': return ask(0);
+      case 'getiter': return ask(...i.a.keys());
       case 'getelem': return ask(0, 1);
       case 'setprop': case 'defprop': case 'push': return typed(vals[0]);
       case 'setelem': return (typed(vals[0]) || buffers(vals[0]) !== null) && ask(1);

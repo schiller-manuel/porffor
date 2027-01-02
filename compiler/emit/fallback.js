@@ -1,7 +1,7 @@
 // operations the analysis knows too little about, as syntax over values that exist
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { LENGTH, AV, ARGS, U, S, I, NZ, O, BIG, SYM, BOOL, NUM, NIL, ANY, OBJECT, STRING, NUMBER, BOOLEAN, PRIMITIVE, join, constAV, constOf, isBot, isTyped, hasPrototype, isPlain, isPrivate, isSymbolName, symbolOf, symbolName, withFlags, objOf, isStatic, buffers, TDZ, canBe } from '../analyze/value.js';
-import { valueRep, SIZE, CTYPE } from './layout.js';
+import { valueRep, fromList, EACH, CTYPE } from './layout.js';
 import { TYPES } from '../types.js';
 import { C, piece, num32 } from './c.js';
 import { single } from '../library/annotations.js';
@@ -13,6 +13,8 @@ import ops, { ident, literal, memberAt } from './ops.js';
 import general, { hashOf } from './general.js';
 
 const IDENT = /^[A-Za-z_$][\w$]*$/;
+// small ones are there once somebody needed them
+const INDEX_TEXT = `static inline u64 index_text(u32 i) { const u32 p = porf_num_strs + i * 8u; return LIKELY(i < 1024u && *(const u32*)(MEM + p) != 0) ? EMPTY_B | p : num_str((double)i); }`;
 // a function of the constructor owner does the same on v as on its owner, some make what they are called on
 const sameOn = (name, owner, { f, o }) => /^(Promise\.|\w+Array\.(from|of)$)/.test(name) ? !f && o.every(x => x.single === owner) :
   !/^Array\.(from|of|fromAsync)$/.test(name) || !(f & O) && o.every(x => x.realm && (x.kind !== 'native' || x.single === owner));
@@ -207,7 +209,7 @@ export default (Body, Emitter) => {
     const box = k.av.f & ~(NUM | NZ) || k.av.o.length ? this.temp('u64', this.em.conv(k, 'box')) : null;
     const at = box ? `ISNUM(${box}) ? d2idx(UD(${box})) : -1` : this.index(k), number = this.fast && this.v.checks.has(i) && !(this.av(i).f & ~(NUM | NZ)) && !this.av(i).o.length;
     const array = !o.av.f && o.av.o.every(x => x.kind === 'array'), stored = `arr_${number ? 'number' : this.held(i) ? 'object' : 'stored'}((u32)${b}, (u64)(${at}))`;
-    const x = this.temp('u64', array ? stored : `(${b} >> 43) == (${ARRAY_B} >> 43) ? ${stored} : 0`);
+    const x = this.temp('u64', array ? stored : `ISTAG(${b}, ${TYPES.array}) ? ${stored} : 0`);
     this.line(`if (LIKELY(${x} != 0)) {`);
     this.assign(i, { av: this.full(i), rep: 'box', code: x });
     if (text) {
@@ -235,7 +237,7 @@ export default (Body, Emitter) => {
         b.line(`return ${this.elemAt(int)}(porf_pack(to), tk);`);
         return;
       }
-      b.line(`const i64 i = ${at}; const u64 x = (to >> 43) == (${ARRAY_B} >> 43) ? arr_stored((u32)to, (u64)i) : 0; if (LIKELY(x != 0)) return x;`);
+      b.line(`const i64 i = ${at}; const u64 x = ISTAG(to, ${TYPES.array}) ? arr_stored((u32)to, (u64)i) : 0; if (LIKELY(x != 0)) return x;`);
       if (!this.a.inheritNumbers()) b.line('if (ISSTR(to)) return str_at(to, i);');
       b.line('double d; if (ISBUFFER(to) && typed_elem(to, (u64)i, &d)) return BDC(d);');
       b.line(`return ${b.em.conv(b.getAny({ av: ANY, rep: 'box', code: 'to' }, { av: NUMBER, rep: int ? 'i64' : 'f64', code: 'tk' }), 'box')};`);
@@ -289,14 +291,14 @@ export default (Body, Emitter) => {
   };
   B.findRows = function (ins) {
     const { ops } = this.c.ssa, order = this.c.fn.cls?._fieldKeys;
-    if (!Prefs.ic || this.em.main || this.c.fn.program || this.c.steps || ![ 'setprop', 'defprop', 'defmethod' ].some(x => ops.has(x))) return null;
+    if (!Prefs.ic || this.em.main || this.once() || this.c.steps || ![ 'setprop', 'defprop', 'defmethod' ].some(x => ops.has(x))) return null;
     const rows = new Map();
     let row = [], kind = 0;
     const end = () => { if (row.length > 1) for (const i of row) rows.set(i, row); row = []; };
     // fields are where their class has them
     const follows = (x, y) => { const n = kind === AGAIN && order ? order.indexOf(x) : -1; return n === -1 || order[n + 1] === y; };
     for (const i of ins) {
-      if (this.cuts?.has(i) || this.unsure?.has(i) || this.carried.has(i) || this.falls.has(i) || this.entries?.some(e => e.i === i)) { end(); continue; }
+      if (this.cuts?.has(i) || this.unsure?.has(i) || this.carried.has(i) || this.falls.has(i) || this.sites?.has(i) || this.entries?.some(e => e.i === i)) { end(); continue; }
       const k = this.joins(i);
       if (k) {
         if (row.length && (k !== kind || row.length === 31 || !follows(keyOf(row.at(-1)), keyOf(i)) || !sameNew(origin(i.a[0]), origin(row[0].a[0])) || row.some(m => keyOf(m) === keyOf(i)))) end();
@@ -360,7 +362,7 @@ export default (Body, Emitter) => {
   // reads of objects nobody knows that nothing comes between which could change one: those of the same look at its shape once.
   // stale: what has to look again when one runs code
   B.findSights = function (ins) {
-    if (!Prefs.ic || this.em.main || this.c.fn.program || this.c.steps || this.once() || ins.at(-1).op === 'throw') return null;
+    if (!Prefs.ic || this.em.main || this.inPieces() || this.c.steps || this.once() || ins.at(-1).op === 'throw') return null;
     const sights = new Map(), loads = new Map();
     let reads = [];
     // a variable again, where only reads that make the look stale could have changed it
@@ -387,7 +389,7 @@ export default (Body, Emitter) => {
       loads.clear();
     };
     for (const i of ins) {
-      if (this.cuts?.has(i) || this.unsure?.has(i) || this.carried.has(i) || this.falls.has(i) || this.entries?.some(e => e.i === i)) end();
+      if (this.cuts?.has(i) || this.unsure?.has(i) || this.carried.has(i) || this.falls.has(i) || this.sites?.has(i) || this.entries?.some(e => e.i === i)) end();
         else if (this.onlyReads(i)) reads.push(i);
         else if (this.used.has(i) && this.acts(i)) end();
         else if (/^(this|getvar|getmem)$/.test(i.op)) loads.set(i, reads.length);
@@ -544,7 +546,7 @@ export default (Body, Emitter) => {
       const { em } = this, { elem } = this.arrays(l.av)[0], g = this.layout.group(elem), rep = this.layout.repOf(g);
       fn([ ...lead, ...all.map((av, k) => {
         const to = valueRep(av, g.nz);
-        return { av, rep: to, code: this.layout.isConst(av) ? em.literal(av, to) : this.temp(CTYPE[to], em.conv({ av: elem.av, rep, code: `M(G${g.id}, ELS(${l.code}), ${8 + k * SIZE[rep]})` }, to, av)) };
+        return { av, rep: to, code: this.layout.isConst(av) ? em.literal(av, to) : this.temp(CTYPE[to], em.conv(fromList(elem.av, rep, `M(G${g.id}, ELS(${l.code}), ${8 + k * EACH[rep]})`), to, av)) };
       }) ]);
     }, l => fn([], this.plainList({ ...l, lead, over, made, copy, id, e })));
   };
@@ -570,7 +572,7 @@ export default (Body, Emitter) => {
       });
     return { ...out, plain: true, fresh: fresh && !kept, kept, lead: [], given: lead, e };
   };
-  B.isPlainArray = x => `(${x} >> 43) == (${ARRAY_B} >> 43) && porf_arr_plain((u32)${x})`;
+  B.isPlainArray = x => `ISTAG(${x}, ${TYPES.array}) && porf_arr_plain((u32)${x})`;
   // how many arguments a list is and where, when they stand together and stay as they are
   B.rowOf = function (list) {
     if (list.lead?.length) return null;
@@ -605,6 +607,8 @@ export default (Body, Emitter) => {
     return { av: OBJECT, rep: 'box', code: a, plain: true, kept: true, ...as };
   };
   B.callList = function (i, f, thisv, list, done) {
+    const text = list.over ? this.unitsOf(f, list, true) : null;
+    if (text) return done({ av: STRING, rep: 'box', code: text });
     // copies for printing are made when the list was iterated
     const { lead } = list, prints = f.av.o.length === 1 && PRINTS.test(f.av.o[0].native);
     this.withList(i, prints ? { ...list, lead: [] } : list, (args, list) => this.callValue(i, f, thisv, prints ? [ ...lead, ...args ] : args, done, list && { list: prints ? { ...list, lead } : list }));
@@ -644,11 +648,7 @@ export default (Body, Emitter) => {
       const av = any || v.av, rep = valueRep(av);
       return this.primitive(i, v.rep === 'box' ? { av, rep, code: this.em.conv(v, rep, av) } : v, 'number');
     };
-    if (name === 'String.fromCharCode') {
-      const s = this.temp('u64', 'EMPTY_B');
-      each(v => this.line(`${s} = str_cat(${s}, str_char((u16)${this.int32(number(v))}));`));
-      return done({ av: STRING, rep: 'box', code: s });
-    }
+    if (name === 'String.fromCharCode') return done({ av: STRING, rep: 'box', code: this.unitsListed(list, number) });
     const r = this.temp('double', name === 'Math.max' ? '-INFINITY' : 'INFINITY');
     each(v => this.line(`${r} = js_${name.slice(5)}(${r}, ${this.f64(number(v))});`));
     done({ av: NUMBER, rep: 'f64', code: r });
@@ -788,7 +788,7 @@ export default (Body, Emitter) => {
     first.forEach(f);
     if (!n) return;
     this.line(`for (u32 ${k} = ${from}; ${k} < ${n}; ${k}++) {`);
-    f({ av: e, rep, code: c ? `M(G${g.id}, ELS(${a}), 8 + ${k} * ${SIZE[rep]})` : `arr_bits((u32)${list.code}, ${k})` });
+    f(fromList(e, rep, c ? `M(G${g.id}, ELS(${a}), 8 + ${k} * ${EACH[rep]})` : `arr_bits((u32)${list.code}, ${k})`));
     end();
   };
   B.listFrom = function (cls, list, from) {
@@ -857,6 +857,11 @@ export default (Body, Emitter) => {
       em.image.relocs.push([ p + 12, 0, em.image.seg, false, e ]);
       return `(IMG + ${p})`;
     };
+    if (this.byPlace(i)) {
+      (this.moreVars ??= new Map()).set(`fi${i.id}`, 'u32').set(`fn${i.id}`, 'u32');
+      set(list([]));
+      return this.split(v, o => this.line(`fn${i.id} = LEN(${o.code});`), () => this.line(`fn${i.id} = 0;`));
+    }
     if (isBot(cls.elem.av)) return set(list([]));
     this.split(v, known(o => this.dispatch(o.av.o, o.code, c => c.kind === 'array' ? { text: 'a', v: null } : ownKeys(c), (keys, c) => {
       if (keys) { numbered(c); return set(list(keys)); }
@@ -868,6 +873,20 @@ export default (Body, Emitter) => {
       if (!(v.av.f & (S | O)) && !v.av.o.length && this.a.primitiveProto(v.av.f).every(p => this.a.keysOf(p)?.length === 0)) return set(list([]));
       set(this.keysOf(v, shape, cls));
     });
+  };
+  // the keys of arrays are their places, no list of texts is made for them
+  B.byPlace = function (list) {
+    const { f, o } = this.av(list.a[0]);
+    return !(f & ~NIL) && o.length > 0 && o.every(x => x.kind === 'array' && isTyped(x)) && !this.inPieces() && (!this.slow || this.slow.byPlace(list));
+  };
+  // the variable with the place k is the text of
+  B.keyPlace = function (k) {
+    const list = this.c.ssa.ops.has('forinkeys') ? loopOf(k) : null;
+    return list && this.byPlace(list) ? `fi${list.id}` : null;
+  };
+  B.indexText = function (at) {
+    this.em.needs(INDEX_TEXT);
+    return `index_text(${at})`;
   };
   // whether its keys are known, and which is which by number
   B.keysHave = function (cls) { return isTyped(cls) && cls.kind !== 'array' && this.a.keysOf(cls) !== null; };
@@ -912,7 +931,7 @@ export default (Body, Emitter) => {
     const out = new Set();
     for (const x of live) {
       const loop = x.op === 'forinkeys' ? x : loopOf(x);
-      if (loop) for (const n of [ 'kb', 'kp', 'fs', 'fi', 'fh' ]) out.add(n + loop.id);
+      if (loop) for (const n of [ 'kb', 'kp', 'fs', 'fi', 'fh', 'fn' ]) out.add(n + loop.id);
     }
     return [ ...out ];
   };
@@ -944,7 +963,7 @@ export default (Body, Emitter) => {
         b.line('return r;');
       });
       b.line('static u64 memo[512][4];');
-      b.line(`if (UNLIKELY((to >> 43) != (NULL_B >> 43) || (u32)to == 0)) return ${make}(to, 0);`);
+      b.line(`if (UNLIKELY(!ISTAG(to, ${TYPES.object}) || (u32)to == 0)) return ${make}(to, 0);`);
       // the shape, the prototype and its type
       b.line('const u64 word = porf_load_un_u64(MEM + (u32)to + 4) >> 8; u64* const e = memo[word >> 8 & 511u];');
       b.line(`return LIKELY(e[0] == word && e[2] == porf_gc_count) ? e[1] : ${make}(to, (u64)(uintptr_t)e);`);
@@ -953,11 +972,14 @@ export default (Body, Emitter) => {
   // the same variable or property, maybe written in between
   const alike = (x, y) => (x = origin(x)) === (y = origin(y)) || x.op === y.op && x.x === y.x && /^(getvar|getprop|env|this)$/.test(x.op) && x.a.every((v, n) => alike(v, y.a[n]));
   // the for in k is a key of
-  const loopOf = k => k && (k = origin(k)).op === 'getelem' && k.a[0].op === 'forinkeys' ? k.a[0] : null;
+  const loopOf = k => {
+    while ((k = k && origin(k))?.op === 'toprim') [ k ] = k.a;
+    return k?.op === 'getelem' && k.a[0].op === 'forinkeys' ? k.a[0] : null;
+  };
   // the keys of o that k is from, or with same = false of one like it
   B.loopList = function (o, k, same = true) {
     const list = loopOf(k);
-    if (!o || !this.moreVars?.has(`fi${list?.id}`)) return null;
+    if (!o || !this.moreVars?.has(`fs${list?.id}`)) return null;
     return (same ? alike(list.a[0], o) : origin(list.a[0]) === origin(o) || this.av(o).f & O || this.av(o).o.some(x => x.kind === 'object' && !isTyped(x))) ? list : null;
   };
   // o[k] with k from for in over o: the property is where the key is
@@ -968,7 +990,7 @@ export default (Body, Emitter) => {
     const found = 'x' + this.temps++, v = 'x' + this.temps++;
     this.line(`int ${found} = 0; jsval ${v} = {0};`);
     // the visit found out whether the object it's about is still the same
-    const self = origin(list.a[0]) === origin(o), plain = self ? '' : ` && (${b} >> 43) == (NULL_B >> 43)`;
+    const self = origin(list.a[0]) === origin(o), plain = self ? '' : ` && ISTAG(${b}, ${TYPES.object})`;
     this.line(`if (LIKELY(${self ? `fh${list.id}` : fs + plain} && *(const u16*)(MEM + (u32)${b} + 6) == ${fs})) { ${v}.b = ((const jsbits*)(MEM + *(const u32*)(MEM + (u32)${b} + 12)))[${fi}]; ${found} = 1; }`);
     this.line(`else if (${fs} == ${DICTIONARY}u${plain}) { const u32 at = ${this.loopAt(list, b, this.val(k))}; if (at) { ${v}.b = porf_load_un_u64(MEM + at); ${found} = 1; } }`);
     return { test: found, get: () => ({ av: ANY, rep: 'jv', code: v }) };
@@ -977,7 +999,9 @@ export default (Body, Emitter) => {
   B.foldKeys = function () {
     if (!this.c.ssa.ops.has('forinkeys')) return;
     for (const k of this.c.ssa.instrs) {
-      if (k.op !== 'getelem' || k.a[0].op !== 'forinkeys' || !this.used.has(k) || this.isConst(k) || this.checked(k) || this.slow && !this.slow.folded.has(k)) continue;
+      if (k.op !== 'getelem' || k.a[0].op !== 'forinkeys' || !this.used.has(k) || this.isConst(k) || this.checked(k)) continue;
+      if (this.byPlace(k.a[0])) { this.foldPlace(k); continue; }
+      if (this.slow && !this.slow.folded.has(k)) continue;
       const [ of ] = k.a[0].a, v = this.av(of), unknown = av => (av.f & O) !== 0 || av.o.some(x => x.kind === 'object' && !isTyped(x));
       if (this.av(k.a[0]).f || !this.av(k.a[0]).o.every(x => isTyped(x) && x.kind === 'array') || !unknown(v)) continue;
       // o[k] and whether o has k
@@ -986,9 +1010,58 @@ export default (Body, Emitter) => {
       if (k.uses.every(u => !this.used.has(u) || u.op === 'forinhas' || asks(u))) this.folded.add(k);
     }
   };
+  // the text of a place is made where something asks for it, when that is only once
+  B.foldPlace = function (k) {
+    if (!this.loops) this.findLoops();
+    const all = new Set([ k ]);
+    let texts = 0;
+    for (const x of all) for (const u of x.uses) {
+      if (!this.used.has(u) || u.op === 'refine' && u.a[0] !== x) continue;
+      if (!/^(refine|toprim|tdz)$/.test(u.op)) { if (!this.asPlace(u, x)) texts += this.textOnce(u, x, k) ? 1 : 2; continue; }
+      if (this.isConst(u) || this.checked(u) || u.op === 'tdz' && this.av(x).f & TDZ) return;
+      all.add(u);
+    }
+    if (texts < 2) for (const x of all) this.folded.add(x);
+  };
+  // what looks into something made on the way takes the text as well
+  B.textOnce = function (u, x, k) { return u.op !== 'phi' && u.op !== 'rt' && this.depths[u.b.id] <= this.depths[k.b.id] && !(/^callm?$/.test(u.op) && (u.op === 'callm' && u.a[0] === x || this.a.takesAll(this.v, u))); };
+  // whether u does with the place of its operand x
+  B.asPlace = function (u, x) {
+    const at = n => u.a.every((y, m) => (y === x) === (m === n)), arrays = ({ f, o }) => !(f & ~NIL) && o.every(y => isTyped(y) && y.kind === 'array');
+    switch (u.op) {
+      case 'forinhas': return true;
+      case 'getelem': case 'setelem': return at(1) && !this.c.appends?.has(u);
+      case 'in': return at(0) && arrays(this.av(u.a[1]));
+      case 'un': return u.x !== '!';
+      case 'callm': return at(1) && /^(hasOwn|hasOwnProperty)$/.test(u.x.key) && arrays(this.av(u.a[0]));
+      case 'call': {
+        const { f, o } = this.av(u.a[0]), name = !f && o.length === 1 && o[0].native, by = u.a[3];
+        return at(2) && !this.isGeneral(u) && (name === 'Number' || name === 'parseInt' && (!by || constOf(this.av(by))?.v === 10));
+      }
+      case 'bin': {
+        const y = u.a[u.a[0] === x ? 1 : 0], { f, o } = this.av(y), k = constOf(this.av(y))?.v;
+        if (f & (O | ARGS | BIG | SYM) || o.length) return false;
+        if (u.x === '+') return k !== '' && !this.c.appends?.get(u)?.general;
+        if (/^[!=]==?$/.test(u.x)) return y !== x && this.keyPlace(y) !== null || typeof k === 'string' || u.x.length === 2 && !(f & ~(NUM | NZ));
+        return !/^[<>]/.test(u.x) || /^(<<|>>>?)$/.test(u.x) || !(f & S);
+      }
+    }
+    return false;
+  };
+  // two places, or one with a text that is none or has one
+  B.compareKeys = function (op, a, b) {
+    if (op[0] !== '=' && op[0] !== '!') return null;
+    if (!a.index) return this.compareKeys(op, b, a);
+    const k = constOf(b.av)?.v, n = Number(k), at = b.index ?? (typeof k !== 'string' ? null : String(n) === k && n >= 0 && n < 2 ** 32 - 1 && n % 1 === 0 ? n + 'u' : '');
+    if (at === '') return op[0] === '!' ? '1' : '0';
+    if (at !== null) return `(${a.index} ${op[0]}= ${at})`;
+    return op.length === 2 && !(b.av.f & ~(NUM | NZ)) && !b.av.o.length ? this.compare(op, this.num(a), b) : null;
+  };
   B.keyText = function (k) {
+    const at = this.keyPlace(k);
+    if (at) return { av: this.av(k), rep: 'box', i: k, index: at, code: this.made.get(k) ?? this.indexText(at) };
     const list = this.val(k.a[0]), g = this.layout.group(list.av.o[0].elem), rep = this.layout.repOf(g);
-    return { av: this.av(k), rep, i: k, code: `M(G${g.id}, ELS(${this.em.conv(list, 'ref')}), 8 + (i64)(${this.index(this.val(k.a[1]))}) * ${SIZE[rep]})` };
+    return { av: this.av(k), rep, i: k, code: `M(G${g.id}, ELS(${this.em.conv(list, 'ref')}), 8 + (i64)(${this.index(this.val(k.a[1]))}) * ${EACH[rep]})` };
   };
   B.loopAt = function (list, o, k) { return `(u32)${this.em.loopAt()}((u32)${o}, fi${list.id}, (u32)${this.em.conv(k, 'box')})`; };
   // where the value of an entry of a dictionary is, 0 when it isn't the one whose key was listed
@@ -1014,7 +1087,7 @@ export default (Body, Emitter) => {
     return this.helper('#forin_list', [ { name: '#o', type: C.u64 } ], C.u64, b => {
       const o = { av: ANY, rep: 'box', code: 'to' }, i32 = code => ({ av: NUMBER, rep: 'i32', code });
       const call = (name, args) => { const t = b.builtin(name, args); return `(u32)${b.em.conv(t, 'f64')}`; };
-      b.line('const u32 plain = (to >> 43) == (NULL_B >> 43) && (u32)to != 0, shape = plain ? *(u16*)(MEM + (u32)to + 6) : 0;');
+      b.line(`const u32 plain = ISTAG(to, ${TYPES.object}) && (u32)to != 0, shape = plain ? *(u16*)(MEM + (u32)to + 6) : 0;`);
       b.line('if (shape) {');
       b.line(`if (!${call('__Porffor_object_hasInheritedEnumerable', [ o ])}) {`);
       b.line(`if ((${call('__Porffor_object_shapeKind', [ i32('(int)shape') ])} & 1u) == 0) {`);
@@ -1055,7 +1128,7 @@ export default (Body, Emitter) => {
     return this.helper('#forin_visits', [ { name: '#o', type: C.u64 }, { name: '#k', type: C.u64 }, { name: '#shape', type: C.i32 } ], C.i32, b => {
       const o = { av: OBJECT, rep: 'box', code: 'to' }, k = { av: ANY, rep: 'box', code: 'tk' };
       b.line('if ((u32)tshape >> 16 && *(const u16*)(MEM + (u32)to + 6) == (u32)tshape >> 16) return 1;');
-      b.line(`if (!ISOBJECT(to)${proxies ? '' : ' || (to >> 43) == (PROXY_B >> 43)'}) return 1;`);
+      b.line(`if (!ISOBJECT(to)${proxies ? '' : ` || ISTAG(to, ${TYPES.proxy})`}) return 1;`);
       if (proxies) b.line(`return ${this.link.call('__Porffor_object_visits', [ o, k ].map(x => b.arg(x))).text};`);
         else b.line(`return ${this.conv(b.gen({ type: 'BinaryExpression', operator: 'in', left: b.operand(k), right: b.operand(o) }, BOOLEAN), 'b')};`);
     });
@@ -1152,12 +1225,13 @@ export default (Body, Emitter) => {
       b.line('switch (CID(o)) {');
       for (const c of layout.types) if (this.asked.has(c)) {
         const names = c.kind === 'array' ? [ 'length' ] : [ ...c.fields.values() ].filter(f => f.exists && !isPrivate(f.name) && !isSymbolName(f.name)).map(f => f.name);
-        const more = c.more ? layout.group(c.more).off : 0, k = `${c.kind === 'array'} ${more} ${JSON.stringify(names)}`, l = sets.get(k);
-        if (l) l.classes.push(c.cid); else sets.set(k, { classes: [ c.cid ], names, more, array: c.kind === 'array' });
+        const array = c.kind === 'array', bytes = array && layout.repOf(layout.group(c.elem)) === 'tb';
+        const more = c.more ? layout.group(c.more).off : 0, k = `${array} ${bytes} ${more} ${JSON.stringify(names)}`, l = sets.get(k);
+        if (l) l.classes.push(c.cid); else sets.set(k, { classes: [ c.cid ], names, more, array, bytes });
       }
-      for (const { classes, names, more, array } of sets.values()) {
+      for (const { classes, names, more, array, bytes } of sets.values()) {
         b.line(`${classes.map(x => `case ${x}:`).join(' ')} {`);
-        if (array) b.line(`const i64 at = d2idx(ISNUM(tk) ? UD(tk) : key_num(tk)); if (at >= 0 && (ISNUM(tk) || str_eq(num_str((double)at), s))) return 2 | (at < LEN(o) && (!(ELKIND(ELS(o)) & GAPS) || ${this.typedGet({ o: layout.types.filter(c => c.kind === 'array' && this.asked.has(c)) })}(to, tk) != JV_UNDEFINED_BITS));`);
+        if (array) b.line(`const i64 at = d2idx(ISNUM(tk) ? UD(tk) : key_num(tk)); if (at >= 0 && (ISNUM(tk) || str_eq(num_str((double)at), s))) return 2 | (at < LEN(o) && ${bytes ? 'M(Any_u8, ELS(o), 8 + at) != 3' : `(!(ELKIND(ELS(o)) & GAPS) || ${this.typedGet({ o: layout.types.filter(c => c.kind === 'array' && this.asked.has(c)) })}(to, tk) != JV_UNDEFINED_BITS)`});`);
         if (names.length) b.line(`switch (${this.nameOf()}(s)) { ${names.map(x => `case ${this.nameId(x)}:`).join(' ')} return 1; }`);
         b.line(more ? `more = ${more}; break;` : 'return 0;');
         b.line('}');
@@ -1248,7 +1322,7 @@ export default (Body, Emitter) => {
       b.line('for (;;) switch (CID(o)) {');
       // classes that are read alike share a case
       const shared = new Map(), protos = new Map();
-      const any = text => text.replace(/\bM\(G(\d+), /g, (_, n) => `M(Any_${CTYPE[layout.repOf(layout.groups[+n])]}, `);
+      const any = text => text.replace(/\bM\(G(\d+), /g, (_, n) => `M(Any_${layout.ctypeOf(layout.groups[+n])}, `);
       const add = (c, lines) => { const k = any(lines.join('\n')), l = shared.get(k); if (l) l.push(c.cid); else shared.set(k, [ c.cid ]); };
       const field = (c, f) => b.source(c, f.name, 'o').v;
       const up = c => {
@@ -1264,7 +1338,7 @@ export default (Body, Emitter) => {
         if (c.kind === 'array') {
           const g = layout.group(c.elem), rep = layout.repOf(g);
           line(`const i64 at = d2idx(ISNUM(tk) ? UD(tk) : key_num(tk));`);
-          line(`if (at >= 0 && (ISNUM(tk) || str_eq(num_str((double)at), s))) return at < LEN(o) ? ${isBot(c.elem.av) ? 'JV_UNDEFINED_BITS' : this.conv({ av: c.elem.av, rep, code: `M(G${g.id}, ELS(o), 8 + at * ${SIZE[rep]})` }, 'box')} : JV_UNDEFINED_BITS;`);
+          line(`if (at >= 0 && (ISNUM(tk) || str_eq(num_str((double)at), s))) return at < LEN(o) ? ${isBot(c.elem.av) ? 'JV_UNDEFINED_BITS' : this.conv(fromList(c.elem.av, rep, `M(G${g.id}, ELS(o), 8 + at * ${EACH[rep]})`), 'box')} : JV_UNDEFINED_BITS;`);
           list.push([ 'length', 'BD((double)LEN(o))' ]);
         } else for (const f of c.fields.values()) if (f.exists && !f.accessor) {
           const v = field(c, f);
@@ -1457,7 +1531,7 @@ export default (Body, Emitter) => {
         if (c.kind === 'array') {
           const g = layout.group(c.elem), rep = layout.repOf(g);
           b.line('for (u32 i = 0; i < LEN(o); i++) {');
-          b.line(`const u64 x = ${isBot(c.elem.av) ? 'JV_UNDEFINED_BITS' : `${self}(${this.conv({ av: c.elem.av, rep, code: `M(G${g.id}, ELS(o), 8 + i * ${SIZE[rep]})` }, 'box')})`};`);
+          b.line(`const u64 x = ${isBot(c.elem.av) ? 'JV_UNDEFINED_BITS' : `${self}(${this.conv(fromList(c.elem.av, rep, `M(G${g.id}, ELS(o), 8 + i * ${EACH[rep]})`), 'box')})`};`);
           b.genVoid(callOf(member(b.operand({ av: OBJECT, rep: 'box', code: 'r' }), 'push'), [ b.operand({ av: ANY, rep: 'box', code: 'x' }) ]));
           b.line('}');
           if (c.match) for (const [ key, v ] of [ [ 'index', b.source(c, 'index', 'o').v ], [ 'input', b.source(c, 'input', 'o').v ], [ 'groups', { av: ANY, rep: 'box', code: `${self}(${this.conv(b.source(c, 'groups', 'o').v, 'box')})` } ] ])
@@ -1748,7 +1822,7 @@ export default (Body, Emitter) => {
       }
       case 'in': {
         const { sym } = this.av(i.a[0]), k = constOf(this.av(i.a[0])), key = sym ? symbolName(sym) : k ? String(k.v) : null;
-        if (this.a.numbers(this.av(i.a[0])) && v(1).av.o.every(x => x.kind === 'array')) return this.split(v(1), o => this.hasIndex(o, v(0), done), o => give({ type: 'BinaryExpression', operator: 'in', left: this.operand(v(0)), right: this.operand(o) }));
+        if ((this.a.numbers(this.av(i.a[0])) || v(0).index) && v(1).av.o.every(x => x.kind === 'array')) return this.split(v(1), o => this.hasIndex(o, v(0), done), o => give({ type: 'BinaryExpression', operator: 'in', left: this.operand(v(0)), right: this.operand(o) }));
         return this.split(v(1), o => key === null ? done({ av: BOOLEAN, rep: 'b', code: this.temp('int', `${this.em.typedIn(o.av)}(${this.em.conv(o, 'box')}, ${this.em.conv(v(0), 'box')})`) })
           : this.dispatch(o.av.o, o.code, c => { const yes = this.a.contains(c, key); return { text: String(yes), v: yes }; }, yes => done(this.em.constV(yes))),
           o => give({ type: 'BinaryExpression', operator: 'in', left: this.operand(v(0)), right: this.operand(o) }));

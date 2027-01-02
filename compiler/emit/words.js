@@ -64,7 +64,7 @@ export default (B, E) => {
     return !(o.f & O) && to.every(([ self, f ]) => !a.callsAny(f) && f.o.every(x => {
       if (x.kind !== 'func' || x.fn.cls && /^(constructor|derived)$/.test(x.fn.kind)) return false;
       try {
-        const t = a.cloneFor(x, self, given.length, u.a.slice(from).map(litOf), false, given);
+        const t = a.cloneFor(x, a.calledOn(u, x, self), given.length, u.a.slice(from).map(litOf), false, given);
         return u.a.every((x, n) => x !== i || this.em.cutArg(t, n - from));
       } catch (e) {
         if (e instanceof NoClone) return false;

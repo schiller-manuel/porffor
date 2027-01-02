@@ -1,6 +1,5 @@
 // sums are made at once, growing strings are extended in place
 // such a string is sealed before anything else can see it
-import { ARRAY_B } from './index.js';
 import { AV, STRING, S, I, O, BIG, SYM, NUM, NZ, NIL, ARGS, BOOL, constOf, isTyped, lengthIn, withFlags } from '../analyze/value.js';
 import { addsTo, COPIES } from '../analyze/index.js';
 import { tries, isSteady } from '../analyze/build.js';
@@ -9,6 +8,7 @@ import { C, num32, piece } from './c.js';
 import { hashOf } from './general.js';
 import { typeOfAV } from './fallback.js';
 import { dropped, unreadBy, handOn } from './unread.js';
+import { onlyLooks } from './ops.js';
 import { valueRep } from './layout.js';
 import { TYPES } from '../types.js';
 
@@ -379,6 +379,7 @@ export default (B, E) => {
     // the general version goes on from where the fast one leaves, which is before a part that can be done again
     for (const i of this.c.ssa.instrs) if (this.used.has(i) && this.partial(i) && this.used.has(i.uses[0]) && (!this.slow || this.slow.folded.has(i) || this.again(i))) this.folded.add(i);
   };
+  B.summed = function (i) { return i.op === 'bin' && this.folded.has(i); };
   // s.split(x).join(y) and s.split('').reverse().join('') make no array
   B.unsplit = function (i) {
     const is = (i, name) => {
@@ -410,7 +411,7 @@ export default (B, E) => {
     for (const i of sums) {
       if (this.folded.has(i) || this.checked(i)) continue;
       let l = i, at = +opens(vals, l);
-      for (; this.folded.has(l.a[at]); at = +opens(vals, l)) l = l.a[at];
+      for (; this.summed(l.a[at]); at = +opens(vals, l)) l = l.a[at];
       const a = l.a[at], info = this.c.appends?.get(i);
       if (info && !info.general) { this.extended.add(i); continue; }
       if (this.isConst(a) || !(vals[a.id] instanceof AV) || !(vals[a.id].f & (S | O))) continue;
@@ -422,7 +423,7 @@ export default (B, E) => {
       const read = u => this.folded.has(u) && (u.op === 'bin' || u.op === 'callm') ? read(u.uses[0]) : u;
       const held = this.caught(i), later = x => out[i.b.id].has(x) || held.has(x) || x.uses.some(u => this.used.has(u) && u.b === i.b && read(u) !== i && read(u).id > i.id);
       // parts are read as they are added
-      const others = [], parts = x => x.a.forEach((y, n) => { if (this.folded.has(y)) parts(y); else if (x !== l || n !== at) others.push(y); });
+      const others = [], parts = x => x.a.forEach((y, n) => { if (this.summed(y)) parts(y); else if (x !== l || n !== at) others.push(y); });
       parts(i);
       if (others.some(x => names.includes(x))) continue;
       if (names.some(later)) continue;
@@ -516,7 +517,7 @@ export default (B, E) => {
   B.ropeOf = i => { while (COPIES.has(i.op)) i = i.a[0]; return i; };
   B.ropeCopy = function (i) { return COPIES.has(i.op) && this.appendOf(this.ropeOf(i))?.general === true && i.uses.length === 1; };
   B.glanced = function (i) {
-    const at = i.b.ins.indexOf(i), still = x => /^(const|tdz)$/.test(x.op) || x.op === 'rt' && x.x.name === 'coercible' && !this.early.get(x)?.runs || /^(getvar|getmem|env|param|this|refine|getprop|typeof|un|bin|toprim)$/.test(x.op) && !this.acts(x);
+    const at = i.b.ins.indexOf(i), still = x => /^(const|tdz)$/.test(x.op) || onlyLooks(x) && !this.early.get(x)?.runs || /^(getvar|getmem|env|param|this|refine|getprop|typeof|un|bin|toprim)$/.test(x.op) && !this.acts(x);
     return at !== -1 && i.uses.every(u => {
       if (u.op === 'tdz') { if (u.uses.length) return false; } else if (/^(getelem|callm|rt)$/.test(u.op)) { if (!this.looks(u)) return false; } else if (u.op === 'getprop' ? u.x !== 'length' : u.op === 'bin' ? !/^[=!]==?$/.test(u.x) || !this.isConst(u.a[0]) && !this.isConst(u.a[1]) : u.op !== 'br' && u.op !== 'typeof' && !(u.op === 'un' && u.x === '!')) return false;
       const to = u.b === i.b ? i.b.ins.indexOf(u) : -1;
@@ -531,7 +532,7 @@ export default (B, E) => {
       // a rope gives what is added to an empty text itself
       case 'bin': return i.x !== '+' || this.extended.has(i) || !this.c.appends?.has(i) && isSum(this.v.vals, i) && !i.a.some(x => this.av(x).o.length || this.av(x).f & (O | ARGS));
       case 'getprop': return i.x === 'length';
-      case 'rt': return i.x.name === 'coercible' && !this.early.get(i)?.rest;
+      case 'rt': return onlyLooks(i) && !this.early.get(i)?.rest;
       case 'setmem': return true; // see findSums
       case 'setvar': return this.heldIn.get(this.ropeOf(i.a[1])) === i.x;
       case 'callm': return METHODS.has(i.x.key) && this.ofText(i, this.av(i.a[0]));
@@ -581,6 +582,7 @@ export default (B, E) => {
     for (let p of parts) {
       const k = constOf(p.av), last = out.at(-1), { digits } = p;
       if (digits && digits.radix === 10 && !digits.to) p = this.val(digits.of);
+      if (p.index) p = this.num(p);
       if (k && typeof k.v !== 'symbol') {
         if (last?.text) last.text += String(k.v); else if (String(k.v)) out.push({ text: String(k.v) });
       } else if (p.char) out.push({ chr: p.char, box: this.str(p) });
@@ -636,7 +638,7 @@ export default (B, E) => {
     const number = p => !(p.av.f & ~(NUM | NZ)) && !p.av.o.length;
     // what runs once or ends in an error isn't worth more code
     const seldom = !this.repeats(i) && (this.c.fn.program || this.c.fn.library || i.b.ins.at(-1).op === 'throw');
-    if (some.length === 2 && (seldom || !some.some(p => p.char || p.slice || p.digits || number(p) || boolOnly(p.av) || constOf(p.av) || sized(p.av)))) return `str_cat(${some.map(x => this.str(shared(x))).join(', ')})`;
+    if (some.length === 2 && (seldom || !some.some(p => p.char || p.slice || p.digits || p.index || number(p) || boolOnly(p.av) || constOf(p.av) || sized(p.av)))) return `str_cat(${some.map(x => this.str(shared(x))).join(', ')})`;
     if (seldom) return `str_join(${some.length}, (u64[]){ ${some.map(p => p.av.f & I && number(p) && !constOf(p.av) ? this.em.conv(p, 'box') : this.str(p)).join(', ')} })`;
     return this.textOfParts(this.partsOf(some));
   };
@@ -674,7 +676,7 @@ export default (B, E) => {
     return t;
   };
   B.sumOf = function (i) {
-    const list = [], from = [], visit = x => { for (const y of x.a) if (this.folded.has(y)) visit(y); else { from.push(y); list.push(this.val(y)); } };
+    const list = [], from = [], visit = x => { for (const y of x.a) if (this.summed(y)) visit(y); else { from.push(y); list.push(this.val(y)); } };
     visit(i);
     if (list.length > 1 && constOf(list[0].av)?.v === '' && strOnly(list[1].av)) { list.shift(); from.shift(); }
     const info = this.c.appends?.get(i), extra = text => { if (!this.em.extra.some(x => x.text === text)) this.em.extra.push({ text }); };
@@ -769,7 +771,7 @@ export default (B, E) => {
   // a general object can hold a growing string as a rope: an element of a list, or what has a text as its key
   B.ropePlace = function (o, k) {
     const list = this.em.conv(o, 'box'), [ kind, key ] = this.anyKey(k), at = { int: key, num: `d2idx(${key})`, key: `d2idx(UD(${key}))` }[kind];
-    const tests = [ typeOfAV(o.av) !== TYPES.array && `(${list} >> 43) == (${ARRAY_B} >> 43)`, kind === 'key' && `ISNUM(${key})` ].filter(x => x);
+    const tests = [ typeOfAV(o.av) !== TYPES.array && `ISTAG(${list}, ${TYPES.array})`, kind === 'key' && `ISNUM(${key})` ].filter(x => x);
     return { text: kind === 'key' ? `ISSTR(${key})` : null, element: [ ...tests, '' ].join(' && '), at: `(u32)${list}, ${at}` };
   };
   B.ropeGet = function (i, o, k = null) {
@@ -810,7 +812,7 @@ export default (B, E) => {
     this.line('}');
   };
   B.ropeAdd = function (i, info) {
-    const b = this.folded.has(i.a[1]) ? this.sumOf(i.a[1]) : this.val(i.a[1]), r = 'v' + i.id, a = 'v' + info.get.id, g = info.own && 'g' + info.get.id;
+    const b = this.summed(i.a[1]) ? this.sumOf(i.a[1]) : this.val(i.a[1]), r = 'v' + i.id, a = 'v' + info.get.id, g = info.own && 'g' + info.get.id;
     if (g) this.line(`if (${g} >> 32 & 1) porf_str_held--;`);
     this.line(`if (ISSTR(${a}) || ISROPE(${a})) {`);
     if (g) {

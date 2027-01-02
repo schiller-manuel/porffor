@@ -1,6 +1,6 @@
 import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, BOOL, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, BIGINT, LENGTH, TIME, ELEMENTS, TYPED, join, constOf, onlyBig, isBot, isTyped, int, withFlags, objOf, bigint, endsOf } from '../analyze/value.js';
 import { hintOf, turns, regexOf, groupsAt, isDate, isPoint, asked, ASKS } from '../analyze/natives.js';
-import { valueRep, isWord, SIZE, CTYPE } from './layout.js';
+import { valueRep, isWord, fromList, EACH, CTYPE } from './layout.js';
 import { hex, boxBits } from './heap.js';
 import { C, piece, num32 } from './c.js';
 import { KIND, ARRAY_B } from './index.js';
@@ -119,6 +119,11 @@ const keep = (b, x) => b.layout.isConst(x.av) ? x : { ...x, code: b.temp(CTYPE[x
 const owns = (b, o, k) => {
   if (o.av.f) b.line(nil(b, o));
   o = { ...o, av: withFlags(o.av, 0) };
+  if (k.index && o.av.o.every(x => x.kind === 'array')) {
+    const out = b.temp('int', 0);
+    b.hasIndex({ ...o, rep: 'ref', code: b.em.conv(o, 'ref') }, k, r => b.line(`${out} = ${r.code};`));
+    return bool(out);
+  }
   const name = constOf(k.av), own = c => { const v = name ? b.a.ownsAlways(c, String(name.v)) : null; return { text: String(v), v }; };
   if (o.av.o.some(c => own(c).v === null)) return bool(`${b.em.typedHas(o.av)}(${b.em.conv(o, 'box')}, ${b.str(k)})`);
   const out = b.temp('int', 0);
@@ -536,7 +541,7 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
     return Math.max(-lo, hi) <= Number.MAX_SAFE_INTEGER ? { av: int(lo, hi), rep: 'i64', code: `(i64)${x}` } : { av: NUMBER, rep: 'f64', code: `(double)${x}` };
   },
   'Boolean': (b, i, t, args) => bool(args.length ? `(${b.truth(args[0])})` : '0'),
-  'parseInt': (b, i, t, args) => dbl(`str_int(${reads(b, arg(b, args, 0))}, ${missing(args[1]) ? '0' : b.int32(args[1])})`),
+  'parseInt': (b, i, t, args) => args[0]?.index && (missing(args[1]) || constOf(args[1].av)?.v === 10) ? b.num(args[0]) : dbl(`str_int(${reads(b, arg(b, args, 0))}, ${missing(args[1]) ? '0' : b.int32(args[1])})`),
   'parseFloat': (b, i, t, args) => dbl(`str_float(${reads(b, arg(b, args, 0))})`),
   'isNaN': (b, i, t, args) => { const x = b.f64(arg(b, args, 0)); return bool(`isnan(${x})`); },
   'isFinite': (b, i, t, args) => bool(`isfinite(${b.f64(arg(b, args, 0))})`),
@@ -654,13 +659,13 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
   },
   'Array.prototype.pop': (b, i, t) => {
     const a = arr(b, t), av = join(a.elem, UNDEF), rep = valueRep(av), view = b.resizing(i), again = b.resize(i);
-    const n = b.temp('u32', view ? view.n : `LEN(${a.code})`), G = b.em.struct(a.slot), size = SIZE[a.rep];
+    const n = b.temp('u32', view ? view.n : `LEN(${a.code})`), G = b.em.struct(a.slot), size = EACH[a.rep];
     const at = view ? `(${view.p} + (i64)((i32)${n} - 1) * ${size})` : b.temp('u32', `ELS(${a.code}) + (${n} - 1) * ${size}`);
-    const last = { av: a.elem, rep: a.rep, code: view ? `((struct ${G}*)${at})->v` : `M(${G}, ${at}, 8)` };
-    const less = `LEN(${a.code}) = ${view ? `${view.n} = ` : ''}${n} - 1;${a.rep === 'ref' || a.rep === 'box' ? ` ${last.code} = ${b.em.conv(b.em.constV(undefined), a.rep)};` : ''}${again}`;
+    const place = view ? `((struct ${G}*)${at})->v` : `M(${G}, ${at}, 8)`, last = fromList(a.elem, a.rep, place);
+    const less = `LEN(${a.code}) = ${view ? `${view.n} = ` : ''}${n} - 1;${a.rep === 'ref' || a.rep === 'box' ? ` ${place} = ${b.em.conv(b.em.constV(undefined), a.rep)};` : ''}${again}`;
     if (wanted(b, i, a)) {
       b.line(`if (UNLIKELY(!${n})) ${b.exit(i)}`);
-      const v = b.temp(CTYPE[a.rep], last.code);
+      const v = b.temp(CTYPE[last.rep], last.code);
       b.line(less);
       return { ...last, code: v };
     }
@@ -671,10 +676,10 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
   'Array.prototype.shift': (b, i, t) => {
     const a = arr(b, t), av = join(a.elem, UNDEF), rep = valueRep(av), view = b.resizing(i), again = b.resize(i, true), n = b.temp('u32', view ? view.n : `LEN(${a.code})`);
     (b.em.main ?? b.em).shifts = true;
-    const first = { av: a.elem, rep: a.rep, code: `M(${b.em.struct(a.slot)}, ELS(${a.code}), 8)` };
+    const first = fromList(a.elem, a.rep, `M(${b.em.struct(a.slot)}, ELS(${a.code}), 8)`);
     if (wanted(b, i, a)) {
       b.line(`if (UNLIKELY(!${n})) ${b.exit(i)}`);
-      const v = b.temp(CTYPE[a.rep], first.code);
+      const v = b.temp(CTYPE[first.rep], first.code);
       b.line(`arr_shift(${a.code}, ${a.kind});${again}`);
       return { ...first, code: v };
     }
@@ -700,7 +705,7 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
     b.line(`for (u32 ${k} = 0; ${k} < ${n}; ${k}++) {`);
     b.line(`if (${k}) ${s} = str_append(${s}, ${sep});`);
     if (codes) b.line(`if (${k} >= LEN(${a.code})) continue;`);
-    const x = b.temp('u64', b.em.conv({ av: a.elem, rep: a.rep, code: `M(${b.em.struct(a.slot)}, ELS(${a.code}), 8 + ${k} * ${SIZE[a.rep]})` }, 'box'));
+    const x = b.temp('u64', b.em.conv(fromList(a.elem, a.rep, `M(${b.em.struct(a.slot)}, ELS(${a.code}), 8 + ${k} * ${EACH[a.rep]})`), 'box'));
     b.line(`if (!ISNIL(${x})) ${s} = str_append(${s}, ${a.elem.o.length || a.elem.f & (O | BIG | SYM) ? `${b.em.typedStr()}(${x})` : `box_str(${x})`});`);
     b.line('}');
     if (nested) b.line('porf_join_leave(); }');
@@ -846,6 +851,9 @@ static NOINLINE u64 tx_swap(u64 s, u32 from, u32 to, u64 v) {
   tx_put(p, wide, from + k, s, to, n);
   return STR_B(p, wide);
 }`;
+// the character at i, and how many units that has
+const POINT = `static inline u64 tx_point(u64 s, u32 i) { return LIKELY(!SWIDE(s)) ? STR_B(porf_char_str(SCHARS(s)[i]), 0) : str_point_at(s, i); }
+static inline i32 tx_points(u64 s, u32 i) { return LIKELY(!SWIDE(s)) ? 1 : (i32)str_points(s, i); }`;
 const text = b => { if (!b.em.extra.some(x => x.text === TEXT)) b.em.extra.push({ text: TEXT }); };
 export const finding = {
   __proto__: null,
@@ -854,6 +862,8 @@ export const finding = {
   'regex.group': (b, [ , s, k ], av) => { const n = constOf(k.av).v; return { rep: 'box', code: av.f === S ? `str_sub(${b.str(s)}, rx_cap[${n * 2}], rx_cap[${n * 2 + 1}])` : `rx_group(${b.str(s)}, ${n})`, effect: true }; },
   'text.index': (b, [ s, t, from ]) => ({ rep: 'i32', code: `str_index(${b.str(s)}, ${b.str(t)}, ${b.index(from)})`, effect: true }),
   'text.sub': (b, [ s, from, to ]) => ({ rep: 'box', code: `str_sub(${b.str(s)}, ${b.index(from)}, ${b.index(to)})`, effect: true }),
+  'text.point': (b, [ s, at ]) => { b.em.needs(POINT); return { rep: 'box', code: `tx_point(${b.str(s)}, ${b.index(at)})`, effect: true }; },
+  'text.points': (b, [ s, at ]) => { b.em.needs(POINT); return { rep: 'i32', code: `tx_points(${b.str(s)}, ${b.index(at)})`, effect: true }; },
   'text.add': (b, [ o, s, t, from, to ]) => { text(b); return { rep: 'box', code: `tx_add(${b.str(o)}, ${b.str(s)}, ${b.str(t)}, ${b.index(from)}, ${b.index(to)})`, effect: true }; },
   'text.put': (b, [ s, from, to, v ]) => { text(b); return { rep: 'box', code: `tx_swap(${b.str(s)}, ${b.index(from)}, ${b.index(to)}, ${b.str(v)})`, effect: true }; }
 };
@@ -951,7 +961,7 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
   table[type] = (b, i, t, [ from, list ]) => {
     b.link.include('__Porffor_hashtableNew');
     b.link.uses(id);
-    const x = from?.av.o.length ? from : list, at = x?.av.o.length ? boxed(b, x) : null;
+    const x = from?.av.o.length ? from : list, at = x?.av.o.some(y => y.kind !== 'object' || !isTyped(y)) ? boxed(b, x) : null;
     const typed = at && !(x.av.f & ~NIL) && x.av.o.every(y => y.kind === 'array' && isTyped(y)), few = `PORF_TABLE_FEW(LEN((u32)${at}))`;
     const made = !at ? `new(${id})` : x === from ? `copied(${id}, (u32)${at})` : typed ? `new_for(${id}, ${x.av.f ? `ISOBJECT(${at}) ? ${few} : 0` : few})` : `new_from(${id}, ${at})`;
     return box(b.av(i), `(${hex(boxBits(id))} | (u64)porf_table_${made})`);
@@ -963,7 +973,7 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
     // others can't be held weakly
     if (weak && /^[sa]/.test(name) && k.av.f & ~(O | SYM)) {
       const x = boxed(b, k);
-      b.line(`if (UNLIKELY(!ISOBJECT(${x})${k.av.f & SYM ? ` && (${x} >> 43) != (JV_PATTERN >> 43 | ${TYPES.symbol})` : ''})) ${b.throwText('TypeError', `Value in ${type} needs to be an object or symbol`)}`);
+      b.line(`if (UNLIKELY(!ISOBJECT(${x})${k.av.f & SYM ? ` && !ISTAG(${x}, ${TYPES.symbol})` : ''})) ${b.throwText('TypeError', `Value in ${type} needs to be an object or symbol`)}`);
     }
     return f(b, b.temp('u32', `(u32)${b.em.conv(t, 'box')}`), k, v, t, b.spotOf(i));
   }; };
@@ -1059,7 +1069,7 @@ for (const x of TYPED) table[x] = (b, i, t, [ list ]) => {
   if (r.rep !== 'box') return r;
   const from = b.temp('u32', `ELS(${a.code})`), to = b.temp('u32', `BUFELS((u32)${r.code})`);
   b.line(`for (u32 ${k} = 0; ${k} < ${n}; ${k}++) {`);
-  b.line(`M(El_${c}, ${to}, (i64)${k} * ${size}) = ${b.stored(x, { av: a.elem, rep: a.rep, code: `M(${b.em.struct(a.slot)}, ${from}, 8 + (i64)${k} * ${SIZE[a.rep]})` })};`);
+  b.line(`M(El_${c}, ${to}, (i64)${k} * ${size}) = ${b.stored(x, fromList(a.elem, a.rep, `M(${b.em.struct(a.slot)}, ${from}, 8 + (i64)${k} * ${EACH[a.rep]})`))};`);
   b.line('}');
   return r;
 };

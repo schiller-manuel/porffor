@@ -37,6 +37,35 @@ export const __Porffor_iterator_new = (iter: any, next: any, kind: i32): any[] =
 
 export const __Porffor_array_iteratorPatched = (): void => {};
 
+// whether a generator goes on, ends and throws the way the language's do: then nobody has to be asked for how
+export const __Porffor_generator_isPlain = (gen: any): boolean => {
+  if (__Porffor_object_hasUnderlying(gen) != 0) return false;
+  // where the program can change what it inherits
+  if (Porffor.comptime.flag`steered`) {
+    const fn: any = Porffor.coroutine.callee(gen);
+    if (!Porffor.comptime.flag`reached`) {
+      if (__Porffor_object_hasUnderlying(fn) == 0) return true;
+    }
+    const proto: any = fn.prototype;
+    if (!Porffor.object.isObject(proto)) return false;
+    if (Porffor.comptime.flag`hasType.__porffor_asyncgenerator`) {
+      if (Porffor.type(gen) == Porffor.TYPES.__porffor_asyncgenerator) {
+        if (proto.next !== __Porffor_AsyncGenerator_prototype_next) return false;
+        if (proto.return !== __Porffor_AsyncGenerator_prototype_return) return false;
+        if (proto.throw !== __Porffor_AsyncGenerator_prototype_throw) return false;
+        return proto[Symbol.asyncIterator] === __Porffor_AsyncIterator_prototype_Symbol_asyncIterator;
+      }
+    }
+    if (Porffor.comptime.flag`hasType.__porffor_generator`) {
+      if (proto.next !== __Porffor_Generator_prototype_next) return false;
+      if (proto.return !== __Porffor_Generator_prototype_return) return false;
+      if (proto.throw !== __Porffor_Generator_prototype_throw) return false;
+      return proto[Symbol.iterator] === __Iterator_prototype_Symbol_iterator;
+    }
+  }
+  return true;
+};
+
 // whether one is gone over without asking it: nothing the program made has a part in that
 export const __Porffor_iterator_inPlace = (obj: any): boolean => {
   const t: i32 = Porffor.type(obj);
@@ -55,7 +84,8 @@ export const __Porffor_iterator_inPlace = (obj: any): boolean => {
     return true;
   }
 
-  return Porffor.fastOr(t == Porffor.TYPES.string, t == Porffor.TYPES.bytestring, t == Porffor.TYPES.__porffor_generator);
+  if (t == Porffor.TYPES.__porffor_generator) return __Porffor_generator_isPlain(obj);
+  return Porffor.fastOr(t == Porffor.TYPES.string, t == Porffor.TYPES.bytestring);
 };
 
 export const __Porffor_iterator_get = (obj: any): any[] => {
@@ -65,19 +95,19 @@ export const __Porffor_iterator_get = (obj: any): any[] => {
   if (typeof method != 'function') throw new TypeError('Object is not iterable');
   const iter: any = method.call(obj);
   if (!Porffor.object.isObject(iter)) throw new TypeError('Iterator is not an object');
+  if (Porffor.type(iter) == Porffor.TYPES.__porffor_generator) if (__Porffor_generator_isPlain(iter)) return __Porffor_iterator_inPlaceRecord(iter, 0);
   return __Porffor_iterator_new(iter, iter.next, 1);
 };
 
-// async generators with an underlying object may have own next/return/throw
 export const __Porffor_iterator_getAsync = (obj: any): any[] => {
-  if (Porffor.fastAnd(Porffor.type(obj) == Porffor.TYPES.__porffor_asyncgenerator, __Porffor_object_underlyingIfAny(obj) == null)) return __Porffor_iterator_new(obj, 0, 2);
+  if (Porffor.type(obj) == Porffor.TYPES.__porffor_asyncgenerator) if (__Porffor_generator_isPlain(obj)) return __Porffor_iterator_new(obj, 0, 2);
 
   const method: any = obj[Symbol.asyncIterator];
   if (Porffor.fastOr(method === undefined, method === null)) return __Porffor_iterator_get(obj);
   if (typeof method != 'function') throw new TypeError('Object is not async iterable');
   const iter: any = method.call(obj);
   if (!Porffor.object.isObject(iter)) throw new TypeError('Iterator is not an object');
-  if (Porffor.fastAnd(Porffor.type(iter) == Porffor.TYPES.__porffor_asyncgenerator, __Porffor_object_underlyingIfAny(iter) == null)) return __Porffor_iterator_new(iter, 0, 2);
+  if (Porffor.type(iter) == Porffor.TYPES.__porffor_asyncgenerator) if (__Porffor_generator_isPlain(iter)) return __Porffor_iterator_new(iter, 0, 2);
   return __Porffor_iterator_new(iter, iter.next, 2);
 };
 
@@ -203,10 +233,12 @@ export const __Porffor_iterator_close = (rec: any[]): void => {
   const iter: any = rec[0];
   const t: i32 = Porffor.type(iter);
   if (Porffor.fastOr(t == Porffor.TYPES.__porffor_generator, t == Porffor.TYPES.__porffor_asyncgenerator)) {
-    Porffor.coroutine.resume(iter, undefined, 2 as i32);
-    return;
-  }
-  if (rec[3] == 0) return;
+    // could have got another return since
+    if (__Porffor_generator_isPlain(iter)) {
+      Porffor.coroutine.resume(iter, undefined, 2 as i32);
+      return;
+    }
+  } else if (rec[3] == 0) return;
 
   const ret: any = iter.return;
   if (Porffor.fastOr(ret === undefined, ret === null)) return;
@@ -227,7 +259,7 @@ export const __Porffor_iterator_closeAsync = async (rec: any[]) => {
   rec[2] = true;
 
   const iter: any = rec[0];
-  if (Porffor.fastAnd(Porffor.type(iter) == Porffor.TYPES.__porffor_asyncgenerator, Porffor.type(rec[1]) != Porffor.TYPES.function)) {
+  if (Porffor.type(iter) == Porffor.TYPES.__porffor_asyncgenerator) if (__Porffor_generator_isPlain(iter)) {
     await __Porffor_AsyncGenerator_step(iter, undefined, 2);
     return;
   }
@@ -276,10 +308,19 @@ export const __Porffor_iterator_awaitValue = (rec: any[], value: any, mode: i32)
   return promise;
 };
 
+// whether the iterator is a generator whose own next, throw or return that is
+export const __Porffor_iterator_goesOn = (rec: any[], mode: i32): boolean => {
+  const iter: any = rec[0];
+  if (Porffor.type(iter) != Porffor.TYPES.__porffor_generator) return false;
+  // next was asked for once, at the start
+  if (mode == 0) return rec[3] == 0;
+  return __Porffor_generator_isPlain(iter);
+};
+
 // unfinished results are passed through raw
 export const __Porffor_iterator_resume = (rec: any[], value: any, mode: i32): any => {
   const iter: any = rec[0];
-  if (Porffor.type(iter) == Porffor.TYPES.__porffor_generator) {
+  if (__Porffor_iterator_goesOn(rec, mode)) {
     rec[2] = Porffor.coroutine.resume(iter, value, mode);
     Porffor.coroutine.setRaw(Porffor.coroutine.raw(iter));
     return Porffor.coroutine.value(iter);
@@ -300,10 +341,12 @@ export const __Porffor_iterator_resume = (rec: any[], value: any, mode: i32): an
 export const __Porffor_iterator_call = (rec: any[], value: any, mode: i32): any => {
   const iter: any = rec[0];
   const t: i32 = Porffor.type(iter);
-  if (t == Porffor.TYPES.__porffor_generator) return __Porffor_Generator_step(iter, value, mode);
-  if (Porffor.fastAnd(t == Porffor.TYPES.__porffor_asyncgenerator, Porffor.type(rec[1]) != Porffor.TYPES.function)) return __Porffor_AsyncGenerator_step(iter, value, mode);
+  if (__Porffor_iterator_goesOn(rec, mode)) return __Porffor_Generator_step(iter, value, mode);
+  if (Porffor.fastAnd(t == Porffor.TYPES.__porffor_asyncgenerator, Porffor.type(rec[1]) != Porffor.TYPES.function)) {
+    if (Porffor.fastOr(mode == 0, __Porffor_generator_isPlain(iter))) return __Porffor_AsyncGenerator_step(iter, value, mode);
+  }
 
-  if (rec[3] != 0) {
+  if (Porffor.fastOr(rec[3] != 0, t == Porffor.TYPES.__porffor_generator)) {
     const method: any = mode == 0 ? rec[1] : (mode == 1 ? iter.throw : iter.return);
     if (Porffor.fastOr(mode == 0, Porffor.fastAnd(method !== undefined, method !== null))) return method.call(iter, value);
   }

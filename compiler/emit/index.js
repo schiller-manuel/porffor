@@ -1,10 +1,10 @@
 // writes analyzed functions as C, one per version
 import { litOf, NoClone, callsNothing, suspends, WRAPPED, SOME, slicesArgs, isOwnList } from '../analyze/index.js';
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
-import { bindsFirst, isIter } from './ops.js';
+import { bindsFirst, isIter, onlyLooks } from './ops.js';
 import { tries } from '../analyze/build.js';
-import { ELEMENTS, C_TYPES, holdsBigs, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, onlyBig, isBot, isTyped, isPrivate, isSymbolName, symbolName, keyText, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, mayTrue, mayFalse, UINT32 } from '../analyze/value.js';
-import { valueRep, slotRep, argRep, SIZE, CTYPE, isWord } from './layout.js';
+import { ELEMENTS, C_TYPES, holdsBigs, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, BIGINT, join, constAV, constOf, onlyBig, isBot, isTyped, isPrivate, isSymbolName, symbolName, keyText, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, mayTrue, mayFalse, UINT32 } from '../analyze/value.js';
+import { valueRep, slotRep, argRep, fromList, EACH, CTYPE, isWord } from './layout.js';
 import specialize, { intish } from '../analyze/specialize.js';
 import { TYPES } from '../types.js';
 import { C, packedList } from './c.js';
@@ -23,8 +23,10 @@ import fallback, { origin, typeOfAV } from './fallback.js';
 import json from './json.js';
 import local, { localOf } from './local.js';
 import strings, { findAppends } from './strings.js';
+import units from './units.js';
 import chars from './chars.js';
 import digits from './digits.js';
+import hashes from './hashes.js';
 import slices from './slices.js';
 import parts, { decideGiven } from './parts.js';
 import eaten from './eaten.js';
@@ -32,6 +34,7 @@ import matches from './matches.js';
 import bounds from './bounds.js';
 import spots from './spots.js';
 import pairs from './pairs.js';
+import plain from './plain.js';
 import callees from './callees.js';
 import changes, { sized } from './changes.js';
 import carry from './carry.js';
@@ -42,7 +45,7 @@ import numbers from './numbers.js';
 import unread from './unread.js';
 import choices from './choices.js';
 
-export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL4', i64: 'EL8', f64: 'EL8', ti: 'EL8', bi: 'EL8', bu: 'EL8' };
+export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL1', tb: 'EL1', i64: 'EL8', f64: 'EL8', ti: 'EL8', bi: 'EL8', bu: 'EL8' };
 const IRT = { __proto__: null, b: C.i32, i32: C.i32, ref: C.u32, i64: C.i64, f64: C.f64, ti: C.u64, big: C.u64, bi: C.i64, bu: C.u64, box: C.u64, slice: 'slice' };
 const f64 = new Float64Array(1), bits64 = new BigUint64Array(f64.buffer);
 export const FUNC_B = hex(boxBits(TYPES.function)), ARRAY_B = hex(boxBits(TYPES.array));
@@ -55,6 +58,9 @@ const below = v => {
   bits64[0]--;
   return f64[0];
 };
+// methods of DataView written in place, and what their views are kept under
+const BYTES_KEYS = new WeakMap(), bytesKey = base => { let key = BYTES_KEYS.get(base); if (!key) BYTES_KEYS.set(base, key = { base }); return key; };
+const BYTES = /^[gs]et((?:Ui|I)nt(?:8|16|32)|Big(?:Ui|I)nt64|Float(?:32|64))$/;
 const isInt32 = v => typeof v === 'number' && (v | 0) === v && !Object.is(v, -0);
 const TI = 0xFFF9n << 48n;
 
@@ -151,12 +157,12 @@ class Image {
     return p;
   }
   // of arrays that have none yet
-  nothing(rep) { return (this.none ??= {})[rep] ??= this.elements([], rep); }
   elements(list, rep) {
-    const e = this.alloc(8 + list.length * SIZE[rep]);
+    const e = this.alloc(8 + list.length * EACH[rep]);
     this.set(e, (ELS_TAG | EL[rep] | (rep === 'ti' && list.every(isInt32) ? INTS : 0) | (list.includes(HOLE) ? GAPS : 0)) >>> 0);
     this.set(e + 4, list.length);
-    list.forEach((v, i) => this.put(e + 8 + i * SIZE[rep], v, rep));
+    if (EACH[rep] === 1) list.forEach((v, i) => { this.words[e + 8 + i >> 2] |= (v === true ? 1 : v === false || rep === 'b' ? 0 : v === HOLE ? 3 : 2) << (i & 3) * 8; });
+      else list.forEach((v, i) => this.put(e + 8 + i * EACH[rep], v, rep));
     return e;
   }
   valueOf(av) { const k = constOf(av); return k ? k.v : av.sym ? av.sym : av.inst ?? av.o[0].single; }
@@ -211,10 +217,11 @@ export class Emitter {
     this.regexps = main?.regexps ?? new RegexCompiler();
     this.extra = main?.extra ?? [];
     this.cuts = null; // see parts.js
+    this.heads = new Set(); // inline C that is outside of all functions
     this.makers = main?.makers ?? new Map();
     this.allocs = new Map();
     this.moments = [];
-    this.shifts = this.frames = this.walking = this.defining = false;
+    this.shifts = this.frames = this.walking = this.asking = this.defining = false;
     this.walk = this.steppers = null; // see stepper in ops.js
     this.stepped = 0;
     this.statics = new Map();
@@ -277,6 +284,7 @@ export class Emitter {
     const v = k.v;
     switch (rep) {
       case 'b': return v ? '1' : '0';
+      case 'tb': return v === undefined ? '2' : v ? '1' : '0';
       case 'ref': return v === null ? '0u' : '1u';
       case 'big': { const w = wordOf(v); return w === null ? `PORF_BIG_AT(IMG + ${this.image.big(v)})` : hex(w); }
       case 'bi': return BigInt.asIntN(64, v) === -(2n ** 63n) ? '(-9223372036854775807ll-1)' : `${BigInt.asIntN(64, v)}ll`;
@@ -342,7 +350,7 @@ export class Emitter {
       const k = constOf(av);
       if (!k) return this.literal(av, to);
       const n = typeof k.v === 'number';
-      if (to === 'box' || to === 'ref' && k.v == null || (to === 'f64' || to === 'ti') && (n || k.v === undefined) || /^i/.test(to) && Number.isInteger(k.v) || to === 'b' && typeof k.v === 'boolean') return this.literal(av, to);
+      if (to === 'box' || to === 'ref' && k.v == null || (to === 'f64' || to === 'ti') && (n || k.v === undefined) || /^i/.test(to) && Number.isInteger(k.v) || to === 'b' && typeof k.v === 'boolean' || to === 'tb') return this.literal(av, to);
     }
     if (rep === to) {
       // a NaN from arithmetic could look like undefined
@@ -391,6 +399,7 @@ export class Emitter {
       case 'b':
         if (rep === 'box') return `(int)(u32)${code}`;
         return '0';
+      case 'tb': return rep === 'b' ? code : rep === 'box' ? `BT(${code})` : '2';
     }
     throw new Error(`${rep} to ${to}`);
   }
@@ -595,7 +604,7 @@ export class Emitter {
     }
     const slow = new Body(this, c, c, null), { f } = c.sig;
     if (bindsFirst(c.fn)) f.coroInit = true;
-    const made = this.main || isWrapper(c) ? null : specialize(this.a, c, slow.early), fast = made ? new Body(this, c, made, slow) : null;
+    const made = this.main || isWrapper(c) || slow.inPieces() ? null : specialize(this.a, c, slow.early), fast = made ? new Body(this, c, made, slow) : null;
     if (!fast) return slow.write(f);
     this.a.only = made;
     try { fast.write(f); } catch (e) {
@@ -607,7 +616,7 @@ export class Emitter {
   }
   slowOf(c) {
     if (!c.slowFunc && c.sig.generic && c.ssa.ops.has('this')) new Body(this, c, c, null).settleThis(c.sig.f);
-    return c.slowFunc ??= this.link.newFunc({ name: `${c.sig.f.name}_slow`, cold: true, params: [ { name: '#at', type: C.i32 }, { name: '#L', type: C.u64 } ], retType: c.sig.f.retType, unit: c.sig.f.unit, strict: c.fn.strict, method: true, keepsThis: true });
+    return c.slowFunc ??= this.link.newFunc({ name: `${c.fn.program ? '#main' : c.sig.f.name}_slow`, cold: true, part: c.fn.program, params: [ { name: '#at', type: C.i32 }, { name: '#L', type: C.u64 } ], retType: c.sig.f.retType, unit: c.sig.f.unit, strict: c.fn.strict, method: true, keepsThis: true });
   }
 
   header(library = null) {
@@ -637,7 +646,7 @@ export class Emitter {
       seg: image.seg, types: Array.from({ length: last.cid }, (_, i) => types[i] ?? '{0}'), slots: slots.length ? slots : [ 0 ], roots: [ 0, ...image.roots ], used: this.link.types, shifts: this.shifts,
       tables: regexps.done.size ? regexps.tables() : null, matchers: regexps.text, extra: [ ...this.extra.map(x => x.text), ...regexps.listed.size ? [ regexps.lookup() ] : [] ].join('\n')
     });
-    return { text, matchers: this.regexps.text, kinds: new Map(groups.map(g => [ g.id, CTYPE[layout.repOf(g)] ])), makers: this.makers, shifts: this.shifts, frames: this.frames, walking: this.walking, defining: this.defining, slices: this.extra.some(x => x.slices) };
+    return { text, matchers: this.regexps.text, kinds: new Map(groups.map(g => [ g.id, layout.ctypeOf(g) ])), makers: this.makers, shifts: this.shifts, frames: this.frames, walking: this.walking, asking: this.asking, defining: this.defining, slices: this.extra.some(x => x.slices) };
   }
 }
 
@@ -649,7 +658,7 @@ const headOf = ({ seg, types, slots, roots, used, shifts, tables, matchers, extr
 const EFFECTS = new Set([ 'setprop', 'setelem', 'setvar', 'setmem', 'call', 'callm', 'callspread', 'new', 'newspread', 'super', 'superspread', 'ret', 'throw', 'trypush', 'trypop', 'catch',
   'delete', 'defprop', 'defmethod', 'await', 'yield', 'yieldstar', 'genstart', 'rawc', 'class', 'libset', 'libcall', 'setrawlen', 'setrawelem', 'anyelem' ]);
 const COPIES = new Set([ 'toprim', 'refine' ]);
-const QUIET = new Set([ 'setname', 'restargs', 'privatein', 'rawout', 'protoget', 'ctorret', 'toobject', 'itervalue', 'template', 'importmeta' ]);
+const QUIET = new Set([ 'setname', 'restargs', 'privatein', 'rawout', 'protoget', 'ctorret', 'toobject', 'itervalue', 'template', 'importmeta', 'own' ]);
 
 // done once more they give the same, unless something they use can run code. The general version has no memory to read in handlers
 const AGAIN = new Set([ 'param', 'this', 'self', 'env', 'envof', 'const', 'global', 'getvar', 'getprop', 'getelem', 'bin', 'un', 'refine', 'toprim', 'typeof', 'tdz', 'intrinsic' ]);
@@ -665,7 +674,7 @@ const looksInto = (v, i, x) => {
     case 'getprop': return !isPrivate(i.x);
     case 'getelem': return i.a[1] !== x && av instanceof AV && (av.f & NUM) !== 0;
     case 'bin': return /^[!=]==?$/.test(i.x) && av instanceof AV && !(av.f & ~NIL) && !av.o.length;
-    case 'rt': return i.x.name === 'coercible' || i.x.name === 'push' && i.a[1] === x;
+    case 'rt': return onlyLooks(i) || i.x.name === 'push' && i.a[1] === x;
   }
   return false;
 };
@@ -708,8 +717,9 @@ export class Body {
     this.temps = 0;
     this.fast = slow !== null;
     // all are set here so objects have one shape
-    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.catches = this.tracked = this.folded = this.unpaired = this.loops = this.depths = this.views = this.fresh = this.extended = this.growing = this.heldIn = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
+    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.catches = this.tracked = this.folded = this.waived = this.unpaired = this.loops = this.depths = this.views = this.fresh = this.extended = this.growing = this.heldIn = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
     this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.spots = this.pairs = this.keyed = this.unsure = this.passed = this.small = this.tests = this.places = this.laters = this.part = this.handlers = this.tested = this.entering = undefined;
+    this.plain = this.plainly = this.sites = this.steadies = this.same = this.travels = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
     this.carries = new Map(); // see carry.js
@@ -735,12 +745,12 @@ export class Body {
     const b = new Body(this.em, this.c, this.v, this.slow);
     b.reps = this.reps; b.lows = this.lows; b.words = this.words; b.wides = this.wides; b.chars = this.chars; b.numerals = this.numerals; b.slices = this.slices; b.hits = this.hits; b.made = this.made; b.exits = this.exits; b.temps = this.temps; b.fast = this.fast;
     b.f = this.f; b.first = this.first; b.used = this.used; b.at = this.at; b.out = this.out; b.liveIn = this.liveIn; b.catches = this.catches;
-    b.tracked = this.tracked; b.folded = this.folded; b.unpaired = this.unpaired; b.loops = this.loops; b.depths = this.depths; b.views = this.views; b.fresh = this.fresh; b.extended = this.extended;
+    b.tracked = this.tracked; b.folded = this.folded; b.waived = this.waived; b.unpaired = this.unpaired; b.loops = this.loops; b.depths = this.depths; b.views = this.views; b.fresh = this.fresh; b.extended = this.extended;
     b.growing = this.growing; b.heldIn = this.heldIn; b.spares = this.spares; b.tried = this.tried; b.tabled = this.tabled; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
     b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
     b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on; b.handed = this.handed; b.starts = this.starts;
     b.safe = this.safe; b.small = this.small; b.tests = this.tests; b.keeps = this.keeps; b.places = this.places; b.early = this.early;
-    b.callees = this.callees; b.changes = this.changes; b.entering = this.entering; b.choices = this.choices; b.shown = null;
+    b.callees = this.callees; b.changes = this.changes; b.entering = this.entering; b.choices = this.choices; b.shown = null; b.plain = this.plain; b.plainly = this.plainly; b.steadies = this.steadies; b.same = this.same; b.travels = this.travels; b.sites = this.sites;
     return b;
   }
 
@@ -757,7 +767,14 @@ export class Body {
     if (this.used && av.o.length === 1 && (av.o[0].sent || av.o[0].finds) && this.placed(i)) return 'x';
     if (this.low(i)) return 'i32';
     const r = this.fullRep(i);
-    return r === 'big' && this.isLow(i) ? 'bu' : r;
+    return r === 'big' && this.isLow(i) ? 'bu' : this.moved(i, r) ?? r;
+  }
+  // a number that only goes from list to list stays as it is in them
+  moved(i, r) {
+    if (!this.used || i.op !== 'getelem' || !/^[if]/.test(r) || this.isConst(i)) return null;
+    const inLists = av => av.f & ~(NIL | ARGS) || !av.o.length || !av.o.every(x => x.kind === 'array' && isTyped(x)) ? null : this.layout.repOf(this.layout.group(av.o[0].elem));
+    const uses = i.uses.filter(u => this.used.has(u)), rep = inLists(this.av(i.a[0]));
+    return (rep === 'ti' || rep === 'box' && !this.v.checks?.has(i)) && uses.length && uses.every(u => u.op === 'setelem' && u.a[2] === i && u.a[0] !== i && u.a[1] !== i && inLists(this.av(u.a[0])) === rep) ? rep : null;
   }
   fullRep(i) { return valueRep(this.av(i), !!this.c.nz?.[i.id]); }
   // sums only used for their low 32 bits wrap
@@ -830,7 +847,7 @@ export class Body {
     if (!over && (!f || f.f || f.o.length !== 1 || f.o[0].kind !== 'func')) return null;
     const given = i.a.slice(over ? 1 : 2, over ? 1 + takes('Array.prototype.' + i.x.key) : undefined);
     try {
-      const t = this.a.cloneFor(over ? over.f : f.o[0], over ? over.on : this.av(i.a[1]), given.length, given.map(litOf), false, given.map(x => this.av(x)));
+      const t = this.a.cloneFor(over ? over.f : f.o[0], over ? over.on : this.a.calledOn(i, f.o[0], this.av(i.a[1])), given.length, given.map(litOf), false, given.map(x => this.av(x)));
       return t.generic || t.fn.async || t.fn.generator ? null : t;
     } catch (e) {
       if (!(e instanceof NoClone)) throw e;
@@ -842,15 +859,18 @@ export class Body {
   wideMem(s) { return argRep(s.av, !!s.nz) === 'box' && (s.av.f & (O | BIG | SYM)) !== 0; }
   ctype(i) { return this.wide(i) ? 'jsval' : this.char(i) ? 'int' : this.sliced(i) ? 'slice' : this.hit(i)?.type ?? CTYPE[this.rep(i)]; }
   val(i) {
+    const number = this.plainly && this.plainNumber(i);
+    if (number) return number;
     const av = this.av(i), rep = this.rep(i), home = this.homes?.get(i);
     if (home && av.o.length) return { av: withFlags(av, 0), rep: 'ref', i, code: `LOCAL(${home.code})` };
-    if (i.op === 'getelem' && this.folded?.has(i)) return this.keyText(i);
+    if (this.folded?.has(i) && (i.op === 'getelem' || this.keyPlace(i))) return this.keyText(i);
     if (this.char(i)) return { av, rep, i, code: this.made.get(i) ?? this.textOf(i), char: 'v' + i.id, pairs: this.char(i) === 'pairs' };
     if (this.sliced(i)) return { av, rep, i, code: this.made.get(i) ?? this.withSlices(`slice_text(v${i.id})`), slice: 'v' + i.id };
     const digits = this.digits(i);
     if (digits) return { av, rep, i, code: this.numeralText(digits), digits };
     if (!this.isConst(i) && this.hit(i)) { const hit = this.hitAt(i); return { av, rep, i, code: av.f & U ? `(${hit}.s > 1 ? 8u : (u32)${hit}.s)` : av.f ? `(${hit}.s ? 8u : 0u)` : '8u', hit }; }
-    return { av, rep, i, t: i.t, code: rep === 'x' ? '0' : this.isConst(i) ? this.em.literal(av, rep) : this.sealed(i, this.wide(i) ? `${packer(av)}(v${i.id})` : 'v' + i.id) };
+    const index = this.isConst(i) ? null : this.keyPlace(i);
+    return { av, rep, i, t: i.t, ...index && { index }, code: rep === 'x' ? '0' : this.isConst(i) ? this.em.literal(av, rep) : this.sealed(i, this.wide(i) ? `${packer(av)}(v${i.id})` : 'v' + i.id) };
   }
   set(i, code) {
     if (code.startsWith('porf_pack(') && wrapped(code.slice(9))) code = packer(this.av(i)) + code.slice(9);
@@ -864,6 +884,9 @@ export class Body {
   // passed: it didn't throw the first time
   acts(i, passed = false) {
     if (i.op === 'rt' && i.x.name === 'coercible') return !!this.early.get(i)?.runs || !passed && this.asksNil(i);
+    // the calls of an iterator of the program do all of it
+    if (isIter(i)) { const g = i.x.name === 'getiter' ? i : i.a[0]; if (this.a.tellsOwn(g) && isBot(this.av(g))) return false; }
+    if (i.op === 'rt' && i.x.name === 'isobject') return !passed && (this.av(i.a[0]).f & ~O) !== 0;
     if (i.op === 'rt' && i.x.name === 'ctorret') return (this.av(i.a[1]).f & TDZ) !== 0 || (this.av(i.a[0]).f & ~(U | O)) !== 0;
     if (i.op === 'intrinsic') return !/^(IR\.(load|ptr|f32|bits)|argc$|type$|fast|as$|array\.has$|regex\.[cg]|text\.(index|sub)$)/.test(i.x.path);
     if (this.onlyGives(i) || i.op === 'call' && this.idle(i)) return false;
@@ -914,7 +937,7 @@ export class Body {
     if (i.op === 'getelem' && buffers(this.av(i.a[0]))) { const k = this.av(i.a[1]); if (!(k.f & ~(NUM | NZ)) && !k.o.length) return true; }
     if (i.op === 'bin' && this.av(i).f & S && !this.unmade(i) || this.c.appends?.has(i)) return false;
     if (isIter(i)) return this.iterAgain(i);
-    return (AGAIN.has(i.op) || i.op === 'rt' && i.x.name === 'coercible') && !this.acts(i, true);
+    return (AGAIN.has(i.op) || onlyLooks(i)) && !this.acts(i, true);
   }
   // whether the general version may have to go on from here, also for typed arrays that ask their buffer for their length
   leaves(i) { return this.v.checks.has(i) || (i.op === 'getelem' || i.op === 'setelem') && buffers(this.av(i.a[0])) !== null && !within(this.av(i.a[0]), this.av(i.a[1])); }
@@ -987,7 +1010,7 @@ export class Body {
   findEntering() {
     if (!this.c.fn.generator && !this.c.fn.async && !this.inPieces()) return;
     const all = this.entering = new Map(this.tested);
-    for (const { header, own } of new Set(this.views.values())) all.set(header, [ ...all.get(header) ?? [], ...[ ...own.keys() ].flatMap(x => x.variable ? x.a : [ x ]) ]);
+    for (const { header, own } of new Set(this.views.values())) all.set(header, [ ...all.get(header) ?? [], ...[ ...own.values() ].flatMap(({ base: x }) => x.variable ? x.a : [ x ]) ]);
     this.out = null;
   }
   // in a try block, what its handler uses
@@ -1058,6 +1081,7 @@ export class Body {
   }
 
   exit(i, raw = null) {
+    if (this.plainly) return this.fall(i);
     const after = raw !== null;
     if (!after) i = this.starts.get(i);
     let n = this.exits.findIndex(e => e.i === i && e.after === after);
@@ -1117,7 +1141,7 @@ export class Body {
           else if (raw.rep === 'i64') { if (rep === 'i32' || rep === 'ti') this.line(`if (UNLIKELY(${t} != (int)${t}${below(t)})) ${leave}`); }
           else if (raw.rep !== 'i32') { this.line(leave); return; }
           else if (below(t)) this.line(`if (UNLIKELY(${below(t).slice(4)})) ${leave}`);
-        set(raw.rep === 'ti' ? this.em.conv({ av, rep: 'i32', code: `(int)${t}` }, rep, av) : this.em.conv({ av: raw.av, rep: raw.rep, code: t }, rep, av));
+        set(raw.rep === 'ti' ? rep === 'ti' ? t : this.em.conv({ av, rep: 'i32', code: `(int)${t}` }, rep, av) : this.em.conv({ av: raw.av, rep: raw.rep, code: t }, rep, av));
         return;
       }
       if (av.f === S && !av.o.length) {
@@ -1179,7 +1203,7 @@ export class Body {
     };
     const primitive = av => !(av.f & (O | ARGS)) && !av.o.length;
     const quiet = (i, set) => {
-      if (i.op === 'rt' && i.x.name === 'coercible') return !this.early.get(i)?.runs;
+      if (onlyLooks(i)) return !this.early.get(i)?.runs;
       if (isIter(i)) return this.iterQuiet(i);
       if (this.c.ssa.none.has(i) || this.resized(i) || i.op === 'rt' && i.x.name === 'gap') return true;
       // nothing that was there changes
@@ -1199,34 +1223,53 @@ export class Body {
         case 'setprop': return typed(this.av(i.a[0])) && !this.accessible(this.av(i.a[0]), i.x) && !this.arrays(this.av(i.a[0])).length;
         case 'getelem': case 'setelem': { if (hopes(i, set)) return true; const v = this.av(i.a[0]); if (buffers(v)) return !((k => k.f & ~(NUM | NZ | U) || k.o.length)(this.av(i.a[1]))) && (i.op === 'getelem' || (buffers(v).some(holdsBigs) ? onlyBig : primitive)(this.av(i.a[2]))); return !(v.f & S) && typed(v) && v.o.every(x => x.kind === 'array' && (isBot(x.extra.av) || (k => !(k.f & ~(NUM | NZ)) && !k.o.length)(this.av(i.a[1])))) && simple(this.av(i.a[1])); }
         case 'in': { const { f, o } = this.av(i.a[1]); return !f && o.length > 0 && o.every(x => x.kind === 'array' && isTyped(x)) && this.a.numbers(this.av(i.a[0])); }
-        case 'callm': return this.computes(i) === 'yes' || i.x.key === 'isArray' && this.onlyNative(i, 'isArray', 'Array.isArray');
+        case 'callm': return this.computes(i) === 'yes' || i.x.key === 'isArray' && this.onlyNative(i, 'isArray', 'Array.isArray') || this.bytesMaybe(i) !== null && this.bytesBase(i, set, true) !== null;
       }
       return false;
     };
     const calm = [ ...loops ].filter(([ , set ]) => [ ...set ].every(b => b.ins.every(i => !this.v.vals[i.id] || quiet(i, set)))).sort((x, y) => y[1].size - x[1].size);
     this.findFresh(calm);
+    this.addViews(this.views, calm, hopes);
+    const loose = this.plainLoops(quiet);
+    if (!loose.length) return;
+    const { views } = this;
+    this.views = this.plain = new Map();
+    this.addViews(this.plain, loose, null);
+    this.views = views;
+  }
+  // hopes: null for plain copies
+  addViews(views, loops, hopes) {
     const nameOf = base => base.op !== 'getvar' || base.variable || this.isConst(base) ? base.id : base.id + 'v';
-    for (const [ h, set ] of calm) {
-      const around = this.views.get(h) ?? null, list = new Map(), had = base => around?.list.has(base);
+    for (const [ h, set ] of loops) {
+      const around = views.get(h) ?? null, list = new Map(), had = base => around?.list.has(base), id = hopes ? h.id : h.id + 'p';
       for (const b of set) for (const i of b.ins) {
-        if (i.op === 'callm' && this.bytesOf(i)) {
-          const base = this.viewBase(i.a[0], i), name = `${h.id}_${nameOf(base)}`;
-          if (had(base) || !this.steady(base, set) || !this.isConst(base) && !base.variable && !this.used.has(base)) continue;
-          let x = list.get(base);
-          if (!x) list.set(base, x = { n: 'n' + name, p: 'q' + name, m: null, base, kind: 'DataView', bytes: true, w: null });
-          if (i.x.key[0] === 's') x.w = 'm' + name;
+        const sure = i.op === 'callm' && this.bytesOf(i) !== null;
+        if (sure || hopes && i.op === 'callm' && this.bytesMaybe(i)) {
+          const base = this.bytesBase(i, set, !sure), key = base && bytesKey(base);
+          if (!base || had(key)) continue;
+          let x = list.get(key);
+          if (!x) { const name = `${id}_${nameOf(base)}b`; list.set(key, x = { n: 'n' + name, p: 'q' + name, m: null, key, base, kind: 'DataView', bytes: true, w: null, hope: false }); }
+          if (!sure) x.hope = true;
+          if (i.x.key[0] === 's') x.w ??= 'm' + x.n.slice(1);
+          continue;
+        }
+        const any = hopes ? null : this.plainBase(i, h, set);
+        if (any) {
+          if (!had(any) && !list.has(any)) list.set(any, { n: `n${id}_${nameOf(any)}`, p: `q${id}_${nameOf(any)}`, m: null, base: any, kind: null, any: true, after: this.steadies.get(h).all.has(any) ? any : null, open: false });
+          if (i.op === 'setelem') (around?.list.get(any) ?? list.get(any)).open = true;
           continue;
         }
         const over = this.countedOver(i) ?? (i.op !== 'setprop' ? this.resized(i) : null);
         if (!over && i.op !== 'getelem' && i.op !== 'setelem' || i.op === 'getelem' && !this.used.has(i)) continue;
-        const base = this.viewBase(over ?? i.a[0], i), av = this.av(base), k = over ? NUMBER : this.av(i.a[1]), hope = !over && !had(base) && hopes(i, set);
+        const base = this.viewBase(over ?? i.a[0], i), av = this.av(base), k = over ? NUMBER : this.av(i.a[1]), hope = !over && !had(base) && !!hopes?.(i, set);
         if (had(base)) continue;
         if (!hope && (!this.steady(base, set) || !(av instanceof AV) || av.f & ~NIL || !av.o.length || k.f & ~(NUM | NZ) || !(k.f & NUM) || k.o.length)) continue;
         const known = hope && av.o.filter(x => x.kind === 'host' && x.type in ELEMENTS), kinds = hope ? [ known.length === 1 ? known[0].type : 'Uint8Array' ] : buffers(av);
         if (!this.isConst(base) && !base.variable && (!this.used.has(base) || this.hit(base)) || (kinds ? kinds.length > 1 : this.rep(base) !== 'ref')) continue;
-        if (!list.has(base)) list.set(base, { n: `n${h.id}_${nameOf(base)}`, p: `q${h.id}_${nameOf(base)}`, m: null, base, kind: kinds?.[0] ?? null, hope, code: this.isConst(base) && !kinds ? this.em.literal(av, 'ref') : null });
+        if (!list.has(base)) list.set(base, { n: `n${id}_${nameOf(base)}`, p: `q${id}_${nameOf(base)}`, m: null, base, kind: kinds?.[0] ?? null, hope, code: this.isConst(base) && !kinds ? this.em.literal(av, 'ref') : null });
       }
-      if (!list.size) continue;
+      for (const x of list.values()) if (x.bytes && x.hope) x.w = x.n;
+      if (!list.size && hopes) continue;
       const ints = new Map();
       for (const b of set) for (const i of b.ins) {
         const over = i.op !== 'getelem' && i.op !== 'setelem' ? i.op === 'rt' && i.x.name === 'itervalue' && this.countedOver(i) : i.a[0];
@@ -1238,17 +1281,17 @@ export class Body {
             else if (!ints.has(g)) ints.set(g, true);
         }
       }
-      for (const [ base, x ] of list) if (!x.kind) { const g = this.layout.group(this.arrays(this.av(base))[0].elem); if (ints.get(g)) x.m = `m${h.id}_${nameOf(base)}`; }
+      for (const [ base, x ] of list) if (!x.kind && !x.any) { const g = this.layout.group(this.arrays(this.av(base))[0].elem); if (ints.get(g)) x.m = `m${id}_${nameOf(base)}`; }
       // small loops are written twice, the second copy handles out of bounds
       let size = 0;
       for (const b of set) size += b.ins.length;
       const hope = !!around?.hope || [ ...list.values() ].some(x => x.hope);
       const checks = hope || [ ...set ].some(b => b.ins.some(i => this.v.vals[i.id] && (/^[gs]etelem$/.test(i.op) ? !this.inRange(i) : this.countedOver(i) || i.op === 'callm' && this.bytesOf(i))));
-      const region = { header: h, set, own: list, list: around ? new Map([ ...around.list, ...list ]) : list, around, twice: around ? around.twice : checks && size < 400, hope, keeps: [ ...set ].some(b => b.ins.some(i => this.v.vals[i.id] && this.allocates(i))) };
-      for (const b of set) this.views.set(b, region);
+      const region = { header: h, set, own: list, list: around ? new Map([ ...around.list, ...list ]) : list, around, twice: !hopes || (around ? around.twice : checks && size < 400), hope, keeps: [ ...set ].some(b => b.ins.some(i => this.v.vals[i.id] && (hopes ? this.allocates(i) : this.plainMakes(i)))), steady: hopes ? null : this.steadies.get(h) };
+      for (const b of set) views.set(b, region);
     }
     // what gets longer or shorter, also by stores to what has no view
-    for (const [ b, { list } ] of this.views) for (const i of b.ins) if (this.v.vals[i.id]) {
+    for (const [ b, { list } ] of views) for (const i of b.ins) if (this.v.vals[i.id]) {
       const of = this.resized(i), own = of && list.get(this.viewBase(of, i));
       if (!of && (i.op !== 'setelem' || this.inRange(i) || this.viewOf(i))) continue;
       const less = of && i.x.name !== 'push' && i.x.key !== 'push';
@@ -1270,12 +1313,17 @@ export class Body {
       if (sizes.size) for (const b of set) this.fresh.set(b, loop);
     }
   }
+  // whether a loop after it fills the new list i
+  gathers(i) {
+    return i.uses.some(u => u.a[0] === i && /^(rt|callm)$/.test(u.op) && (u.x.name ?? u.x.key) === 'push' && this.v.vals[u.id] && this.depths[u.b.id] > this.depths[i.b.id]);
+  }
   // the size of what i makes, 0 when that takes another way
   takes(i) {
     const env = i.op.endsWith('env'), c = env ? this.a.rootEnv(this.av(i)) : this.av(i).o[0];
     if (env) return this.layout.dynamic(c) && !this.c.ssa.none.has(i) ? c.size : 0;
     if (c.kind !== 'array') return this.homes?.has(i) ? 0 : c.size;
-    return i.op === 'rt' ? this.blockOf(c, 0, true) : this.sameLists(c, i.a.map(x => this.av(x))) ? c.size : this.blockOf(c, i.a.length);
+    const filled = this.gathers(i);
+    return i.op === 'rt' ? this.blockOf(c, 0, true) : !filled && this.sameLists(c, i.a.map(x => this.av(x))) ? c.size : this.blockOf(c, i.a.length, undefined, filled);
   }
   guesses(from, to) {
     const loop = this.fresh?.get(to);
@@ -1300,7 +1348,7 @@ export class Body {
   // while a loop runs, C may only have an address in a list's elements: the collector finds the list by it, but not when it's the one behind the last
   alive(from, to) {
     let s = '';
-    for (let r = this.views.get(from); r && !r.set.has(to); r = r.around) if (r.keeps) for (const x of r.own.keys()) {
+    for (let r = this.views.get(from); r && !r.set.has(to); r = r.around) if (r.keeps) for (const x of new Set([ ...r.own.values() ].map(x => x.base))) {
       const v = this.baseVal(x);
       if (this.layout.isConst(v.av)) continue;
       this.em.needs(KEEP);
@@ -1353,29 +1401,36 @@ export class Body {
       const x = origin(v), from = this.av(x), av = this.av(v);
       if (x !== v && from instanceof AV && !(from.f & ~(av.f | NIL)) && from.o.length === av.o.length) v = x;
     }
-    const known = this.isConst(v), one = known && (this.av(v).inst ?? this.av(v).o[0]?.single);
-    if (!one && (known || v.op !== 'getvar' || !this.stillHolds(v, i))) return v;
-    const key = one || `${v.x.id} ${v.a[0].id}`, x = (this.reads ??= new Map()).get(key) ?? (one ? v : { ...v, variable: true });
+    const known = this.isConst(v), one = known && (this.av(v).inst ?? this.av(v).o[0]?.single), own = v.op === 'this';
+    if (!one && (known || !own && (v.op !== 'getvar' || !this.stillHolds(v, i)))) return v;
+    const key = one || (own ? 'this' : `${v.x.id} ${v.a[0].id}`), x = (this.reads ??= new Map()).get(key) ?? (one ? v : { ...v, variable: true });
     this.reads.set(key, x);
     return x;
   }
   steady(base, set) {
-    if (this.isConst(base)) return true;
+    if (this.isConst(base) || base.op === 'this') return true;
     if (!base.variable) return !set.has(base.b);
     return !(set.has(base.a[0].b) && this.layout.dynamic(this.a.rootEnv(this.av(base.a[0])))) && ![ ...set ].some(b => b.ins.some(i => i.op === 'setvar' && i.x === base.x));
   }
   baseVal(base) {
+    if (base.op === 'rt' && base.x.name === 'getiter') return { av: OBJECT, rep: 'box', code: this.iterFor(base).of };
     if (!base.variable) return this.val(base);
+    if (base.op === 'this') { const rep = this.rep(base); return { av: this.av(base), rep, code: this.em.conv(this.thisValue(), rep) }; }
     const { obj, slot } = this.variable(base.a[0], base.x);
     return { av: slot.av, rep: this.em.rep(slot), code: `M(${this.em.struct(slot)}, ${obj}, ${slot.off})` };
   }
-  viewOf(i) { return this.views?.get(i.b)?.list.get(this.viewBase(i.op === 'rt' ? this.goesOver(i.a[0]).base : i.a[0], i)); }
+  viewOf(i) {
+    const list = this.views?.get(i.b)?.list;
+    if (!list) return undefined;
+    const base = this.viewBase(i.op === 'rt' ? this.goesOver(i.a[0]).base : i.a[0], i);
+    return list.get(i.op === 'callm' && BYTES.test(i.x.key) ? bytesKey(base) : base);
+  }
   // the one that has the length i asks for
   countedBy(i) { const v = this.viewOf(i); return v && (!v.kind || this.getsOwn(this.av(i.a[0]), i.x)) ? v : null; }
   // whether it asks how many elements there are
   asksCount(i) { return i.op === 'getprop' && (i.x === 'length' || i.x === 'byteLength' && buffers(this.av(i.a[0]))?.every(x => ELEMENTS[x].size === 1)) && this.used.has(i) && !this.known(i); }
   setViews(region, list = region.list) {
-    return [ ...list.values() ].map(({ n, p, m, c, code, base, kind, hope, bytes, w }) => bytes ? this.bytesAt(base, n, p, w) : (code ??= kind ? null : this.baseVal(base).code, kind) ? `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0; if ((b >> 43) == (${hex(boxBits(this.em.hostType(kind)))} >> 43)) { const i32 l = BUFLEN(b); if (l > 0 && !PORF_VIEW_GONE(b)) { ${n} = (u32)l; ${p} = P(BUFELS(b), 0); } } }` : `if (${code} > 1) { ${n} = LEN(${code}); ${p} = P(ELS(${code}), 8);${m ? ` ${m} = arr_ints(ELS(${code}), ${n});` : ''}${c ? ` ${c} = CAP_ALONE(${code});` : ''} } else { ${n} = 0; ${p} = 0;${m ? ` ${m} = 0;` : ''}${c ? ` ${c} = 0;` : ''} }`).join(' ');
+    return [ ...list.values() ].map(({ n, p, m, c, code, base, kind, hope, bytes, w, any, after, open }) => any ? after ? '' : this.plainView({ base, n, p, open }) : bytes ? this.bytesAt(base, n, p, w, hope) : (code ??= kind ? null : this.baseVal(base).code, kind) ? `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0; if (ISTAG(b, ${this.em.hostType(kind)})) { const i32 l = BUFLEN(b); if (l > 0 && !PORF_VIEW_GONE(b)) { ${n} = (u32)l; ${p} = P(BUFELS(b), 0); } } }` : `if (${code} > 1) { ${n} = LEN(${code}); ${p} = P(ELS(${code}), 8);${m ? ` ${m} = arr_ints(ELS(${code}), ${n});` : ''}${c ? ` ${c} = CAP_ALONE(${code});` : ''} } else { ${n} = 0; ${p} = 0;${m ? ` ${m} = 0;` : ''}${c ? ` ${c} = 0;` : ''} }`).join(' ');
   }
 
   refresh(i) { const r = i && this.views?.get(i.b); if (r) this.line(this.setViews(r) + this.forget(i.b)); }
@@ -1389,7 +1444,7 @@ export class Body {
   // whether one of them is made after the other was there
   differ(x, y) {
     const isNew = i => !i.variable && (i.op === 'array' || i.op === 'rt' && i.x.name === 'room');
-    const before = (x, y) => isNew(x) || this.isConst(x) || !x.variable && (x.b === y.b ? x.b.ins.indexOf(x) < y.b.ins.indexOf(y) : this.dominates(x.b, y.b));
+    const before = (x, y) => isNew(x) || this.isConst(x) || x.op === 'this' || !x.variable && (x.b === y.b ? x.b.ins.indexOf(x) < y.b.ins.indexOf(y) : this.dominates(x.b, y.b));
     return isNew(x) && before(y, x) || isNew(y) && before(x, y);
   }
   // the view of the list that i makes longer or shorter
@@ -1402,16 +1457,30 @@ export class Body {
   }
 
   bytesOf(i) {
-    const o = this.av(i.a[0]), m = /^[gs]et((?:Ui|I)nt(?:8|16|32)|Big(?:Ui|I)nt64|Float(?:32|64))$/.exec(i.x.key), num = x => x && !(this.av(x).f & ~(NUM | NZ)) && this.av(x).f !== 0 && !this.av(x).o.length;
+    const o = this.av(i.a[0]), m = BYTES.exec(i.x.key), num = x => x && !(this.av(x).f & ~(NUM | NZ)) && this.av(x).f !== 0 && !this.av(x).o.length;
     if (!m || i.x.general || o.f & ~NIL || !o.o.length || !o.o.every(x => x.kind === 'host' && x.type === 'DataView')) return null;
     if (o.o.some(x => this.a.lookup(x, i.x.key).o[0]?.native !== 'DataView.prototype.' + i.x.key)) return null;
     const set = i.x.key[0] === 's', le = i.a[set ? 3 : 2];
     if (holdsBigs(m[1] + 'Array') && (!(m[1] + 'Array' in ELEMENTS) || set && !(i.a[2] && onlyBig(this.av(i.a[2]))))) return null;
     return num(i.a[1]) && (!set || m[1][0] === 'B' || num(i.a[2])) && i.a.length <= (set ? 4 : 3) && (!le || !(this.av(le).f & (O | ARGS)) && !this.av(le).o.length) ? m[1] : null;
   }
+  // the same where the object, the index or the value is only known to fit when it runs: the kind of what is asked for when it can
+  bytesMaybe(i) {
+    const { key } = i.x, type = BYTES.exec(key)?.[1];
+    if (!type || this.em.main || i.a.length < (key[0] === 's' ? 3 : 2) || this.bytesOf(i) || this.awaited(i) || this.replaced('__DataView_prototype_' + key)) return null;
+    const { f, o } = this.av(i.a[0]), [ x, v ] = i.a.slice(1).map(x => this.av(x)), big = type[0] === 'B';
+    const has = x => { const m = x.kind === 'host' && x.type === 'DataView' && this.a.lookup(x, key); return m && ((m.f & O) !== 0 || m.o.some(y => y.native === 'DataView.prototype.' + key)); };
+    return (f & O || o.some(has)) && !i.a.some(x => this.av(x).f & ARGS) && x.f & NUM && (!big || type + 'Array' in ELEMENTS) && (key[0] === 'g' || v.f & (big ? BIG : NUM)) ? type : null;
+  }
+  // what stands for the object of such a call in all rounds of a loop
+  bytesBase(i, set, maybe) {
+    const base = this.viewBase(i.a[0], i);
+    return this.steady(base, set) && (this.isConst(base) || base.variable || this.used.has(base)) && !(maybe && this.hit(base)) ? base : null;
+  }
   // none when the builtin has to look
-  bytesAt(base, n, p, w) {
-    return `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0;${w ? ` ${w} = 0;` : ''} if ((b >> 43) == (${hex(boxBits(TYPES.dataview))} >> 43)) { const i32* v = (const i32*)P(b, 0); const i32* f = (const i32*)P(v[1] - v[2] - 4, 0); if (v[0] > 0 && (i64)v[2] + v[0] <= f[0]) { ${n} = (u32)v[0]; ${p} = P(v[1], 0);${w ? ` if ((f[1] & 0x7fffffff) != 0x7ffffffe) ${w} = ${n};` : ''} } } }`;
+  bytesAt(base, n, p, w, hope) {
+    if (hope) return `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = porf_view_bytes(b); ${p} = ${n} ? P(BUFELS(b), 0) : 0; }`;
+    return `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0;${w ? ` ${w} = 0;` : ''} if (ISTAG(b, ${TYPES.dataview})) { const i32* v = (const i32*)P(b, 0); const i32* f = (const i32*)P(v[1] - v[2] - 4, 0); if (v[0] > 0 && (i64)v[2] + v[0] <= f[0]) { ${n} = (u32)v[0]; ${p} = P(v[1], 4);${w ? ` if ((f[1] & 0x7fffffff) != 0x7ffffffe) ${w} = ${n};` : ''} } } }`;
   }
   bytesCall(i, o, type) {
     const set = i.x.key[0] === 's', size = parseInt(type.match(/\d+/)[0]) / 8, args = this.args(i, 1), little = args[set ? 2 : 1], used = this.used.has(i) && !this.known(i);
@@ -1423,13 +1492,8 @@ export class Body {
       x = { n: 'n' + k, p: 'p' + k, w: set ? 'w' + k : null };
       this.line(this.bytesAt(i.a[0], x.n, x.p, x.w));
     }
-    const at = this.temp('i64', this.index(args[0])), le = little ? `(${this.truth(little)})` : '0', where = `(u32)(${x.p} - (char*)MEM) + (u32)${at}`;
-    const fits = `(u64)${at} < ${set ? x.w : x.n} && (u64)${at} + ${size} <= ${set ? x.w : x.n}`, put = set && (type[0] === 'B' ? this.em.lowOf(args[1], 'bu') : this.f64(args[1]));
-    const go = () => {
-      if (set) return this.line(`porf_view_set${type}(${where}, ${put}, ${le});`);
-      const { av, rep } = type.startsWith('Float') ? { av: NUMBER, rep: 'f64' } : ELEMENTS[type + 'Array'];
-      this.assign(i, { av, rep, code: `(${CTYPE[rep]})porf_view_get${type}(${where}, ${le})` });
-    };
+    const at = this.temp('i64', this.index(args[0])), fits = `(u64)${at} < ${set ? x.w : x.n} && (u64)${at} + ${size} <= ${set ? x.w : x.n}`;
+    const go = () => this.bytesMove(i, type, `${x.p} + ${at}`, args);
     if (this.clean && x.base) { if (!this.safe.has(i)) this.line(`if (UNLIKELY(!(${fits}))) ${this.fall(i)}`); return go(); }
     this.line(`if (LIKELY(${fits})) {`);
     go();
@@ -1438,12 +1502,43 @@ export class Body {
     this.line('}');
     if (set && used) this.assign(i, this.em.constV(undefined));
   }
+  // what a method of DataView does with the bytes at p
+  bytesMove(i, type, p, args) {
+    const set = i.x.key[0] === 's', little = args[set ? 2 : 1], le = little ? `(${this.truth(little)})` : '0';
+    if (set) return this.line(`porf_view_set${type}(${p}, ${type[0] === 'B' ? this.em.lowOf(args[1], 'bu') : type[0] === 'F' ? this.f64(args[1]) : `(u32)${this.int32(args[1])}`}, ${le});`);
+    const { av, rep } = type[0] === 'F' ? { av: NUMBER, rep: 'f64' } : ELEMENTS[type + 'Array'];
+    this.assign(i, { av, rep, code: `(${CTYPE[rep]})porf_view_get${type}(${p}, ${le})` });
+  }
+  // rest does what doesn't fit
+  bytesTry(i, o, type, args, rest) {
+    const { key } = i.x, set = key[0] === 's', big = type[0] === 'B', size = parseInt(type.match(/\d+/)[0]) / 8, used = this.used.has(i) && !this.known(i), [ x, v ] = args, view = this.viewOf(i);
+    const b = view ? null : this.temp('u64', this.em.conv(o, 'box')), only = !(x.av.f & ~(NUM | NZ)) && !x.av.o.length, n = only && this.num(x), wide = n?.rep === 'i64';
+    const at = this.temp(wide ? 'i64' : 'u32', wide || n?.rep === 'i32' ? n.code : `d2at(${n ? n.code : `UD(${this.em.conv(x, 'box')})`})`);
+    // what has to be one of several kinds is looked at
+    const to = set && !(big ? onlyBig(v.av) : !(v.av.f & (O | BIG | SYM)) && !v.av.o.length) ? this.temp('u64', this.em.conv(v, 'box')) : null;
+    const fits = [ ...view && this.clean && this.safe.has(i) ? [] : [ ...wide ? [ `(u64)${at} < 1ull << 32` ] : [], `(u64)${at} + ${size} <= ${view ? view.n : `porf_view_bytes(${b})`}` ], ...to ? [ big ? `ISTAG(${to}, ${TYPES.bigint})` : `ISNUM(${to})` ] : [] ].join(' && ');
+    const go = () => {
+      this.bytesMove(i, type, `${view ? view.p : `P(BUFELS(${b}), 0)`} + ${at}`, to ? [ x, { av: big ? BIGINT : NUMBER, rep: 'box', code: to }, ...args.slice(2) ] : args);
+      if (set && used) this.assign(i, this.em.constV(undefined));
+    };
+    if (this.clean) { if (fits) this.line(`if (UNLIKELY(!(${fits}))) ${this.fall(i)}`); return go(); }
+    if (!set && !used) this.line(`if (UNLIKELY(!(${fits}))) {`);
+    else {
+      this.line(`if (LIKELY(${fits})) {`);
+      go();
+      this.line('} else {');
+    }
+    rest(b ? { ...o, rep: 'box', code: b } : o);
+    this.refresh(i);
+    this.line('}');
+  }
 
   // also in functions called from there
   often(i) { return !this.em.main && (!!this.c.often || i !== null && this.repeats(i)); }
   repeats(i) { return this.depths !== NO_LOOPS && this.depths[i.b.id] > 0; }
 
   num(v) {
+    if (v.index) return { av: LENGTH, rep: 'i32', code: `(int)${v.index}` };
     const av = toNumber(v.av);
     switch (v.rep) {
       case 'i32': case 'i64': case 'x': return v;
@@ -1524,7 +1619,7 @@ export class Body {
     const { em } = this;
     if (a.rep === 'x' || b.rep === 'x') return '0';
     if (localOf(a) || localOf(b)) return (a.code === b.code) === (op[0] === '=') ? '1' : '0';
-    const near = (a.char || b.char ? this.compareChars(op, a, b) : null) ?? (a.slice || b.slice ? this.compareSlices(op, a, b) : null);
+    const near = (a.index || b.index ? this.compareKeys(op, a, b) : null) ?? (a.char || b.char ? this.compareChars(op, a, b) : null) ?? (a.slice || b.slice ? this.compareSlices(op, a, b) : null);
     if (near) return near;
     if (onlyBig(a.av) && onlyBig(b.av)) return this.bigCompare(op, a, b);
     if (!eq) {
@@ -1626,13 +1721,13 @@ export class Body {
       case 'number': return `ISNUM(${x})`;
       case 'boolean': return `ISBOOL(${x})`;
       case 'undefined': return `(${x} == JV_UNDEFINED_BITS)`;
-      case 'symbol': return `((${x} >> 43) == (${hex(boxBits(TYPES.symbol))} >> 43))`;
-      case 'bigint': return `((${x} >> 43) == (${hex(boxBits(TYPES.bigint))} >> 43))`;
+      case 'symbol': return `(ISTAG(${x}, ${TYPES.symbol}))`;
+      case 'bigint': return `(ISTAG(${x}, ${TYPES.bigint}))`;
     }
     const odd = [];
     if (av.f & O || av.o.some(callsNothing)) odd.push(`CALLSNOTHING(${x})`);
     if (funcs.length) odd.push(`ISTYPED(${x}) && (${this.among(`CID((u32)${x})`, funcs, typed)})`);
-    if (av.f & O && this.link.definesKey('Proxy')) odd.push(`(${x} >> 43) == (PROXY_B >> 43) && ${this.em.callable()}(${x})`);
+    if (av.f & O && this.link.definesKey('Proxy')) odd.push(`ISTAG(${x}, ${TYPES.proxy}) && ${this.em.callable()}(${x})`);
     if (name === 'function') return `(${[ ...av.f & O || typed.length < av.o.length ? [ `ISFUNC(${x})` ] : [], ...odd ].join(' || ') || '0'})`;
     return `(ABOVEFUNC(${x})${av.f & S ? ` && !ISSTR(${x})` : ''}${odd.length ? ` && !(${odd.join(' || ')})` : ''})`;
   }
@@ -1757,7 +1852,7 @@ export class Body {
       return { av: likely, rep: 'box', code: v.code };
     }
     if (likely !== v.av && likely.o.every(isTyped)) {
-      const code = this.em.conv({ ...v, av: withFlags(v.av, ~NIL) }, 'ref'), from = sourceOf(i.a[0]), base = this.viewBase(from, i), at = base.variable ? this.changeOf(from.x, i) : 0;
+      const code = this.em.conv({ ...v, av: withFlags(v.av, ~NIL) }, 'ref'), from = sourceOf(i.a[0]), base = this.viewBase(from, i), at = base.variable && from.op === 'getvar' ? this.changeOf(from.x, i) : 0;
       // checked before, where this always comes after
       if (this.proofs.some(p => (p.from === from || p.base === base && p.at === at) && this.dominates(p.b, i.b) && p.o.every(x => likely.o.includes(x)))) return { av: likely, rep: 'ref', code };
       this.proofs.push({ from, base, at, b: i.b, o: likely.o });
@@ -1943,8 +2038,11 @@ export class Body {
     if (!this.isConst(i.a[0]) && this.hit(i.a[0])) return this.ofHit(i);
     let o = this.receiver(i, !isPrivate(key));
     if (isBot(o.av)) return;
-    const count = i.a[0].op === 'forinkeys' && key === 'length' ? this.keyCountOf(i.a[0]) : null;
-    if (count !== null) return this.assign(i, { av: constAV(count), rep: 'i32', code: String(count) });
+    if (i.a[0].op === 'forinkeys' && key === 'length') {
+      if (this.byPlace(i.a[0])) return this.assign(i, { av: LENGTH, rep: 'i32', code: `(int)fn${i.a[0].id}` });
+      const count = this.keyCountOf(i.a[0]);
+      if (count !== null) return this.assign(i, { av: constAV(count), rep: 'i32', code: String(count) });
+    }
     const view = this.asksCount(i) ? this.countedBy(i) : null;
     if (view && !view.bytes && (this.clean || !view.kind && !o.av.f)) {
       if (this.clean && !this.clean.steady && (view.kind || o.av.f)) this.line(`if (UNLIKELY(!${view.n})) ${this.fall(i)}`);
@@ -1998,7 +2096,7 @@ export class Body {
     // the fast version takes nothing but whole numbers, and gets them from lists of anything without a double
     if (key === 'length' && !skip && !o.unlisted && (o.av.f & O || o.av.o.some(x => x.kind === 'array')) && this.fast && this.v.checks.has(i) && intish(this.av(i))) {
       const x = this.em.conv(o, 'box'), b = PACKED.test(x) && !bare(x) ? this.temp('u64', x) : x;
-      this.line(`if (LIKELY((${b} >> 43) == (${hex(boxBits(TYPES.array))} >> 43))) {`);
+      this.line(`if (LIKELY(ISTAG(${b}, ${TYPES.array}))) {`);
       this.assign(i, { av: UINT32, rep: 'i64', code: `(i64)*(u32*)(MEM + (u32)${b})` });
       this.line('} else {');
       this.restProp(i, { ...o, unlisted: true }, key);
@@ -2093,6 +2191,7 @@ export class Body {
       if (this.moreVars?.has(`fi${id}`)) this.line(`fi${id} = ${at};`);
       if (this.moreVars?.has(`kp${id}`)) this.line(`kp${id} = kb${id} + ${at};`);
       if (this.folded.has(i)) return;
+      if (this.byPlace(i.a[0])) return !this.used.has(i) || this.known(i) ? undefined : this.assign(i, { av: this.av(i), rep: 'box', code: this.indexText(`fi${id}`) });
     }
     const own = !view && this.used.has(i) && !this.known(i) && !this.appendOf(i) ? this.loopKey(i.a[0], i.a[1], false) : null;
     if (own) {
@@ -2114,7 +2213,7 @@ export class Body {
       if (arrays.length && arrays.length === o.av.o.length && !o.av.f) {
         const g = this.layout.group(arrays[0].elem), rep = this.layout.repOf(g);
         const at = this.index(this.val(i.a[1])), e = arrays.reduce((r, x) => join(r, x.elem.av), BOT);
-        return this.assign(i, { av: e, rep, code: view ? `((struct G${g.id}*)(${view.p} + (i64)(${at}) * ${SIZE[rep]}))->v` : `M(G${g.id}, ELS(${this.em.conv(o, 'ref')}), 8 + (i64)(${at}) * ${SIZE[rep]})` });
+        return this.assign(i, fromList(e, rep, view ? `((struct G${g.id}*)(${view.p} + (i64)(${at}) * ${EACH[rep]}))->v` : `M(G${g.id}, ELS(${this.em.conv(o, 'ref')}), 8 + (i64)(${at}) * ${EACH[rep]})`));
       }
     }
     if (view && this.used.has(i) && !this.known(i)) {
@@ -2122,15 +2221,15 @@ export class Body {
       const e = arrays.reduce((r, x) => join(r, x.elem.av), BOT);
       if (!isBot(e)) {
         const at = this.temp('i64', this.index(this.val(i.a[1])));
-        const load = `((struct G${g.id}*)(${view.p} + ${at} * ${SIZE[rep]}))->v`;
+        const load = `((struct G${g.id}*)(${view.p} + ${at} * ${EACH[rep]}))->v`;
         if (this.clean) {
           const ints = view.m && this.fast && this.v.checks.has(i);
           if (!this.safe.has(i)) this.line(`if (UNLIKELY((u64)${at} >= ${this.most(view)})) ${this.fall(i)}`);
-          this.assign(i, ints ? { av: this.av(i), rep: 'i32', code: `(int)${load}` } : { av: e, rep, code: load });
+          this.assign(i, ints ? { av: this.av(i), ...this.rep(i) === 'ti' ? { rep, code: load } : { rep: 'i32', code: `(int)${load}` } } : fromList(e, rep, load));
           return;
         }
         this.line(`if (LIKELY((u64)${at} < ${view.n})) {`);
-        this.assign(i, { av: e, rep, code: load });
+        this.assign(i, fromList(e, rep, load));
         this.line('} else {');
         if (this.checked(i)) this.line(this.exit(i));
           // negative numbers can name other properties
@@ -2197,6 +2296,7 @@ export class Body {
   missing(i) { if (i.x === 'sure' || this.sure(i)) this.line('__builtin_unreachable();'); else this.assign(i, this.em.constV(undefined)); }
   key(i, x) {
     const k = this.val(x);
+    if (k.index && !this.appendOf(i)) return { ...this.num(k), text: k };
     return k.av.o.some(isTyped) ? this.primitive(i, k, 'string') : k;
   }
   anyelem(i) {
@@ -2216,7 +2316,7 @@ export class Body {
       const object = o => {
         const at = this.keysAt(i.a[1], i.a[0], o.av.o);
         if (at) return this.eachKey(at, ({ name, classes }) => this.dispatch(classes, o.code, c => this.source(c, name, o.code), (v, l) => this.found(i, v, l, o, v => this.assign(i, v))));
-        const names = o.av.o.map(x => this.a.namesOf(x, k.av));
+        const names = o.av.o.map(x => this.a.namesOf(x, (k.text ?? k).av));
         if (names.includes(null) || new Set(names.flat()).size > 8 && o.av.o.every(x => x.whole)) return any(o);
         const all = [ ...new Set(names.flat()) ];
         const b = { ...k, rep: 'box', code: this.em.conv(k, 'box') };
@@ -2269,7 +2369,7 @@ export class Body {
     const slot = arrays[0].elem, g = this.layout.group(slot), rep = this.layout.repOf(g);
     const e = arrays.reduce((r, x) => join(r, x.elem.av), BOT);
     const at = this.temp('i64', this.index(k));
-    const load = { av: e, rep, code: `M(G${g.id}, ELS(${o.code}), 8 + ${at} * ${SIZE[rep]})` };
+    const load = fromList(e, rep, `M(G${g.id}, ELS(${o.code}), 8 + ${at} * ${EACH[rep]})`);
     const extra = arrays.some(x => !isBot(x.extra.av)) && (k.av.f & ~(I | NZ) || k.av.lo < 0);
     if (this.fast && this.v.checks.has(i)) {
       this.line(`if (UNLIKELY((u64)${at} >= LEN(${o.code}))) ${this.exit(i)}`);
@@ -2353,10 +2453,10 @@ export class Body {
       }
       this.line(`if (LIKELY((u64)${at} < ${view.n})) {`);
     } else if (!given && !this.safe.has(i)) this.line(`if (UNLIKELY((u64)${at} >= ${this.most(view)})) ${this.fall(i)}`);
-    this.line(`((struct G${g.id}*)(${view.p} + ${at} * ${SIZE[rep]}))->v = ${value()};`);
+    this.line(`((struct G${g.id}*)(${view.p} + ${at} * ${EACH[rep]}))->v = ${value()};`);
     const els = `(u32)(${view.p} - 8 - (char*)MEM)`;
     this.notInts(rep, v, s, els);
-    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBA(${this.val(i.a[0]).code}, ${els}, 8 + (u32)${at} * ${SIZE[rep]});`);
+    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBA(${this.val(i.a[0]).code}, ${els}, 8 + (u32)${at} * ${EACH[rep]});`);
     if (this.clean || given) return;
     this.line('} else {');
     this.anysetelem(i);
@@ -2366,18 +2466,22 @@ export class Body {
   // where the clean copy can go up to
   most(view) { return this.clean.steady ? view.n : view.m ?? view.n; }
   // carries on in the second copy of a loop
-  fall(i) { this.falls.add(i); return `goto Lf${i.id};`; }
+  fall(i) {
+    if (this.plainly) return this.plainFall(i);
+    this.falls.add(i);
+    return `goto Lf${i.id};`;
+  }
   isUndefined(av, rep, code) { return av.f === U && !av.o.length ? '' : `${code} == ${{ ref: '1u', box: 'JV_UNDEFINED_BITS' }[rep] ?? 'UNDEF_N'} && `; }
   hasIndex(o, k, done) {
     const at = this.temp('i64', this.index(k));
     this.dispatch(o.av.o, o.code, ({ elem }) => {
-      const { av } = elem, rep = this.em.rep(elem), x = `M(G${this.layout.group(elem).id}, ELS(${o.code}), 8 + ${at} * ${SIZE[rep]})`;
-      const gap = av.f & U && rep !== 'b' && rep !== 'i32' && rep !== 'x' ? ` && !(${this.isUndefined(av, rep, rep === 'f64' ? `BD(${x})` : x)}ELKIND(ELS(${o.code})) & GAPS)` : '';
+      const { av } = elem, rep = this.em.rep(elem), x = `M(G${this.layout.group(elem).id}, ELS(${o.code}), 8 + ${at} * ${EACH[rep]})`;
+      const gap = rep === 'tb' ? ` && ${x} != 3` : av.f & U && rep !== 'b' && rep !== 'i32' && rep !== 'x' ? ` && !(${this.isUndefined(av, rep, rep === 'f64' ? `BD(${x})` : x)}ELKIND(ELS(${o.code})) & GAPS)` : '';
       return { text: gap, v: gap };
     }, gap => done({ av: BOOLEAN, rep: 'b', code: `((u64)${at} < LEN(${o.code})${gap})` }));
   }
   notInts(rep, v, code, els) {
-    if (v.av.f & U && rep !== 'b' && rep !== 'i32') this.line(`if (${this.isUndefined(v.av, rep, rep === 'f64' ? `BD(${code})` : code)}ELKIND(${els}) & GAPS) ELKIND(${els}) &= ~GAPS;`);
+    if (v.av.f & U && EACH[rep] > 1 && rep !== 'i32') this.line(`if (${this.isUndefined(v.av, rep, rep === 'f64' ? `BD(${code})` : code)}ELKIND(${els}) & GAPS) ELKIND(${els}) &= ~GAPS;`);
     const not = v.rep === 'i64' && /^\w+$/.test(v.code) ? `${v.code} != (int)${v.code}` : `!ISI(${code})`;
     if (rep === 'ti' && !this.whole(v.av)) this.line(`if (${v.av.f & I ? `${not} && ` : ''}ELKIND(${els}) & INTS) ELKIND(${els}) &= ~INTS;`);
   }
@@ -2400,7 +2504,7 @@ export class Body {
       const object = list => {
         const at = this.keysAt(i.a[1], i.a[0], list);
         if (at) return this.eachKey(at, ({ name, classes }) => this.setprop(i, name, v, { ...o, av: withFlags(o.av, 0, classes) }));
-        const to = { ...o, av: withFlags(o.av, 0, list) }, names = this.a.keyStrings(k.av) && [ ...new Set(this.a.keyStrings(k.av)) ];
+        const to = { ...o, av: withFlags(o.av, 0, list) }, all = this.a.keyStrings((k.text ?? k).av), names = all && [ ...new Set(all) ];
         if (!names) return any();
         if (names.length === 1) return this.setprop(i, names[0], v, to);
         const b = { ...k, rep: 'box', code: this.em.conv(k, 'box') };
@@ -2433,7 +2537,7 @@ export class Body {
       if (again) this.line(again.slice(1));
       return `LEN(${obj})`;
     }
-    const { n, p, c } = view, g = this.layout.group(arrays[0].elem), rep = this.layout.repOf(g), size = SIZE[rep];
+    const { n, p, c } = view, g = this.layout.group(arrays[0].elem), rep = this.layout.repOf(g), size = EACH[rep];
     const end = `((struct G${g.id}*)(${p} + (u64)${n} * ${size}))->v`, reload = `${p} = P(ELS(${obj}), 8); ${c} = CAP_ALONE(${obj});`;
     this.line('{');
     if (rep === 'ti' && v.rep === 'i64' && !this.whole(v.av)) {
@@ -2464,11 +2568,11 @@ export class Body {
         this.line(`if (UNLIKELY((u64)${at} >= LEN(${obj}))) ${i && !this.entries && this.often(i) && !this.viewOf(i) ? `{ if (LIKELY(${at} == LEN(${obj}) && ${at} < CAP_ALONE(${obj}))) ${longer} else ${grow}${again} }` : again ? `{ ${grow}${again} }` : grow}`);
       }
     const e = this.temp('u32', `ELS(${obj})`);
-    this.line(`M(${this.em.struct(slot)}, ${e}, 8 + ${at} * ${SIZE[rep]}) = ${s};`);
+    this.line(`M(${this.em.struct(slot)}, ${e}, 8 + ${at} * ${EACH[rep]}) = ${s};`);
     // also after growing: the C compiler sees a counter then, and keeps it in a register
     if (append) this.line(longer);
     this.notInts(rep, v, s, e);
-    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBA(${obj}, ${e}, 8 + (u32)${at} * ${SIZE[rep]});`);
+    if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBA(${obj}, ${e}, 8 + (u32)${at} * ${EACH[rep]});`);
     this.line('}');
   }
 
@@ -2536,7 +2640,9 @@ export class Body {
       }
       if (x.native === 'Function.prototype.apply') {
         const self = args[0] ?? em.constV(undefined), list = args[1];
-        return !list || !(list.av.f & ~NIL) && !list.av.o.length ? this.callValue(i, thisv, self, [], done, { ignored: opts.ignored }) : this.callList(i, thisv, self, this.applied(list), done);
+        if (!list || !(list.av.f & ~NIL) && !list.av.o.length) return this.callValue(i, thisv, self, [], done, { ignored: opts.ignored });
+        const text = this.unitsOf(thisv, list, false);
+        return text ? done({ av: STRING, rep: 'box', code: text }) : this.callList(i, thisv, self, this.applied(list), done);
       }
       return done(emitNative(this, i, x.native, thisv, args, !!opts.isNew));
     }
@@ -2604,10 +2710,14 @@ export class Body {
     const known = f.av.o.filter(x => (x.kind === 'func' || x.kind === 'native') && !x.some);
     const others = f.av.o.filter(x => !known.includes(x));
     if (!known.length) return this.line(this.throwText('TypeError', 'value is not a function'));
-    if (f.av.f || others.some(x => !isTyped(x))) this.line(`if (UNLIKELY(${f.rep === 'ref' ? `${f.code} < 2` : f.rep === 'box' ? known.some(x => !isTyped(x)) ? `(${f.code} >> 43) != (${FUNC_B} >> 43) && !ISTYPED(${f.code})${known.some(callsNothing) ? ` && !CALLSNOTHING(${f.code})` : ''}` : `!ISTYPED(${f.code})` : '1'})) ${this.throwText('TypeError', 'value is not a function')}`);
+    if (f.av.f || others.some(x => !isTyped(x))) this.line(`if (UNLIKELY(${f.rep === 'ref' ? `${f.code} < 2` : f.rep === 'box' ? known.some(x => !isTyped(x)) ? `!ISTAG(${f.code}, ${TYPES.function}) && !ISTYPED(${f.code})${known.some(callsNothing) ? ` && !CALLSNOTHING(${f.code})` : ''}` : `!ISTYPED(${f.code})` : '1'})) ${this.throwText('TypeError', 'value is not a function')}`);
     const cids = others.some(isTyped) && this.among(`CID((u32)${f.code})`, others.filter(isTyped), f.av.o.filter(isTyped));
     if (cids) this.line(`if (UNLIKELY(${f.rep === 'box' ? `ISTYPED(${f.code}) && (${cids})` : f.av.f ? `${f.code} > 1 && (${cids})` : cids})) ${this.throwText('TypeError', 'value is not a function')}`);
-    this.split({ ...f, av: withFlags(f.av, 0, known) }, f => this.dispatch(f.av.o, f.code, c => ({ text: String(c.id), v: c }), c => this.callTarget(i, c, { ...f, av: objOf(c, c.single) }, thisv, args, done, opts)),
+    const on = x => opts.read ? { ...thisv, av: this.a.calledOn(i, x, thisv.av), all: this.a.calledOn(i, x, (this.c.whole ?? this.c).vals[i.a[1].id]) } : thisv;
+    this.split({ ...f, av: withFlags(f.av, 0, known) }, f => this.dispatch(f.av.o, f.code, c => ({ text: String(c.id), v: c }), c => {
+      const self = on(c);
+      if (isBot(self.av)) this.line('__builtin_unreachable();'); else this.callTarget(i, c, { ...f, av: objOf(c, c.single) }, self, args, done, opts);
+    }),
       f => {
         const by = new Map();
         for (const x of f.av.o) if (x.kind === 'func' && f.av.o.length > 1) by.set(this.em.genericOf(x).index, [ ...by.get(this.em.genericOf(x).index) ?? [], x ]);
@@ -2632,13 +2742,14 @@ export class Body {
     if (list.av.f === ARGS) { const v = this.argAt(k); return this.c.any ? { ...v, code: this.temp('u64', v.code) } : v; }
     const arrays = this.arrays(list.av), g = this.layout.group(arrays[0].elem), rep = this.layout.repOf(g), to = slotRep(av);
     const e = arrays.reduce((r, x) => join(r, x.elem.av), arrays[0].elem.av), none = em.conv(em.constV(undefined), to, av);
-    return { av, rep: to, code: isBot(e) ? none : this.temp(CTYPE[to], `LEN(${list.code}) > ${k} ? ${em.conv({ av: e, rep, code: `M(G${g.id}, ELS(${list.code}), ${8 + k * SIZE[rep]})` }, to, av)} : ${none}`) };
+    return { av, rep: to, code: isBot(e) ? none : this.temp(CTYPE[to], `LEN(${list.code}) > ${k} ? ${em.conv(fromList(e, rep, `M(G${g.id}, ELS(${list.code}), ${8 + k * EACH[rep]})`), to, av)} : ${none}`) };
   }
 
   call(i) {
     const done = v => this.awaited(i) ? this.waitFor(v) : this.assign(i, v), opts = { ignored: this.ignores(i) };
     if (i.op === 'call') {
-      this.callValue(i, this.val(i.a[0]), this.val(i.a[1]), this.args(i, 2), done, opts);
+      const self = this.val(i.a[1]), read = this.a.readUnder(i, self.av) !== null;
+      this.callValue(i, this.val(i.a[0]), self, this.args(i, 2), done, { ...opts, read });
       if (this.shaky?.has(i)) this.refresh(i);
       return;
     }
@@ -2648,14 +2759,16 @@ export class Body {
     if (isBot(o.av) || this.readBefore(i) && isBot(this.av(i.x.first))) return;
     const bytes = i.op === 'callm' && this.bytesOf(i);
     if (bytes) return this.bytesCall(i, o, bytes);
-    this.split(o, o => this.callMethod(i, o, key, args, done, opts), o => this.callRest(i, o, key, args, done, opts));
+    const all = o => this.split(o, o => this.callMethod(i, o, key, args, done, opts), o => this.callRest(i, o, key, args, done, opts));
+    const maybe = i.op === 'callm' && !this.once() && this.bytesMaybe(i);
+    if (maybe) this.bytesTry(i, o, maybe, args, all); else all(o);
   }
   // the others throw
   callable(o, key) {
     const { av, is, not } = this.a.callees(o.av, key);
     if (!is) return o;
-    const b = this.temp('u64', this.em.conv(o, 'box')), test = kind => ({ String: `ISSTR(${b})`, Number: `ISNUM(${b})`, Boolean: `ISBOOL(${b})`, BigInt: `(${b} >> 43) == (${hex(boxBits(TYPES.bigint))} >> 43)`,
-      Symbol: `(${b} >> 43) == (${hex(boxBits(TYPES.symbol))} >> 43)`, typed: `ISTYPED(${b})`, array: `(${b} >> 43) == (${ARRAY_B} >> 43)`, function: `(${b} >> 43) == (${FUNC_B} >> 43)` })[kind];
+    const b = this.temp('u64', this.em.conv(o, 'box')), test = kind => ({ String: `ISSTR(${b})`, Number: `ISNUM(${b})`, Boolean: `ISBOOL(${b})`, BigInt: `ISTAG(${b}, ${TYPES.bigint})`,
+      Symbol: `ISTAG(${b}, ${TYPES.symbol})`, typed: `ISTYPED(${b})`, array: `ISTAG(${b}, ${TYPES.array})`, function: `ISTAG(${b}, ${TYPES.function})` })[kind];
     this.line(`if (UNLIKELY(${is.includes('object') ? not.map(test).join(' || ') : `!(${is.map(test).join(' || ')})`})) ${this.throwText('TypeError', `${key} is not a function`)}`);
     return { ...o, av, rep: 'box', code: b };
   }
@@ -2665,7 +2778,7 @@ export class Body {
     const b = this.temp('u64', this.em.conv(o, 'box'));
     // what these make depends on Array.prototype.constructor and its Symbol.species, which something unknown can be
     const makes = ANOTHER.test(key) && (this.link.changesSpecies() || this.a.givenTo('constructor')) ? ` && ${this.link.call('__Porffor_array_makesArrays', []).text}` : '';
-    this.line(`if (LIKELY((${b} >> 43) == (${ARRAY_B} >> 43) && porf_arr_plain((u32)${b})${makes})) {`);
+    this.line(`if (LIKELY(ISTAG(${b}, ${TYPES.array}) && porf_arr_plain((u32)${b})${makes})) {`);
     this.callTarget(i, over.f, this.em.constV(undefined), { av: over.on, rep: 'box', code: b }, args.slice(0, takes('Array.prototype.' + key)), done, opts);
     this.line('} else {');
     this.callOthers(i, { ...o, rep: 'box', code: b }, key, args, done, opts);
@@ -2699,7 +2812,7 @@ export class Body {
       return this.genericMethod(i, o, key, args, v => {
         const av = this.full(i), { f } = av, b = this.temp('u64', this.em.conv(v, 'box')), end = n => this.em.conv(this.em.constV(n), 'f64');
         const number = `ISNUM(${b})${f & (D | NAN) ? '' : ` && UD(${b}) >= ${end(av.lo)} && UD(${b}) <= ${end(av.hi)} && UD(${b}) == (double)(i64)UD(${b})`}${f & NZ ? '' : ` && ${b} != 1ull << 63`}`;
-        const is = [ f & S && `ISSTR(${b})`, f & NUM && number, f & BOOL && `ISBOOL(${b})`, f & NIL && `ISNIL(${b})`, (f & O || av.o.length) && `ISOBJECT(${b})` ].filter(Boolean);
+        const is = [ f & S && `ISSTR(${b})`, f & NUM && number, f & BOOL && `ISBOOL(${b})`, f & NIL && `ISNIL(${b})`, f & BIG && `ISTAG(${b}, ${TYPES.bigint})`, (f & O || av.o.length) && `ISOBJECT(${b})` ].filter(Boolean);
         this.line(`if (UNLIKELY(!(${is.join(' || ')}))) ${this.throwText('TypeError', `The method ${key} was given to an object by a name made at runtime`)}`);
         done({ av, rep: 'box', code: b });
       }, ANY);
@@ -2860,7 +2973,7 @@ export class Body {
       const none = () => {
         if (this.link.proxies() && (o.av.f & O || o.av.o.some(x => x.type === TYPES.proxy))) {
           const b = this.temp('u64', this.em.conv(o, 'box'));
-          this.line(`if ((${b} >> 43) == (PROXY_B >> 43)) {`);
+          this.line(`if (ISTAG(${b}, ${TYPES.proxy})) {`);
           this.genericNative(i, 'Object.prototype.isPrototypeOf', { av: OBJECT, rep: 'jv', code: this.link.object('__Object_prototype').text }, [ { ...o, rep: 'box', code: b } ], false, () => {});
           this.line('}');
         }
@@ -2894,7 +3007,11 @@ export class Body {
   enter(i, after) { if (this.slow === null && this.entries) for (const e of this.entries) if (e.i === i && e.after === after) this.line(`Le${e.n}:;`); }
   instr(i) {
     this.enter(i, false);
-    if (!this.clean && this.falls.has(i)) this.line(`Lf${i.id}:;`);
+    if (!this.clean && this.falls.has(i)) {
+      // the plain copy has other views
+      const region = this.plain?.get(i.b) && this.views.get(i.b);
+      this.line(region ? `if (0) { Lf${i.id}:; ${this.setViews(region)}${this.forget(i.b)} }` : `Lf${i.id}:;`);
+    }
     const row = this.rows?.get(i);
     if (row) { if (row.at(-1) === i) this.setRow(row); }
       else if (this.used.has(i)) {
@@ -2941,6 +3058,8 @@ export class Body {
     if (this.isConst(i) && !this.effect(i)) return;
     if (this.av(i) instanceof AV && i.a.length && i.op !== 'phi' && i.a.some(x => this.av(x) instanceof AV && isBot(this.av(x)))) { if (this.effect(i)) this.line('__builtin_unreachable();'); return; }
     this.startKey(i);
+    if (this.plainly && this.plainOp(i)) return;
+    if (this.folded.has(i) && /^(refine|toprim|tdz)$/.test(i.op)) return;
     switch (i.op) {
       case 'phi': case 'env': return;
       case 'cast': case 'rawbin': case 'rawlen': case 'setrawlen': case 'rawelem': case 'anyelem': case 'setrawelem': case 'rawdyn': return this.rawOp(i);
@@ -3091,11 +3210,11 @@ export class Body {
         return;
       }
       case 'array': {
-        const c = this.av(i).o[0], n = i.a.length, spreads = i.uses.some(u => u.op === 'rt' && u.x.name === 'pushall' && u.a[0] === i);
-        if (spreads && !n) return this.assign(i, this.emptyArray(this.av(i), () => this.roomOf(i)));
-        if (!isTyped(c)) return this.genericArray(i, spreads ? `${n} + ${this.roomOf(i)}` : null);
+        const c = this.av(i).o[0], n = i.a.length, spreads = i.uses.some(u => u.op === 'rt' && u.x.name === 'pushall' && u.a[0] === i), room = spreads ? this.roomOf(i) : null;
+        if (spreads && !n) return this.assign(i, this.emptyArray(this.av(i), room));
+        if (!isTyped(c)) return this.genericArray(i, spreads ? `${n} + ${room ?? 0}` : null);
         const values = i.a.map(x => x.x === HOLE && x.op === 'const' ? em.constV(undefined) : this.val(x));
-        return this.literalArray(c, values, 'v' + i.id, spreads ? this.roomOf(i) : null);
+        return this.literalArray(c, values, 'v' + i.id, room, spreads || this.gathers(i));
       }
       case 'regexp': {
         const c = this.av(i).o[0];
@@ -3116,23 +3235,23 @@ export class Body {
   allKnown(all) { return all.every(v => this.layout.isConst(v) && !v.sym && (constOf(v) || isTyped(v.o[0]))); }
   // whether all lists a literal makes have the same elements, which never change
   sameLists(c, all) { return (all.length > 0 || !c.grows) && !c.stored && !c.resized && !c.rewritten && this.allKnown(all); }
-  // more: room for that many more
-  literalArray(c, values, to, more = null) {
+  // more: room for that many more. filled: whether a loop will fill it
+  literalArray(c, values, to, more = null, filled = false) {
     const { em } = this, n = values.length, rep = em.rep(c.elem), all = values.map(v => v.av);
-    if (!more && this.sameLists(c, all)) {
+    if (!more && !filled && this.sameLists(c, all)) {
       const e = em.image.elements(values.map(v => em.image.valueOf(v.av)), rep);
       this.line(`${to} = ${this.newBlock(c.size)}; SETCID(${to}, ${c.cid}); LEN(${to}) = ${n}; CAP(${to}) = 0; ELS(${to}) = IMG + ${e};`);
       return this.initMore(c, to);
     }
     const made = this.kindOf(c, values);
-    this.line(`${to} = ${more ? `arr_new(${c.cid}, ${c.size}, ${made.kind}, ${n}, ${n} + ${more})` : this.newArray(c, n, undefined, made.kind)};`);
+    this.line(`${to} = ${more ? `arr_new(${c.cid}, ${c.size}, ${made.kind}, ${n}, ${n} + ${more})` : this.newArray(c, n, undefined, made.kind, filled)};`);
     this.initMore(c, to);
-    if (n >= 32 && this.allKnown(all)) this.line(`memcpy(P(ELS(${to}), 8), P(IMG + ${em.image.elements(values.map(v => em.image.valueOf(v.av)), rep)}, 8), ${n * SIZE[rep]});`);
+    if (n >= 32 && this.allKnown(all)) this.line(`memcpy(P(ELS(${to}), 8), P(IMG + ${em.image.elements(values.map(v => em.image.valueOf(v.av)), rep)}, 8), ${n * EACH[rep]});`);
     else if (n) this.fill(c, to, made.values);
   }
   fill(c, arr, values) {
     const e = this.temp('u32', `ELS(${arr})`);
-    values.forEach((v, k) => this.store(c.elem, e, 8 + k * SIZE[this.em.rep(c.elem)], v, values.length <= 64, arr));
+    values.forEach((v, k) => this.store(c.elem, e, 8 + k * EACH[this.em.rep(c.elem)], v, values.length <= 64, arr));
   }
   // also says whether all are int32, as far as that is soon told
   kindOf(c, values) {
@@ -3142,12 +3261,12 @@ export class Body {
     return { kind: `${kind} | ${rest.length ? `(${[ ...asked.values() ].map(v => `ISI(${v.code})`).join(' && ')} ? INTS : 0)` : 'INTS'}`, values: values.map(v => asked.get(v) ?? v) };
   }
   // the size of one with its elements in the same block, if they are
-  blockOf(c, n, grows = c.grows || c.resized) {
-    const w = SIZE[this.em.rep(c.elem)], size = 24 + (grows ? Math.max(n + (n >> 1) + 1, 40 / w) : n) * w + 15 & ~15;
+  blockOf(c, n, grows = c.grows || c.resized, filled = false) {
+    const w = EACH[this.em.rep(c.elem)], size = 24 + (filled || grows ? Math.max(n + (n >> 1) + 1, filled ? 12 : 40 / w) : n) * w + 15 & ~15;
     return c.size === 16 && size <= 160 ? size : 0;
   }
-  newArray(c, n, grows, kind = KIND[this.em.rep(c.elem)]) {
-    const size = this.blockOf(c, n, grows), next = this.nextOf(size), given = `${c.cid}, ${size ? '' : `${c.size}, `}${kind}, ${n}`;
+  newArray(c, n, grows, kind = KIND[this.em.rep(c.elem)], filled = false) {
+    const size = this.blockOf(c, n, grows, filled), next = this.nextOf(size), given = `${c.cid}, ${size ? '' : `${c.size}, `}${kind}, ${n}`;
     return next ? `arr_next(${given}, ${size}, &${next})` : size ? `arr_few(${given}, ${size})` : `arr_new(${given}, ${n + (n & 1) || 4})`;
   }
   initMore(c, obj) { if (c.more) this.line(`M(${this.em.struct(c.more)}, ${obj}, ${this.layout.group(c.more).off}) = JV_UNDEFINED_BITS;`); }
@@ -3200,11 +3319,13 @@ export class Body {
 
   passes(b) {
     if (this.clean || this.carries.has(b) || b.ins.length !== 1 || b.ins[0].op !== 'jmp' || b.succs[0].id <= b.id || b === this.c.ssa.blocks[0] || b.phis.some(p => this.used.has(p))) return false;
-    return !this.views.get(b) && !this.views.get(b.succs[0]) && b.preds.every(p => !this.views.get(p));
+    const copied = x => this.views.get(x) || this.plain?.get(x);
+    return !copied(b) && !copied(b.succs[0]) && !b.preds.some(copied);
   }
-  entered(b) { return b.preds.reduce((sum, p, n) => sum + (!this.v.reach[p.id] || !this.v.edges[b.first + n] ? 0 : this.passes(p) ? this.entered(p) : this.views.get(p)?.twice ? 2 : 1), 0); }
+  entered(b) { return b.preds.reduce((sum, p, n) => sum + (!this.v.reach[p.id] || !this.v.edges[b.first + n] ? 0 : this.passes(p) ? this.entered(p) : (this.views.get(p)?.twice || this.plain?.get(p) ? 2 : 1) + this.skips(p, b)), 0); }
   jump(from, to) {
     if (!this.v.reach[to.id]) return '__builtin_unreachable();';
+    if (this.plainly && !this.plainly.region.set.has(to)) return this.leavePlain(from, to);
     if (this.passes(to)) return this.jump(to, to.succs[0]);
     const { preds } = to;
     const k = preds.findIndex((p, n) => p === from && this.v.edges[to.first + n]);
@@ -3222,6 +3343,14 @@ export class Body {
       this.at = null;
       const hit = this.hit(p);
       if (hit) { moves.push([ hit.type, 'v' + p.id, this.hitOf(src, hit.type) ]); continue; }
+      if (this.plainly?.travels.has(p)) {
+        const { v, tests } = this.plainMove(from, to, p, src), code = this.f64(v);
+        first += tests;
+        if (code !== 'nd' + p.id) moves.push([ 'double', 'nd' + p.id, code ]);
+        if (this.spares.has(p)) moves.push([ 'u64', 'spare' + p.id, '0' ]);
+        if (!this.plainly.travels.get(p)) moves.push([ this.ctype(p), 'v' + p.id, this.em.conv(v, this.wide(p) ? 'jv' : 'box') ]);
+        continue;
+      }
       let code = this.as(src, this.rep(p), this.told(p));
       if (this.char(p)) code = this.charIn(src, code);
       if (this.sliced(p)) code = this.sliced(src) ? 'v' + src.id : this.sliceOf(code);
@@ -3233,16 +3362,20 @@ export class Body {
     }
     moves.push(...this.bring(to, k));
     const region = this.views.get(to), enters = region?.header === to && !region.set.has(from), enter = first + (enters ? this.setViews(region, region.own) + ' ' : '') + this.guesses(from, to) + (this.callees.size ? this.readCallees(from, to) : '');
-    const clean = enters ? region.twice : !!this.clean?.set.has(to), [ keep, test ] = this.tests?.size && this.loops.has(to) && !this.loops.get(to).has(from) ? this.testOf(to, clean) : [ '', '' ];
-    const go = `${keep}${test && `if (UNLIKELY(!(${test}))) goto Lb${to.id}; `}goto ${clean ? 'La' : 'Lb'}${to.id};`;
-    if (!moves.length) return enter || keep || test ? `{ ${enter}${go} }` : go;
+    const begins = this.loops?.has(to) && !this.loops.get(to).has(from), sums = begins ? this.hashed(to) : '';
+    const clean = enters ? region.twice : !!this.clean?.set.has(to), [ keep, test ] = this.tests?.size && begins ? this.testOf(to, clean) : [ '', '' ];
+    let go = `${keep}${test && `if (UNLIKELY(!(${test}))) goto Lb${to.id}; `}goto ${this.plainly ? 'Lp' : clean ? 'La' : 'Lb'}${to.id};`;
+    const tries = this.plain?.get(to)?.header === to && (this.plainly ? enters : !this.clean);
+    if (tries) go = this.plainGo(to, go);
+    go = sums + go;
+    if (!moves.length) return enter || sums || keep || test || tries ? `{ ${enter}${go} }` : go;
     if (moves.length === 1) return `{ ${enter}${moves[0][1]} = ${moves[0][2]}; ${go} }`;
     const early = new Set(moves.filter(([ , name ], n) => moves.some(([ , , c ], k) => k > n && c.includes(name) && new RegExp(`\\b${name}\\b`).test(c))));
     return `{ ${enter}${moves.map(m => early.has(m) ? `${m[0]} p${m[1].replace(/^v/, '')} = ${m[2]};` : `${m[1]} = ${m[2]};`).join(' ')}${[ ...early ].map(([ , name ]) => ` ${name} = p${name.replace(/^v/, '')};`).join('')} ${go} }`;
   }
 
   label(b) {
-    const at = `goto ${this.clean ? 'La' : 'Lb'}${b.id};`, last = this.lines.at(-2);
+    const at = `goto ${this.labelOf(b)};`, last = this.lines.at(-2);
     let falls = false;
     if (this.lines.at(-1) === '}' && last?.includes(at)) {
       const then = last.startsWith('if (') ? last.indexOf(` ${at} else `) : -1;
@@ -3257,7 +3390,7 @@ export class Body {
     }
     if (this.part) this.enters(tries(this.c.ssa).get(b.ins[0]).at(-1)?.n, this.handlers.get(b));
     if (falls) return;
-    this.line(`${this.clean ? 'La' : 'Lb'}${b.id}:;`);
+    this.line(`${this.labelOf(b)}:;`);
     this.line('{');
   }
   // the next value of a loop's double comes after the last read of this one: both fit one register, a copy would delay every round
@@ -3291,8 +3424,8 @@ export class Body {
     const { strict } = b.left?.fn ?? this.c.fn;
     this.f.strict = strict;
     const ins = this.ordered(b);
-    this.rows = this.findRows(ins);
-    this.sights = this.findSights(ins);
+    this.rows = this.plainly ? null : this.findRows(ins);
+    this.sights = this.plainly ? null : this.findSights(ins);
     for (const [ n, i ] of ins.entries()) {
       if (this.cuts?.has(i)) { this.cut(i, this.cuts.get(i)); this.f.strict = strict; }
       if (this.unsure?.has(i)) this.shakes(i);
@@ -3336,7 +3469,7 @@ export class Body {
           if (this.part) this.enters(tries(this.c.ssa).get(b.ins[b.ins.indexOf(i) + 1]).at(-1)?.n, this.part.behind);
           break;
         default: {
-          if (i.op === 'toprim') this.bothNumbers(i, ins, n);
+          if (i.op === 'toprim' && !this.plainly) this.bothNumbers(i, ins, n);
           const sight = this.sights?.get(i)?.of;
           if (sight?.first === i) this.line(`porf_ic_seen ${sight.name} = { PORF_IC_UNSEEN, MEM + ${sight.from}, (const jsbits*)MEM };`);
           this.line('{');
@@ -3391,7 +3524,8 @@ export class Body {
     this.findPairs();
     if (this.tries && !this.c.fn.generator && !this.c.fn.async && !this.cuts?.size) { this.part = { within: undefined, behind: undefined }; this.handlers = this.handling(); }
     for (const b of this.c.ssa.blocks) if (this.v.reach[b.id]) {
-      const region = this.views.get(b);
+      const region = this.views.get(b), plain = this.plain?.get(b);
+      if (plain?.header === b && !plain.around) this.plainCopy(plain);
       if (region?.twice && region.header === b && !region.around) {
         const { proofs } = this;
         this.proofs = [ ...proofs ];
@@ -3417,7 +3551,8 @@ export class Body {
     for (const x of this.spares ?? []) if (x.id >= from && x.id < to) add('u64', `spare${x.id} = 0`);
     for (const [ type, names ] of vars) out.push(`${type} ${names.join(', ')};`);
     for (const h of new Set(this.homes?.values())) if (!h.given) out.push(`u64 ${h.code}[${h.size / 8}];`);
-    for (const { n, p, m, c, w } of new Set([ ...new Set(this.views.values()) ].flatMap(x => [ ...x.list.values() ]))) out.push(`u32 ${n}; char *${p};${m ?? w ? ` u32 ${m ?? w};` : ''}${c ? ` u32 ${c};` : ''}`);
+    for (const r of new Set(this.plain?.values())) if (!r.around) out.push((n => `static u8 pw${n}, pl${n}; int pt${n} = pl${n} ? pl${n}-- : 0;${this.roundsOf(r) ? ` ${this.roundsOf(r).first};` : ''}`)(r.header.id));
+    for (const { n, p, m, c, w } of new Set([ ...new Set([ ...this.views.values(), ...this.plain?.values() ?? [] ]) ].flatMap(x => [ ...x.list.values() ]))) out.push(`u32 ${n}; char *${p};${m ? ` u32 ${m};` : ''}${w && w !== n ? ` u32 ${w};` : ''}${c ? ` u32 ${c};` : ''}`);
     for (const { sizes } of new Set(this.fresh?.values())) out.push(`u32 ${[ ...sizes.values() ].map(x => `${x} = 0`).join(', ')};`);
     for (const h of this.keeps) out.push(`int k${h.id} = 0;`);
     for (const [ b, s ] of this.c.mem) if (!isBot(s.av)) {
@@ -3580,6 +3715,7 @@ export class Body {
       if (inside.length) for (const [ name, rep ] of this.inMemory()) s += ` ${name} = ${unbits(rep, `L[${at++}]`)};`;
       s += `${this.arriveWith(e, at)} ${this.retry(inside)} goto Le${e.n};\n`;
     }
+    if (this.c.fn.program) this.finishProgram();
     this.end(s + '}\n__builtin_unreachable();');
   }
 }
@@ -3611,9 +3747,7 @@ const tidy = s => s.replace(/\b(?:porf_unpack|up_obj|up_num)\((?:porf_pack|pk_ob
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) (BOOL_B\b|\(BOOL_B \| 1\))(?! \|)/g, (_, x, op, k) => `${op === '==' ? '' : '!'}porf_is_const(${x}, ${TYPES.boolean}, ${k === 'BOOL_B' ? 0 : 1}u)`)
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) JV_UNDEFINED_BITS\b/g, `porf_jv_type($1) $2 ${TYPES.undefined}`)
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) NULL_B\b/g, (_, x, op) => `${op === '==' ? '' : '!'}JISNULL(${x})`)
-  .replace(/\((?:porf_pack|pk_obj|pk_num)\((\w+)\) >> 43\) == \(PROXY_B >> 43\)/g, `porf_jv_is($1, ${TYPES.proxy})`)
-  // the other way around clang warns about the parentheses around it
-  .replace(/\((?:porf_pack|pk_obj|pk_num)\((\w+)\) >> 43\) == \((0x[0-9a-f]+)ull >> 43\)/g, (_, x, bits) => `${Number(BigInt(bits) >> 43n & 0xFFn)} == porf_jv_type(${x})`)
+  .replace(/\bISTAG\((?:porf_pack|pk_obj|pk_num)\((\w+)\), /g, 'porf_jv_is($1, ')
   .replace(/\bISBUFFER\((?:porf_pack|pk_obj|pk_num)\((\w+)\)\)/g, 'ISBUFFER_J($1)')
   .replace(/\b(?:porf_pack|pk_obj|pk_num)\((\w+)\) (==|!=) TDZ_B\b/g, `porf_jv_type($1) $2 ${TYPES.__porffor_closureenv}`)
   .replace(/\(u32\)(?:porf_pack|pk_obj|pk_num)\((\w+)\)/g, 'porf_jv_ptr($1)');
@@ -3626,8 +3760,10 @@ fallback(Body, Emitter);
 json(Body, Emitter);
 local(Body, Emitter);
 strings(Body.prototype, Emitter.prototype);
+units(Body.prototype, Emitter.prototype);
 chars(Body.prototype);
 digits(Body.prototype);
+hashes(Body.prototype);
 slices(Body.prototype, Emitter.prototype);
 parts(Body.prototype);
 eaten(Body.prototype, Emitter.prototype);
@@ -3635,6 +3771,7 @@ matches(Body.prototype);
 bounds(Body.prototype);
 spots(Body.prototype);
 pairs(Body.prototype);
+plain(Body.prototype);
 callees(Body.prototype);
 choices(Body.prototype, Emitter.prototype);
 changes(Body.prototype);

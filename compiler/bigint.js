@@ -1077,9 +1077,9 @@ static PORF_NOINLINE u64 porf_big_load_block(u32 p) {
 }
 static inline u64 porf_big_low_of(jsbits b) { return PORF_BIG_BOXED(b) ? porf_big_low(PORF_BIG_AT((u32)b)) : (u64)((i64)(b << 22) >> 22); }
 
-static inline u64 porf_view_getBigUint64(u32 at, i32 le) { return porf_view_u64(at, le); }
-static inline u64 porf_view_getBigInt64(u32 at, i32 le) { return porf_view_u64(at, le); }
-static inline void porf_view_setBigUint64(u32 at, u64 v, i32 le) { if (!le) v = __builtin_bswap64(v); memcpy(MEM + at + 4u, &v, 8); }
-static inline void porf_view_setBigInt64(u32 at, u64 v, i32 le) { porf_view_setBigUint64(at, v, le); }
+static inline u64 porf_view_getBigUint64(const char* p, i32 le) { return porf_view_u64(p, le); }
+static inline u64 porf_view_getBigInt64(const char* p, i32 le) { return porf_view_u64(p, le); }
+static inline void porf_view_setBigUint64(char* p, u64 x, i32 le) { if (!le) x = __builtin_bswap64(x); memcpy(p, &x, 8); }
+static inline void porf_view_setBigInt64(char* p, u64 x, i32 le) { porf_view_setBigUint64(p, x, le); }
 // @file
 `;

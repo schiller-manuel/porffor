@@ -593,7 +593,7 @@ export const OTHERS = {
   Boolean: asks, String: text(STRING), Number: text(NUMBER), parseInt: text(NUMBER), parseFloat: text(NUMBER), isNaN: text(BOOLEAN), isFinite: text(BOOLEAN),
   'Function.prototype.bind': (a, c, i, t, args) => {
     if (t.f || !t.o.length || t.o.some(x => x.kind !== 'func' && x.kind !== 'native' || x.accessors)) return null;
-    const x = a.keyed(`bound ${i.id} ${c.fn.id}${a.within(c)}`, () => a.newCls('host', a.clsOf(a.realm.FunctionPrototype), 'bound'));
+    const x = a.keyed(`bound ${a.place(c, i)} ${c.fn.id}${a.within(c)}`, () => a.newCls('host', a.clsOf(a.realm.FunctionPrototype), 'bound'));
     x.type = 'bound';
     x.callable = x.alloc = true;
     x.bound ??= { f: new Slot('bound function'), self: new Slot('bound this'), args: args.slice(1).map((_, k) => new Slot('bound ' + k)) };
@@ -809,6 +809,11 @@ for (const k in TEXT) METHODS[k] = { on: /^String\.prototype\./, does: TEXT[k] }
 for (const k in LOOKS) METHODS[k] = { on: /^(String|(\w+)?Array)\.prototype\./, does: LOOKS[k] };
 for (const k in REGEX) METHODS[k] = { on: /^RegExp\.prototype\./, does: REGEX[k] };
 METHODS.join = { on: /^(\w+)?Array\.prototype\./, does: (a, c, i, t, args) => { plain(a, args); return STRING; } };
+for (const x of [ ...V.TYPED, 'Float16Array' ]) if (x !== 'Uint8ClampedArray') for (const way of [ 'get', 'set' ]) METHODS[way + x.slice(0, -5)] = { on: /^DataView\.prototype\./, does: (a, c, i, t, args) => {
+  plain(a, args);
+  a.throws('RangeError');
+  return way === 'set' ? UNDEF : x in V.ELEMENTS ? V.ELEMENTS[x].av : V.holdsBigs(x) ? null : NUMBER;
+} };
 export const methodOfAny = (a, c, i, key, args) => {
   const m = METHODS[key];
   return !m || !a.onlyLanguage(key, m.on) || CUSTOM[key] && args.length && a.customizes(args[0], CUSTOM[key]) ? null : m.does(a, c, i, ANY, args);

@@ -1,7 +1,7 @@
 // JSON.stringify of objects with a layout: a C function for each, which knows the names and where the values are
 import { U, N, S, O, BIG, SYM, ANY, STRING, UNDEF, constOf, int, isBot, isTyped, join, withFlags } from '../analyze/value.js';
 import { silent } from '../analyze/natives.js';
-import { SIZE, CTYPE } from './layout.js';
+import { fromList, EACH, CTYPE } from './layout.js';
 import { C } from './c.js';
 import { SPARE, CALLED, RETURNED, JSON_CALLS } from '../json.js';
 
@@ -128,7 +128,7 @@ class Writer {
   }
 
   array(c) {
-    const { b } = this, { layout } = b, g = layout.group(c.elem), rep = layout.repOf(g), size = SIZE[rep], { av } = c.elem;
+    const { b } = this, { layout } = b, g = layout.group(c.elem), rep = layout.repOf(g), size = EACH[rep], { av } = c.elem;
     if (isBot(av)) { this.text += '[]'; return; }
     const n = b.temp('const u32', 'LEN(to)');
     // nothing else runs in between
@@ -138,7 +138,7 @@ class Writer {
     if (this.room > CALLED) this.check();
     b.line(`for (u32 i = 0; i < ${n}; i++) {`);
     this.room = CALLED;
-    const line = this.pretty ? LINE : '', one = () => this.value({ av, rep, code: `M(G${g.id}, ${els}, 8 + i * ${size})` }, line, ',', line + 'null,', 'BD((double)i)');
+    const line = this.pretty ? LINE : '', one = () => this.value(fromList(av, rep, `M(G${g.id}, ${els}, 8 + i * ${size})`), line, ',', line + 'null,', 'BD((double)i)');
     if (simple) one(); else this.choose('i < LEN(to)', one, () => { this.text = line + 'null,'; });
     this.flush();
     if (this.room > CALLED) this.check();

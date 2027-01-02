@@ -11,6 +11,7 @@ export const Iterator = function (): object {
 
 export const __Porffor_iterator_direct = (obj: any): any[] => {
   if (!Porffor.object.isObject(obj)) throw new TypeError('Iterator is not an object');
+  if (Porffor.type(obj) == Porffor.TYPES.__porffor_generator) if (__Porffor_generator_isPlain(obj)) return __Porffor_iterator_inPlaceRecord(obj, 0);
   return __Porffor_iterator_new(obj, obj.next, 1);
 };
 
@@ -491,21 +492,22 @@ export const __Porffor_iterator_inPlaceRecord = (iter: any, kind: i32): any[] =>
   return Porffor.as(rec, Porffor.TYPES.array);
 };
 
-// how maps and sets are gone over: 0 by Symbol.iterator, 1 keys, 2 values, 3 entries
+// how sets, maps and lists are gone over: 0 by Symbol.iterator, 1 keys, 2 values, 3 entries
 
 // whether nothing of the program has a part in going over one
 export const __Porffor_iterator_plain = (obj: any, how: i32): i32 => {
-  const map: i32 = Porffor.type(obj) == Porffor.TYPES.map ? 1 : 0;
+  let kind: i32 = Porffor.type(obj) == Porffor.TYPES.map ? 1 : 0;
+  if (Porffor.comptime.flag`walksLists`) if (Porffor.type(obj) == Porffor.TYPES.array) kind = 2;
   const own: i32 = __Porffor_object_hasUnderlying(obj);
   if (own != 0) if (__Porffor_iterator_hasOwn(own, Porffor.type(obj), how) != 0) return 0;
-  return __Porffor_iterator_walks(map, how);
+  return __Porffor_iterator_walks(kind, how);
 };
 
 // whether that one or its class has a method of its own for it
 export const __Porffor_iterator_hasOwn = (own: i32, type: i32, how: i32): i32 => {
   const epoch: i32 = __Porffor_object_icEpoch() + 1;
   let ways: i32 = 0;
-  Porffor.c`${ways} = porf_own_ways((u32)${own}, (u32)${epoch});`;
+  Porffor.c`${ways} = porf_own_ways((u32)${own}, (u32)${type}, (u32)${epoch});`;
   if (ways < 0) ways = __Porffor_iterator_learnOwn(own, type, how);
   return ways >> how & 1;
 };
@@ -538,20 +540,20 @@ export const __Porffor_iterator_learnOwn = (own: i32, type: i32, how: i32): i32 
 
   if (kept) {
     const epoch: i32 = __Porffor_object_icEpoch() + 1;
-    Porffor.c`porf_ways_learnt((u32)${own}, (u32)${epoch}, (u32)${ways});`;
+    Porffor.c`porf_ways_learnt((u32)${own}, (u32)${type}, (u32)${epoch}, (u32)${ways});`;
   }
   return ways;
 };
 
-// the same for those without anything of their own
-export const __Porffor_iterator_walks = (map: i32, how: i32): i32 => {
+// the same for those without anything of their own: 0 a set, 1 a map, 2 a list
+export const __Porffor_iterator_walks = (kind: i32, how: i32): i32 => {
   const epoch: i32 = __Porffor_object_icEpoch() + 1;
   let plain: i32 = 0;
-  Porffor.c`${plain} = porf_walks(${map}, (u32)${epoch}, ${how});`;
-  return plain < 0 ? __Porffor_iterator_learn(map, how) : plain;
+  Porffor.c`${plain} = porf_walks(${kind}, (u32)${epoch}, ${how});`;
+  return plain < 0 ? __Porffor_iterator_learn(kind, how) : plain;
 };
 
-export const __Porffor_iterator_learn = (map: i32, how: i32): i32 => {
+export const __Porffor_iterator_learn = (kind: i32, how: i32): i32 => {
   let type: i32 = Porffor.TYPES.set;
   let iterated: i32 = Porffor.TYPES.__porffor_setiterator;
   // what the program can't get at isn't there
@@ -563,7 +565,7 @@ export const __Porffor_iterator_learn = (map: i32, how: i32): i32 => {
   if (Porffor.comptime.flag`hasFunc.__Set_prototype_values`) keys = values = __Set_prototype_values;
   if (Porffor.comptime.flag`hasFunc.__Set_prototype_entries`) entries = __Set_prototype_entries;
   if (Porffor.comptime.flag`hasType.map`) {
-    if (map != 0) {
+    if (kind == 1) {
       type = Porffor.TYPES.map;
       iterated = Porffor.TYPES.__porffor_mapiterator;
       next = keys = values = entries = undefined;
@@ -573,21 +575,41 @@ export const __Porffor_iterator_learn = (map: i32, how: i32): i32 => {
       if (Porffor.comptime.flag`hasFunc.__Map_prototype_entries`) entries = __Map_prototype_entries;
     }
   }
+  if (Porffor.comptime.flag`walksLists`) {
+    if (kind == 2) {
+      type = Porffor.TYPES.array;
+      iterated = Porffor.TYPES.__porffor_arrayiterator;
+      next = keys = values = entries = undefined;
+      if (Porffor.comptime.flag`hasFunc.__Porffor_ArrayIterator_prototype_next`) next = __Porffor_ArrayIterator_prototype_next;
+      if (Porffor.comptime.flag`hasFunc.__Array_prototype_keys`) keys = __Array_prototype_keys;
+      if (Porffor.comptime.flag`hasFunc.__Array_prototype_values`) values = __Array_prototype_values;
+      if (Porffor.comptime.flag`hasFunc.__Array_prototype_entries`) entries = __Array_prototype_entries;
+    }
+  }
 
-  const row: i32 = map + 2;
+  const row: i32 = kind + 2;
   const proto: any = __Porffor_object_getHiddenPrototype(type);
   const iterators: any = __Porffor_object_getHiddenPrototype(iterated);
-  __Porffor_iterator_keep(row, 3, proto, Symbol.iterator, map != 0 ? entries : values);
+  __Porffor_iterator_keep(row, 3, proto, Symbol.iterator, kind == 1 ? entries : values);
   __Porffor_iterator_keep(row, 5, proto, 'keys', keys);
   __Porffor_iterator_keep(row, 7, proto, 'values', values);
   __Porffor_iterator_keep(row, 9, proto, 'entries', entries);
   // one that is left early has its return called
   if (!__Porffor_object_icFlagChain(iterators) || 'return' in iterators) __Porffor_object_keep(row, 1, iterators, 0, next);
     else __Porffor_iterator_keep(row, 1, iterators, 'next', next);
+  // what keys, values and entries give is asked for its iterator as well, which is itself
+  if (Porffor.comptime.flag`walksLists`) {
+    let itself: any = undefined;
+    let holder: any = iterators;
+    if (Porffor.comptime.flag`hasFunc.__Iterator_prototype_Symbol_iterator`) itself = __Iterator_prototype_Symbol_iterator;
+    if (Porffor.comptime.flag`hasObject.__Iterator_prototype`) holder = __Iterator_prototype;
+    if (holder !== iterators && (__Porffor_object_getPrototype(iterators) !== holder || __Porffor_object_find(iterators, Symbol.iterator, __Porffor_object_hash(Symbol.iterator)) != 0)) __Porffor_object_keep(row, 11, holder, 0, itself);
+      else __Porffor_iterator_keep(row, 11, holder, Symbol.iterator, itself);
+  }
 
   const epoch: i32 = __Porffor_object_icEpoch() + 1;
   let plain: i32 = 0;
-  Porffor.c`porf_methods[${row}][0] = (u32)${epoch}; ${plain} = porf_walks(${map}, (u32)${epoch}, ${how});`;
+  Porffor.c`porf_methods[${row}][0] = (u32)${epoch}; ${plain} = porf_walks(${kind}, (u32)${epoch}, ${how});`;
   return plain;
 };
 

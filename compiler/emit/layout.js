@@ -40,7 +40,12 @@ export const slotRep = (av, nz = true) => {
   return r === 'big' ? 'box' : r;
 };
 export const SIZE = { __proto__: null, b: 4, ref: 4, i32: 4, i64: 8, f64: 8, ti: 8, big: 8, bi: 8, bu: 8, box: 8, jv: 8, slice: 16 };
-export const CTYPE = { __proto__: null, b: 'int', ref: 'u32', i32: 'int', i64: 'i64', f64: 'double', ti: 'u64', big: 'u64', bi: 'i64', bu: 'u64', box: 'u64', jv: 'jsval', slice: 'slice' };
+// in a list a boolean takes one byte, also when it can be undefined: 2 stands for undefined, 3 for an index that was never set
+export const EACH = { ...SIZE, __proto__: null, b: 1, tb: 1 };
+export const CTYPE = { __proto__: null, b: 'int', tb: 'int', ref: 'u32', i32: 'int', i64: 'i64', f64: 'double', ti: 'u64', big: 'u64', bi: 'i64', bu: 'u64', box: 'u64', jv: 'jsval', slice: 'slice' };
+
+// what is read from a list, in the form it has elsewhere
+export const fromList = (av, rep, code) => rep === 'tb' ? { av, rep: 'box', code: `TB(${code})` } : { av, rep, code };
 
 // a proxy can be in what is printed, then its target is too
 const shows = (a, av) => a.targets.size > 0 && ((av.f & O) !== 0 || av.o.some(x => !isTyped(x) && x.kind !== 'native'));
@@ -68,6 +73,9 @@ export const signedZeros = a => {
     if (c.sees[i.id]) return;
     c.sees[i.id] = 1;
     for (const x of i.a) if (c.vals[x.id].f !== undefined) instr(c, x);
+    // what is known of the first read is taken over
+    const first = c.ssa.again?.get(i)?.of;
+    if (first) instr(c, first);
   };
   const seen = new Set(), printed = av => {
     if (av.f !== undefined && shows(a, av)) for (const x of a.targets) if (isTyped(x) && !seen.has(x)) printed(objOf(x));
@@ -319,8 +327,8 @@ export class Layout {
       if (n?.lists) readAll(n.lists);
       n?.assigns?.forEach(x => readAll(x));
       for (const x of n?.prints ?? []) this.printed(x);
-      const over = goesOver(i);
-      if (over && a.opens(c, i, c.vals[over.id])) for (const [ x, f ] of a.methods(c, c.vals[over.id], a.ITERATOR)) if (!this.isConst(f)) readField(x.o, a.ITERATOR, f);
+      const from = goesOver(i), over = from && a.overOf(c, i, c.vals[from.id]);
+      if (from && a.opens(c, i, over)) for (const [ x, f ] of a.methods(c, over, a.ITERATOR)) if (!this.isConst(f)) readField(x.o, a.ITERATOR, f);
       switch (i.op) {
         case 'getprop': readField(i.x === 'length' ? v(0).o : [ ...v(0).o, ...a.primitiveProto(v(0).f) ], i.x, r); break;
         case 'getelem':
@@ -500,5 +508,11 @@ export class Layout {
     return out;
   }
 
-  repOf(g) { return g.rep ??= isBot(g.av) ? 'ref' : slotRep(g.av, g.nz); }
+  inLists({ slots: [ s ] }) { return s === s.cls?.elem; }
+  repOf(g) {
+    if (g.rep) return g.rep;
+    const rep = isBot(g.av) ? 'ref' : slotRep(g.av, g.nz);
+    return g.rep = rep === 'box' && !(g.av.f & ~(BOOL | U)) && !g.av.o.length && this.inLists(g) ? 'tb' : rep;
+  }
+  ctypeOf(g) { const rep = this.repOf(g); return EACH[rep] === 1 && this.inLists(g) ? rep === 'b' ? '_Bool' : 'u8' : CTYPE[rep]; }
 }

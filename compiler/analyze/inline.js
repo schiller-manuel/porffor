@@ -134,25 +134,60 @@ const fill = add => () => `(x) { const r = new this(undefined, x); if (x !== und
 const pair = `{ if ((typeof v !== 'object' || v === null) && typeof v !== 'function') throw new TypeError('Iterator contains non-object'); r.set(v[0], v[1]); }`;
 const NEW = { Set: fill('r.add(v);'), WeakSet: fill('r.add(v);'), Map: fill(pair), WeakMap: fill(pair) };
 const from_ = (argc, x, i) => argc > 2 ? `f.call(t, ${x}, ${i})` : argc > 1 ? `f(${x}, ${i})` : x;
+// what can't be gone over, in the words of the library
+const unless = text => `if (x === undefined || x === null) throw new TypeError(${text}); `;
+const ITERATED = unless(`(x === null ? 'object null' : 'undefined') + ' is not iterable (cannot read property Symbol(Symbol.iterator))'`);
 // one of another kind, the library says which of the empty ones have lost their memory
 const converted = '(x) { const n = x.length; if (n === 0) return new this(x); const r = new this(n); for (let i = 0; i < n; i++) r[i] = x[i]; return r; }';
 const FROM = {
   __proto__: null,
-  'Array.from over': argc => argc < 1 ? null : `(x, f, t) { const r = []; let i = 0; for (const v of x) { ADD(r, ${from_(argc, 'v', 'i')}); i++; } return r; }`,
+  'Array.from over': argc => argc < 1 ? null : `(x, f, t) { ${ITERATED}const r = []; let i = 0; for (const v of x) { ADD(r, ${from_(argc, 'v', 'i')}); i++; } return r; }`,
   'Array.from length': argc => argc < 1 ? null : `(x, f, t) { const n = Math.trunc(x.length); if (n > 4294967295) throw new RangeError('Invalid array length'); const r = ROOM(n); for (let i = 0; i < n; i++) ADD(r, ${from_(argc, 'undefined', 'i')}); return r; }`,
   // all values are there before the first call
   'TypedArray.from list': () => '(x) { return new this(x); }',
-  'TypedArray.from over': argc => `(x, f, t) { if (x === undefined || x === null) throw new TypeError('Argument cannot be nullish'); const v = [ ...x ], n = v.length, r = new this(n); for (let i = 0; i < n; i++) r[i] = ${from_(argc, 'AT(v, i)', 'i')}; return r; }`,
+  'TypedArray.from over': argc => `(x, f, t) { ${unless(`'Argument cannot be nullish'`)}const v = [ ...x ], n = v.length, r = new this(n); for (let i = 0; i < n; i++) r[i] = ${from_(argc, 'AT(v, i)', 'i')}; return r; }`,
   // of at most as many characters
   'TypedArray.from text': argc => `(x, f, t) { const r = new this(x.length); let i = 0; for (const v of x) { r[i] = ${from_(argc, 'v', 'i')}; i++; } if (i === x.length) return r; const s = new this(i); for (let j = 0; j < i; j++) s[j] = r[j]; return s; }`,
   'TypedArray.from length': argc => `(x, f, t) { const n = Math.max(Math.trunc(x.length) || 0, 0), r = new this(n); for (let i = 0; i < n; i++) r[i] = ${from_(argc, 'undefined', 'i')}; return r; }`,
   'TypedArray.of': argc => `(${list(argc, 'x')}) { const r = new this(${argc}); ${each(argc, (x, i) => `r[${i}] = ${x};`)} return r; }`,
-  'Object.groupBy': () => '(x, f) { const r = { __proto__: null }; let i = 0; for (const v of x) (r[f(v, i++)] ??= []).push(v); return r; }',
+  'Object.groupBy': () => `(x, f) { ${unless(`'Object.groupBy called on null or undefined'`)}const r = { __proto__: null }; let i = 0; for (const v of x) (r[f(v, i++)] ??= []).push(v); return r; }`,
   // the second one without a name
   'Proxy.revocable': () => '(x, h) { const proxy = new Proxy(x, h); return { proxy, revoke: (0, () => { REVOKE(proxy); }) }; }',
-  'Map.groupBy': () => '(x, f) { const r = new this(); let i = 0; for (const v of x) { const k = f(v, i++), l = r.get(k); if (l) l.push(v); else r.set(k, [ v ]); } return r; }'
+  'Map.groupBy': () => `(x, f) { ${unless(`'Map.groupBy called on null or undefined'`)}const r = new this(); let i = 0; for (const v of x) { const k = f(v, i++), l = r.get(k); if (l) l.push(v); else r.set(k, [ v ]); } return r; }`
 };
 for (const x of TYPED) FROM[x + ' typed'] = () => converted;
+// what goes over a list, map, set or text is an object like those of the program, with a function for each step. $name: a field only these know
+const TEXT = 'String.prototype.Symbol.iterator';
+const GOES = {
+  [TEXT]: 'Porffor.text.point(s, i)',
+  'Array.prototype.values': 'AT(l, i)', 'Array.prototype.keys': 'i', 'Array.prototype.entries': '[ i, AT(l, i) ]',
+  'Map.prototype.keys': 'KEY(m, i)', 'Map.prototype.values': 'VALUE(m, i)', 'Map.prototype.entries': '[ KEY(m, i), VALUE(m, i) ]',
+  'Set.prototype.values': 'KEY(m, i)', 'Set.prototype.entries': '[ KEY(m, i), KEY(m, i) ]'
+};
+const ended = '{ this.$at = -1; return { value: undefined, done: true }; }';
+for (const k in GOES) {
+  const gives = `this.$at = i + ${k === TEXT ? 'Porffor.text.points(s, i)' : '1'} | 0; return { value: ${GOES[k]}, done: false };`;
+  if (k === TEXT) {
+    FROM[k] = () => '() { return { $text: this, $at: 0 }; }';
+    FROM[k + ' next'] = () => `() { const s = this.$text, i = this.$at; if (i < 0 || i >= s.length) ${ended} ${gives} }`;
+  } else if (k[0] === 'A') {
+    FROM[k] = () => '() { return { $list: this, $at: 0 }; }';
+    FROM[k + ' next'] = () => `() { const l = this.$list, i = this.$at; if (i < 0 || i >= l.length) ${ended} ${gives} }`;
+  } else {
+    FROM[k] = () => '() { return { $map: this, $keys: KEYS(this), $at: FIRST(this) }; }';
+    // the keys can have moved to another list, where i is another one
+    FROM[k + ' next'] = () => `() { const m = this.$map, k = KEYS(m); let i = this.$at;
+      if (i >= 0) { if (k !== this.$keys) { i = FORWARD(m, this.$keys, i); this.$keys = k; } i = NEXT(m, i); } if (i < 0) ${ended} ${gives} }`;
+  }
+  FROM[k + ' self'] = () => '() { return this; }';
+}
+export const goes = name => Object.hasOwn(GOES, name);
+// the function can add entries and take some away
+const entries = value => callback(f => `let k = KEYS(this); for (let i = NEXT(this, FIRST(this)); i >= 0; i = NEXT(this, i)) { ${f(value, 'KEY(this, i)')}; const l = KEYS(this); i = i + 1 | 0; if (l !== k) { i = FORWARD(this, k, i); k = l; } }`);
+FROM['Map.prototype.forEach'] = entries('VALUE(this, i)');
+FROM['Set.prototype.forEach'] = entries('KEY(this, i)');
+// the table of a map or set is the same whatever is done with it
+export const overTable = name => /^(Map|Set)\.prototype\./.test(name) && Object.hasOwn(FROM, name);
 const within = (argc, store) => { const args = list(argc, 'x').join(', '); return `(${store}f${args && ', ' + args}) { const outer = __Porffor_promise_getContext(); this.enterWith(${store ? 's' : 'undefined'}); try { return f(${args}); } finally { __Porffor_promise_setContext(outer); } }`; };
 // replace with a function, a: where something was found, o: the new text up to there
 const turned = args => `const v = \`\${f(${args.join(', ')})}\`;`;
@@ -177,6 +212,8 @@ export const constructs = name => COLLECTIONS.has(name) || name in ELEMENTS;
 // without the program seeing it, or by a method of its own
 const goneOver = (a, v) => !(v.f & ~S) && (v.f | v.o.length) > 0 && v.o.every(x => x.kind === 'array' ? known(x) : x.kind === 'host' ? x.type in ELEMENTS || !x.leaked && (x.gives || (x.type === 'Set' || x.type === 'Map') && !x.loose) :
   isTyped(x) && !a.gotten(x, a.ITERATOR) && (f => !f.f && f.o.length > 0 && f.o.every(y => y.kind === 'func'))(a.lookup(x, a.ITERATOR)));
+// also when it can be missing, which throws. only missing so far: what it is can still come
+const orMissing = (a, v) => { const x = withFlags(v, ~NIL); return isBot(x) || goneOver(a, x); };
 const builtin = (a, type, key) => { const p = a.clsOf(a.realm[type + 'Prototype']), f = a.lookup(p, key); return !f.f && f.o.length === 1 && f.o[0].native === `${type}.prototype.${key}` && !a.gotten(p, key); };
 // made from another one of the same type nothing has to be looked up or called
 export const copies = (a, type, v) => !type.startsWith('Weak') && !v.f && v.o.length > 0 && v.o.every(x => x.type === type && x.held && !x.leaked && !x.loose && !a.goneOver(x)) && builtin(a, type, type === 'Map' ? 'set' : 'add');
@@ -214,8 +251,10 @@ export const covers = (a, name, thisv, args) => {
     const how = args.length > 1 && replaces(a, name.slice(17), thisv, args);
     return how && `${name} ${how}`;
   }
+  if (name === TEXT) return thisv.f === S && !thisv.o.length && a.plainIterators();
   if (name.startsWith('Array.prototype.')) {
     const key = name.slice(16);
+    if (goes(name)) return !thisv.f && thisv.o.length > 0 && typed(thisv, [ 'array' ]) && a.plainIterators();
     if (!Object.hasOwn(ARRAY, key) || thisv.f || !thisv.o.length || !typed(thisv, [ 'array' ]) && !(forAny(key) && a.above.length === 0 && thisv.o.every(x => x.kind === 'array' && known(x)))) return false;
     if (ANOTHER.test(key) && !a.makesArrays(thisv) || CALLS[key]?.some(k => !builtin(a, 'Array', k))) return false;
     if (CALLING.has(key)) return given(a, key, args);
@@ -226,12 +265,13 @@ export const covers = (a, name, thisv, args) => {
     }
     return true;
   }
+  if (overTable(name)) return !thisv.f && thisv.o.length > 0 && thisv.o.every(x => x.kind === 'host' && x.type === name.slice(0, 3)) && (goes(name) ? a.plainIterators() : called(a, args[0], args[1]));
   if (COLLECTIONS.has(name)) return args.length === 1 && builtin(a, name, name.endsWith('Map') ? 'set' : 'add') && !copies(a, name, args[0]) && goneOver(a, withFlags(args[0], ~NIL));
   if (name in ELEMENTS) return args.length === 1 && otherKinds(args[0], name) && name + ' typed';
-  if (/^(Object|Map)\.groupBy$/.test(name)) return args.length > 1 && goneOver(a, args[0]) && callable(a, args[1]) && builtin(a, 'Array', 'push') && (name[0] === 'O' || [ 'get', 'set' ].every(k => builtin(a, 'Map', k)));
+  if (/^(Object|Map)\.groupBy$/.test(name)) return args.length > 1 && orMissing(a, args[0]) && callable(a, args[1]) && builtin(a, 'Array', 'push') && (name[0] === 'O' || [ 'get', 'set' ].every(k => builtin(a, 'Map', k)));
   if (name === 'Array.from') {
     if (thisv.f || !thisv.o.length || !args.length || thisv.o.some(x => x !== a.clsOf(a.realm.globals.get('Array'))) || args.length > 1 && !called(a, args[1], args[2])) return false;
-    return goneOver(a, args[0]) ? 'Array.from over' : !args[0].f && args[0].o.length > 0 && args[0].o.every(x => justLength(a, x)) && 'Array.from length';
+    return orMissing(a, args[0]) ? 'Array.from over' : !args[0].f && args[0].o.length > 0 && args[0].o.every(x => justLength(a, x)) && 'Array.from length';
   }
   if (/^\w+Array\.(from|of)$/.test(name)) {
     if (thisv.f || !thisv.o.length || !thisv.o.every(x => x.kind === 'native' && x.native in ELEMENTS)) return false;
@@ -240,7 +280,7 @@ export const covers = (a, name, thisv, args) => {
     if (!x || f && !called(a, f, args[2])) return false;
     if (!f && !x.f && x.o.length && x.o.every(y => y.kind === 'array' ? known(y) && goesBy(a, y, 'Array.prototype.values') : y.kind === 'host' && y.type in ELEMENTS && thisv.o.every(z => holdsBigs(z.native) === holdsBigs(y.type)) && !a.goneOver(y))) return 'TypedArray.from list';
     if (f && x.f === S && !x.o.length && goesBy(a, a.clsOf(a.realm.StringPrototype), 'String.prototype.Symbol.iterator')) return 'TypedArray.from text';
-    return goneOver(a, withFlags(x, ~NIL)) ? 'TypedArray.from over' : !x.f && x.o.length > 0 && x.o.every(y => justLength(a, y)) && 'TypedArray.from length';
+    return orMissing(a, x) ? 'TypedArray.from over' : !x.f && x.o.length > 0 && x.o.every(y => justLength(a, y)) && 'TypedArray.from length';
   }
   if (name === 'Proxy.revocable') return handles(a, args[1] ?? UNDEF) && (f => !f.f && f.o.length === 1 && f.o[0].native === 'Proxy')(a.lookup(a.global, 'Proxy'));
   if (name.startsWith(IN_CONTEXT)) return Object.hasOwn(CONTEXT, name.slice(IN_CONTEXT.length)) && !thisv.f && thisv.o.length > 0 && thisv.o.every(x => x.type === '__Porffor_AsyncLocalStorage' && !x.loose) && callable(a, args[name.endsWith('run') ? 1 : 0]);
@@ -281,13 +321,13 @@ export const caller = (takes, unit) => {
   return f;
 };
 
-const MAKING = { __proto__: null, ROOM: 'room', ADD: 'push', GAP: 'gap', REVOKE: 'revoke' };
+const MAKING = { __proto__: null, ROOM: 'room', ADD: 'push', GAP: 'gap', REVOKE: 'revoke', KEYS: 'tablekeys', FIRST: 'tablefirst', FORWARD: 'tableforward', NEXT: 'tablenext', KEY: 'tablekey', VALUE: 'tablevalue' };
 const texts = new Map();
 export const instance = (name, argc, unit) => {
   const key = `${name} ${argc}`, [ own, how, ...rest ] = name.split(' ');
   let ast = texts.get(key);
   if (ast === undefined) {
-    const short = own.slice(own.lastIndexOf('.') + 1);
+    const short = goes(own) && how || own.slice(own.lastIndexOf('.') + 1);
     const make = Object.hasOwn(FROM, name) ? FROM[name](argc) : name.startsWith('String.') ? REPLACE[how](...rest) : (name.startsWith('Array.') ? ARRAY : COLLECTIONS.has(name) ? NEW : CONTEXT)[short](argc);
     texts.set(key, ast = make === null ? null : parse(`(function ${own.includes('.') ? short : ''}${how === 'lasting' ? lasting(make) : make});`));
   }
@@ -296,6 +336,8 @@ export const instance = (name, argc, unit) => {
   let asks = 0;
   const mark = node => {
     children(node, mark);
+    const named = !goes(own) ? null : node.type === 'MemberExpression' && !node.computed ? node.property : node.type === 'Property' ? node.key : null;
+    if (named?.name?.[0] === '$') named.name = '\x000#' + named.name.slice(1);
     if (node.type === 'CallExpression' && (node.callee.object ?? node.callee).name === 'f') asks++;
     // AT(a, i), PUT(a, i, x): an element that is there
     if (node.type === 'CallExpression' && (node.callee.name === 'AT' || node.callee.name === 'PUT')) {
@@ -305,7 +347,9 @@ export const instance = (name, argc, unit) => {
       Object.assign(node, right ? { type: 'AssignmentExpression', operator: '=', left: element, right } : element);
     }
     // ROOM(n), ADD(r, x): an array with room for n, one more for an array only this has. GAP(r, a): r lacks what a lacks.
-    // REVOKE(p): the proxy p can't be used any more
+    // REVOKE(p): the proxy p can't be used any more. Of a map or set m, KEYS(m): the list its keys are in, FIRST(m): where to
+    // start, FORWARD(m, k, i): where what was at i in the list k is now, NEXT(m, i): the next one from i on that isn't deleted
+    // or -1, KEY(m, i), VALUE(m, i): what is there
     if (node.type === 'CallExpression' && Object.hasOwn(MAKING, node.callee.name)) {
       const { callee, arguments: expressions } = node;
       delete node.callee;

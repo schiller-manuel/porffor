@@ -1,4 +1,4 @@
-// objects of constructors nobody knows while compiling start with the room those before them needed
+// objects of constructors nobody knows while compiling start with the room those before them needed, and general ones of known ones
 const said = [], all = JSON.parse('{}'), rounds = process.argv.length > 9 ? 3 : 60;
 const unknown = name => all[process.argv[9] ?? name];
 const check = (name, list) => {
@@ -118,6 +118,25 @@ for (const name of [ 'three', 'five', 'nine', 'parent' ]) {
   said.push(`${sum}`);
 }
 
+// known ones, with more and more keys, and other prototypes at the same place
+{
+  function Known(x, n) { for (let i = 0; i < n; i++) this['k' + i] = i & 1 ? 'v' + i : x + i; }
+  const list = [], above = [], prototypes = [ Known.prototype, { at: 'first' }, null, { at: 'second' } ];
+  prototypes[0].at = 'own';
+  for (const most of [ 3, 9, 10, 13, 16, 17, 30, 31, 32, 40, 66, 70, 5 ]) {
+    for (let i = 0; i < rounds / 4; i++) {
+      Known.prototype = prototypes[list.length % 50 < 40 ? 0 : i % 4];
+      const o = new Known(i, i % 5 === 4 ? 2 : most);
+      above.push(o.at ?? 'none');
+      list.push(o);
+    }
+  }
+  check('known', list);
+  let wrong = 0;
+  for (const o of list) Object.keys(o).forEach((k, i) => { if (k !== 'k' + i || o[k] !== (i & 1 ? 'v' + i : o.k0 + i)) wrong++; });
+  said.push(`${wrong} ${above.slice(36, 56).join(' ')} ${above.filter(x => x === 'own').length}`);
+}
+
 const want = [
   'three: 60 180 3830 {"a":0,"b":"b0","c":2} {"a":59,"b":"b59","c":61}',
   'five: 60 300 6010 {"a":0,"b":"b0","c":2,"d":"d0","e":4} {"a":59,"b":"b59","c":61,"d":"d59","e":63}',
@@ -137,7 +156,9 @@ const want = [
   'construct: 60 420 8400 {"a":0,"b":"b0","c":2,"d":"d0","e":4} {"a":59,"b":"b59","c":61,"d":"d59","e":63,"f":"f59","g":65,"h":"h59","i":67}',
   '420',
   'heirs: 60 480 9313 {"a":0,"b":"b0","c":2,"d":0,"e":"e0","f":0,"g":0,"h":"h","i":0} {"a":59,"b":"b59","c":61}',
-  '3660'
+  '3660',
+  'known: 195 4182 61773 {"k0":0,"k1":"v1","k2":2} {"k0":14,"k1":"v1"}',
+  '0 own own own own none second own first none own first none second own own own own own own own 169'
 ];
 let wrong = 0;
 for (let i = 0; i < Math.max(said.length, want.length); i++) if (said[i] !== want[i]) { wrong++; console.log(`got      ${said[i]}\nexpected ${want[i]}`); }

@@ -85,7 +85,7 @@ export const __Porffor_object_new = (capacity: i32): object => {
   capacity = capacity < 2 ? 2 : (capacity + 1) & -2;
   if (capacity <= 8) {
     let small: i32 = 0;
-    Porffor.c`${small} = (i32)porf_obj_small((u32)${capacity} << 16, ((u32)${capacity} + 2) << 3);`;
+    Porffor.c`${small} = (i32)porf_obj_small((u32)${capacity} << 16, ((u32)${capacity} + 2) << 3, 1u << 16);`;
     return Porffor.as(small, Porffor.TYPES.object);
   }
   const obj: object = Porffor.malloc(16 + capacity * 8);
@@ -257,12 +257,26 @@ let shapeOld: i32 = 0;
 let plainProtoRoots: i32 = 0;
 let shapeCap: i32 = 0;
 
-// transitions in an open addressed table of child ids (u16), keyed by (parent, key hash, flags)
+// transitions in an open addressed table of child ids (u16), keyed by (parent, key hash, flags). 0 until the first is asked for
 let shapeHash: i32 = 0;
 let shapeHashCap: i32 = 0;
 
 export const __Porffor_object_shapeHashSlot = (shape: i32, hash: i32, flags: i32): i32 => {
   return __Porffor_object_hashAvalanche(hash ^ (shape << 16) ^ (flags << 8)) & (shapeHashCap - 1);
+};
+
+// a new table of transitions for every shape but the roots, under half full
+export const __Porffor_object_shapeRehash = (): void => {
+  do {
+    shapeHashCap *= 2;
+  } while (shapeCount * 2 > shapeHashCap);
+  shapeHash = Porffor.malloc(shapeHashCap * 2);
+  for (let i: i32 = 4; i < shapeCount; i++) {
+    const base: i32 = shapeTable + i * 24;
+    let slot: i32 = __Porffor_object_shapeHashSlot(Porffor.IR.loadU16(base, 4), Porffor.IR.loadI32(base, 0), Porffor.IR.loadU8(base, 20));
+    while (Porffor.IR.loadU16(shapeHash + slot * 2, 0) != 0) slot = (slot + 1) & (shapeHashCap - 1);
+    Porffor.IR.storeU16(shapeHash + slot * 2, 0, i);
+  }
 };
 
 // an object with a prototype, whose root shape this is
@@ -314,13 +328,16 @@ export const __Porffor_object_shapeKind = (shape: i32): i32 => Porffor.IR.loadU8
 export const __Porffor_object_shapeTransition = (shape: i32, key: any, hash: i32, flags: i32): i32 => {
   let id: i32 = hash;
   if (Porffor.type(key) == Porffor.TYPES.symbol) id = Porffor.IR.ptr(key);
-  if (shapeTable == 0) {
-    shapeCap = 1024;
-    shapeCount = 4;
-    shapeTable = Porffor.malloc(shapeCap * 24);
-    shapeHashCap = 4096;
-    shapeHash = Porffor.malloc(shapeHashCap * 2);
-    Porffor.c`porf_shapes = (u32)${shapeTable};`;
+  if (shapeHash == 0) {
+    // those of the program's literals are there from the start, see shapeOf in linker.js
+    if (shapeTable == 0) {
+      shapeCap = 1024;
+      shapeCount = 4;
+      shapeTable = Porffor.malloc(shapeCap * 24);
+      Porffor.c`porf_shapes = (u32)${shapeTable};`;
+    }
+    shapeHashCap = 2048;
+    __Porffor_object_shapeRehash();
   }
 
   let slot: i32 = __Porffor_object_shapeHashSlot(shape, id, flags);
@@ -351,10 +368,10 @@ export const __Porffor_object_shapeTransition = (shape: i32, key: any, hash: i32
     plainProtoRoots++;
   }
   if (shapeCount >= shapeCap) {
-    const newTable: i32 = Porffor.malloc(shapeCap * 48);
-    Porffor.IR.copy(newTable, shapeTable, shapeCap * 24);
+    shapeCap = shapeCap < 512 ? 1024 : shapeCap * 2;
+    const newTable: i32 = Porffor.malloc(shapeCap * 24);
+    Porffor.IR.copy(newTable, shapeTable, shapeCount * 24);
     shapeTable = newTable;
-    shapeCap *= 2;
     Porffor.c`porf_shapes = (u32)${newTable};`;
   }
 
@@ -399,18 +416,7 @@ export const __Porffor_object_shapeTransition = (shape: i32, key: any, hash: i32
     if (child < shapeOld) shapeOld = child;
   } else Porffor.IR.storeU8(node, 22, 4);
 
-
-  // keep under half full: rehash every shape but the roots
-  if (shapeCount * 2 > shapeHashCap) {
-    shapeHashCap *= 2;
-    shapeHash = Porffor.malloc(shapeHashCap * 2);
-    for (let i: i32 = 4; i < shapeCount; i++) {
-      const base: i32 = shapeTable + i * 24;
-      let s2: i32 = __Porffor_object_shapeHashSlot(Porffor.IR.loadU16(base, 4), Porffor.IR.loadI32(base, 0), Porffor.IR.loadU8(base, 20));
-      while (Porffor.IR.loadU16(shapeHash + s2 * 2, 0) != 0) s2 = (s2 + 1) & (shapeHashCap - 1);
-      Porffor.IR.storeU16(shapeHash + s2 * 2, 0, i);
-    }
-  }
+  if (shapeCount * 2 > shapeHashCap) __Porffor_object_shapeRehash();
   return child;
 };
 
@@ -501,7 +507,7 @@ export const __Porffor_object_valuesToEntries = (obj: any): i32 => {
     const entryPtr: i32 = entries + i * 20;
     Porffor.c`const jsbits b = ((const jsbits*)(MEM + (u32)${values}))[(u32)${i}];
     u8* const e = MEM + (u32)${entryPtr};
-    if (b >> 43 == (JV_PATTERN >> 43 | 255u)) {
+    if (PORF_IS(b, 255)) {
       // they have both themselves
       memcpy(e + 8, MEM + (u32)b, 8);
       e[17] = 255;
@@ -1340,6 +1346,9 @@ export const __Porffor_object_underlying = (_obj: any): any => {
     }
 
     const objPtr: i32 = Porffor.IR.ptr(_obj);
+    if (Porffor.comptime.flag`hasType.dataview`) if (Porffor.comptime.flag`hidesViews`) {
+      if (objType == Porffor.TYPES.dataview) Porffor.IR.storeI32(objPtr, 12, 0);
+    }
     Porffor.c`porf_own_props[${objType}] = 1; if (${objType} != 6) porf_underlying_seen[((u32)${objPtr} >> 4 ^ (u32)${objPtr} >> 17) & 8191u] = 1;`;
     // grow the weak store before allocating the underlying object: this malloc
     // could otherwise collect the not-yet-registered object
@@ -1655,7 +1664,7 @@ export const __Porffor_object_instanceProto = (constr: any): i32 => {
     const u32* const e = porf_instances[(shape ^ *(const u32*)(m + 8) >> 3) & 63u];
     if (e[0] == (u32)${epoch} && e[1] == ((u32)m[5] << 16 | shape) && e[2] == *(const u32*)(m + 8)) {
       const jsbits v = ((const jsbits*)(MEM + *(const u32*)(m + 12)))[e[3]];
-      if (v >> 43 == (JV_PATTERN >> 43 | 7u)) ${proto} = (i32)(u32)v;
+      if (PORF_IS(v, 7)) ${proto} = (i32)(u32)v;
     }
   }`;
   return proto;
@@ -2232,8 +2241,8 @@ export const __Porffor_object_get_icKeep = (_obj: any, found: i32, slot: i32): a
   }
   Porffor.c`const u32 shape = *(const u16*)(MEM + (u32)${obj} + 6);
   porf_ic_link((u32)${slot}, (u32)${proto});
-  if (${found} == 0) porf_ic_keep((u32)${slot}, shape, PORF_IC_ABSENT, 0xffff0000u | PORF_IC_MORE_ABSENT);
-    else porf_ic_keep((u32)${slot}, shape, porf_ic_word(0, (u32)${found} - 1u) - PORF_IC_OWN + PORF_IC_PROTO, 0xffff0000u | PORF_IC_MORE_PROTO | ((u32)${found} - 1u));`;
+  if (${found} == 0) porf_ic_keep((u32)${slot}, shape, porf_ic_word(0, 0) ^ PORF_IC_ABSENT, 0xffff0000u | PORF_IC_MORE_ABSENT);
+    else porf_ic_keep((u32)${slot}, shape, porf_ic_word(0, (u32)${found} - 1u) ^ PORF_IC_PROTO, 0xffff0000u | PORF_IC_MORE_PROTO | ((u32)${found} - 1u));`;
   if (found == 0) return undefined;
   return __Porffor_object_slotValue(Porffor.as(proto, Porffor.TYPES.object), found - 1);
 };
@@ -3006,12 +3015,12 @@ export const __Porffor_object_set_ic = (_obj: any, key: i32, value: any, slot: i
     jsbits* const v = (jsbits*)(MEM + *(const u32*)(m + 12));
     u32 at;
     const u32 known = porf_ic_ask(o, (u32)${slot}, &at);
-    if (known >= PORF_IC_OWN) {
+    if (PORF_IC_OWNS(known)) {
       v[porf_ic_index(at)] = porf_pack(${value});
       if (porf_gc_type_can_reference(porf_jv_type(${value}))) porf_gc_card_inline(o);
       return ${value};
     }
-    if (known >= PORF_IC_ABSENT) {
+    if (PORF_IC_LACKS(known)) {
       const u32 n = *(const u16*)m;
       if (n < *(const u16*)(m + 2) && m[4] == 0) {
         v[n] = porf_pack(${value});
@@ -3079,7 +3088,7 @@ export const __Porffor_object_set_icOver = (slot: i32, shape: i32, i: i32): void
 };
 // or what it becomes with it
 export const __Porffor_object_set_icNext = (slot: i32, shape: i32, next: i32, proto: i32): void => {
-  Porffor.c`((u32*)(MEM + (u32)${slot}))[${shape} & 15] = (PORF_IC_ABSENT | (u32)${next}) ^ (u32)${shape} >> 2u << 18u;
+  Porffor.c`((u32*)(MEM + (u32)${slot}))[${shape} & 15] = porf_ic_word((u32)${shape}, (u32)${next}) ^ PORF_IC_ABSENT;
     porf_ic_link((u32)${slot}, (u32)${proto});`;
 };
 

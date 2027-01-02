@@ -11,8 +11,8 @@ const UNALIGNED = { __proto__: null, I16: 'u16', U16: 'u16', I32: 'u32', U32: 'u
 const ACCESS = /^IR\.(load|store)(Un)?(\w+)$/;
 const GIVES = { __proto__: null, char: kind('u32'), 'IR.ptr': kind('u32'), type: I32, 'array.ensure': kind('u32'), 'array.new': valueOf(TYPES.array), malloc: kind('u32'), 'IR.f32ToBits': I32, 'IR.bitsToF32': F64 };
 const PLAIN = new Set([ 'fastAnd', 'fastOr', 'as', 'call', 'callThis', 'array.has', 'array.delete', 'array.setLength', 'printStatic', 'IR.copy', 'IR.fill', 'IR.gcBarrier', 'IR.gcBarrierValue' ]);
-// what replace is made of, see analyze/inline.js
-const FOUND = { __proto__: null, 'regex.find': BOOLEAN, 'regex.capture': int(0, 2 ** 30), 'regex.group': join(STRING, UNDEF), 'text.index': int(-1, 2 ** 30), 'text.sub': STRING, 'text.add': STRING, 'text.put': STRING };
+// what replace and the iterators of texts are made of, see analyze/inline.js
+const FOUND = { __proto__: null, 'regex.find': BOOLEAN, 'regex.capture': int(0, 2 ** 30), 'regex.group': join(STRING, UNDEF), 'text.index': int(-1, 2 ** 30), 'text.sub': STRING, 'text.point': STRING, 'text.points': int(1, 2), 'text.add': STRING, 'text.put': STRING };
 export const found = path => FOUND[path];
 export const pathOf = c => c.object.type === 'Identifier' ? c.property.name : `${pathOf(c.object)}.${c.property.name}`;
 export const isBuiltin = path => ACCESS.test(path) || path in GIVES || PLAIN.has(path) || path in FOUND;
@@ -94,7 +94,7 @@ export default Body => {
       case 'rawlen': return this.assign(i, { av: INT32, rep: 'i32', code: `*(i32*)(MEM + ${this.address(this.val(i.a[0]))})` });
       case 'anyelem': {
         const [ o, k ] = i.a.map(x => this.val(x)), b = this.temp('u64', this.em.conv(o, 'box')), at = this.elemIndex(k);
-        const x = this.temp('u64', `(${b} >> 43) == (${hex(boxBits(TYPES.array))} >> 43) ? arr_stored((u32)${b}, ${at}) : 0`);
+        const x = this.temp('u64', `ISTAG(${b}, ${TYPES.array}) ? arr_stored((u32)${b}, ${at}) : 0`);
         return this.assign(i, { av: ANY, rep: 'jv', code: `(LIKELY(${x} != 0) ? porf_unpack(${x}) : ${this.link.call('__Porffor_object_get', [ piece(C.jsval, `porf_unpack(${b})`), this.arg(k) ]).text})`, effect: true });
       }
       case 'rawelem': { const [ o, k ] = i.a.map(x => this.val(x)); return this.assign(i, { av: ANY, rep: 'jv', code: `porf_arr_get(${this.address(o)}, ${this.elemIndex(k)})` }); }

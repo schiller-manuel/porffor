@@ -1,9 +1,11 @@
 // objects that can't outlive the function that makes them are variables of C and not on the heap. functions that are given one
 // have a version that takes a pointer to it, and ones that return a new one a version that is told where to put it
 import { NoClone, litOf } from '../analyze/index.js';
-import { U, N, TDZ, ARGS, O, ANY, constOf, isTyped, objOf, withFlags } from '../analyze/value.js';
+import { U, N, TDZ, ARGS, O, ANY, constOf, isBot, isTyped, objOf, withFlags } from '../analyze/value.js';
 import { CTYPE } from './layout.js';
 import { dropped } from './unread.js';
+import { onlyLooks } from './ops.js';
+import { takes as asks } from '../library/index.js';
 
 // bytes of one, and of all in a function
 const LARGEST = 256, ROOM = 512;
@@ -53,9 +55,14 @@ export default (Body, Emitter) => {
     const find = u => {
       const all = [], isNew = u.op === 'new' || u.op === 'super' || u.op === 'superspread', o = av(u.a[0]), ignored = (u.op === 'call' || u.op === 'callm') && dropped(c, u.uses);
       const to = (f, thisv, args) => !a.callsAny(f) && f.o.every(x => {
+        // what of the language is written out for this call
+        if (x.kind === 'native' && !isNew && !args.of && x.native !== 'Function.prototype.bind') {
+          const given = args.slice(0, asks(x.native)), own = a.library(c, u, x.native, thisv, given.map(y => y.av));
+          return own !== null && to(objOf(own), a.maker(x.native, false) ?? thisv, given);
+        }
         if (x.kind !== 'func') return false;
         if (isNew ? !x.fn.constructs : x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) return !isNew;
-        const t = args.of ? version(a, x, thisv, args.of(x.fn), null) : version(a, x, thisv, args);
+        const t = args.of ? version(a, x, thisv, args.of(x.fn), null) : version(a, x, f === o ? a.calledOn(u, x, thisv) : thisv, args);
         if (t) all.push(ignored ? this.mute(t) : t);
         return t !== null;
       });
@@ -72,6 +79,8 @@ export default (Body, Emitter) => {
           case 'call': return to(o, av(u.a[1]), list(2)(u));
           case 'callm':
             if (through(u)) return u.x.key === 'call' ? to(o, av(u.a[1]), list(2)(u)) : u.a.length === 3 && isArguments(u.a[2]) && !c.argcs && to(o, av(u.a[1]), own());
+            // what maps and sets have is of the language
+            if (!(o.f & ~(U | N | TDZ)) && o.o.every(x => x.kind === 'host')) return a.methods(c, withFlags(o, 0), u.x.key).every(([ self, f ]) => !f.f && f.o.every(x => x.kind === 'native') && to(f, self, list(1)(u)));
             return each((x, self) => !accessor(x, u.x.key) && plain(x, u.x.key) && to(a.heldBy(x, o.inst, u.x.key) ?? a.lookup(x, u.x.key), self, list(1)(u)));
           case 'getprop': return each((x, self) => {
             const get = accessor(x, u.x);
@@ -199,7 +208,7 @@ export default (Body, Emitter) => {
           const f = av(u.a[1]);
           return u.a[1] === x || f.f !== 0 || !f.o.every(y => y.kind === 'func' && !a.has(y, a.HAS_INSTANCE));
         }
-        case 'rt': return u.x.name !== 'coercible' && !(u.x.name === 'ctorret' && u.a[0] !== x && !(av(u.a[0]).f & ~U) && !av(u.a[0]).o.length && of.get(u) === g);
+        case 'rt': return !onlyLooks(u) && !(u.x.name === 'getiter' && a.tellsOwn(u) && isBot(av(u))) && !(u.x.name === 'ctorret' && u.a[0] !== x && !(av(u.a[0]).f & ~U) && !av(u.a[0]).o.length && of.get(u) === g);
         case 'defprop': case 'defmethod': return of.get(u.a[1]) === g;
         case 'getprop': case 'setprop': return !!c.appends?.has(u) || of.get(u.a[1]) === g || !passes(u, g);
         case 'call': case 'callm': case 'new': case 'super': return !!c.appends?.has(u) || u.op !== 'callm' && u.a[0] === x || through(u) && u.a[0] === x || !passes(u, g);
@@ -279,7 +288,7 @@ export default (Body, Emitter) => {
       return this.fast || this.c.kinds ? this.em.narrowed(t, args) : t;
     }
     // what the fast version knows better can't matter here
-    const { vals } = this.c.whole ?? this.c, av = y => y.i ? vals[y.i.id] : y.av;
+    const { vals } = this.c.whole ?? this.c, av = y => y.all ?? (y.i ? vals[y.i.id] : y.av);
     return this.em.lent(version(this.a.cloneFor(x, av(thisv), argc, args.map(y => y.lit ?? null), false, args.map(av))), keys);
   };
 

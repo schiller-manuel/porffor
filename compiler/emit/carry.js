@@ -14,7 +14,7 @@ const PLACE = { __proto__: null, getelem: 2, setelem: 2, getprop: 1, setprop: 1,
 export default B => {
   B.findCarried = function () {
     const { c, v } = this;
-    if (!this.loops.size || this.entries || !c.ssa.ops.has('phi') || c.fn.program || c.fn.async || c.fn.generator) return;
+    if (!this.loops.size || this.entries || !c.ssa.ops.has('phi') || this.inPieces() || c.fn.async || c.fn.generator) return;
     const av = i => this.av(i), number = i => { const x = av(i); return x instanceof AV && (x.f & NUM) !== 0 && !(x.f & ~(NUM | NZ)) && !x.o.length; };
     const typed = (i, kind) => { const x = av(i); return x instanceof AV && !(x.f & ~NIL) && x.o.length > 0 && x.o.every(o => isTyped(o) && o.kind === kind); };
     const bytes = i => { const x = av(i); return x instanceof AV && buffers(x) !== null; };

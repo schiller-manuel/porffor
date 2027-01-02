@@ -30,6 +30,8 @@ export class Binding {
     this.init = this.set = this.type = this.from = undefined;
   }
 }
+// variables that only get a value where they're declared, so before anything can read them
+export const once = x => x.kind === 'const' || x.kind === 'self' || x.kind !== 'var' && x.writes <= (/^(let|class|catch)$/.test(x.kind) ? 1 : 0);
 
 export class Scope {
   constructor(func, parent, node) {
@@ -179,6 +181,15 @@ export const mentions = (node, names) => {
   if (node.type === 'Identifier' ? names.has(node.name) : node.type === 'Literal' && names.has(node.value)) return true;
   let found = false;
   children(node, x => found ||= mentions(x, names));
+  return found;
+};
+// whether what keys(), values() or entries() give is held: what goes over it right there needs no iterator
+export const holdsIterator = (node, used = false) => {
+  const { type, callee } = node;
+  if (type === 'CallExpression' && !used && !node.arguments.length && callee.type === 'MemberExpression' && /^(keys|values|entries)$/.test(callee.property.name)) return true;
+  const over = type === 'ForOfStatement' ? node.right : type === 'SpreadElement' ? node.argument : type === 'MemberExpression' ? node.object : null;
+  let found = false;
+  children(node, x => found ||= holdsIterator(x, x === over));
   return found;
 };
 // thrown when the object is asked for one of them, or something unknown

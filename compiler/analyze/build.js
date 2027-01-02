@@ -2,7 +2,9 @@
 import { HOLE, keyOf } from './interp.js';
 import { nameOf, MAX_INT } from './value.js';
 import { tests } from './tests.js';
-import { makesFunctions, isIntrinsic, isRaw, TRANSPARENT } from '../syntax/scope.js';
+import { rereads } from './rereads.js';
+import { isFunc, makesFunctions, isIntrinsic, isRaw, TRANSPARENT } from '../syntax/scope.js';
+import { children } from '../syntax/walk.js';
 // run nothing of the program
 const QUIET = new Set([ 'const', 'object', 'array', 'closure', 'env', 'envof', 'param', 'this', 'phi', 'refine', 'typeof', 'getvar', 'setvar', 'getmem', 'setmem', 'makeenv' ]);
 // statements with a value even when nothing in them has one
@@ -66,7 +68,7 @@ export const isSteady = (b, fn) => !fn.library && b.captured && !b.kept && !b.in
 
 const under = v => { while (v.op === 'refine' || v.op === 'tdz') v = v.a[0]; return v; };
 // the value itself, also where branches that leave it alone meet
-const itself = v => {
+export const itself = v => {
   v = under(v);
   if (v.op !== 'phi') return v;
   const seen = new Set([ v ]);
@@ -83,8 +85,22 @@ const itself = v => {
   return same ?? v;
 };
 
-// g: the ssa of the function that becomes part of this one
-export default (fn, body, rootScope, g = null) => {
+// What the top level of a program has in variables is in memory, as the part of it that ran already left it there. The
+// ones its loops use are like the variables of a function though, and only read when it starts
+const inLoops = (body, scope) => {
+  const found = new Set();
+  const visit = (x, inside) => {
+    if (isFunc(x)) return; // what they use is captured
+    if (x.type === 'Identifier') { if (inside && x._b?.scope === scope && !x._b.kept && !x._b.inTry) found.add(x._b); return; }
+    inside ||= /^(For|While|DoWhile)/.test(x.type);
+    children(x, y => visit(y, inside));
+  };
+  for (const x of body) if (x.type !== 'Left') visit(x, false);
+  return found.size ? found : null;
+};
+
+// g: the ssa of the function that becomes part of this one, keeps: whether its loops can have to be built again, see renew
+export default (fn, body, rootScope, g = null, keeps = () => false) => {
   let blocks = [], cur, passed; // all its arguments
   const node = fn.node;
   const lib = fn.library, top = scope => scope === rootScope || !!lib && scope.func.program;
@@ -159,6 +175,9 @@ export default (fn, body, rootScope, g = null) => {
       if (lib && v.type) val.t = declared(v.type);
       b.phis.push(val);
       (b.incomplete ??= []).push([ v, val ]);
+    } else if (b === entry && looped?.has(v)) {
+      val = new Instr('getvar', [ b.vars.get('env') ], v, b);
+      b.ins.splice(b.ins.indexOf(val.a[0]) + 1, 0, val);
     } else if (b.preds.length === 0) {
       val = new Instr('const', NONE, undefined, b);
       b.ins.unshift(val);
@@ -210,8 +229,9 @@ export default (fn, body, rootScope, g = null) => {
     i.t = b.type ? declared(b.type) : null;
     return i;
   };
-  const inEnv = b => b.captured || b.kept || top(b.scope);
-  const steady = b => !top(b.scope) && isSteady(b, fn);
+  const looped = fn.program && !lib ? inLoops(body, rootScope) : null;
+  const inEnv = b => b.captured || b.kept || top(b.scope) && !looped?.has(b);
+  const steady = b => (!top(b.scope) || !!looped?.has(b)) && isSteady(b, fn);
   // what a captured variable was just given, while nothing else could change it
   const given = b => {
     for (let n = cur.ins.length - 1; n >= 0; n--) {
@@ -463,13 +483,14 @@ export default (fn, body, rootScope, g = null) => {
         return;
       }
       case 'ArrayPattern': {
-        const it = rt('getiter', [ v ]);
+        const own = p._owns ? opened(p, v) : null, it = rt('getiter', own ? [ v, own.is ] : [ v ], lib ? null : { node: p });
+        if (own) write(own.ended, constant(false));
         targets.push({ kind: 'iter', it, envs: envs.length });
         for (const [ at, x ] of p.elements.entries()) {
-          if (!x) rt('iternext', [ it ], { at });
-            else if (x.type === 'RestElement') {
-              place(x.argument, () => rt('iterrest', [ it ], { at }), binds);
-            } else place(x, () => rt('iternext', [ it ], { at }), binds);
+          const next = () => rt('iternext', [ it ], { at }), rest = () => rt('iterrest', [ it ], { at });
+          if (!x) own ? taken(own, next) : next();
+            else if (x.type === 'RestElement') place(x.argument, own ? () => taken(own, rest, x) : rest, binds);
+            else place(x, own ? () => taken(own, next) : next, binds);
         }
         targets.pop();
         if (p.elements.at(-1)?.type !== 'RestElement') rt('iterclose', [ it ]);
@@ -504,10 +525,10 @@ export default (fn, body, rootScope, g = null) => {
     if (n === -1) n = list.length;
     // what comes first is made before the array, so that has room for it
     const first = exprs(list.slice(0, n), true), from = n < list.length ? expr(list[n].argument) : null, arr = emit('array', first, node);
-    if (from) rt('pushall', [ arr, from ]);
+    if (from) pushAll(arr, from, list[n]);
     for (const x of list.slice(n + 1)) {
       if (!x) rt('pushhole', [ arr ]);
-        else if (x.type === 'SpreadElement') rt('pushall', [ arr, expr(x.argument) ]);
+        else if (x.type === 'SpreadElement') pushAll(arr, expr(x.argument), x);
         else rt('push', [ arr, expr(x) ]);
     }
     return arr;
@@ -517,6 +538,7 @@ export default (fn, body, rootScope, g = null) => {
     const n = list.findIndex(x => x.type === 'SpreadElement');
     if (lib || n !== list.length - 1) return { over: false, made: true, args: [ arrayOf(list, node) ] };
     const lead = exprs(list.slice(0, n));
+    if (list[n]._owns) return { over: false, made: true, args: [ arrayOf(list.slice(n), node), ...lead ] };
     return { over: !own, args: [ expr(list[n].argument), ...lead ] };
   };
 
@@ -969,7 +991,7 @@ export default (fn, body, rootScope, g = null) => {
       case 'AwaitExpression': return await_(expr(node.argument));
       case 'YieldExpression': {
         let v = node.argument ? expr(node.argument) : undef();
-        if (node.delegate) return emit('yieldstar', [ v ]);
+        if (node.delegate) return node._each ? yieldEach(node, v) : emit('yieldstar', [ v ], { node });
         if (fn.async) v = await_(v);
         return emit('yield', [ v ]);
       }
@@ -1194,6 +1216,95 @@ export default (fn, body, rootScope, g = null) => {
       }
     }
   };
+  // going over an object with an iterator of the program are the calls the language defines. is: whether it is one
+  const opened = (node, o) => {
+    const it = {}, next = {}, own = block(), other = block(), both = block(), is = rt('own', [ o ], { node });
+    write(it, undef());
+    write(next, undef());
+    branch(is, own, other);
+    start(own);
+    const x = begun(node, o, is);
+    write(it, x.it);
+    write(next, x.next);
+    jump(both);
+    start(other); jump(both);
+    seal(both); start(both);
+    return { ...x, is, it: read(it), next: read(next), ended: {} };
+  };
+  const object = (v, otherwise) => { rt('isobject', [ v ], { otherwise }); return emit('refine', [ v ], 'object'); };
+  const begun = (node, o, is) => {
+    const calls = node._calls ??= Array.from({ length: 2 }, () => ({ type: 'CallExpression', callee: null, arguments: null }));
+    const it = object(emit('callm', [ emit('refine', [ o, is ], 'own') ], { key: node._owns, node: calls[0], first: null }), 'Result of the Symbol.iterator method is not an object');
+    return { it, next: emit('getprop', [ it ], 'next'), node: calls[1] };
+  };
+  const element = ({ it, next, node }, end) => {
+    const done = block(), on = block(), x = object(emit('call', [ next, emit('refine', [ it ], 'object') ], { node }), 'Iterator result is not an object');
+    branch(emit('getprop', [ x ], 'done'), done, on);
+    start(done); jump(end);
+    start(on);
+    return emit('getprop', [ x ], 'value');
+  };
+  const pushAll = (arr, v, node) => {
+    if (!node._owns) return rt('pushall', [ arr, v ], lib ? null : { node });
+    const own = block(), other = block(), end = block(), is = rt('own', [ v ], { node });
+    branch(is, own, other);
+    start(other); rt('pushall', [ arr, v, is ], { node }); jump(end);
+    start(own); pushEach(arr, begun(node, v, is), end);
+    seal(end); start(end);
+  };
+  const pushEach = (arr, own, end) => {
+    const head = block();
+    jump(head); start(head);
+    rt('push', [ arr, element(own, end) ]);
+    jump(head);
+    seal(head);
+  };
+  // yield* over what takes nothing from next(), throw() and return()
+  const yieldEach = (node, o) => {
+    const head = block(), body = block(), last = block(), end = block(), n = {}, own = node._owns ? opened(node, o) : null;
+    const it = rt('getiter', own ? [ o, own.is ] : [ o ], { node });
+    write(n, constant(0));
+    jump(head); start(head);
+    if (own) {
+      const mine = block(), other = block();
+      branch(own.is, mine, other);
+      start(mine);
+      emit('yield', [ element(own, end) ], 'each');
+      jump(head);
+      start(other);
+    }
+    branch(rt('iterstep', [ it, read(n) ]), last, body);
+    start(last); jump(end);
+    start(body);
+    const at = emit('refine', [ read(n) ], 'index');
+    emit('yield', [ rt('itervalue', [ it, at ]) ], 'each');
+    write(n, emit('bin', [ at, constant(1) ], '+'));
+    jump(head);
+    seal(head); seal(end); start(end);
+    return undef();
+  };
+  // what a pattern takes from it, other: from those of others, rest: where it takes all that is left
+  const taken = (own, other, rest = null) => {
+    const x = {}, mine = block(), others = block(), ended = block(), more = block(), none = block(), end = block();
+    branch(own.is, mine, others);
+    start(others); write(x, other()); jump(end);
+    start(mine);
+    const arr = rest && emit('array', [], rest);
+    branch(read(own.ended), ended, more);
+    start(ended); jump(none);
+    start(more);
+    if (rest) pushEach(arr, own, none); else {
+      const last = block();
+      write(x, element(own, last));
+      jump(end);
+      seal(last); start(last);
+      write(own.ended, constant(true));
+      jump(none);
+    }
+    seal(none); start(none); write(x, arr ?? undef()); jump(end);
+    seal(end); start(end);
+    return read(x);
+  };
   const loopBody = (node, labels, cont, end) => {
     targets.push({ kind: 'loop', labels, cont, end });
     stmt(node);
@@ -1360,10 +1471,18 @@ export default (fn, body, rootScope, g = null) => {
         };
         const head = block(), body = block(), update = block(), end = block(), exit = block();
         if (node.type === 'ForOfStatement') {
-          const wait = !!node.await, n = {};
-          const it = rt(wait ? 'asynciter' : 'getiter', [ o ]);
+          const wait = !!node.await, n = {}, own = node._owns ? opened(node, o) : null, x = {}, both = own && block();
+          const it = rt(wait ? 'asynciter' : 'getiter', own ? [ o, own.is ] : [ o ], lib || wait ? null : { node });
           if (!wait) write(n, constant(0));
           jump(head); start(head);
+          if (own) {
+            const mine = block(), other = block();
+            branch(own.is, mine, other);
+            start(mine);
+            write(x, element(own, end));
+            jump(both);
+            start(other);
+          }
           const done = wait ? rt('asyncdone', [ it, await_(rt('asyncnext', [ it ])) ]) : rt('iterstep', [ it, read(n) ]);
           branch(done, exit, body);
           start(exit); jump(end);
@@ -1371,7 +1490,14 @@ export default (fn, body, rootScope, g = null) => {
           // elements of arrays are counted
           const at = wait ? null : emit('refine', [ read(n) ], 'index');
           if (lib && !wait) at.t = I32;
-          const v = rt('itervalue', wait ? [ it ] : [ it, at ]);
+          let v = rt('itervalue', wait ? [ it ] : [ it, at ]);
+          if (own) {
+            write(x, v);
+            write(n, at);
+            jump(both);
+            seal(both); start(both);
+            v = read(x);
+          }
           const entered = enterScope(node._scope);
           targets.push({ kind: 'loop', labels, cont: update, end, it, wait });
           bind(v);
@@ -1380,7 +1506,7 @@ export default (fn, body, rootScope, g = null) => {
           jump(update);
           leaveScope(entered);
           seal(update); start(update);
-          if (!wait) write(n, emit('bin', [ at, constant(1) ], '+'));
+          if (!wait) write(n, emit('bin', [ own ? read(n) : at, constant(1) ], '+'));
           jump(head);
           seal(head); seal(end); start(end);
           return;
@@ -1569,12 +1695,14 @@ export default (fn, body, rootScope, g = null) => {
 
   const ssa = finish(blocks, guards, read, unset);
   if (!lib && ssa.ops.has('bin')) exactly(ssa);
+  if ((!lib || g) && ssa.ops.has('br') && (ssa.ops.has('getelem') || ssa.ops.has('getprop') || ssa.ops.has('getvar'))) rereads(ssa);
+  ssa.kept = !lib && ssa.instrs.some(i => i.op === 'yieldstar' ? !fn.async : i.op === 'rt' ? (i.x.name === 'getiter' || i.x.name === 'pushall') && i.x.node && (i.x.node.type === 'YieldExpression' || keeps()) : i.x?.over && keeps());
   // inline c looks at what its variables are given
   if (!lib && !ssa.ops.has('rawc')) {
     tests(fn);
-    if (fn.program) node.body = node.body.filter(x => x._builtinShadow); else node.body = BUILT;
+    if (fn.program) node.body = node.body.filter(x => x._builtinShadow); else if (!ssa.kept) node.body = BUILT;
     // nodes left in it only tell places apart
-    for (const { x, b } of ssa.instrs) {
+    if (!ssa.kept) for (const { x, b } of ssa.instrs) {
       if (b.left) continue; // could run again
       const n = x?.node ?? x;
       if (n?.type === 'CallExpression' || n?.type === 'NewExpression') n.callee = n.arguments = null;
@@ -1746,7 +1874,7 @@ const finish = (blocks, guards, read, unset) => {
     const { a } = x;
     for (let n = 0; n < a.length; n++) if (n === 0 || a.indexOf(a[n]) === n) { const y = a[n]; if (y.uses === NONE) y.uses = [ x ]; else y.uses.push(x); }
   }
-  return { blocks: order, instrs, ops, edges, none, maybe, unset, makes: undefined, scopes: undefined, looped: undefined, checked: undefined, sees: undefined, calls: undefined, tries: undefined, own: undefined, unsets: undefined, exact: null, wakes: null };
+  return { blocks: order, instrs, ops, edges, none, maybe, unset, makes: undefined, scopes: undefined, looped: undefined, checked: undefined, sees: undefined, calls: undefined, tries: undefined, own: undefined, unsets: undefined, exact: null, again: null, wakes: null, kept: false, sites: null };
 };
 
 const number = v => v.op === 'const' && typeof v.x === 'number' ? v.x : null;

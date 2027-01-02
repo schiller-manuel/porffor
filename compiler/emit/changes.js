@@ -4,13 +4,12 @@
 // the same number for a read and for something that uses it, nothing came between them, also not in a loop
 import { ARGS, BIG, ELEMENTS, NIL, NUM, NZ, O, S, SYM, buffers, isStatic, isTyped, keeps, onlyBig } from '../analyze/value.js';
 import { NoClone, litOf } from '../analyze/index.js';
-import { isIter } from './ops.js';
+import { once } from '../syntax/scope.js';
+import { isIter, onlyLooks } from './ops.js';
 
 const number = av => !(av.f & ~(NUM | NZ)) && !av.o.length, primitive = av => !(av.f & (O | ARGS)) && !av.o.length;
 const simple = av => primitive(av) && !(av.f & (S | BIG | SYM)), typed = av => !(av.f & ~NIL) && av.o.length > 0 && av.o.every(isTyped);
 
-// variables that only get a value where they're declared, so before anything can read them
-const once = x => x.kind === 'const' || x.kind === 'self' || x.kind !== 'var' && x.writes <= (/^(let|class|catch)$/.test(x.kind) ? 1 : 0);
 const waits = f => f.async || f.generator;
 // whether a property of typed arrays and DataViews is one of their sizes, given by the language's own getter
 export const sized = (a, av, key) => /^(byteL|l)ength$|^byteOffset$/.test(key) && !(av.f & ~NIL) && av.o.length > 0 && av.o.every(x => x.kind === 'host' && (x.type in ELEMENTS || x.type === 'DataView') && a.getterOf(x, key)?.sure);
@@ -30,7 +29,7 @@ const computes = (a, c, i) => {
   if (f.f || !f.o.length) return 'no';
   const of = f.o.map(x => {
     if (x.kind !== 'func' || x.fn.cls || x.loose) return converts(x, args) ? 'yes' : 'no';
-    try { return sums(a, a.cloneFor(x, c.vals[i.a[1].id], args.length, i.a.slice(2).map(litOf), false, args)); } catch (e) {
+    try { return sums(a, a.cloneFor(x, a.calledOn(i, x, c.vals[i.a[1].id]), args.length, i.a.slice(2).map(litOf), false, args)); } catch (e) {
       if (!(e instanceof NoClone)) throw e; // never called that way
       return 'no';
     }
@@ -45,7 +44,7 @@ const sums = (a, t) => {
     if (r === 'no') break;
     if (!t.reach[i.b.id]) continue;
     const av = n => t.vals[i.a[n].id];
-    if (i.op === 'rt' && i.x.name === 'coercible') continue;
+    if (onlyLooks(i)) continue;
     switch (i.op) {
       case 'const': case 'phi': case 'env': case 'envof': case 'param': case 'jmp': case 'br': case 'refine': case 'getmem': case 'setmem': case 'ret': case 'getvar': case 'tdz': case 'typeof': continue;
       case 'global': if (!isStatic(t.vals[i.id])) r = 'no'; continue;
