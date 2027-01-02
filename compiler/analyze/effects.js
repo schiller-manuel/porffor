@@ -38,12 +38,15 @@ export const rearranged = (a, c, i, x, given, moves = true) => {
   a.removed(x, NUMBERS);
   for (const y of x.digits ?? []) if (y.exists) a.maybeGone(y);
 };
-// lists in there become what they hold
-const spread = (a, v) => v.o.reduce((r, x) => {
-  if (x.kind !== 'array') return join(r, objOf(x));
-  a.expose(x);
-  return join(r, a.read(x.elem));
-}, withFlags(v, -1, []));
+// lists in there become what they hold, what is only known to be an object can be one
+const spread = (a, v) => {
+  if (v.f & O) { a.unknown(); return ANY; }
+  return v.o.reduce((r, x) => {
+    if (x.kind !== 'array') return join(r, objOf(x));
+    a.expose(x);
+    return join(r, a.read(x.elem));
+  }, withFlags(v, -1, []));
+};
 export const pairs = (a, node, key, value) => {
   const c = a.arrayAt(node, 'entry');
   a.expose(c);

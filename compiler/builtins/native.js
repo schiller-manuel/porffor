@@ -20,7 +20,7 @@ ${Object.entries(TYPE_NAMES).map(([ type, name ]) => `  if (Porffor.comptime.fla
 };
 
 // from tables by function number
-${[ [ 'length', 'number', '(f64)porf_fnlen[idx]' ], [ 'takes', 'number', '(f64)porf_fntakes[idx]' ], [ 'flags', 'number', '(f64)(porf_fnflags[idx] >> 3)' ], [ 'coroKind', 'number', '(f64)(porf_fnflags[idx] & 7u)' ] ].map(([ name, type, c ]) => `export const __Porffor_funcLut_${name} = (fn: any): ${type} => {
+${[ [ 'length', 'number', '(f64)porf_fnlen[idx]' ], [ 'takes', 'number', '(f64)porf_fntakes[idx]' ], [ 'makes', 'number', '(f64)porf_fnmakes[idx]' ], [ 'flags', 'number', '(f64)(porf_fnflags[idx] >> 3)' ], [ 'coroKind', 'number', '(f64)(porf_fnflags[idx] & 7u)' ] ].map(([ name, type, c ]) => `export const __Porffor_funcLut_${name} = (fn: any): ${type} => {
   let out: f64 = 0;
   Porffor.c\`const u32 idx = *(u32*)(MEM + porf_jv_ptr(\${fn})); \${out} = ${c};\`;
   return out;

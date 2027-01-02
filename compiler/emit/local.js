@@ -64,7 +64,7 @@ export default (Body, Emitter) => {
         if (key === a.SPECIES) return false;
         if (layout.isConst(a.lookup(x, key)) || layout.holder(x, key)) return true;
         while (x && !x.realm) x = x.proto;
-        return !x?.single?.unknown?.has(key) && !x?.anyName && !x?.moved && !x?.proto?.anyName;
+        return !x?.single?.unknown?.has(key) && !x?.anyName && !(x && a.adrift(x)) && !x?.proto?.anyName;
       };
       const ok = () => {
         switch (u.op) {

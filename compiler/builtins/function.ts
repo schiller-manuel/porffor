@@ -103,6 +103,13 @@ export const __Porffor_function_boundArgs = (held: i32, args: any[]): any[] => {
   return out;
 };
 
+// whether a constructor makes its object itself and asks new.target for the prototype: those of the library
+// and bound ones do, as does what a proxy stands for. the others are given the object they fill
+export const __Porffor_function_makes = (f: any): i32 => {
+  if (Porffor.type(f) != Porffor.TYPES.function) return 1;
+  return __Porffor_funcLut_makes(f);
+};
+
 // functions are bound to one of these, only constructors to the second. calls with few arguments don't get here
 export const __Porffor_function_boundCall = (_env: i32, ...args: any[]): any =>
   Porffor.call(__Porffor_function_held(_env, 0), __Porffor_function_boundArgs(_env, args), __Porffor_function_held(_env, 1), undefined);

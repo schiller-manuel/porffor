@@ -71,6 +71,11 @@ for (const x of [ 'padStart', 'padEnd' ]) natives['String.prototype.' + x] = (it
   return !(n >= s.length + 1) || a[1] === undefined ? s[x](n) : s[x](n, it.toStr(a[1]));
 };
 natives['String.fromCharCode'] = (it, _, a) => String.fromCharCode(...a.map(v => it.toNum(v)));
+natives['String.fromCodePoint'] = (it, _, a) => a.map(v => {
+  const c = it.toNum(v);
+  if (!(c >= 0 && c <= 0x10ffff && Number.isInteger(c))) it.throwError('RangeError', `Invalid code point ${c}`);
+  return String.fromCodePoint(c);
+}).join('');
 natives['String'] = (it, _, a, nt) => {
   if (nt) throw new Stop('new String');
   return !a.length ? '' : typeof a[0] === 'symbol' ? String(a[0]) : it.toStr(a[0]);

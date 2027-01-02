@@ -519,7 +519,14 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
     }
     const f = this.hold(name ? this.named_(name) : this.evaluate(callee)), site = link.site(this.f);
     this.line(`if (!${this.em.conv(this.lib('__ecma262_IsConstructor', [ f ], BOOLEAN), 'b')}) ${this.throwText('TypeError', 'value is not a constructor')}`);
-    const self = this.lib('__Porffor_object_newFrom', [ this.getAny(f, 'prototype'), num32(4), site ?? num32(0) ]);
+    const made = () => this.lib('__Porffor_object_newFrom', [ this.getAny(f, 'prototype'), num32(4), site ?? num32(0) ]);
+    let self;
+    if (link.proxies()) {
+      self = { av: ANY, rep: 'jv', code: this.temp('jsval', 'JV_UNDEFINED') };
+      this.line(`if (!${link.call('__Porffor_function_makes', [ this.raw(f) ]).text}) {`);
+      this.line(`${self.code} = ${this.jv(made())};`);
+      this.line('}');
+    } else self = made();
     return this.result(callValue(this.raw(f), this.raw(self), args.list ? [] : args.map(x => this.raw(x)), { target: this.raw(f), list: args.list ? this.raw(args.list) : null }), av);
   };
 

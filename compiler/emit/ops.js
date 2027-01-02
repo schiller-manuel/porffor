@@ -83,26 +83,11 @@ export default B => {
         const given = args.map(x => this.arg(x)), all = list ? this.arg(this.plainList(list)) : null;
         const s = any(this.temp('u64', this.em.conv(self, 'box')), self.av), nt = this.arg(target);
         const r = this.result(callValue(this.arg(b), this.arg(s), given, { target: nt, list: all }));
-        const fix = this.em.superResult();
-        done({ av: OBJECT, rep: 'box', code: `${fix}(${r.code}, ${s.code}, ${b.code})`, effect: true });
+        const made = this.temp('u64', this.em.conv(r, 'box'));
+        done({ av: OBJECT, rep: 'box', code: `(ISOBJECT(${made}) ? ${made} : ${s.code})` });
       });
     };
     if (i.op === 'super') call(this.args(i, 2)); else this.withList(i, this.listOf(i, 2), call);
-  };
-  const superResult = function () {
-    return this.helper('#super_result', [ { name: '#r', type: C.u64 }, { name: '#s', type: C.u64 }, { name: '#p', type: C.u64 } ], C.u64, b => {
-      b.line('if (tr == ts || !ISOBJECT(tr)) return ts;');
-      b.line(`const u32 t = (u32)(tr >> 43) & 0xFF; int fix = t != ${TYPES.object} && t != ${TYPES.function} && t != ${TYPES.proxy};`);
-      b.line('if (!fix) {');
-      const have = b.builtin('__Object_getPrototypeOf', [ any('tr', OBJECT) ]), of = b.gen(memberAt(b.operand(any('tp')), literal('prototype')));
-      b.line(`fix = ${have.code} == ${of.code};`);
-      b.line('}');
-      b.line('if (fix) {');
-      const want = b.builtin('__Object_getPrototypeOf', [ any('ts', OBJECT) ]);
-      b.builtinVoid('__Object_setPrototypeOf', [ any('tr', OBJECT), want ]);
-      b.line('}');
-      b.line('return tr;');
-    });
   };
 
   const NONE = { typed: false, array: false, str: false, other: false, own: [], record: false, bad: false };
@@ -1072,7 +1057,6 @@ export default B => {
   };
 
   return {
-    superResult,
     // the version of a generator that runs in the variables of what goes over it, null when it can not
     stepper(t) {
       if (t.stepper !== undefined) return t.stepper;

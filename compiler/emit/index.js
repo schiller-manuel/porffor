@@ -1652,7 +1652,8 @@ export class Body {
   }
   wideCode(code) { return /^(?:porf_pack|pk_obj|pk_num)\((\w+)\)$/.exec(code)?.[1] ?? null; }
   named() { if (!this.em.names) { this.em.names = true; this.link.include('__ecma262_ToString'); } }
-  throwText(kind, text) { this.named(); return `porf_throw_new(${this.link.errorType(kind)}, ${this.link.message(text)});`; }
+  throwText(kind, text) { return this.throwCode(kind, this.link.message(text)); }
+  throwCode(kind, text) { this.named(); return `porf_throw_new(${this.link.errorType(kind)}, ${text});`; }
 
   accessor(cls, key) {
     for (let p = cls; p && isTyped(p); p = p.proto) {
@@ -1716,7 +1717,7 @@ export class Body {
     if (!f) {
       let p = cls;
       while (p && !p.realm) p = p.proto;
-      if (!p?.single?.unknown?.has(key) && !p?.anyName && !p?.moved && !p?.proto?.anyName) return this.constSource(UNDEF);
+      if (!p?.single?.unknown?.has(key) && !p?.anyName && !(p && a.adrift(p)) && !p?.proto?.anyName) return this.constSource(UNDEF);
       this.link.demand(key);
       return { text: `up${p.id} ${cls.id}`, v: { av: ANY, rep: 'jv', code: this.link.call('__Porffor_object_getWithReceiver', [ this.gen(em.realmNode(p.single)), em.constV(key), { av: objOf(cls), rep: 'ref', code: obj } ].map(x => this.arg(x))).text, effect: true } };
     }

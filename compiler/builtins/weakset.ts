@@ -19,9 +19,10 @@ export const WeakSet = function (iterable: any): WeakSet {
   if (!new.target) throw new TypeError("Constructor WeakSet requires 'new'");
 
   const out: WeakSet = __Porffor_hashtableNew(Porffor.TYPES.weakset);
+  if (new.target !== WeakSet) __Porffor_object_setPrototypeFromConstructor(out, new.target);
+
   if (iterable != null) {
-    // a subclass's adder is looked up on its prototype
-    if (new.target !== WeakSet) __Porffor_object_setPrototypeFromConstructor(out, new.target);
+    // a subclass has its own
     const adder: any = __Porffor_object_get(out, 'add');
     if (typeof adder != 'function') throw new TypeError('WeakSet.prototype.add is not a function');
 

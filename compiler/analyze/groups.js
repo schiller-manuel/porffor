@@ -28,6 +28,7 @@ const held = (a, c, i, v) => {
 };
 // and in the lists in there
 const within = (a, v, all = new Set(), r = BOT) => {
+  if (v.f & O) { a.unknown(); return ANY; }
   for (const x of v.o) if (x.kind === 'array' && !all.has(x)) {
     all.add(x);
     a.expose(x);

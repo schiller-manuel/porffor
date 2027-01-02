@@ -1,7 +1,7 @@
 // a text of one character that is only looked at stays the number of that: -1 is undefined, -2 the empty text,
 // above 0xffff it's a pair of units, as loops over texts give them.
 // for all other code it is a text, made where it's needed as one
-import { AV, S, U, NUM, NZ, NIL, constOf, withFlags } from '../analyze/value.js';
+import { AV, S, U, NUM, NZ, NIL, constOf, toNumber, withFlags } from '../analyze/value.js';
 
 const CHARS = `
 static inline __attribute__((always_inline)) int chr_at(u64 s, i64 i, int none) { return LIKELY((u64)i < SLEN(s)) ? (int)str_unit(s, (u32)i) : none; }
@@ -56,7 +56,7 @@ export default B => {
     if (passes(i)) return true;
     if (i.op === 'rt') return this.overText(i);
     if (this.isGeneral(i)) return false;
-    if (i.op === 'callm') return /^(charA|a)t$/.test(i.x.key) ? this.ofText(i, withFlags(this.av(i.a[0]), ~NIL)) : i.x.key === 'fromCharCode' && i.a.length === 2 && this.givesChar(i);
+    if (i.op === 'callm') return /^(charA|a)t$/.test(i.x.key) ? this.ofText(i, withFlags(this.av(i.a[0]), ~NIL)) : /^from(CharCode|CodePoint)$/.test(i.x.key) && i.a.length === 2 && this.givesChar(i);
     const k = this.av(i.a[1]), o = this.fast ? this.a.likely(this.av(i.a[0]), i, k) : this.av(i.a[0]);
     return only(k, NUM | NZ) && only(o, S | NIL) && (o.f & S) !== 0;
   };
@@ -64,7 +64,7 @@ export default B => {
     const [ o, k ] = i.a.map(x => this.av(x));
     if (o.f || o.o.length !== 1 || o.o[0].native !== 'String' || !only(k, NUM | NZ)) return false;
     const f = this.a.lookup(o.o[0], i.x.key);
-    return !f.f && f.o.length === 1 && f.o[0].native === 'String.fromCharCode';
+    return !f.f && f.o.length === 1 && f.o[0].native === 'String.' + i.x.key;
   };
   // those that get to each other are all numbers or none is
   B.char = function (i) {
@@ -93,7 +93,7 @@ export default B => {
       const at = u.op === 'typeof' && !this.used.has(u) ? u.uses : [ u ];
       for (const y of at) if (this.used.has(y)) { if (this.looksAt(y, x)) looks++; else texts += depthOf(y) > depth ? Infinity : 1; }
     }
-    const pairs = [ ...all ].some(x => x.op === 'rt' || passes(x) && inputs(this, x).some(y => numberOf(this.av(y)) > 0xffff));
+    const pairs = [ ...all ].some(x => x.op === 'rt' || x.op === 'callm' && x.x.key === 'fromCodePoint' && !(toNumber(this.av(x.a[1])).hi < 65536) || passes(x) && inputs(this, x).some(y => numberOf(this.av(y)) > 0xffff));
     const r = depth >= 0 && looks > 0 && (texts < 2 || texts <= looks) && (pairs ? 'pairs' : 'units');
     for (const x of all) this.chars.set(x, r);
     return r;

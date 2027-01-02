@@ -186,7 +186,7 @@ export default Body => {
       case 'call': {
         const [ f, args, thisv, newt ] = v, jv = x => x ? `porf_unpack(${this.em.conv(x, 'box')})` : 'JV_UNDEFINED';
         let self = jv(thisv);
-        if (constOf(thisv.av)?.v === null) self = newt === undefined || newt.rep === 'x' || constOf(newt.av) ? 'JV_UNDEFINED' : jv(this.madeFor(newt));
+        if (constOf(thisv.av)?.v === null) self = newt === undefined || newt.rep === 'x' || constOf(newt.av) ? 'JV_UNDEFINED' : jv(this.madeFor(f, newt));
         return give(ANY, 'jv', `porf_call_dynamic_arr(${jv(f)}, ${self}, ${!newt || constOf(newt.av)?.v === null ? 'JV_UNDEFINED' : jv(newt)}, ${jv(args)})`, true);
       }
     }

@@ -41,9 +41,9 @@ export const __Porffor_array_unscopables = (): object => {
 
 export const __Array_isArray = (x: unknown): boolean => {
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
-    if (Porffor.type(x) == Porffor.TYPES.proxy) {
+    while (Porffor.type(x) == Porffor.TYPES.proxy) {
       __Porffor_proxy_handler(x);
-      return __Array_isArray(__Porffor_proxy_target(x));
+      x = __Porffor_proxy_target(x);
     }
   }
 
@@ -2460,12 +2460,12 @@ export const __Porffor_array_flattenInto = (target: any, source: any, sourceLen:
       // iv. If depth > 0, then
       //   1. Set shouldFlatten to ? IsArray(element).
       // v. If shouldFlatten is true, then
-      if (Porffor.fastAnd(depth > 0, Porffor.type(element) == Porffor.TYPES.array)) {
+      if (depth > 0 && (Porffor.type(element) == Porffor.TYPES.array || __Array_isArray(element))) {
         // 1. If depth = +∞, let newDepth be +∞.
         // 2. Else, let newDepth be depth - 1.
         // 3. Let elementLen be ? LengthOfArrayLike(element).
         // 4. Set targetIndex to ? FlattenIntoArray(target, element, elementLen, targetIndex, newDepth).
-        targetIndex = __Porffor_array_flattenInto(target, element, (element as any[]).length, targetIndex, depth - 1, undefined, undefined);
+        targetIndex = __Porffor_array_flattenInto(target, element, __Porffor_array_lengthOf(element), targetIndex, depth - 1, undefined, undefined);
       } else {
         // vi. Else,
         // 1. If targetIndex ≥ 2**53 - 1, throw a TypeError exception.

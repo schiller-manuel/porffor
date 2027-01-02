@@ -76,39 +76,46 @@ export const __String_fromCharCode = (...codes: any[]): bytestring|string => {
   return out;
 };
 
-export const __String_fromCodePoint = (...codePoints: any[]): string => {
+export const __Porffor_string_codePoint = (value: any): i32 => {
+  const c: number = ecma262.ToNumber(value);
+  if (Porffor.fastOr(c < 0, c > 0x10FFFF, c != Math.trunc(c))) throw new RangeError('Invalid code point ' + c);
+  return c;
+};
+
+export const __String_fromCodePoint = (...codePoints: any[]): bytestring|string => {
   const len: i32 = codePoints.length;
+  if (len == 0) return '';
+
+  let c: i32 = __Porffor_string_codePoint(codePoints[0]);
+  if (Porffor.fastAnd(len == 1, c < 256)) return __Porffor_bytestring_char(c);
+
   const out: string = Porffor.malloc(len * 4 + 6);
-  let outIndex: i32 = 0;
-
-  for (let i: i32 = 0; i < len; i++) {
-    const codepoint: number = ecma262.ToNumber(codePoints[i]);
-
-    if (codepoint != Math.trunc(codepoint)) {
-      throw new RangeError('Invalid code point');
-    }
-
-    if (Porffor.fastOr(codepoint < 0, codepoint > 0x10FFFF)) {
-      throw new RangeError('Invalid code point');
-    }
-
-    if (codepoint <= 0xFFFF) {
-      Porffor.IR.storeU16(Porffor.IR.ptr(out) + outIndex * 2, 4, codepoint);
+  let outIndex: i32 = 0, units: i32 = 0;
+  for (let i: i32 = 1; ; i++) {
+    units |= c;
+    if (c <= 0xFFFF) {
+      Porffor.IR.storeU16(Porffor.IR.ptr(out) + outIndex * 2, 4, c);
       outIndex++;
     } else {
       // supplementary: surrogate pair
-      const cpMinusBase: i32 = codepoint - 0x10000;
-      const highSurrogate: i32 = 0xD800 + (cpMinusBase >> 10);
-      const lowSurrogate: i32 = 0xDC00 + (cpMinusBase & 0x3FF);
-
-      Porffor.IR.storeU16(Porffor.IR.ptr(out) + outIndex * 2, 4, highSurrogate);
-      Porffor.IR.storeU16(Porffor.IR.ptr(out) + outIndex * 2, 6, lowSurrogate);
+      Porffor.IR.storeU16(Porffor.IR.ptr(out) + outIndex * 2, 4, 0xD7C0 + (c >> 10));
+      Porffor.IR.storeU16(Porffor.IR.ptr(out) + outIndex * 2, 6, 0xDC00 + (c & 0x3FF));
       outIndex += 2;
     }
+
+    if (i >= len) break;
+    c = __Porffor_string_codePoint(codePoints[i]);
   }
 
   out.length = outIndex;
-  return out;
+  if (units > 0xFF) return out;
+
+  const narrow: bytestring = Porffor.IR.ptr(out);
+  for (let i: i32 = 0; i < outIndex; i++) {
+    Porffor.IR.storeU8(Porffor.IR.ptr(out) + i, 4, Porffor.IR.loadU8(Porffor.IR.ptr(out) + i * 2, 4));
+  }
+
+  return narrow;
 };
 
 // in f64 file as returns NaN which returns 0 in i32
