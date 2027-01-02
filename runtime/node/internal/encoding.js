@@ -1,6 +1,6 @@
 // node's TextEncoder and TextDecoder: utf-8, utf-16le, utf-16be and windows-1252
 import '../c-helpers.js';
-import { roomOf, encodeUtf8, decodeUtf8, decodeLatin1, decodeUtf16le, swapBytes, isUtf8Bytes, concatBytes } from './bytes.js';
+import { roomOf, bytesOf, encodeUtf8, decodeUtf8, decodeLatin1, decodeUtf16le, swapBytes, isUtf8Bytes, concatBytes } from './bytes.js';
 import { errEncodingInvalidEncodedData, errEncodingNotSupported, errInvalidArgType } from './errors.js';
 import { validateString } from './validators.js';
 
@@ -20,15 +20,8 @@ const cp1252 = [
 ];
 
 const parseInput = input => {
-  const isView = ArrayBuffer.isView(input);
-  if (!isView && !(input instanceof ArrayBuffer || input instanceof SharedArrayBuffer)) throw errInvalidArgType('input', [ 'ArrayBuffer', 'ArrayBufferView' ], input);
-  // none where they are gone, a DataView throws then
-  let length = 0;
-  try {
-    length = input.byteLength;
-  } catch {}
-  if (length === 0) return new Uint8Array(0);
-  return isView ? new Uint8Array(input.buffer, input.byteOffset, length) : new Uint8Array(input);
+  if (!ArrayBuffer.isView(input) && !(input instanceof ArrayBuffer || input instanceof SharedArrayBuffer)) throw errInvalidArgType('input', [ 'ArrayBuffer', 'ArrayBufferView' ], input);
+  return bytesOf(input);
 };
 
 // bytes at the end that start a utf-8 sequence more data could finish

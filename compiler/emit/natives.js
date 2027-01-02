@@ -2,6 +2,7 @@ import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, BOOL, ARGS, O, SYM, BIG, NIL, UN
 import { hintOf, turns, regexOf, groupsAt, isDate, isPoint, asked, ASKS } from '../analyze/natives.js';
 import { valueRep, isWord, SIZE, CTYPE } from './layout.js';
 import { hex, boxBits } from './heap.js';
+import { C, piece, num32 } from './c.js';
 import { KIND, ARRAY_B } from './index.js';
 import { RX_NONE, textOf, canMatch } from './regex.js';
 import { TYPES } from '../types.js';
@@ -1096,6 +1097,45 @@ const ofPromise = f => (b, i, t, args) => {
 promises['Promise.resolve'] = ofPromise((b, v) => b.a.thenless(v.av) ? `(${PROMISE} | porf_promise_new(${b.em.conv(v, 'box')}, 1))` : none());
 promises['Promise.reject'] = ofPromise((b, v) => `pk_obj(porf_promise_of_error(porf_unpack(${b.em.conv(v, 'box')})))`);
 
+// all of b goes into a of the same kind, 0 when the library has more to ask
+const VIEW_SET = `
+static inline __attribute__((always_inline)) int view_set(u32 a, u32 b, double at, u32 size) {
+  const i32 n = BUFLEN(b);
+  if (UNLIKELY(n < 0 || !(at >= 0 && at + n <= BUFLEN(a)) || PORF_VIEW_GONE(a) || PORF_VIEW_GONE(b))) return 0;
+  u8* const to = MEM + BUFELS(a) + (size_t)at * size;
+  const u8* const from = MEM + BUFELS(b);
+  const size_t bytes = (size_t)n * size;
+  // copes with overlap when small
+  if (bytes <= 32) porf_copy(to, from, bytes); else memmove(to, from, bytes);
+  return 1;
+}`;
+for (const x of TYPED) {
+  const type = TYPES[x.toLowerCase()], is = o => o.kind === 'host' && o.type === x;
+  const only = av => !av.f && av.o.length > 0 && av.o.every(is), numeric = v => v && !v.av.o.length && v.av.f && !(v.av.f & ~(NUM | NZ));
+  table[x + '.prototype.set'] = (b, i, t, args, isNew, name) => {
+    const [ list, at ] = args, { size } = ELEMENTS[x] ?? none();
+    if (!only(t.av) || !list || !list.av.o.some(is) && !(list.av.f & O) || list.av.o.some(isTyped) || !missing(at) && !numeric(at)) none();
+    extra(b, VIEW_SET);
+    const a = b.temp('u32', b.em.conv(t, 'box')), from = b.temp('u64', b.em.conv(list, 'box'));
+    b.line(`if (UNLIKELY(!(${only(list.av) ? '' : `ISTAG(${from}, ${type}) && `}${b.link.hidesMethod('set') ? `*(const u32*)(MEM + ${a} + 12) == 0 && ` : ''}view_set(${a}, (u32)${from}, ${missing(at) ? '0.0' : b.f64(at)}, ${size})))) {`);
+    b.genericNative(i, name, t, [ box(list.av, from), ...args.slice(1) ], false, () => {});
+    b.line('}');
+    return b.em.constV(undefined);
+  };
+  table[x + '.prototype.subarray'] = (b, i, t, args, isNew, name) => {
+    const [ start, end ] = args, { size } = ELEMENTS[x] ?? none();
+    if (!only(t.av) || !missing(start) && !numeric(start) || !missing(end) && !numeric(end)) none();
+    const a = b.temp('u32', b.em.conv(t, 'box')), at = v => piece(C.f64, v);
+    const part = b.temp('u32', `(u32)${b.link.call('__Porffor_typedArray_part', [ num32(type), num32(size), piece(C.i32, `(i32)${a}`), at(missing(start) ? '0.0' : b.f64(start)), at(missing(end) ? `(double)BUFLEN(${a})` : b.f64(end)) ]).text}`);
+    const out = b.temp('u64', `${hex(boxBits(type))} | ${part}`);
+    b.line(`if (UNLIKELY(!${part})) {`);
+    b.genericNative(i, name, t, args, false, v => b.line(`${out} = ${b.em.conv(v, 'box')};`));
+    b.line('}');
+    return box(b.full(i), out);
+  };
+  for (const k of [ 'set', 'subarray' ]) table[`${x}.prototype.${k}`].anyway = true;
+}
+
 // see __Math_hypot
 const HYPOT = `
 static NOINLINE double js_hypot_of(const double* l, int n) {
@@ -1170,7 +1210,7 @@ const apart = (b, i, name, f, thisv, args) => {
   return own ? bool(out) : box(b.full(i), out);
 };
 export const emitNative = (b, i, name, thisv, args, isNew) => {
-  const how = b.howCalled(i), f = how.general || (name.startsWith('String.prototype.') ? b.odd(thisv) : name.startsWith('Number.prototype.') && (thisv.av.o.length || thisv.av.f & ~(NUM | NZ))) || isNew && !/^(Array|Object|Date|(Weak)?(Map|Set))$/.test(name) && !(name in ELEMENTS) ? null : table[name];
+  const how = b.howCalled(i), f = how.general && !table[name]?.anyway || (name.startsWith('String.prototype.') ? b.odd(thisv) : name.startsWith('Number.prototype.') && (thisv.av.o.length || thisv.av.f & ~(NUM | NZ))) || isNew && !/^(Array|Object|Date|(Weak)?(Map|Set))$/.test(name) && !(name in ELEMENTS) ? null : table[name];
   if (f && how.apart && name in ASKS && !isNew) return apart(b, i, name, f, thisv, args);
   const mapped = f ? forTyped(b, i, name, args) : args;
   if (mapped.some(x => isBot(x.av))) { b.line('__builtin_unreachable();'); return b.em.constV(undefined); }

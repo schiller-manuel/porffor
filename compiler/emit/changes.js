@@ -12,6 +12,8 @@ const simple = av => primitive(av) && !(av.f & (S | BIG | SYM)), typed = av => !
 // variables that only get a value where they're declared, so before anything can read them
 const once = x => x.kind === 'const' || x.kind === 'self' || x.kind !== 'var' && x.writes <= (/^(let|class|catch)$/.test(x.kind) ? 1 : 0);
 const waits = f => f.async || f.generator;
+// whether a property of typed arrays and DataViews is one of their sizes, given by the language's own getter
+export const sized = (a, av, key) => /^(byteL|l)ength$|^byteOffset$/.test(key) && !(av.f & ~NIL) && av.o.length > 0 && av.o.every(x => x.kind === 'host' && (x.type in ELEMENTS || x.type === 'DataView') && a.getterOf(x, key)?.sure);
 // whether code that f runs can write x. What x is declared in only goes on after f, unless one of them waits
 const shared = (x, f) => x.far || x.scope.func !== f && (waits(f) || waits(x.scope.func));
 
@@ -52,7 +54,7 @@ const sums = (a, t) => {
       case 'bin': if (!/^[!=]==$/.test(i.x) && !(primitive(av(0)) && primitive(av(1)))) r = 'no'; continue;
       case 'getelem': if (!buffers(av(0)) || !number(av(1))) r = 'no'; continue;
       case 'setelem': if (!buffers(av(0)) || !number(av(1)) || !keeps(buffers(av(0)), av(2))) r = 'no'; continue;
-      case 'getprop': if (!(/^(byteL|l)ength$|^byteOffset$/.test(i.x) && !(av(0).f & ~NIL) && av(0).o.length && av(0).o.every(x => x.kind === 'host' && (x.type in ELEMENTS || x.type === 'DataView')))) r = 'no'; continue;
+      case 'getprop': if (!sized(a, av(0), i.x)) r = 'no'; continue;
       case 'callm': if (!reckons(a, t, i, primitive)) r = 'no'; continue;
       case 'call': { const of = computes(a, t, i); if (of !== 'yes') r = of; continue; }
     }
@@ -71,7 +73,7 @@ const runs = (b, i) => {
     case 'br': case 'ret': case 'throw': case 'catch': case 'trypush': case 'trypop': case 'setvar': case 'setmem': return false;
     case 'toprim': return !(b.fast && b.v.checks.has(i));
     case 'un': case 'bin': return !i.a.every((x, n) => primitive(av(n)));
-    case 'getprop': return i.x !== 'length' || !buffers(av(0));
+    case 'getprop': return !buffers(av(0)) || !sized(b.a, av(0), i.x);
     case 'setprop': return !typed(av(0)) || b.accessible(av(0), i.x) || i.x === 'length' && !primitive(av(1));
     case 'defprop': return !typed(av(0));
     case 'getelem': return !buffers(av(0)) || !number(av(1));

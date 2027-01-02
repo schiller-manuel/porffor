@@ -4,7 +4,7 @@ import { EventEmitter } from './events.js';
 import { Buffer } from './buffer.js';
 import { resolve } from './path.js';
 import { isURL, fileURLObjectToPath } from './internal/file-url.js';
-import { adoptBytes, adoptString, errnoError, signalName, signalNumber, cStrings, freeStrings } from './internal/bytes.js';
+import { adoptBytes, adoptString, errnoError, signalName, signalNumber, cStrings, freeStrings, bytesOf } from './internal/bytes.js';
 import { nextTick } from './internal/loop.js';
 import { setTimeout, clearTimeout } from './timers.js';
 import { pipeSocket } from './net.js';
@@ -270,9 +270,9 @@ export const spawnSync = (file, args, options) => {
     else if (!ArrayBuffer.isView(input)) throw errInvalidArgType('options.stdio[0]', [ 'Buffer', 'TypedArray', 'DataView', 'string' ], input);
 
   const { path, argv: execArgs } = execTarget(options.file, options.args, options.cwd);
-  const argv = cStrings(execArgs), envp = cStrings(options.envPairs);
+  const argv = cStrings(execArgs), envp = cStrings(options.envPairs), bytes = bytesOf(input);
   const { run, pid, status, signal, error } = runSync(
-    path, argv, envp, options.cwd ?? '', new Int32Array(modes), new Uint8Array(input.buffer, input.byteOffset, input.byteLength), input.byteLength,
+    path, argv, envp, options.cwd ?? '', new Int32Array(modes), bytes, bytes.length,
     options.timeout ?? 0, options.maxBuffer, toSignal(options.killSignal ?? 'SIGTERM'), options.detached ? 1 : 0, options.uid ?? -1, options.gid ?? -1
   );
   freeStrings(argv);

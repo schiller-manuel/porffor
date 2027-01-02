@@ -3,7 +3,7 @@
 import { SHARED, makesFunctions, isFunc, isClass, isRaw } from '../syntax/scope.js';
 import { children } from '../syntax/walk.js';
 import { Later } from './later.js';
-import { symbolName, isSymbolName, isPrivate, nameOf, keyText, fold, foldBig, holdsBigs } from './value.js';
+import { symbolName, isSymbolName, isPrivate, nameOf, keyText, fold, foldBig, holdsBigs, oneFunction } from './value.js';
 import { kindOf } from '../library/names.js';
 
 const NO_CONSTRUCTOR = /\.prototype\b|^(Math|JSON|Reflect|Object|Array|Number|String|Symbol|Date|Promise)\.|^(Symbol|BigInt|parseInt|parseFloat|isNaN|isFinite)$/;
@@ -24,6 +24,7 @@ export class HObj {
     this.ownSymbols = this.native = this.unknown = this.methods = this.arity = this.under = this.fn = this.env = this.protoOf = this.type = this.data = this.list = this._site = this.holed = this.source = this.flags = this.made = this.closed = undefined;
   }
 }
+const same = (x, y) => x === y || x instanceof HObj && y instanceof HObj && oneFunction(x.native, y.native);
 // e: enumerable, ro: can't be written, fixed: can't be deleted or defined again
 export const prop = (v, e = true) => ({ v, e });
 
@@ -258,14 +259,11 @@ export class Interp {
       return o.fn ? o.fn.jsName : o.native.slice(o.native.lastIndexOf('.') + 1).replace('__Porffor_', '');
     }
     if (key === '__proto__' && this.asksProto(holder)) return this.realm.natives['Object.getPrototypeOf'](this, undefined, [ o ]);
-    if (o.kind === 'regexp' && !o.props.has(key)) {
-      if (key === 'source' || key === 'flags') return o[key];
-      if (FLAGS[key]) return o.flags.includes(FLAGS[key]);
-    }
-    if (o.kind === 'host' && key === 'size' && (o.type === 'Map' || o.type === 'Set') && this.countsEntries(o)) return this.data(o).size;
+    if (o.kind === 'regexp' && (key === 'source' || key === 'flags' || FLAGS[key]) && this.gets(o, key)) return FLAGS[key] ? o.flags.includes(FLAGS[key]) : o[key];
+    if (o.kind === 'host' && key === 'size' && (o.type === 'Map' || o.type === 'Set') && this.gets(o, key)) return this.data(o).size;
     if (o.list) {
       if (typeof key === 'number' && ArrayBuffer.isView(o.list)) return this.bytes(o)[key];
-      if ((key === 'length' || key === 'byteLength') && o.list[key] !== undefined) return o.list[key];
+      if ((key === 'length' || key === 'byteLength') && o.list[key] !== undefined && this.gets(o, key)) return o.list[key];
       if (ofBytes(key)) stop(key + ' of bytes');
     }
     const p = this.findProp(holder, this.key(key));
@@ -273,12 +271,13 @@ export class Interp {
     if (p.get || p.set) return p.get ? this.call(p.get, o, []) : undefined;
     return p.v;
   }
-  // whether the size of a map or set is that of the language
-  countsEntries(o) {
+  // whether key of o is what the getter of its type gives
+  gets(o, key) {
+    const top = this.realm[(o.kind === 'regexp' ? 'RegExp' : o.type) + 'Prototype'];
     for (let p = o; p; p = p.proto) {
-      if (this.later?.readsProp(p, 'size')) stop('changed later: size');
-      if (p.props.has('size')) return false;
-      if (p === this.realm[o.type + 'Prototype']) return true;
+      if (this.later?.readsProp(p, key)) stop('changed later: ' + key);
+      if (p.props.has(key)) return false;
+      if (p === top) return true;
     }
     return false;
   }
@@ -1258,11 +1257,11 @@ export class Interp {
   binary(op, l, r) {
     if ((l instanceof Moment || r instanceof Moment) && op !== 'in' && op !== 'instanceof') return this.timed(op, l, r);
     switch (op) {
-      case '===': return l === r;
-      case '!==': return l !== r;
+      case '===': return same(l, r);
+      case '!==': return !same(l, r);
       case '==': case '!=': {
         let eq;
-        if (l instanceof HObj && r instanceof HObj) eq = l === r;
+        if (l instanceof HObj && r instanceof HObj) eq = same(l, r);
           else if (l instanceof HObj) eq = r === null || r === undefined ? false : this.toPrim(l, 'default') == r;
           else if (r instanceof HObj) eq = l === null || l === undefined ? false : this.toPrim(r, 'default') == l;
           else eq = l == r;

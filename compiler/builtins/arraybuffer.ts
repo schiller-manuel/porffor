@@ -14,6 +14,7 @@ export const __Porffor_arraybuffer_detach = (buffer: any): void => {
 
   // mark as detached by setting length = "-1"
   Porffor.IR.storeI32(buffer, 0, 4294967295);
+  Porffor.c`porf_detached = 1;`;
 };
 
 export const __Porffor_arraybuffer_maxOption = (options: any): number => {

@@ -7,7 +7,7 @@ import { codedError, errInvalidArgType, errInvalidArgValue, errOutOfRange } from
 import { validateString, validateFunction, validateObject, validateBoolean, validateNumber, validateInteger, validateInt32, validateUint32, validateOneOf } from './internal/validators.js';
 import { queueWork } from './internal/uv.js';
 import { nextTick } from './internal/loop.js';
-import { roomOf, normalizeEncoding } from './internal/bytes.js';
+import { roomOf, normalizeEncoding, bytesOf as viewBytes } from './internal/bytes.js';
 
 Porffor.link`static libcrypto`;
 
@@ -414,7 +414,7 @@ const isBufferSource = x => {
 };
 
 // any buffer source as a Uint8Array over the same memory
-const viewOf = x => x instanceof Uint8Array ? x : ArrayBuffer.isView(x) ? new Uint8Array(x.buffer, x.byteOffset, x.byteLength) : new Uint8Array(x);
+const viewOf = x => x instanceof Uint8Array ? x : viewBytes(x);
 
 const bytesOf = (value, name, encoding) => {
   if (typeof value === 'string') return Buffer.from(value, encoding);

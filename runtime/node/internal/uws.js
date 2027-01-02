@@ -2,7 +2,7 @@
 import '../c-helpers.js';
 import './uv.js';
 import { drain, reportUncaught } from './loop.js';
-import { decodeLatin1 } from './bytes.js';
+import { decodeLatin1, byteSize } from './bytes.js';
 
 Porffor.link`uws`;
 
@@ -249,7 +249,7 @@ export const release = slot => {
 
 // noBody: none sent, reported is its length unless -1. false if still buffered
 export const end = (slot, status, headers, body, noBody, reported, closeConnection, date) => {
-  const length = typeof body === 'string' ? 0 : body.byteLength;
+  const length = typeof body === 'string' ? 0 : byteSize(body);
   let ok = 1;
   nested++;
   Porffor.c`{
@@ -284,7 +284,7 @@ export const writeHead = (slot, status, headers, total, hasBody, date) => {
 
 // total: content-length or -1 for chunked, false as for end
 export const write = (slot, chunk, total) => {
-  const length = typeof chunk === 'string' ? 0 : chunk.byteLength;
+  const length = typeof chunk === 'string' ? 0 : byteSize(chunk);
   let ok = 1;
   Porffor.c`{
   size_t len = (size_t)porf_jv_val(${length});
@@ -297,7 +297,7 @@ export const write = (slot, chunk, total) => {
 };
 
 export const finish = (slot, chunk, total, closeConnection) => {
-  const length = typeof chunk === 'string' ? 0 : chunk.byteLength;
+  const length = typeof chunk === 'string' ? 0 : byteSize(chunk);
   let ok = 1;
   nested++;
   Porffor.c`{
@@ -325,7 +325,7 @@ export const ownConn = (conn, socket) => {
 
 // raw bytes, false as for end
 export const connWrite = (conn, chunk) => {
-  const length = typeof chunk === 'string' ? 0 : chunk.byteLength;
+  const length = typeof chunk === 'string' ? 0 : byteSize(chunk);
   let ok = 1;
   Porffor.c`{
   size_t len = (size_t)porf_jv_val(${length});

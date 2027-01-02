@@ -386,7 +386,7 @@ export const __Porffor_array_hasProperty = (O: any, k: number): boolean => {
     if (__Porffor_array_has(O as any[], k)) return true;
     if (__Porffor_array_holeEmpty(O as any[])) return false;
   } else if (__Porffor_array_isTyped(O)) {
-    return k < O.length;
+    return k < __Porffor_typedArray_length(O);
   }
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(O) == Porffor.TYPES.proxy) return __Porffor_proxy_has(O, __Porffor_proxy_key(k));
@@ -644,7 +644,7 @@ export const __Porffor_array_createDataProperty = (A: any, k: number, V: any): v
   }
 
   if (__Porffor_array_isTyped(A)) {
-    if (k >= A.length) __Porffor_object_refuseKey(ecma262.ToPropertyKey(k), true);
+    if (k >= __Porffor_typedArray_length(A)) __Porffor_object_refuseKey(ecma262.ToPropertyKey(k), true);
     A[k] = V;
     return;
   }

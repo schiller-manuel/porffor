@@ -54,6 +54,26 @@ export const roomOf = view => {
   return n;
 };
 
+// how many bytes any view or buffer has, none where they are gone, without the getters a program puts in front of the language's
+export const byteSize = x => {
+  let n = 0;
+  Porffor.c`{
+  const u8 *bytes;
+  ${n} = porf_node_source(${x}, &bytes);
+}`;
+  return n;
+};
+
+// all of them as a Uint8Array in the same memory
+export const bytesOf = x => {
+  const n = byteSize(x);
+  if (n === 0) return new Uint8Array(0);
+  if (!ArrayBuffer.isView(x)) return new Uint8Array(x);
+  return Porffor.type(x) == Porffor.TYPES.dataview
+    ? new Uint8Array(Porffor.callThis(__DataView_prototype_buffer$get, x), Porffor.callThis(__DataView_prototype_byteOffset$get, x), n)
+    : new Uint8Array(Porffor.callThis(__TypedArray_prototype_buffer$get, x), Porffor.callThis(__TypedArray_prototype_byteOffset$get, x), n);
+};
+
 // these do nothing and return false where a view doesn't have the bytes or can't change
 export const moveBytes = (to, at, from, start, n) => {
   let done = 0;
@@ -352,7 +372,7 @@ const writeNative = (fd, data, bytes, len) => {
 // write a string (as utf-8) or byte view to an fd, returning errno
 export const writeFd = (fd, data) => typeof data === 'string'
   ? writeNative(fd, data, 0, 0)
-  : writeNative(fd, data instanceof Uint8Array ? data : new Uint8Array(data.buffer, data.byteOffset, data.byteLength), 1, data.byteLength);
+  : writeNative(fd, data instanceof Uint8Array ? data : bytesOf(data), 1, byteSize(data));
 
 // errno -> libuv's [ name, message ]
 export const errnoName = err => {

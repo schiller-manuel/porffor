@@ -1457,6 +1457,8 @@ export const __Porffor_object_preventExtensions = (obj: any): void => {
   let mark: i32 = 0b0001;
   if (Porffor.type(obj) == Porffor.TYPES.array) mark = 0b0101;
   if (Porffor.type(obj) != Porffor.TYPES.object) {
+    // the elements of these can become more or fewer
+    if (__Porffor_object_isTypedArray(Porffor.type(obj))) if (__Porffor_typedArray_resizes(obj)) throw new TypeError('Cannot prevent extensions');
     obj = __Porffor_object_underlying(obj);
     if (Porffor.type(obj) != Porffor.TYPES.object) return;
   }

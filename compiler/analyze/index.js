@@ -13,7 +13,7 @@ import { Secrets, keyOf as secretKey } from './secrets.js';
 import { ANOTHER, ERRORS, kindOf } from '../library/names.js';
 import { TYPES } from '../types.js';
 import { canMatch } from '../emit/regex.js';
-import { SHARED, strings } from '../syntax/scope.js';
+import { SHARED, mentions, strings } from '../syntax/scope.js';
 import { MEMBERS } from '../library/names.js';
 import './groups.js';
 import { known as knownAs, found } from '../emit/intrinsics.js';
@@ -115,7 +115,7 @@ export class Cls {
     this.linked = this.symbols = this.listed = this.grouped = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.shorter = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.finds = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.strayed = this.going = this.calling = this.nameRead = this.rewrites = this.unleashed = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.groups = this.names = this.deleted = this.marks = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = this.some = this.wraps = undefined;
-    this.how = this.direct = this.callers = this.callable = this.bound = this.heir = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = this.turned = undefined;
+    this.how = this.direct = this.callers = this.callable = this.bound = this.heir = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = this.turned = this.given = undefined;
   }
 }
 
@@ -346,6 +346,8 @@ const after = (c, i) => {
 };
 // what gives the own names of an object
 const LISTS_OWN = new Map([ [ 'keys', /^Object\.keys$/ ], [ 'ownKeys', /^Reflect\.ownKeys$/ ], [ 'getOwnPropertyNames', /^Object\.getOwnPropertyNames$/ ] ]);
+// with these a buffer's bytes can be given to another one
+const DETACHING = new Set([ 'transfer', 'transferToFixedLength', 'transferToImmutable', 'detachArrayBuffer' ]);
 // names that other values than texts have too
 const NAMES_OTHERS = /^(-?\d|-?Infinity$|NaN$|undefined$|null$|true$|false$)/;
 // the names a key was compared with and isn't
@@ -499,6 +501,7 @@ export class Analysis {
     // names of properties unknown code can see, and the calls of unknown methods by name
     this.defined = new Set();
     this.texts = root.texts ??= strings(root.node);
+    this.detaches = root.detaches ??= mentions(root.node, DETACHING);
     this.renames = false; // functions are stored under names only known at runtime
     this.answered = false; // see answersAll
     this.reached = false; // see checkTouched
@@ -507,6 +510,8 @@ export class Analysis {
     this.bland = false; // objects with a layout are in arrays the library makes text of, see bland in effects.js
     this.fnNames = new Slot('fn[name]'); // some function nothing is known of got another name or length
     this.methodUsers = new Map();
+    this.overlays = new Map(); // see overlay
+    this.fronts = new Map(); // see fronted
     for (const keys of it.touched.values()) for (const k of keys) this.defined.add(k);
     // static objects by how they were made
     this.own = new Set(it.allocated);
@@ -965,7 +970,9 @@ export class Analysis {
     for (const p of out) for (const q of this.protosOf(p) ?? EMPTY) if (!out.includes(q)) out.push(q);
     return out;
   }
-  moved(x) {
+  // to: what it gets
+  moved(x, to = ANY) {
+    if (x.kind === 'host' || x.kind === 'regexp') this.write(x.given ??= new Slot('prototypes of ' + x.name), to);
     if (x.moved) return;
     x.moved = true;
     for (const f of x.fields.values()) for (const n of f.readers) this.push(n);
@@ -1013,6 +1020,69 @@ export class Analysis {
   }
   // unknown code is taken to do that to no constructors of the language
   adrift(o) { return o.moved || o.realm && o.leaked && (o.kind !== 'native' || o.single === this.realm.FunctionPrototype) && this.mayMove(o); }
+  // what a getter of the language gives for something it makes, null when it inherits none. sure: nothing of the program can be in its place
+  getterOf(o, key) {
+    const type = o.realm || o.protoSlot || isSymbolName(key) || key === 'lastIndex' ? null : o.kind === 'host' ? o.type : o.kind === 'regexp' ? 'RegExp' : null;
+    const gets = type && o.proto && this.prototypeOf(o.proto, type) ? resultOf(this, `${type}.prototype.${key}$get`) : undefined;
+    if (gets === undefined) return null;
+    const own = this.field(o, key);
+    this.asking(o);
+    this.read(own);
+    const sure = !own.exists && !(o.kind === 'regexp' && this.wild(o, key)) && !this.changed(o.proto, key) && !(o.given && this.astrayFrom(o, type, key)) &&
+      (!o.leaked || !this.overlaid(key) && !this.onWay(this.read(this.strays), key));
+    const av = gives(this, null, gets, objOf(o), []);
+    return { av: av.f & O || av.o.length ? ANY : av, sure };
+  }
+  prototypeOf(p, type) { return p.realm && this.realm.paths.get(p.single) === type + '.prototype'; }
+  // whether a prototype of the language can have something else there. that of all typed arrays isn't followed, it is above theirs
+  changed(p, key) {
+    const f = this.field(p, key);
+    this.asking(p);
+    this.read(f);
+    return f.exists || p.deleted?.has(key) || p.deleted?.has(null) || p.anyName && V.canBe(p.facts, key) || !isBot(this.wildAt(key, p)) || !!p.single.under && this.adrift(p);
+  }
+  // whether one of the prototypes something was given leads to another property than that of its type
+  astrayFrom(o, type, key) {
+    const list = this.read(o.given), seen = new Set();
+    const leads = x => {
+      if (x.realm || seen.has(x)) return x.realm ? this.prototypeOf(x, type) : true;
+      seen.add(x);
+      const f = this.field(x, key);
+      this.asking(x);
+      this.read(f);
+      if (f.exists || this.inExtra(x, key) || this.wild(x, key) || x.leaked && this.overlaid(key)) return false;
+      const up = this.protosOf(x);
+      return !!up?.length && up.every(leads);
+    };
+    return list.f !== 0 || !list.o.every(leads);
+  }
+  // whether something of that name is on one of these or further up, the language aside
+  onWay(list, key) {
+    for (const x of new Set(list.o.flatMap(x => this.chain(x)))) if (!x.realm) {
+      const f = this.field(x, key);
+      this.asking(x);
+      this.read(f);
+      if (f.exists || this.inExtra(x, key) || this.wild(x, key) || x.leaked && this.overlaid(key)) return true;
+    }
+    return false;
+  }
+  // the same for what isn't followed, asked at the end: 0 no, 1 something can be in front of the getter, 2 it can be another one
+  fronted(key) {
+    let n = this.fronts.get(key);
+    if (n === undefined) this.fronts.set(key, n = this.frontsOf(key));
+    return n;
+  }
+  frontsOf(key) {
+    const { paths } = this.realm, has = p => p.realm && paths.get(p.single)?.endsWith('.prototype') && resultOf(this, `${paths.get(p.single)}.${key}$get`) !== undefined;
+    const theirs = this.classes.filter(has), over = this.overlaid(key);
+    if (theirs.some(p => this.changed(p, key)) || over && theirs.some(p => p.leaked || p.single.under)) return 2;
+    if (over || !isBot(this.read(this.overlaySlot(null))) && (this.texts.has(key) || this.givenTo(key)) || (this.astrays ??= this.astray())) return 1;
+    for (const x of this.classes) if (!x.realm) {
+      if (x.given && this.getterOf(x, key)?.sure === false) return 1;
+      if (x.fields.get(key)?.exists && this.chain(x).some(p => has(p) || this.protosOf(p) === null)) return 1;
+    }
+    return 0;
+  }
   // one class can be many objects, so it can't inherit from itself
   loops(x, list, seen = new Set()) {
     for (const y of list) {
@@ -1143,7 +1213,18 @@ export class Analysis {
     this.write(this.nameSlot('*'), v);
   }
 
-  avOf(v) { return v instanceof HObj ? V.atLeast(objOf(this.clsOf(v), v), v.type in V.ELEMENTS ? v.list.length : 0) : v instanceof Moment ? V.int(-V.MAX_INT, V.MAX_INT) : constAV(v); }
+  // something that isn't followed is given a property by a definition, which an assignment is not: it can hide a getter of the language. key: null when it is only known at runtime
+  overlay(key, v) { if (key === null && (this.now?.c.fn.library || this.inRuntime())) return; this.write(this.overlaySlot(key), v); }
+  overlaySlot(key) {
+    let s = this.overlays.get(key);
+    if (!s) this.overlays.set(key, s = new Slot(key + ' defined'));
+    return s;
+  }
+  overlaid(key) { return !isBot(this.read(this.overlaySlot(key))); }
+
+  // a typed array with at least n elements. those of buffers that are moved away have none
+  sized(av, n) { return this.detaches ? av : V.atLeast(av, n); }
+  avOf(v) { return v instanceof HObj ? this.sized(objOf(this.clsOf(v), v), v.type in V.ELEMENTS ? v.list.length : 0) : v instanceof Moment ? V.int(-V.MAX_INT, V.MAX_INT) : constAV(v); }
 
   field(c, key) {
     let f = c.fields.get(key);
@@ -1383,6 +1464,16 @@ export class Analysis {
     f.setter = new Slot('set ' + f.name);
     if (f.loose) for (const x of [ f.getter, f.setter ]) { x.loose = x.keep = x.deep = true; x.leaked = f.leaked; }
     for (const r of f.readers) this.push(r);
+  }
+  // whether reading it from one of the language's own objects runs nothing
+  holds(p, key) {
+    for (; p?.realm; p = p.proto) {
+      const f = this.field(p, key);
+      if (f.accessor || p.anyAccess || p.single?.unknown?.has(key)) return false;
+      if (f.exists && !f.absent) return true;
+      if (p.moved || p.protoSlot) return false;
+    }
+    return false;
   }
   // a global there from the start that nothing removes
   lasting(name) {
@@ -2271,7 +2362,7 @@ export class Analysis {
         if (isBot(o) || isBot(k)) return BOT;
         const key = k.sym ? symbolName(k.sym) : constOf(k) ? String(constOf(k).v) : null;
         this.escape(k);
-        if (o.f & O) { this.unknown(); if (key !== null) this.gone(this.global, key); }
+        if (o.f & O) { this.unknown(); if (key !== null) { this.gone(this.global, key); this.overlay(key, UNDEF); } }
         if (o.f & O || o.o.some(x => !known(x))) this.renamesFn(o, k);
         if (o.f & (NIL | S) || o.o.some(x => x.kind !== 'object' || !known(x) || x.loose)) this.throws('TypeError');
         for (const x of o.o) if (known(x)) {
@@ -2714,15 +2805,6 @@ export class Analysis {
   }
   // one of the language's objects that has nothing but what these have. f: what is asked for
   plainHost(o, f) { return o.kind === 'host' && o.proto?.realm && !o.protoSlot && !o.moved && !f.exists && !this.givenTo(f.name); }
-  // whether a map or set can have another size than the number of its entries
-  ownSize(o) {
-    this.asking(o);
-    return this.chain(o).some(p => {
-      const f = this.field(p, 'size');
-      this.read(f);
-      return f.exists || p.anything || this.wild(p, 'size') || this.protosOf(p) === null;
-    }) || o.leaked && this.givenTo('size');
-  }
   // null when it depends
   contains(o, key) {
     const f = this.field(o, key);
@@ -2919,7 +3001,11 @@ export class Analysis {
   }
   // recv: what getters are called on, a class or any value
   lookup(o, key, c = null, i = null, recv = o) {
-    if (key === 'length' && o.kind === 'host' && o.type in V.ELEMENTS) return LENGTH;
+    if (key === 'length' && o.kind === 'host' && o.type in V.ELEMENTS) {
+      const g = this.getterOf(o, key);
+      if (g?.sure) return LENGTH;
+      if (g) { this.unknown(); return ANY; }
+    }
     if (key === 'length') {
       if (o.kind === 'array') return o.leaked ? this.read(this.lengths) : LENGTH;
     }
@@ -2947,8 +3033,8 @@ export class Analysis {
     if (o.kind === 'regexp') this.asking(o);
     if (o.kind === 'regexp' && !o.leaked && (key === 'source' || key === 'flags' || FLAGS[key])) {
       const e = o.single ?? o;
-      if (e.source === undefined) return FLAGS[key] ? BOOLEAN : STRING;
-      return constAV(FLAGS[key] ? e.flags.includes(FLAGS[key]) : key === 'source' ? e.source : e.flags);
+      if (!this.getterOf(o, key)?.sure) this.loosen(o); // for the getter, where that is asked all the same
+        else return e.source === undefined ? FLAGS[key] ? BOOLEAN : STRING : constAV(FLAGS[key] ? e.flags.includes(FLAGS[key]) : key === 'source' ? e.source : e.flags);
     }
     if (o.kind === 'native' && (key === 'name' || key === 'length')) { const f = this.field(o, key); this.read(f); if (!f.exists) return key === 'name' ? STRING : V.NUMBER; }
     if (o.bound && !o.leaked && (key === 'name' || key === 'length') && !this.field(o, key).exists) return key === 'name' ? STRING : V.NUMBER;
@@ -2960,7 +3046,11 @@ export class Analysis {
       if (o.maker) return join(this.find(o, o.proto, key, c, i, recv), this.lookup(this.clsOf(o.maker), key, c, i));
       if (STATICS.has(key) && !this.isMethod(o)) { this.unknown(); return ANY; }
     }
-    if (key === 'size' && p === o && p.kind === 'host' && (p.type === 'Map' || p.type === 'Set') && !this.ownSize(p)) return LENGTH;
+    if (p === o && (o.kind === 'host' || o.kind === 'regexp')) {
+      const g = this.getterOf(o, key);
+      if (g?.sure) return g.av;
+      if (g && o.kind === 'host') { this.unknown(); return ANY; }
+    }
     if (p !== o && elemented(p, key)) this.loosen(p);
     const f = this.field(p, key);
     let r = this.read(f);
@@ -3125,7 +3215,7 @@ export class Analysis {
     }
     for (const x of o.o) r = join(r, this.heldBy(x, o.inst, key) ?? this.lookup(x, key, c, i));
     // of typed arrays only
-    if (key === 'length' && o.least && !o.f && V.buffers(o)) r = V.int(o.least, r.hi);
+    if (key === 'length' && o.least && !o.f && r.f === LENGTH.f && !r.o.length && V.buffers(o)) r = V.int(o.least, r.hi);
     return r;
   }
   owns(x, key) {
@@ -3148,7 +3238,7 @@ export class Analysis {
       if (list.length < o.o.length) o = V.withFlags(o, -1, list);
     }
     if (o.f & NIL) this.throws('TypeError');
-    if (o.f & O) { this.escape(v); this.writeName(key, v); this.unknown(); if (key === 'length') this.long(v); if (key === '__proto__') this.write(this.strays, ANY); }
+    if (o.f & O) { this.escape(v); this.writeName(key, v); this.unknown(); if (key === 'length') this.long(v); if (key === '__proto__') this.write(this.strays, v); }
     if (o.f & (S | NUM | BOOL | BIG | SYM)) this.throws('TypeError');
     for (const x of o.o) if (x.kind === 'host' && !x.realm && !adorns(x, key)) this.loosen(x);
     for (const x of o.o) {
@@ -3156,7 +3246,7 @@ export class Analysis {
       if (x.kind === 'array' && key === 'length') {
         this.stretch(x, v);
         x.resized = true; this.shortens(x); this.write(x.elem, UNDEF); this.escape(v); continue; }
-      if (key === '__proto__') { this.loosen(x); this.moved(x); }
+      if (key === '__proto__') { this.loosen(x); this.moved(x, v); }
       if (this.now && x.enumerated && !this.field(x, key).exists) for (const n of x.enumerated) this.push(n);
       if (x.loose && !x.realm && !known(x)) {
         const f = this.field(x, key);
@@ -3262,9 +3352,9 @@ export class Analysis {
   }
   define(o, key, v, e) {
     if (isBot(v)) return;
-    if (o.f & O) { this.escape(v); this.writeName(key, v); }
+    if (o.f & O) { this.escape(v); this.writeName(key, v); this.overlay(key, v); }
     for (const x of o.o) {
-      if (x.kind === 'array' && key === 'length' || x.loose && !x.realm && !known(x)) { this.loosen(x); this.escape(v); continue; }
+      if (x.kind === 'array' && key === 'length' || x.loose && !x.realm && !known(x)) { this.loosen(x); this.escape(v); if (x.kind === 'host') this.overlay(key, v); continue; }
       if (this.now && x.enumerated && !this.field(x, key).exists) for (const n of x.enumerated) this.push(n);
       if (x.closed) this.expose(x);
       if (x.loose) this.throws('TypeError'); else this.asking(x);
@@ -3281,7 +3371,7 @@ export class Analysis {
   }
   method(o, { key, kind, e }, fn) {
     if (kind !== 'get' && kind !== 'set') return this.define(o, key, fn, e);
-    if (o.f & O) this.escape(fn);
+    if (o.f & O) { this.escape(fn); this.overlay(key, ANY); }
     for (const x of o.o) {
       if (x.closed) { this.expose(x); this.throws('TypeError'); }
       const f = this.field(x, key);
@@ -3296,7 +3386,7 @@ export class Analysis {
     if (isBot(o) || isBot(k) || isBot(v)) return;
     const live = kind === 'get' || kind === 'set', own = x => known(x) && !(live && x.kind === 'array'), given = live ? ANY : v;
     this.renamed(k, given);
-    if (o.f & O || !o.o.every(own)) { this.escape(k); this.escape(v); this.strew(k, given); this.renamesFn(o, k); }
+    if (o.f & O || !o.o.every(own)) { this.escape(k); this.escape(v); this.strew(k, given); this.renamesFn(o, k); this.overlay(null, given); }
     if (o.f) this.escape(V.withFlags(o, -1, []));
     for (const x of o.o) {
       if (!own(x)) {
@@ -4155,7 +4245,7 @@ export class Analysis {
         const [ home, self, k, x ] = v, n = this.node(c, i);
         if (isBot(self) || isBot(x)) return;
         const how = this.frozen ? n.sets : n.sets = this.superSets(home, self, k);
-        if (!how) { for (const x of v) this.escape(x); this.unknown(); return; }
+        if (!how) { const s = constOf(k); this.overlay(s ? String(s.v) : null, x); for (const x of v) this.escape(x); this.unknown(); return; }
         const key = String(constOf(k).v);
         if (how === 'own') return this.setProp(c, i, self, key, x);
         for (const h of home.o) for (const p of this.protosOf(h)) for (const o of self.o) this.callSetter(c, i, this.accessorOn(p, key), o, x);

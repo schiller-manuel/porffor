@@ -174,6 +174,13 @@ export const strings = (node, out = new Set()) => {
   children(node, x => strings(x, out));
   return out;
 };
+// whether a program has one of these names anywhere
+export const mentions = (node, names) => {
+  if (node.type === 'Identifier' ? names.has(node.name) : node.type === 'Literal' && names.has(node.value)) return true;
+  let found = false;
+  children(node, x => found ||= mentions(x, names));
+  return found;
+};
 // thrown when the object is asked for one of them, or something unknown
 export const SHARED = Symbol('shared');
 

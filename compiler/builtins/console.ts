@@ -229,7 +229,7 @@ export const __Porffor_printError = (error: any, colors: boolean, depth: number)
 
 export const __Porffor_print = (arg: any, colors: boolean = __Porffor_consoleColors(), depth: number = 0): void => {
   const __Porffor_printArray = (arg: any[]|Uint8Array|Int8Array|Uint8ClampedArray|Uint16Array|Int16Array|Uint32Array|Int32Array|BigUint64Array|BigInt64Array|Float16Array|Float32Array|Float64Array, colors: boolean, depth: number, length: boolean = false) => {
-    const arrLen: i32 = arg.length;
+    const arrLen: i32 = Porffor.type(arg) == Porffor.TYPES.array ? arg.length : __Porffor_typedArray_length(arg);
     if (length) {
       Porffor.printStatic('(');
       Porffor.c`printf("%d", ${arrLen});`;

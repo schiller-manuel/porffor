@@ -924,7 +924,7 @@ ${Object.keys(KEPT).some(x => used.has(TYPES[x])) ? `// one of a typed array, wh
 #define ISBUFFER(b) (((b) >> 43) - ${hex(tag(TYPES.uint8clampedarray) >> 43n)} < ${TYPES.float64array - TYPES.uint8clampedarray + 1}u)
 static inline __attribute__((always_inline)) int typed_elem(u64 b, u64 i, double* v) {
   const i32 n = *(const i32*)(MEM + (u32)b);
-  if (n < 0 || i >= (u64)n) return 0;
+  if (n < 0 || i >= (u64)n || PORF_VIEW_GONE(b)) return 0;
   const u8* const d = MEM + *(const u32*)(MEM + (u32)b + 4) + 4;
   switch ((u32)(b >> 43) & 0xFF) {
 ${Object.keys(KEPT).filter(x => used.has(TYPES[x])).map(x => `    case ${TYPES[x]}: *v = ((const ${KEPT[x]}*)d)[i]; return 1;`).join('\n')}
@@ -935,7 +935,7 @@ ${Object.keys(KEPT).filter(x => used.has(TYPES[x])).map(x => `    case ${TYPES[x
 static inline int typed_put(jsval o, u32 i, double v) {
   const u32 p = porf_jv_ptr(o);
   const i32 n = *(const i32*)(MEM + p);
-  if (n < 0 || i >= (u32)n) return 0;
+  if (n < 0 || i >= (u32)n || PORF_VIEW_GONE(p)) return 0;
   u8* const d = MEM + *(const u32*)(MEM + p + 4) + 4;
   switch (porf_jv_type(o)) {
 ${Object.keys(KEPT).filter(x => used.has(TYPES[x]) && x !== 'uint8clampedarray').map(x => `    case ${TYPES[x]}: ((${KEPT[x]}*)d)[i] = (${KEPT[x]})${/^f/.test(KEPT[x]) ? 'v' : 'd2i(v)'}; return 1;`).join('\n')}

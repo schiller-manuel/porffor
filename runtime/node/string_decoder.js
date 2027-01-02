@@ -1,5 +1,5 @@
 import { Buffer } from './buffer.js';
-import { normalizeEncoding } from './internal/bytes.js';
+import { normalizeEncoding, bytesOf } from './internal/bytes.js';
 import { errInvalidArgType, errUnknownEncoding } from './internal/errors.js';
 
 // lastChar holds an incomplete character, lastTotal bytes long with lastNeed of them still to come
@@ -14,7 +14,11 @@ export function StringDecoder(encoding) {
 StringDecoder.prototype.write = function (buf) {
   if (typeof buf === 'string') return buf;
   if (!ArrayBuffer.isView(buf)) throw errInvalidArgType('buf', 'an instance of Buffer, TypedArray, or DataView', buf);
-  let data = buf instanceof Buffer ? buf : Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength);
+  let data = buf;
+  if (!(buf instanceof Buffer)) {
+    const bytes = bytesOf(buf);
+    data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
+  }
   const encoding = this.encoding;
   if (encoding !== 'utf8' && encoding !== 'utf16le' && encoding !== 'base64' && encoding !== 'base64url') return data.toString(encoding);
 

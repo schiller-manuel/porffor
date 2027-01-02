@@ -33,7 +33,7 @@ import bounds from './bounds.js';
 import spots from './spots.js';
 import pairs from './pairs.js';
 import callees from './callees.js';
-import changes from './changes.js';
+import changes, { sized } from './changes.js';
 import carry from './carry.js';
 import early from './early.js';
 import narrow from './narrow.js';
@@ -859,6 +859,7 @@ export class Body {
     const loose = x => { const v = this.av(x); return !(v instanceof AV) || (v.f & (O | BIG | SYM)) !== 0 || v.o.some(o => !isTyped(o)); };
     if (i.op === 'getprop' && this.accessible(this.av(i.a[0]), i.x)) return true;
     if (i.op === 'getprop' && isPrivate(i.x)) { const v = this.av(i.a[0]); return v.f !== 0 || v.o.some(x => !this.a.owns(x, i.x)); }
+    if (i.op === 'getprop' && this.isConst(i) && !this.av(i.a[0]).f && this.av(i.a[0]).o.every(x => this.a.holds(x, i.x))) return false;
     if (i.op === 'getelem') { const k = this.av(i.a[1]), n = k.sym ? symbolName(k.sym) : constOf(k)?.v; if (n !== undefined && this.accessible(this.av(i.a[0]), String(n))) return true; }
     if ((i.op === 'getelem' || i.op === 'getprop') && this.legacy(this.av(i.a[0]))) return true;
     if (i.op === 'getprop' || i.op === 'getelem') return i.a.some(loose) || !passed && (this.av(i.a[0]).f & NIL) !== 0;
@@ -1178,7 +1179,7 @@ export class Body {
         case 'global': return this.isConst(i) && this.a.keepsGlobal(i.x.name ?? i.x);
         case 'un': return i.x === '!' || primitive(this.av(i.a[0]));
         case 'bin': return /^[!=]==$/.test(i.x) || i.a.every(x => primitive(this.av(x)));
-        case 'getprop': if (i.x === 'length' && buffers(this.av(i.a[0]))) return true; return typed(this.av(i.a[0])) && !this.accessible(this.av(i.a[0]), i.x);
+        case 'getprop': if (buffers(this.av(i.a[0])) && sized(this.a, this.av(i.a[0]), i.x)) return true; return typed(this.av(i.a[0])) && !this.accessible(this.av(i.a[0]), i.x);
         case 'setprop': return typed(this.av(i.a[0])) && !this.accessible(this.av(i.a[0]), i.x) && !this.arrays(this.av(i.a[0])).length;
         case 'getelem': case 'setelem': { if (hopes(i, set)) return true; const v = this.av(i.a[0]); if (buffers(v)) return !((k => k.f & ~(NUM | NZ | U) || k.o.length)(this.av(i.a[1]))) && (i.op === 'getelem' || (buffers(v).some(holdsBigs) ? onlyBig : primitive)(this.av(i.a[2]))); return !(v.f & S) && typed(v) && v.o.every(x => x.kind === 'array' && (isBot(x.extra.av) || (k => !(k.f & ~(NUM | NZ)) && !k.o.length)(this.av(i.a[1])))) && simple(this.av(i.a[1])); }
         case 'in': { const { f, o } = this.av(i.a[1]); return !f && o.length > 0 && o.every(x => x.kind === 'array' && isTyped(x)) && this.a.numbers(this.av(i.a[0])); }
@@ -1353,8 +1354,12 @@ export class Body {
     return { av: slot.av, rep: this.em.rep(slot), code: `M(${this.em.struct(slot)}, ${obj}, ${slot.off})` };
   }
   viewOf(i) { return this.views?.get(i.b)?.list.get(this.viewBase(i.op === 'rt' ? this.goesOver(i.a[0]).base : i.a[0], i)); }
+  // the one that has the length i asks for
+  countedBy(i) { const v = this.viewOf(i); return v && (!v.kind || this.getsOwn(this.av(i.a[0]), i.x)) ? v : null; }
+  // whether it asks how many elements there are
+  asksCount(i) { return i.op === 'getprop' && (i.x === 'length' || i.x === 'byteLength' && buffers(this.av(i.a[0]))?.every(x => ELEMENTS[x].size === 1)) && this.used.has(i) && !this.known(i); }
   setViews(region, list = region.list) {
-    return [ ...list.values() ].map(({ n, p, m, c, code, base, kind, hope, bytes, w }) => bytes ? this.bytesAt(base, n, p, w) : (code ??= kind ? null : this.baseVal(base).code, kind) ? `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0; if ((b >> 43) == (${hex(boxBits(this.em.hostType(kind)))} >> 43)) { const i32 l = BUFLEN(b); if (l > 0) { ${n} = (u32)l; ${p} = P(BUFELS(b), 0); } } }` : `if (${code} > 1) { ${n} = LEN(${code}); ${p} = P(ELS(${code}), 8);${m ? ` ${m} = arr_ints(ELS(${code}), ${n});` : ''}${c ? ` ${c} = CAP_ALONE(${code});` : ''} } else { ${n} = 0; ${p} = 0;${m ? ` ${m} = 0;` : ''}${c ? ` ${c} = 0;` : ''} }`).join(' ');
+    return [ ...list.values() ].map(({ n, p, m, c, code, base, kind, hope, bytes, w }) => bytes ? this.bytesAt(base, n, p, w) : (code ??= kind ? null : this.baseVal(base).code, kind) ? `{ const u64 b = ${this.em.conv(this.baseVal(base), 'box')}; ${n} = 0; ${p} = 0; if ((b >> 43) == (${hex(boxBits(this.em.hostType(kind)))} >> 43)) { const i32 l = BUFLEN(b); if (l > 0 && !PORF_VIEW_GONE(b)) { ${n} = (u32)l; ${p} = P(BUFELS(b), 0); } } }` : `if (${code} > 1) { ${n} = LEN(${code}); ${p} = P(ELS(${code}), 8);${m ? ` ${m} = arr_ints(ELS(${code}), ${n});` : ''}${c ? ` ${c} = CAP_ALONE(${code});` : ''} } else { ${n} = 0; ${p} = 0;${m ? ` ${m} = 0;` : ''}${c ? ` ${c} = 0;` : ''} }`).join(' ');
   }
 
   refresh(i) { const r = i && this.views?.get(i.b); if (r) this.line(this.setViews(r) + this.forget(i.b)); }
@@ -1901,16 +1906,17 @@ export class Body {
     if (!this.isConst(i.a[0]) && this.hit(i.a[0])) return this.ofHit(i);
     let o = this.receiver(i, !isPrivate(key));
     if (isBot(o.av)) return;
-    const view = key === 'length' && this.used.has(i) && !this.known(i) ? this.viewOf(i) : null;
+    const view = this.asksCount(i) ? this.countedBy(i) : null;
     if (view && !view.bytes && (this.clean || !view.kind && !o.av.f)) {
       if (this.clean && !this.clean.steady && (view.kind || o.av.f)) this.line(`if (UNLIKELY(!${view.n})) ${this.fall(i)}`);
       return this.assign(i, { av: LENGTH, rep: 'i32', code: `(int)${view.n}` });
     }
-    if (key === 'length' && buffers(o.av)) {
+    const kinds = /^(byteL|l)ength$|^byteOffset$/.test(key) ? buffers(o.av) : null, size = kinds && ELEMENTS[kinds[0]].size;
+    if (kinds && this.getsOwn(o.av, key) && (key !== 'byteLength' || kinds.every(x => ELEMENTS[x].size === size))) {
       if (!this.used.has(i) || this.known(i)) return;
-      const n = this.temp('i32', `BUFLEN((u32)${this.em.conv(o, 'box')})`);
-      this.line(`if (LIKELY(${n} >= 0)) {`);
-      this.assign(i, { av: LENGTH, rep: 'i32', code: n });
+      const p = this.temp('u32', `(u32)${this.em.conv(o, 'box')}`), n = this.temp('i32', `BUFLEN(${p})`);
+      this.line(`if (LIKELY(${n} >= 0 && !PORF_VIEW_GONE(${p}))) {`);
+      this.assign(i, { av: LENGTH, rep: 'i32', code: key === 'length' ? n : key === 'byteOffset' ? `(int)M(BufAt, ${p}, 8)` : `${n} * ${size}` });
       this.line('} else {');
       this.genericGet(i, o, key);
       return this.line('}');
@@ -2129,14 +2135,14 @@ export class Body {
   // slow: for typed arrays without a length of their own
   buffered(o, k, what, slow, none) {
     const kinds = buffers(o.av), b = this.em.conv(o, 'box'), at = this.temp('i64', this.index(k)), p = this.temp('u32', `(u32)${b}`), sure = within(o.av, k.av), n = sure ? null : this.temp('i32', `BUFLEN(${p})`);
-    if (!sure) this.line(`if (LIKELY(${at} >= 0 && ${at} < ${n})) {`);
+    if (!sure) this.line(`if (LIKELY(${at} >= 0 && ${at} < ${n} && !PORF_VIEW_GONE(${p}))) {`);
     kinds.forEach((kind, x) => {
       if (kinds.length > 1) this.line(`${x ? 'else ' : ''}${x === kinds.length - 1 ? '' : `if (ISTAG(${b}, ${this.em.hostType(kind)})) `}{`);
       what(kind, `M(El_${ELEMENTS[kind].c}, BUFELS(${p}), ${at} * ${ELEMENTS[kind].size})`);
       if (kinds.length > 1) this.line('}');
     });
     if (sure) return;
-    this.line(`} else if (UNLIKELY(${n} < 0)) {`);
+    this.line(`} else if (UNLIKELY(${n} < 0 || PORF_VIEW_GONE(${p}))) {`);
     slow();
     this.line('} else {');
     none();

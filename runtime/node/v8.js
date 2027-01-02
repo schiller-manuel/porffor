@@ -1,5 +1,6 @@
 import { heapUsage } from './process.js';
 import { Buffer } from './buffer.js';
+import { bytesOf, decodeUtf8 } from './internal/bytes.js';
 import { DOMException } from './internal/domexception.js';
 import { errNotBuildingSnapshot } from './internal/errors.js';
 import { validateString } from './internal/validators.js';
@@ -108,7 +109,10 @@ export const decodeClone = (x, refs = [], ports = [], buffers = false) => {
 
 // structured clone bytes, though not v8's wire format: only porffor reads them back
 export const serialize = value => Buffer.from(JSON.stringify(encodeClone(value)));
-export const deserialize = buffer => decodeClone(JSON.parse(Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength).toString()), [], [], true);
+export const deserialize = buffer => {
+  const bytes = bytesOf(buffer);
+  return decodeClone(JSON.parse(decodeUtf8(bytes, 0, bytes.length)), [], [], true);
+};
 
 export const cachedDataVersionTag = () => 0;
 

@@ -462,8 +462,8 @@ export const OTHERS = {
   'Object.setPrototypeOf': (a, c, i, t, args) => {
     if (args.length < 2) { a.throws('TypeError'); return BOT; }
     if (!a.reparent(args[0], args[1])) {
-      for (const x of args[0]?.o ?? []) a.moved(x);
-      if (args[0]?.f & O) { a.write(a.strays, V.ANY); for (const p of a.primitiveProto(-1)) if (p.leaked) a.moved(p); }
+      for (const x of args[0]?.o ?? []) a.moved(x, args[1]);
+      if (args[0]?.f & O) { a.write(a.strays, args[1]); for (const p of a.primitiveProto(-1)) if (p.leaked) a.moved(p); }
       return null;
     }
     a.throws('TypeError');
@@ -499,6 +499,7 @@ export const OTHERS = {
       a.unknown();
       for (const x of live ? [ at('get'), at('set') ] : [ v ]) a.escape(x);
       if (typeof key === 'string') a.writeName(key, live ? ANY : v); else { a.renamed(k, live ? ANY : v); a.strew(k, live ? ANY : v); }
+      a.overlay(typeof key === 'string' ? key : null, live ? ANY : v);
       a.renamesFn(o, k);
     }
     if (typeof key !== 'string') {
@@ -797,7 +798,7 @@ for (const x of V.TYPED) OTHERS[x] = (a, c, i, t, args, isNew) => {
     expose(a, lists);
     converts(a, e);
   }
-  return V.atLeast(objOf(a.host(x)), elementsOf(a, args));
+  return a.sized(objOf(a.host(x)), elementsOf(a, args));
 };
 // these only look at what kind of value they get
 for (const k of [ 'Number.isInteger', 'Number.isSafeInteger', 'Number.isFinite', 'Number.isNaN', 'Object.is' ]) OTHERS[k] = () => BOOLEAN;

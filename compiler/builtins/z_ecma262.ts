@@ -269,6 +269,12 @@ export const __ecma262_ToIntegerOrInfinity = (argument: unknown): number => {
 
 // 7.1.22 ToIndex (value)
 export const __ecma262_ToIndex = (value: unknown): number => {
+  // nearly all are small whole numbers
+  if (Porffor.type(value) == Porffor.TYPES.number) {
+    const index: number = value >>> 0;
+    if (index == value) return index;
+  }
+
   // 1. Let integer be ? ToIntegerOrInfinity(value).
   const integer: number = __ecma262_ToIntegerOrInfinity(value);
 
