@@ -393,7 +393,7 @@ const nothingOwn = x => !!(x.held || x.gives || x.value || x.bound) && !x.insts.
 export const listable = x => known(x) ? LISTED.has(x.kind) : x.kind === 'native' ? x.realm : x.kind === 'host' && !x.leaked && nothingOwn(x);
 export const WRAPPED = S | NUM | NZ | BOOL | BIG | SYM;
 // what an expression of inline C gives, text after the variable
-const IN_C = [ [ /^porf_(node_(str|cstr|utf16le)|bstr_of|num_to_(str|radix|fixed|exponential|precision))\(/, STRING ], [ /^porf_ada_take\(/, join(STRING, UNDEF) ], [ /^JV_UNDEFINED$/, UNDEF ] ];
+const IN_C = [ [ /^porf_(node_(str|cstr|utf16le|to_base64)|bstr_of|num_to_(str|radix|fixed|exponential|precision))\(|^porf_box\([^]*, PORF_NODE_(BYTE)?STRING\)$/, STRING ], [ /^porf_ada_take\(/, join(STRING, UNDEF) ], [ /^JV_UNDEFINED$/, UNDEF ] ];
 // what these have besides fields is only known of themselves, not where they are a prototype
 const elemented = (x, key) => !x.realm && (x.kind === 'array' || x.type in V.ELEMENTS || x.kind === 'func' && (key === 'name' || key === 'length'));
 const madeInC = text => {
