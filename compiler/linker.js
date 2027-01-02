@@ -40,6 +40,10 @@ const describe = () => {
       if (key.endsWith('$get')) add(getters, key.slice(0, -4), x); else if (!key.endsWith('$set')) add(methods, key, x);
     } else if (/^__(?!Porffor_)[A-Z][A-Za-z0-9]*_[A-Za-z$][A-Za-z0-9$]*$/.test(x)) add(statics, x.slice(x.indexOf('_', 2) + 1), x);
   }
+  for (const [ name, o ] of objects) for (const p of o.props) {
+    const key = (p.symbol ? 'Symbol_' : '') + p.key;
+    if (p.function && !p.accessor && name.endsWith('_prototype') && p.function !== `${name}_${key}`) add(methods, key, p.function);
+  }
   return language = { functions, objects, constants, methods, getters, statics, prototypes: [ ...objects.keys() ].filter(x => x.startsWith('__') && x.endsWith('_prototype')) };
 };
 
@@ -149,7 +153,7 @@ export class Linker {
     // one shape
     const f = {
       jsName: undefined, strict: undefined, async: undefined, generator: undefined, arrow: undefined, constr: undefined, onlyConstr: undefined, method: undefined, unit: undefined, part: undefined, keepsThis: undefined,
-      indirect: undefined, loops: undefined, once: undefined, cold: undefined, huge: undefined, hasAwait: undefined, coroFrame: undefined, coroInit: undefined, guard: undefined, tried: undefined, calm: undefined,
+      indirect: undefined, loops: undefined, once: undefined, cold: undefined, huge: undefined, hasAwait: undefined, coroFrame: undefined, coroInit: undefined, guard: undefined, tried: undefined, tries: undefined, calm: undefined,
       ...rest, name: program ? this.entryName : name, topLevel: !!program || !!rest.part, index: this.funcs.length, params, retType, internal: !!rest.internal, body: [],
       jsLength: rest.jsLength ?? 0, returnType: program ? TYPES.undefined : undefined
     };

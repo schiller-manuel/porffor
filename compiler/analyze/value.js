@@ -362,6 +362,8 @@ export const fold = (op, a, b) => {
 };
 
 // null for either
+// functions of the language that were found under a name only known at runtime
+const mayBe = (x, v) => x.kind === 'native' && v.o.some(y => y.kind === 'native' && (x.some || y.some));
 export const compare = (op, a, b) => {
   const ca = constOf(a), cb = constOf(b);
   if (ca && cb) return fold(op, ca.v, cb.v);
@@ -409,6 +411,7 @@ const equal = (loose, a, b) => {
   if (a.o.length && b.o.length) {
     const ids = new Set(a.o);
     if (b.o.some(x => ids.has(x))) return a.inst && b.inst && a.inst !== b.inst ? false : null;
+    if (a.o.some(x => mayBe(x, b))) return null;
   }
   return false;
 };
@@ -435,7 +438,7 @@ export const refine = (how, a, b) => {
       const loose = how === '==';
       if ((b.f & ~NIL) === 0 && !b.o.length) return withFlags(a, loose ? NIL : b.f, NO_OBJS);
       if (loose) return a;
-      const objs = b.f & O ? a.o : a.o.filter(x => b.o.includes(x));
+      const objs = b.f & O ? a.o : a.o.filter(x => b.o.includes(x) || mayBe(x, b));
       let keep = b.f & NUM ? b.f | NUM | NZ : b.f;
       if (b.o.length) keep |= O;
       if (!(b.f & NAN)) keep &= ~NAN;

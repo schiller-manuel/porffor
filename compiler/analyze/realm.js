@@ -616,7 +616,8 @@ export const createRealm = (knows = null, builtins = []) => {
     for (const x of functions.concat(others)) {
       if (path === 'Function.prototype.' && x === 'toString') continue;
       if (target.props.has(x) || target.unknown?.has(x) || x === 'length' && target.kind === 'function' || x === 'name' || x === 'prototype' || x === '__proto__' || x === 'constructor') continue;
-      if (functions.includes(x) && exists(path + x)) target.props.set(x, prop(fn(path + x), false));
+      if (path + x === 'Set.prototype.keys') target.props.set(x, { ...target.props.get('values') });
+        else if (functions.includes(x) && exists(path + x)) target.props.set(x, prop(fn(path + x), false));
         else {
           (target.unknown ??= new Set()).add(x);
           if (functions.includes(x)) (target.methods ??= new Set()).add(x);

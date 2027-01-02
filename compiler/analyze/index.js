@@ -277,9 +277,12 @@ const poolsOf = (it, protos, made) => {
   for (const l of work) { work.delete(l); inside(l); }
   return pools;
 };
-// uses of a list of arguments that need no object: length, an index, what a call spreads, going over it
+// uses of a list of arguments that need no object: length, an index, what a call spreads, going over it, slice.call(arguments, n)
 const onlyRead = i => i.uses.every(u => u.op === 'getprop' ? u.x === 'length' : u.op === 'getelem' ? u.a[1] !== i : u.op === 'rt' ? u.x.name === 'getiter' || u.x.name === 'pushall' && u.a[0] !== i :
-  u.a.every((x, n) => x !== i || n === (u.op === 'callm' && u.x.key === 'apply' ? 2 : LISTS[u.op])));
+  u.a.every((x, n) => x !== i || n === (u.op !== 'callm' ? LISTS[u.op] : u.x.key === 'apply' ? 2 : u.x.key === 'call' && (u.a.length < 3 || u.a.length < 4 && u.a[2].op === 'const' && u.a[2].x >= 0 && Number.isInteger(u.a[2].x)) ? 1 : -1)));
+const SLICE = 'Array.prototype.slice';
+// whether a call of the builtin copies the arguments of the function it's in, and from which on
+export const slicesArgs = (name, thisv, args) => name === SLICE && thisv.f === ARGS ? args.length ? constOf(args[0]).v : 0 : null;
 // the parameters a function calls, or a function in it can
 const callsOf = ssa => {
   const out = [];
@@ -1934,7 +1937,7 @@ export class Analysis {
           if (isBot(f)) return BOT;
           if (this.decides(f)) return v;
           const keep = v.o.filter(o => this.isInstance(o, f) !== (i.x !== 'instanceof'));
-          return V.withFlags(v, i.x === 'instanceof' ? O : -1, keep.length === v.o.length ? v.o : keep);
+          return V.withFlags(v, i.x !== 'instanceof' ? -1 : v.f & O && this.keeps(f) ? 0 : O, keep.length === v.o.length ? v.o : keep);
         }
         if (i.a.length > 1 && isBot(val(1))) return BOT;
         let r;
@@ -2206,7 +2209,8 @@ export class Analysis {
           list = list.filter(x => !rest.includes(x));
         }
         // only the native apply takes arguments without an object. what others do to an array has to be seen
-        if (args[1]?.f === ARGS && (list.some(([ , f ]) => f.o.some(x => x.native !== 'Function.prototype.apply')) || c.fn.rest !== null && general(o) && !this.onlyLanguage('apply', /\.apply$/))) {
+        if (args[1]?.f === ARGS && (list.some(([ , f ]) => f.o.some(x => x.native !== 'Function.prototype.apply')) || c.fn.rest !== null && general(o) && !this.onlyLanguage('apply', /\.apply$/)) ||
+          args[0]?.f === ARGS && (o.f & ~NIL || o.o.some(x => x.native !== SLICE) || list.some(([ , f ]) => f.f || f.o.some(x => x.native !== 'Function.prototype.call')))) {
           this.argsObject(c.fn);
           return BOT;
         }
@@ -2406,6 +2410,14 @@ export class Analysis {
       any = r;
     }
     return any ?? false;
+  }
+  // whether unknown code can't have instances of these
+  keeps(f) {
+    return !f.f && f.o.length > 0 && f.o.every(x => {
+      if (x.kind !== 'func') return false;
+      const s = this.field(x, 'prototype'), p = this.read(s);
+      return !p.f && p.o.length > 0 && !s.absent && p.o.every(y => { this.asking(y); return known(y); });
+    });
   }
   // one of the language's objects that has nothing but what these have. f: what is asked for
   plainHost(o, f) { return o.kind === 'host' && o.proto?.realm && !o.protoSlot && !o.moved && !f.exists && !this.givenTo(f.name); }
@@ -4115,6 +4127,12 @@ export class Analysis {
     if (/^(RegExp|JSON\.parse|BigInt|String\.prototype\.(match|matchAll|search))$/.test(name)) this.throws('SyntaxError');
       else if (/^(en|de)codeURI/.test(name)) this.throws('URIError');
     if (name === 'Function.prototype.call') return this.invoke(c, i, thisv, args[0] ?? UNDEF, args.slice(1), lits?.slice(1));
+    const from = slicesArgs(name, thisv, args);
+    if (from !== null) {
+      const cls = this.arrayAt(i.x.node, 'slice');
+      for (const s of c.list.slice(from)) this.write(cls.elem, this.read(s));
+      return objOf(cls);
+    }
     if (name === 'Function.prototype.apply') {
       const a = args[1] ?? UNDEF, all = this.valuesIn(c, i, a, false);
       return all ? this.invoke(c, i, thisv, args[0] ?? UNDEF, all) : this.applyTo(c, i, thisv, args[0] ?? UNDEF, a);

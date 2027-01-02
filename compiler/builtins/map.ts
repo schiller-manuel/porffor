@@ -120,10 +120,6 @@ export const __Map_prototype_getOrInsertComputed = function (this: Map, key: any
   return Porffor.callThis(__Map_prototype_get, this, key);
 };
 
-export const __Map_prototype_Symbol_iterator = function (this: Map): __Porffor_MapIterator {
-  return __Porffor_MapIterator_new(this, 0);
-};
-
 export const __Map_Symbol_species$get = function (this: any): any {
   return this;
 };
