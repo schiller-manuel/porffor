@@ -22,8 +22,10 @@ const arr = v => {
   return v;
 };
 const undef = (it, v) => v === undefined ? undefined : it.toNum(v);
+// the first n as numbers, nobody looks at more
+const nums = (it, a, n) => a.slice(0, n).map(v => undef(it, v));
 
-for (const x of MATH_PURE) natives['Math.' + x] = (it, _, a) => Math[x](...a.map(v => it.toNum(v)));
+for (const x of MATH_PURE) natives['Math.' + x] = (it, _, a) => Math[x](...(/^(max|min|hypot)$/.test(x) ? a : a.slice(0, Math[x].length)).map(v => it.toNum(v)));
 
 natives['String.prototype.repeat'] = (it, t, a) => {
   const s = str(it, t), n = undef(it, a[0]);
@@ -31,11 +33,11 @@ natives['String.prototype.repeat'] = (it, t, a) => {
   return s.repeat(n);
 };
 for (const x of [ 'charAt', 'charCodeAt', 'substring', 'substr', 'slice', 'at', 'codePointAt' ])
-  natives['String.prototype.' + x] = (it, t, a) => str(it, t)[x](...a.map(v => undef(it, v)));
+  natives['String.prototype.' + x] = (it, t, a) => str(it, t)[x](...nums(it, a, String.prototype[x].length));
 for (const x of [ 'indexOf', 'lastIndexOf', 'includes', 'startsWith', 'endsWith' ])
   natives['String.prototype.' + x] = (it, t, a) => {
     if (/s$|With$/.test(x) && a[0] instanceof HObj && (a[0].kind === 'regexp' || it.findProp(a[0], it.known('match')))) throw new Stop('not a string');
-    return str(it, t)[x](it.toStr(a[0]), ...a.slice(1).map(v => undef(it, v)));
+    return str(it, t)[x](it.toStr(a[0]), ...nums(it, a.slice(1), 1));
   };
 for (const x of [ 'toLowerCase', 'toUpperCase', 'trim', 'trimStart', 'trimEnd', 'toString', 'valueOf' ])
   natives['String.prototype.' + x] = (it, t) => str(it, t)[x]();
@@ -102,7 +104,7 @@ natives['Boolean'] = (it, _, a, nt) => {
 for (const x of [ 'toString', 'toFixed', 'toPrecision', 'valueOf' ])
   natives['Number.prototype.' + x] = (it, t, a) => {
     if (typeof t !== 'number') throw new Stop('Number method');
-    return t[x](...a.map(v => undef(it, v)));
+    return t[x](...nums(it, a, 1));
   };
 natives['Boolean.prototype.toString'] = (it, t) => String(t);
 natives['Boolean.prototype.valueOf'] = (it, t) => t;
@@ -458,7 +460,7 @@ natives['Array.prototype.toString'] = (it, t) => {
   if (it.get(arr(t), 'join')?.native !== 'Array.prototype.join') throw new Stop('another join');
   return natives['Array.prototype.join'](it, t, []);
 };
-natives['Array.prototype.slice'] = (it, t, a) => it.array(arr(t).elems.slice(...a.map(v => undef(it, v))), it.site);
+natives['Array.prototype.slice'] = (it, t, a) => it.array(arr(t).elems.slice(...nums(it, a, 2)), it.site);
 natives['Array.prototype.concat'] = (it, t, a) => {
   for (const x of [ t, ...a ]) if (x instanceof HObj && it.findProp(x, it.known('isConcatSpreadable'))) throw new Stop('concat');
   return it.array(arr(t).elems.concat(...a.map(x => x instanceof HObj && x.kind === 'array' ? x.elems : [ x ])), it.site);

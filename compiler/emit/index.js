@@ -14,8 +14,7 @@ import typedHeap, { boxBits, hex, UNDEF_NUM, EL, ELS_TAG, INTS, GAPS, OLD } from
 import { emitNative, finding, rejoin } from './natives.js';
 import { told } from './told.js';
 import intrinsics, { repOf } from './intrinsics.js';
-import library from '../library/index.js';
-import { takes } from '../analyze/effects.js';
+import library, { takes } from '../library/index.js';
 import { outcomes, watched } from '../analyze/tests.js';
 import { RegexCompiler, REGEX } from './regex.js';
 import fallback from './fallback.js';

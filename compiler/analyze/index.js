@@ -6,7 +6,7 @@ import * as V from './value.js';
 import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, NIL, ANY, OBJECT, PRIMITIVE, UNDEF, NULL, STRING, BOOLEAN, LENGTH, TIME, join, objOf, constAV, constOf, isBot, isPrivate, isSymbolName, symbolName } from './value.js';
 import { nativeCall, generalCall, SPREADS, PRINTS } from './natives.js';
 import { COLLECTIONS, covers, looks, instance, binds, binder } from './inline.js';
-import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, taken } from './effects.js';
+import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, given, taken } from './effects.js';
 import { gives, resultOf } from './returns.js';
 import { ANOTHER, ERRORS } from '../library/names.js';
 import { TYPES } from '../types.js';
@@ -2464,7 +2464,7 @@ export class Analysis {
   construct(c, i, f, args, lits, of = null) {
     let r = BOT;
     const natives = !of && !(f.f & O) && f.o.length > 1 && f.o.every(x => x.kind === 'native' && !x.some);
-    if (natives) for (const x of f.o) r = join(r, generalCall(this, c, i, x.native, UNDEF, args, true));
+    if (natives) for (const x of f.o) r = join(r, generalCall(this, c, i, x.native, UNDEF, taken(x.native, args), true));
       else if (f.f & O || f.o.filter(x => !isTyped(x)).length > 1) {
         const rest = f.o.filter(x => !isTyped(x));
         if (f.f & O || !rest.every(x => x.kind === 'func')) { this.escape(f); this.callUnknown(args); r = OBJECT; }
@@ -4466,6 +4466,10 @@ export class Analysis {
         r = join(r, (any || n.blind) && !isTyped(x) ? this.callKnown([ x ], thisv, own.args) : this.invoke(c, i, one, thisv, own.args, own.lits, UNDEF, null));
       } else if (x.some && x.native !== '*') r = join(r, generalCall(this, c, i, x.native, thisv, [ 0, 1, 2, 3 ].map(k => join(args[k] ?? UNDEF, UNDEF)), false));
         else if (SPREADS.has(x.native) || !any && !f.f && f.o.length === 1 && PRINTS.test(x.native)) for (const l of [ lead, args ]) r = join(r, (any ? generalCall : nativeCall)(this, c, i, x.native, thisv, l, false));
+        else if (x.kind === 'native' && given(x.native, lead, e)) {
+          this.throws('TypeError');
+          for (const l of given(x.native, lead, e)) r = join(r, generalCall(this, c, i, x.native, thisv, l, false));
+        }
         else if (x.bound && !x.leaked) r = join(r, this.callBound(x, lead, e));
         else if (known(x)) this.throws('TypeError');
         else r = join(r, this.callUnknown([ thisv, ...args, one ]));

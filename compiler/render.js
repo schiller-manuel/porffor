@@ -1543,6 +1543,8 @@ ${movesContext ? '' : `    PORF_SP(sp);
 ${st}jsval porf_call_dynamic_arr(jsval fn, jsval thisv, jsval newtv, jsval arr) {
   const u32 a = (u32)arr.val;
   const i32 argc = PORF_ARR_LEN(a);
+  // its length can be set to more than it has room for
+  if ((u32)argc > (u32)PORF_ARR_CAP(a)) porf_arr_grow(a, (u32)argc);
   jsbits* argv = (jsbits*)(MEM + PORF_ARR_ENT(a));
   for (i32 i = 0; i < argc; i++) if ((argv[i] & PORF_ROPE_BITS) == PORF_ROPE_BITS) (void)porf_arr_get(a, (u32)i);
   for (i32 i = 0; i < argc; i++) {

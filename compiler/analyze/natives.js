@@ -396,7 +396,7 @@ const holding = (a, c, i, name, t, args) => {
 // objects can get another prototype by setting __proto__, or from who has its setter
 const reparents = (a, name, args) => {
   const set = name === 'Reflect.set', k = set || /^\w+\.getOwnPropertyDescriptor$/.test(name) ? args[1] : name === 'Object.prototype.__lookupSetter__' ? args[0] : name === 'Object.getOwnPropertyDescriptors' ? V.STRING : null;
-  if (!k || !(k.f & ~V.SYM || k.o.length) || !V.canBe(V.keyFacts(k), '__proto__')) return;
+  if (!k || !args.length || !(k.f & ~V.SYM || k.o.length) || !V.canBe(V.keyFacts(k), '__proto__')) return;
   if (set) for (const x of (args[3] ?? args[0]).o) a.moved(x);
   if (set ? (args[3] ?? args[0]).f & O : k === args[0] || args[0].f & O || args[0].o.includes(a.ObjectPrototype)) a.write(a.strays, V.ANY);
 };
