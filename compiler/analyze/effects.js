@@ -398,6 +398,7 @@ export const OTHERS = {
   'Object.isFrozen': asks, 'Object.isSealed': asks, 'Object.isExtensible': asks, 'Object.is': asks, 'Array.isArray': asks, 'Object.prototype.isPrototypeOf': asks,
   'Function.prototype.Symbol.hasInstance': (a, c, i, t, args) => {
     if (t.f & O) a.unknown();
+    a.answers(t);
     for (const x of t.o ?? []) a.lookup(x, 'prototype', c, i);
     a.throws('TypeError');
     return asks(a, c, i, t, args);

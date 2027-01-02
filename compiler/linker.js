@@ -204,7 +204,8 @@ export class Linker {
     if (f) return f;
     if (!this.functions.has(name)) throw new Error(`the library has no ${name}`);
     const d = definition(name);
-    f = this.newFunc({ name, params: d.params.map(([ name, type ]) => ({ name, type })), retType: d.retType, internal: true, strict: true, constr: !!d.constr, async: !!d.async, hasAwait: !!d.async, jsLength: d.jsLength });
+    f = this.newFunc({ name, params: d.params.map(([ name, type ]) => ({ name, type })), retType: d.retType, internal: true, strict: true, constr: !!d.constr, async: !!d.async, hasAwait: !!d.async, jsLength: d.jsLength, bound: /^__Porffor_function_bound(Call|Construct)$/.test(name) });
+    if (f.bound) this.include('__Porffor_function_isBound');
     f.returnType = d.returnType;
     this.included.set(name, f);
     this.queue.push(f);

@@ -209,9 +209,11 @@ const read = (a, promised = false) => {
   const type = name === null ? null : name in INT_TYPES ? TYPES.number : TYPES[name.toLowerCase()] ?? null;
   return { ir: INT_TYPES[name] ?? null, types: type === null ? null : [ type ] };
 };
+// parameters that are no arguments: how many there are, the environment
+const HIDDEN = /^_(argc|env)$/;
 export const define = (name, node) => {
   const arrow = node.type === 'ArrowFunctionExpression', async = !!node.async, generator = !!node.generator;
-  const self = !arrow && node.params[0]?.name === 'this' ? node.params[0] : null, own = node.params.filter(p => p !== self && p.name !== '_argc');
+  const self = !arrow && node.params[0]?.name === 'this' ? node.params[0] : null, own = node.params.filter(p => p !== self && !HIDDEN.test(p.name));
   const d = { params: [], retType: C.jsval, self: self?.typeAnnotation ? read(self.typeAnnotation).types?.[0] ?? null : null };
   const gives = node.returnType ? read(node.returnType, async && !generator) : null;
   let constructs = !arrow && !async && !generator && !self;
@@ -236,7 +238,7 @@ export const define = (name, node) => {
     d.params.push([ (p.left ?? p).name, C[read(a).ir] ?? C.jsval ]);
     n++;
   }
-  if (node.params.some(p => p.name === '_argc')) d.params.push([ '#argc', C.i32 ]);
+  for (const p of node.params) if (HIDDEN.test(p.name)) d.params.push([ '#' + p.name.slice(1), C.i32 ]);
   d.jsLength = LIBRARY_LENGTHS[name] ?? length ?? n;
   if (constructs) d.constr = true;
   if (async) d.async = true;
@@ -279,7 +281,7 @@ export const open = (link, realm, analyse, emitter) => {
       const types = new Map();
       functionsIn(node, x => {
         if (x.params[0]?.name === 'this') types.set(x, declared(x.params.shift().typeAnnotation));
-        if (x.params[0]?.name === '_argc') x.params.shift();
+        if (HIDDEN.test(x.params[0]?.name)) x.params.shift();
       });
       const program = { type: 'Program', sourceType: 'module', body: [ { type: 'VariableDeclaration', kind: 'const', declarations: [ { type: 'VariableDeclarator', id: { type: 'Identifier', name }, init: node } ] } ] };
       const own = resolve(program, { module: true, outside: variable });

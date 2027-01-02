@@ -367,7 +367,18 @@ export const __Porffor_object_ordinaryHasInstance = (constr: any, obj: any): boo
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(constr) == Porffor.TYPES.proxy) callable = __Porffor_proxy_isCallable(constr);
   }
-  if (Porffor.fastOr(!callable, !Porffor.object.isObject(obj))) return false;
+  if (!callable) return false;
+
+  if (Porffor.comptime.flag`hasFunc.__Function_prototype_bind`) {
+    if (Porffor.type(constr) == Porffor.TYPES.function) {
+      const target: any = __Porffor_function_targetOf(constr);
+      if (target !== undefined) return __Porffor_object_instanceof(obj, target);
+    }
+  }
+  if (Porffor.comptime.flag`hasFunc.__Porffor_function_isBound`) {
+    if (Porffor.type(constr) == Porffor.TYPES.function) if (Porffor.fastAnd(__Porffor_function_isBound(constr), (__Porffor_funcLut_flags(constr) & 0b10) != 0)) return __Porffor_function_asks(constr, obj, null);
+  }
+  if (!Porffor.object.isObject(obj)) return false;
 
   const checkProto: any = constr.prototype;
   if (!Porffor.object.isObject(checkProto)) throw new TypeError('instanceof prototype is not an object');
@@ -907,12 +918,19 @@ export const __Object_defineProperties = <T>(target: T, props: any): T => {
   return target;
 };
 
+// prototypes it was called with and their root shapes, by address
+let createdFrom: i32 = 0;
+
 export const __Object_create = (proto: any, props: any): object => {
   if (!Porffor.object.isObjectOrNull(proto)) throw new TypeError('Prototype should be an object or null');
 
-  const out: object = {};
-  // the default otherwise, with the shapes of literals
-  if (proto !== __Object_prototype) Porffor.object.setPrototype(out, proto);
+  let out: object;
+  // the shapes of literals
+  if (proto === __Object_prototype) out = {};
+  else {
+    if (createdFrom == 0) createdFrom = Porffor.malloc(64);
+    out = __Porffor_object_newFrom(proto, 4, createdFrom + ((Porffor.IR.ptr(proto) >> 4) & 7) * 8);
+  }
 
   if (props !== undefined) __Object_defineProperties(out, props);
 

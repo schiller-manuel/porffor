@@ -818,8 +818,24 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
   return JV_UNDEFINED;
 }
 `;
-  const thunkName = (f, i) => dynRegThunk(f) ? `porf_thk_${i}` : f.indirect || needsCoro(f) || isSyncAsync(f) ? 'porf_thk_slow' : 'porf_thk_bad';
-  const thunkText = (f, i) => `${st}PORF_THK_ATTR PORF_CC jsval porf_thk_${i}(${dynThunkParams}) { (void)ra; (void)thisv; ${regsVoid} ${calling.has(f.index) ? 'PORF_STACK(); ' : ''}${dynInvokeCall(f, {
+  // what a function was bound from goes in front of its arguments, see __Porffor_function_boundCall
+  const boundThunk = i => `${st}PORF_THK_ATTR PORF_CC jsval porf_thk_slow(${dynThunkParams});
+${st}PORF_THK_ATTR PORF_CC jsval porf_thk_${i}(${dynThunkParams}) {
+  PORF_STACK();
+  const u32 held = *(u32*)(MEM + (u32)ra + 4);
+  const jsval* const x = (const jsval*)(MEM + held + 8);
+  const u32 n = *(u32*)(MEM + held + 4) - 2u;
+  const u64 argc = n + (ra >> 32);
+  if (argc > ${DYN_REGS}u || x[0].type != ${TYPES.function}) PORF_TAIL(porf_thk_${i}, porf_thk_slow(ra, thisv${dynRegs().map((_, j) => `, a${j}`).join('')}));
+  const u32 to = (u32)x[0].val;
+  const porf_thk_t f = porf_thk_of(*(u32*)(MEM + to));
+  switch (n) {
+${Array.from({ length: DYN_REGS + 1 }, (_, n) => `    ${n < DYN_REGS ? `case ${n}` : 'default'}: PORF_TAIL(porf_thk_${i}, f(${dynHead('to', 'argc', 'x[1]')}${dynRegs().map((_, j) => `, ${j < n ? `x[${j + 2}]` : `a${j - n}`}`).join('')}));\n`).join('')}  }
+}
+`;
+  const ownThunk = f => dynRegThunk(f) || f.internal && f.bound;
+  const thunkName = (f, i) => ownThunk(f) ? `porf_thk_${i}` : f.indirect || needsCoro(f) || isSyncAsync(f) ? 'porf_thk_slow' : 'porf_thk_bad';
+  const thunkText = (f, i) => !dynRegThunk(f) ? boundThunk(i) : `${st}PORF_THK_ATTR PORF_CC jsval porf_thk_${i}(${dynThunkParams}) { (void)ra; (void)thisv; ${regsVoid} ${calling.has(f.index) ? 'PORF_STACK(); ' : ''}${dynInvokeCall(f, {
     env: '(*(u32*)(MEM + (u32)ra + 4))',
     thisv: 'thisv',
     callee: `porf_box((f64)(u32)ra, ${TYPES.function})`,
@@ -1048,7 +1064,7 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
       if ((parts.size += text.length) >= SPLIT_BYTES) flush();
     };
     add(thunkBase());
-    for (let i = 0; i < linkFuncs.length; i++) if (dynRegThunk(linkFuncs[i])) add(thunkText(linkFuncs[i], i), linkFuncs[i]);
+    for (let i = 0; i < linkFuncs.length; i++) if (ownThunk(linkFuncs[i])) add(thunkText(linkFuncs[i], i), linkFuncs[i]);
     if (parts) flush();
   }
 
@@ -1250,7 +1266,7 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
     for (const g of variables) {
       const name = g.c;
       if (g.type === C.jsval) roots.push(name);
-      else if (g.type === C.ptr || (g.type === C.i32 && /(?:underlyingStore|underlyingBuckets|shapeTable|shapeHash|icMega|keyCacheHit|__Porffor_regex_cache)$/.test(g.name))) {
+      else if (g.type === C.ptr || (g.type === C.i32 && /(?:underlyingStore|underlyingBuckets|shapeTable|shapeHash|icMega|createdFrom|keyCacheHit|__Porffor_regex_cache)$/.test(g.name))) {
         if (g.name.endsWith('underlyingStore')) {
           const buckets = variableNamed(g.name.replace(/underlyingStore$/, 'underlyingBuckets'));
           const bucketsCap = variableNamed(g.name.replace(/underlyingStore$/, 'underlyingBucketsCap'));
@@ -1313,7 +1329,7 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
 
   {
     const thkOf = linkFuncs.map(thunkName);
-    if (!splitThunks) emit(thunkBase() + linkFuncs.map((f, i) => dynRegThunk(f) ? thunkText(f, i) : '').join(''));
+    if (!splitThunks) emit(thunkBase() + linkFuncs.map((f, i) => ownThunk(f) ? thunkText(f, i) : '').join(''));
     // offsets from the table itself need no dynamic relocations in pie
     emit(`#if PORF_THK_REL
 __asm__(".pushsection .rodata.porf_thk_rel,\\"a\\"\\n.p2align 2\\n.globl " PORF_ASYM(porf_thk_rel) "\\n.hidden " PORF_ASYM(porf_thk_rel) "\\n" PORF_ASYM(porf_thk_rel) ":\\n"

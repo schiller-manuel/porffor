@@ -488,7 +488,7 @@ export class Emitter {
   }
   library(c, { params, ret, type }, f) {
     let n = 0;
-    const list = params.map(([ name, type ]) => ({ name, type, kind: name === '#this' ? 'this' : name === '#newtarget' ? 'newt' : name === '#argc' ? 'argc' : 'arg', n: /^#(this|newtarget|argc)$/.test(name) ? -1 : n++, code: name[0] === '#' ? 't' + name.slice(1) : 'v_' + name }));
+    const list = params.map(([ name, type ]) => ({ name, type, kind: name === '#this' ? 'this' : name === '#newtarget' ? 'newt' : /^#(argc|env)$/.test(name) ? 'argc' : 'arg', n: /^#(this|newtarget|argc|env)$/.test(name) ? -1 : n++, code: name[0] === '#' ? 't' + name.slice(1) : 'v_' + name }));
     c.sig = { library: true, generic: true, params: list, ret, type, f };
     this.signed(c);
     const b = new Body(this, c, c, null);
@@ -2551,6 +2551,7 @@ export class Body {
       case 'param': return this.assign(i, i.x < this.c.args.length ? this.param('arg', this.c.args[+i.x], +i.x) : em.constV(undefined));
       case 'this': return this.assign(i, this.thisValue());
       case 'self': return this.assign(i, this.param('self', this.c.self));
+      case 'asks': return this.assign(i, { av: this.av(i), rep: 'b', code: `(${this.as(i.a[0], 'box')} == NULL_B)` });
       case 'newtarget': return this.assign(i, this.c.sig.params.some(p => p.kind === 'newt') ? this.param('newt', this.c.newt) : em.constV(undefined));
       case 'arguments': if (this.c.all) this.assign(i, this.listGiven('all', this.av(i))); return;
       case 'tdz': {

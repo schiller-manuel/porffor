@@ -417,12 +417,13 @@ export const takes = fn => fn.usesArguments || fn.rest !== null ? Infinity : fn.
 natives['Function.prototype.bind'] = (it, t, [ self, ...given ]) => {
   if (!(t instanceof HObj) || t.kind !== 'function') it.throwError('TypeError', 'Bind must be called on a function');
   const { fn, native } = t;
-  if (t.props.has('name') || t.props.has('length') || native && !(native in TAKES)) throw new Stop('bind');
+  if (t.props.has('name') || t.props.has('length') || native && !(native in TAKES) || fn && !fn.constructs && (fn.generator || t.props.has('prototype'))) throw new Stop('bind');
   let f;
   if (native === 'Function.prototype.call' && !given.length && self instanceof HObj && self.kind === 'function') f = caller(self.fn ? takes(self.fn) : TAKES[self.native]?.n ?? Infinity);
     else f = binder(fn ?? { usesArguments: TAKES[native].n === Infinity, rest: null, node: { params: { length: TAKES[native].n } }, constructs: false, jsName: it.get(t, 'name'), length: TAKES[native].length }, given.length, fn?.unit);
   const r = it.call(it.closure(f.node, null), t, [ self, ...given ]);
   r.props.delete('prototype');
+  r.target = t;
   return r;
 };
 natives['Function.prototype'] = () => undefined;

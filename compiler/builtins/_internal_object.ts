@@ -189,8 +189,8 @@ export const __Porffor_object_shapeHashSlot = (shape: i32, hash: i32, flags: i32
 
 // at: a site's cache, the last prototype and its root shape
 export const __Porffor_object_newFrom = (proto: any, capacity: i32, at: i32): object => {
-  if (Porffor.type(proto) == Porffor.TYPES.object) if (Porffor.fastAnd(Porffor.IR.ptr(proto) != 0, Porffor.IR.loadI32(at, 0) == Porffor.IR.ptr(proto))) {
-    const shape: i32 = Porffor.IR.loadI32(at, 4);
+  const shape: i32 = Porffor.IR.loadI32(at, 4);
+  if (Porffor.type(proto) == Porffor.TYPES.object) if (Porffor.fastAnd(shape != 0, Porffor.IR.loadI32(at, 0) == Porffor.IR.ptr(proto))) {
     const room: i32 = Porffor.IR.loadU8(shapeTable + shape * 24, 23);
     const obj: object = __Porffor_object_new(room > capacity ? room : capacity);
     Porffor.IR.storeU16(obj, 6, shape);
@@ -1066,15 +1066,6 @@ export const __Porffor_object_regexLiStore = (_obj: any, value: any): boolean =>
   return true;
 };
 
-// bound functions have no prototype property
-let underlyingBound: i32 = 0;
-export const __Porffor_object_underlyingOfBound = (bound: any): any => {
-  underlyingBound = 1;
-  const out: any = __Porffor_object_underlying(bound);
-  underlyingBound = 0;
-  return out;
-};
-
 let arrayRoot: i32 = 0;
 export const __Porffor_object_underlyingOfArray = (arr: any): any => {
   const underlying: object = __Porffor_object_new(4);
@@ -1101,14 +1092,20 @@ export const __Porffor_object_underlyingOfArray = (arr: any): any => {
 export const __Porffor_object_underlyingOfFunction = (func: any, underlying: any): any => {
   Porffor.IR.storeI32(func, 8, Porffor.IR.ptr(underlying));
   Porffor.IR.gcBarrier(func, Porffor.TYPES.function);
+  if (Porffor.comptime.flag`hasFunc.__Function_prototype_bind`) {
+    if (__Porffor_function_targetOf(func) !== undefined) {
+      __Porffor_function_boundNames(func, underlying);
+      return underlying;
+    }
+  }
   __Porffor_object_fastAdd(underlying, 'length', __Porffor_funcLut_length(func), 0b0010);
   __Porffor_object_fastAdd(underlying, 'name', __Porffor_funcLut_name(func), 0b0010);
-
+  // these have no prototype property
   if (Porffor.comptime.flag`hasFunc.__Porffor_function_isBound`) {
-    if (__Porffor_function_isBound(func)) underlyingBound = 1;
+    if (__Porffor_function_isBound(func)) return underlying;
   }
-  if (underlyingBound != 0) underlyingBound = 0;
-    else if (ecma262.IsConstructor(func)) { // constructor
+
+  if (ecma262.IsConstructor(func)) { // constructor
     const proto: object = __Porffor_object_new(1);
     __Porffor_object_fastAdd(underlying, 'prototype', proto, (__Porffor_funcLut_flags(func) & 0b10000) != 0 ? 0 : 0b1000);
     __Porffor_object_fastAdd(proto, 'constructor', func, 0b1010);
@@ -1432,6 +1429,10 @@ export const __Porffor_object_instanceProtoLearn = (constr: any): void => {
   const at: i32 = __Porffor_object_find(obj, 'prototype', __Porffor_object_hash('prototype'));
   if (at == 0) return;
   if ((__Porffor_object_slotFlags(obj, at - 1) & 0b0001) != 0) return;
+  // these ask what they were bound from
+  if (Porffor.comptime.flag`hasFunc.__Porffor_function_isBound`) {
+    if (__Porffor_function_isBound(constr)) return;
+  }
 
   if (Porffor.comptime.flag`hasFunc.__Porffor_object_hasInstanceUsed`) {
     const key: any = Symbol.hasInstance;

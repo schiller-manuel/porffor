@@ -167,12 +167,14 @@ export const covers = (a, name, thisv, args) => {
 export const looks = (a, key, args) => CALLING.has(key) && LOOKS.test(key) && a.above.length === 0 && given(a, key, args);
 
 // what x.bind(this, …) gives can be written out, not for a function bound again and again
-export const binds = (a, x) => x.kind === 'func' && !(x.fn.bound > 2) && !x.fn.titled && !x.anyName && (!x.leaked || isBot(a.read(a.fnNames))) && [ 'name', 'length' ].every(k => { const f = a.field(x, k); a.read(f); return !f.exists; });
+// others than constructors don't say whether something is an instance, only generators have any
+export const binds = (a, x) => x.kind === 'func' && !(x.fn.bound > 2) && !x.fn.titled && !x.anyName && (!x.leaked || isBot(a.read(a.fnNames))) && (!x.fn.generator || isBot(a.read(a.instances))) &&
+  (x.fn.constructs ? [ 'name', 'length' ] : [ 'name', 'length', 'prototype' ]).every(k => { const f = a.field(x, k); a.read(f); return !f.exists; });
 export const binder = (fn, n, unit) => {
-  const own = fn.usesArguments || fn.rest !== null ? [ '...y' ] : list(Math.max(fn.node.params.length - n, 0), 'y');
+  const own = fn.usesArguments || fn.rest !== null ? [ '...y' ] : list(Math.max(fn.node.params.length - n, +fn.constructs), 'y');
   const given = list(n, 'x'), all = [ ...given, ...own ].join(', '), call = `Porffor.callThis(${[ 'f', 't', ...given, ...own ].join(', ')})`;
   const ast = parse(`(function bind(${[ 't', ...given ].join(', ')}) { const f = this; return ${!fn.constructs ? `(${own.join(', ')}) => ${call}` :
-    `function b(${own.join(', ')}) { return new.target === undefined ? ${call} : new.target === b ? new f(${all}) : Reflect.construct(f, [ ${all} ], new.target); }`}; });`);
+    `function b(${own.join(', ')}) { return new.target === undefined ? ${call} : Porffor.asks(new.target) ? ${own[0] === '...y' ? 'y[0]' : 'y0'} instanceof f ? b : undefined : new.target === b ? new f(${all}) : Reflect.construct(f, [ ${all} ], new.target); }`}; });`);
   resolve(ast, { module: true });
   const f = ast.body[0].expression._f, b = f.node.body.body[1].argument._f;
   f.unit = unit;

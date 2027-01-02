@@ -226,7 +226,7 @@ export default (fn, body, rootScope) => {
       if (node._arguments) return passed;
       if (node._b) return readVar(node._b, node._early);
       if (node.name === 'undefined') return undef();
-      if (lib && node.name === '_argc') { const i = emit('intrinsic', [], { path: 'argc' }); i.t = I32; return i; }
+      if (lib && /^_(argc|env)$/.test(node.name)) { const i = emit('intrinsic', [], { path: node.name.slice(1) }); i.t = I32; return i; }
       return emit('global', [], node.name);
     };
     return node._with ? inWith(node, o => emit('getprop', [ o ], node.name), plain) : plain();
@@ -571,6 +571,7 @@ export default (fn, body, rootScope) => {
     }
     if (c.type !== 'MemberExpression' && !isBuiltin(path)) return null;
     if (path === 'callThis' || path === 'invoke') return emit('call', exprs(args), { node });
+    if (path === 'asks') return emit('asks', exprs(args));
     if (path === 'get') return emit('intrinsic', [ expr(args[0]) ], { path, key: args[1].value });
     if (path === 'isPrototype') return emit('intrinsic', [ expr(args[0]) ], { path, name: args[1].value });
     if (path === 'hasLength' || path === 'object.maybeUnderlying') return emit('intrinsic', [ expr(args[0]) ], { path });

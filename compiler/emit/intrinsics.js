@@ -153,7 +153,7 @@ export default Body => {
       case 'hasLength': return give(BOOLEAN, 'b', `((porf_unpack(${this.em.conv(v[0], 'box')}).type & ${TYPE_FLAGS.length}) != 0)`);
       case 'throw': return this.line(this.throwText(i.x.kind, i.x.text));
       case 'char': return give(UINT32, 'i64', `(i64)porf_char_str(${this.integer(v[0])})`, true);
-      case 'argc': return give(INT32, 'i32', 'targc');
+      case 'argc': case 'env': return give(INT32, 'i32', 't' + path);
       case 'type': {
         const x = v[0], t = x.t;
         if (t && !t.text) return give(INT32, 'i32', String(t.type));

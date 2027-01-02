@@ -472,6 +472,7 @@ export class Analysis {
     this.renames = false; // functions are stored under names only known at runtime
     this.reached = false; // see checkTouched
     this.walkers = new Set(); // instructions that count on untouched
+    this.instances = new Slot('instances'); // unknown functions are asked for theirs
     this.fnNames = new Slot('fn[name]'); // some function nothing is known of got another name or length
     this.methodUsers = new Map();
     for (const keys of it.touched.values()) for (const k of keys) this.defined.add(k);
@@ -1259,7 +1260,12 @@ export class Analysis {
   spreads(v) { return v.o.some(x => { const r = this.lookup(x, this.SPREADABLE); return (r.f & ~U) !== 0 || r.o.length > 0; }); }
   // whether a method says what is an instance
   // whether instanceof calls something: a method that says what is an instance, or a getter for the prototype
-  decides(f) { return f.o.some(x => this.has(x, this.HAS_INSTANCE) || this.gets(x, 'prototype')); }
+  // functions made by bind answer for what they were bound from
+  answers(f) {
+    if (f.f & O) this.write(this.instances, BOOLEAN);
+    for (const x of f.o) if (x.bound || x.fn?.bound) { this.write(this.instances, BOOLEAN); this.loosen(x); }
+  }
+  decides(f) { return f.o.some(x => x.bound || x.fn?.bound || this.has(x, this.HAS_INSTANCE) || this.gets(x, 'prototype')); }
   gets(x, key) { const f = this.field(x, key); this.read(f); return !!f.accessor; }
   // used with an unknown key, or gone through
   anyKey(x) {
@@ -1895,6 +1901,8 @@ export class Analysis {
       case 'this': return this.read(c.thisv);
       case 'self': return this.read(c.self);
       case 'newtarget': return this.read(c.newt);
+      // null is given to functions made by bind to learn whether the first argument is an instance
+      case 'asks': return isBot(val(0)) ? BOT : !(val(0).f & N) || isBot(this.read(this.instances)) ? V.FALSE : BOOLEAN;
       case 'arguments': {
         if (c.argc !== null) return V.ARGUMENTS;
         const cls = this.arrayAt(c.fn.node, 'arguments');
@@ -2011,6 +2019,7 @@ export class Analysis {
       case 'instanceof': {
         const v = val(0), f = val(1);
         if (isBot(v) || isBot(f)) return BOT;
+        this.answers(f);
         if (this.decides(f) || f.f & O && this.customizes(f, 'hasInstance')) {
           this.sees();
           for (const x of [ ...v.o, ...f.o ]) if (!x.realm) this.expose(x);
@@ -2490,7 +2499,7 @@ export class Analysis {
   }
   // null when unknown, SOME when another of the class can be one
   isInstance(o, f) {
-    if (f.f & O || o.gives || o.leaked && o.kind === 'object' || o.type === TYPES.proxy || f.o.some(x => this.has(x, this.HAS_INSTANCE))) return null;
+    if (f.f & O || o.gives || o.leaked && o.kind === 'object' || o.type === TYPES.proxy || f.o.some(x => x.bound || x.fn?.bound || this.has(x, this.HAS_INSTANCE))) return null;
     let any;
     for (const x of f.o) {
       if (x.kind !== 'func' && x.kind !== 'native') return null;
