@@ -681,7 +681,7 @@ export default B => {
       case 'delglobal': return this.give(i, { type: 'UnaryExpression', operator: 'delete', prefix: true, argument: memberAt(ident('globalThis'), literal(i.x.key)) });
       case 'superget': {
         const home = v(0), self = v(1), k = constOf(v(2).av);
-        if (skip && k && !(this.av(i).f & O)) return;
+        if (skip && k && !(this.av(i).f & O) && !home.av.o.some(x => x.protoSlot ? x.protoSlot.av.f & NIL : !x.proto)) return;
         const from = proto => {
           const p = k ? proto : any(this.temp('u64', em.conv(proto, 'box'))), key = k ? v(2) : any(this.temp('u64', em.conv(this.builtin('__ecma262_ToPropertyKey', [ v(2) ]), 'box')));
           done(this.builtin('__Porffor_object_getWithReceiver', [ p, key, self ], this.full(i)));
@@ -694,7 +694,15 @@ export default B => {
           q => from(q))), h => from(this.builtin('__Object_getPrototypeOf', [ h ])));
       }
       case 'superset': {
-        const p = any(this.temp('u64', em.conv(this.builtin('__Object_getPrototypeOf', [ v(0) ]), 'box'))), key = constOf(v(2).av) ? v(2) : any(this.temp('u64', em.conv(this.builtin('__ecma262_ToPropertyKey', [ v(2) ]), 'box')));
+        const how = this.c.nodes[i.id]?.sets, name = String(constOf(v(2).av)?.v);
+        if (how === 'own') return this.setprop(i, name, v(3), v(1));
+        if (how) return this.dispatch(v(0).av.o, v(0).code, c => this.parent(c, v(0).code), p => this.dispatch(p.av.o, p.code, c => {
+          const f = this.accessor(c, name);
+          return { text: `set${f.id} ${c.id}`, v: this.live(c, f.setter, p.code) };
+        }, f => this.callSetter(i, name, f, v(1), v(3))));
+        const p = any(this.temp('u64', em.conv(this.builtin('__Object_getPrototypeOf', [ v(0) ]), 'box')));
+        this.line(`if (UNLIKELY(${p.code} == NULL_B)) ${this.throwText('TypeError', 'Cannot set property of null')}`);
+        const key = constOf(v(2).av) ? v(2) : any(this.temp('u64', em.conv(this.builtin('__ecma262_ToPropertyKey', [ v(2) ]), 'box')));
         const ok = this.builtin('__Porffor_object_setWithReceiver', [ p, key, v(3), v(1) ], BOOLEAN);
         if (!this.f.strict) return this.line(`(void)${em.conv(ok, 'b')};`);
         return this.line(`if (!${em.conv(ok, 'b')}) ${this.throwText('TypeError', 'Cannot assign to read only property')}`);
@@ -711,7 +719,7 @@ export default B => {
       }
       case 'ctorret': {
         const r = v(0), self = v(1);
-        const missing = `Must call super constructor before accessing 'this' or returning from derived constructor`;
+        const missing = `Must call super constructor in derived class before accessing 'this' or returning from derived constructor`;
         const own = () => {
           if (self.av.f & TDZ) this.line(`if (UNLIKELY(${em.conv(self, 'box')} == TDZ_B)) ${this.throwText('ReferenceError', missing)}`);
           if (!skip && !(self.av.f === TDZ && !self.av.o.length)) done({ ...self, av: withFlags(self.av, ~TDZ) });

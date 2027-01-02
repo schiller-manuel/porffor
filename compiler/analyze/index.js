@@ -1747,7 +1747,7 @@ export class Analysis {
       if (p.f || p.o.length !== 1) this.expose(c); else c.proto = p.o[0];
     }
     for (const c of new Set(this.clones.values())) {
-      for (const i of c.suspects ??= (c.ssa.checked ??= c.ssa.instrs.filter(i => CHECKED.has(i.op) || i.op === 'rt' && i.x.name === 'superget' || goesOver(i))).filter(i => {
+      for (const i of c.suspects ??= (c.ssa.checked ??= c.ssa.instrs.filter(i => CHECKED.has(i.op) || i.op === 'rt' && /^super[gs]et$/.test(i.x.name) || goesOver(i))).filter(i => {
         if (!c.reach[i.b.id]) return false;
         const v = i.a.length ? c.vals[(goesOver(i) ?? i.a[0]).id] : null;
         if (i.op === 'in') return !v.sym && !constOf(v) && c.vals[i.a[1].id].o.some(isTyped);
@@ -1775,10 +1775,11 @@ export class Analysis {
           case 'getprop': for (const x of v.o) reach(x, i.x); break;
           case 'callm': for (const x of v.o) reach(x, i.x.key); break;
           case 'rt': {
-            const k = constOf(c.vals[i.a[2].id]);
+            const k = constOf(c.vals[i.a[2].id]), sets = i.x.name === 'superset';
+            if (sets && n.sets !== 'call') break;
             for (const x of v.o) if (isTyped(x) && x.proto) {
               if (!x.proto.single && !this.link(x, x.proto)) this.expose(x);
-              if (k) reach(x.proto, String(k.v));
+              if (sets) this.settable(x.proto, String(k.v)); else if (k) reach(x.proto, String(k.v));
             }
             break;
           }
@@ -3010,6 +3011,35 @@ export class Analysis {
     const s = this.read(f.setter);
     if (isBot(s)) this.throws('TypeError'); else if (x.loose && known(x)) this.callBack(s, objOf(x, x.single), [ v ]); else this.invoke(c, i, s, objOf(x, x.single), [ v ]);
   }
+  // the accessor a write to p always ends at, null when none is above it, undefined when that isn't known
+  accessorOn(p, key) {
+    for (let own = false; p; p = p.proto) {
+      if (p.protoSlot || p.moved || p.anyAccess || !p.realm && !isTyped(p) || p.kind === 'func' && /^(name|length|prototype)$/.test(key)) return;
+      const f = this.field(p, key);
+      this.read(f);
+      if (f.accessor) return own || f.absent || p.realm ? undefined : f;
+      if (f.ro) return;
+      if (f.exists) { if (!f.absent) break; own = true; }
+    }
+    return null;
+  }
+  // what super.key = v does: 'call' a setter or define an 'own' property of this. null when it takes general code
+  superSets(home, self, k) {
+    const s = constOf(k), key = s && String(s.v);
+    if (!s || home.f || self.f || /^(\d|(__proto__|length)$)/.test(key) || ![ ...home.o, ...self.o ].every(isTyped)) return null;
+    let how = null;
+    for (const h of home.o) {
+      const list = this.protosOf(h);
+      if (!list?.length) return null;
+      for (const p of list) {
+        const f = this.accessorOn(p, key), does = f === undefined ? null : f ? 'call' : 'own';
+        if (!does || how && how !== does) return null;
+        how = does;
+      }
+    }
+    // it doesn't ask what is in between
+    return how === 'own' && !self.o.every(x => this.accessorOn(x, key) === null) ? null : how;
+  }
   // sets: the ones a write to x can reach. true when it always is one of them, null when unknown
   settersFor(x, key, sets, seen = new Set(), o = x) {
     // a class can stand for several objects of one chain
@@ -3848,7 +3878,16 @@ export class Analysis {
         }
         return r;
       }
-      case 'superset': for (const x of v) this.escape(x); this.unknown(); return;
+      case 'superset': {
+        const [ home, self, k, x ] = v, n = this.node(c, i);
+        if (isBot(self) || isBot(x)) return;
+        const how = this.frozen ? n.sets : n.sets = this.superSets(home, self, k);
+        if (!how) { for (const x of v) this.escape(x); this.unknown(); return; }
+        const key = String(constOf(k).v);
+        if (how === 'own') return this.setProp(c, i, self, key, x);
+        for (const h of home.o) for (const p of this.protosOf(h)) for (const o of self.o) this.callSetter(c, i, this.accessorOn(p, key), o, x);
+        return;
+      }
       case 'protoget': {
         let r = v[0].f ? OBJECT : BOT;
         for (const x of v[0].o) { this.asking(x); r = join(r, this.mayMove(x) ? OBJECT : x.protoSlot ? this.read(x.protoSlot) : x.proto ? objOf(x.proto, x.proto.single) : NULL); }
