@@ -79,8 +79,15 @@ export const __Porffor_object_size = (obj: any): i32 => {
 // shifts only use the low 5 bits
 export const __Porffor_object_entriesCapacity = (entries: i32): i32 => 1 << Porffor.IR.loadU8(entries, 19);
 
-export const __Porffor_object_new = (capacity: i32 = 4): object => {
-  if (capacity > 8) capacity = ((capacity + 7) >> 3) << 3;
+export const __Porffor_object_new = (capacity: i32): object => {
+  if (capacity < 8) {
+    // an odd number fills its block
+    capacity |= 1;
+    let small: i32 = 0;
+    Porffor.c`${small} = (i32)porf_obj_small((u32)${capacity} << 16, ((u32)${capacity} + 3) << 3);`;
+    return Porffor.as(small, Porffor.TYPES.object);
+  }
+  capacity = ((capacity + 7) >> 3) << 3;
   const obj: object = Porffor.malloc(16 + __Porffor_object_valuesBytes(capacity));
   Porffor.IR.storeU16(obj, 0, 0);
   Porffor.IR.storeU16(obj, 2, capacity);

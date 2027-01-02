@@ -4,7 +4,7 @@ import { nameOf } from './value.js';
 import { tests } from './tests.js';
 import { makesFunctions, isIntrinsic, isRaw, TRANSPARENT } from '../syntax/scope.js';
 // run nothing of the program
-const QUIET = new Set([ 'const', 'object', 'array', 'closure', 'env', 'param', 'this', 'phi', 'refine', 'typeof', 'getvar', 'setvar', 'getmem', 'setmem' ]);
+const QUIET = new Set([ 'const', 'object', 'array', 'closure', 'env', 'param', 'this', 'phi', 'refine', 'typeof', 'getvar', 'setvar', 'getmem', 'setmem', 'makeenv' ]);
 // statements with a value even when nothing in them has one
 const VALUED = new Set([ 'IfStatement', 'WhileStatement', 'DoWhileStatement', 'ForStatement', 'ForInStatement', 'ForOfStatement', 'SwitchStatement', 'TryStatement', 'WithStatement' ]);
 import { TYPES, TYPE_NAMES, TYPE_FLAGS } from '../types.js';
@@ -14,7 +14,10 @@ import { declared, narrowed, common, onInts, isInt, COMPARES, I32, kind, valueOf
 // in lexical variables before their declaration
 export const TDZ = Symbol('tdz');
 
-const NONE = [], BUILT = { type: 'BlockStatement', body: [] };
+// scopes that are often left without having made a function
+const LAZY = new Set([ 'FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression', 'BlockStatement', 'ForStatement', 'ForInStatement', 'ForOfStatement', 'CatchClause' ]);
+
+const NONE = [], NO_ENVS = new Set(), BUILT = { type: 'BlockStatement', body: [] };
 export class Instr {
   constructor(op, a, x, b) {
     this.id = 0;
@@ -155,11 +158,23 @@ export default (fn, body, rootScope) => {
   const env = () => envs.length ? read(envs.at(-1)) : read('env');
   const enterScope = scope => {
     if (top(scope) || scope.env.length === 0) return false;
-    const e = emit('newenv', [ env() ], scope);
+    scope.lazy = !lib && LAZY.has(scope.node.type) && scope.makes * scope.env.length <= 64 && scope.env.every(steady);
+    const e = emit('newenv', [ scope.lazy ? env() : closed() ], scope);
     envs.push(scope);
     write(scope, e);
+    if (scope.lazy) {
+      if (!unset) entry.ins.unshift(unset = new Instr('const', NONE, undefined, entry));
+      for (const b of scope.env) write(b, unset);
+    }
     return true;
   };
+  // a lazy environment is nothing until a function is made, then it gets what its variables have by then
+  let unset = null;
+  const closed = () => {
+    envs.forEach((s, n) => { if (s.lazy && read(s).op !== 'makeenv') write(s, emit('makeenv', [ read(s), n ? read(envs[n - 1]) : read('env'), ...s.env.map(b => read(b)) ], s)); });
+    return env();
+  };
+  const envOf = b => { if (b.scope.lazy && b.scope.func === fn) return read(b.scope); const s = envs.findLast(s => !s.lazy); return s ? read(s) : read('env'); };
   const tdz = scope => { for (const b of scope.bindings) if (b.early) writeBinding(b, constant(TDZ)); };
   const leaveScope = entered => { if (entered) envs.pop(); };
 
@@ -180,12 +195,12 @@ export default (fn, body, rootScope) => {
     }
     return null;
   };
-  const readBinding = b => lib && top(b.scope) ? shared(b) : inEnv(b) ? steady(b) ? read(b) : !lib && given(b) || typed(emit('getvar', [ env() ], b), b) : read(b);
+  const readBinding = b => lib && top(b.scope) ? shared(b) : inEnv(b) ? steady(b) ? read(b) : !lib && given(b) || typed(emit('getvar', [ envOf(b) ], b), b) : read(b);
   const typed = (i, b) => { if (lib && b.type) i.t = declared(b.type); return i; };
   const writeBinding = (b, v) => {
     if (lib && b.type) v = cast(v, declared(b.type));
     if (lib && top(b.scope)) { emit('libset', [ v ], b.name); return; }
-    if (inEnv(b)) { emit('setvar', [ env(), v ], b); if (steady(b)) write(b, v); return; }
+    if (inEnv(b)) { emit('setvar', [ envOf(b), v ], b); if (steady(b)) write(b, v); return; }
     write(b, v);
     if (!b.inTry) return;
     // handlers find what it was given last in memory
@@ -297,7 +312,7 @@ export default (fn, body, rootScope) => {
   const accessorName = (kind, name) => kind === 'get' || kind === 'set' ? `${kind} ${nameOf(name)}` : nameOf(name);
   const func = (node, name) => {
     if (name && !node.id) node._f.name ||= name;
-    return emit('closure', [ env() ], node._f);
+    return emit('closure', [ closed() ], node._f);
   };
   const FNS = new Set([ 'FunctionExpression', 'ArrowFunctionExpression', 'ClassExpression' ]);
   const titled = (v, fn, k, kind) => {
@@ -478,7 +493,7 @@ export default (fn, body, rootScope) => {
     const entered = enterScope(s);
     tdz(s);
     const sup = node.superClass ? expr(node.superClass) : null;
-    let self = emit('class', sup ? [ emit('closure', [ env() ], node._ctor._f), sup ] : [ emit('closure', [ env() ], node._ctor._f) ], node);
+    let self = emit('class', [ emit('closure', [ closed() ], node._ctor._f), ...sup ? [ sup ] : NONE ], node);
     if (title) self = titled(self, node._ctor._f, title);
     const proto = emit('protoof', [ self ]);
     writeBinding(node._self, self);
@@ -1367,6 +1382,8 @@ export default (fn, body, rootScope) => {
         return;
       }
       case 'TryStatement': {
+        // its handler has to find what was made in it
+        if (envs.some(s => s.lazy) && makesFunctions(node.finalizer ? node : node.block)) closed();
         const end = block();
         // protect: { finalizer } or the handler alone
         const guard = (body, finalizer, handler) => {
@@ -1481,7 +1498,7 @@ export default (fn, body, rootScope) => {
   }
   if (!cur.last() || !isTerm(cur.last().op)) ret(undef());
 
-  const ssa = finish(blocks, guards, read);
+  const ssa = finish(blocks, guards, read, unset);
   // inline c looks at what its variables are given
   if (!lib && !ssa.ops.has('rawc')) {
     tests(fn);
@@ -1527,7 +1544,7 @@ const keepStores = (order, guards, read) => {
 };
 
 // drops unreachable blocks and redundant phis, numbers the rest
-const finish = (blocks, guards, read) => {
+const finish = (blocks, guards, read, unset) => {
   let seen, order;
   const visit = succs => {
     seen = new Set([ blocks[0] ]); order = [];
@@ -1605,22 +1622,38 @@ const finish = (blocks, guards, read) => {
     }
     return null;
   };
-  while (queue.length) {
-    const phi = queue.pop();
-    if (replaced.has(phi)) continue;
-    let same = null, trivial = true;
-    for (let i = 0; i < phi.a.length; i++) {
-      const v = phi.a[i] = get(phi.a[i]);
-      if (v === phi || v === same) continue;
-      if (same) { trivial = false; } else same = v;
+  const simplify = () => {
+    while (queue.length) {
+      const phi = queue.pop();
+      if (replaced.has(phi)) continue;
+      let same = null, trivial = true;
+      for (let i = 0; i < phi.a.length; i++) {
+        const v = phi.a[i] = get(phi.a[i]);
+        if (v === phi || v === same) continue;
+        if (same) { trivial = false; } else same = v;
+      }
+      if (!trivial) same = merged(phi);
+      if (!same) continue;
+      replaced.set(phi, same);
+      const l = users.get(phi);
+      if (!l) continue;
+      queue.push(...l);
+      if (same.op === 'phi') { const m = users.get(same); if (m) m.push(...l); else users.set(same, l); }
     }
-    if (!trivial) same = merged(phi);
-    if (!same) continue;
-    replaced.set(phi, same);
-    const l = users.get(phi);
-    if (!l) continue;
-    queue.push(...l);
-    if (same.op === 'phi') { const m = users.get(same); if (m) m.push(...l); else users.set(same, l); }
+  };
+  simplify();
+  // lazy environments: which are surely nothing yet, and which can be. What goes into nothing is known without it
+  let none = NO_ENVS, maybe = NO_ENVS;
+  if (unset) {
+    const phis = order.flatMap(b => b.phis.filter(p => p.x.lazy && !replaced.has(p))), makes = order.flatMap(b => b.ins.filter(i => i.op === 'makeenv')), made = new Set([ ...makes, ...phis ]);
+    none = new Set(phis);
+    for (const b of order) for (const i of b.ins) if ((i.op === 'newenv' || i.op === 'copyenv') && i.x.lazy) none.add(i);
+    for (const set of [ none, made ]) for (let n = -1; n !== set.size;) { n = set.size; for (const p of phis) if (!p.a.every(x => set.has(get(x)))) set.delete(p); }
+    for (const i of makes) if (made.has(get(i.a[0]))) replaced.set(i, get(i.a[0]));
+    queue.push(...phis);
+    simplify();
+    maybe = new Set(phis.filter(p => !none.has(p) && !made.has(p)));
+    for (const b of order) b.ins = b.ins.filter(i => i.op === 'setvar' ? !none.has(get(i.a[0])) : !replaced.has(i));
   }
   let id = 0, edges = 0;
   const instrs = [], ops = new Set();
@@ -1643,7 +1676,7 @@ const finish = (blocks, guards, read) => {
     const { a } = x;
     for (let n = 0; n < a.length; n++) if (n === 0 || a.indexOf(a[n]) === n) { const y = a[n]; if (y.uses === NONE) y.uses = [ x ]; else y.uses.push(x); }
   }
-  return { blocks: order, instrs, ops, edges, makes: undefined, scopes: undefined, looped: undefined, checked: undefined, sees: undefined, calls: undefined, tries: undefined, own: undefined, unsets: undefined };
+  return { blocks: order, instrs, ops, edges, none, maybe, unset, makes: undefined, scopes: undefined, looped: undefined, checked: undefined, sees: undefined, calls: undefined, tries: undefined, own: undefined, unsets: undefined };
 };
 
 // enclosing try blocks per instruction, outermost first

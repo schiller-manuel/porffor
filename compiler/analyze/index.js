@@ -314,7 +314,7 @@ const callsOf = ssa => {
   if (ssa.instrs.length <= SMALL_CALLER) for (const i of ssa.instrs) if (i.op === 'param') {
     let x = [ i ], found = false;
     for (let k = 0; k < x.length && k < 8 && !found; k++) for (const u of x[k].uses) {
-      if (u.op === 'call' && u.a[0] === x[k] || u.op === 'setvar') found = true; else if (u.op === 'refine') x.push(u);
+      if (u.op === 'call' && u.a[0] === x[k] || u.op === 'setvar' || u.op === 'makeenv') found = true; else if (u.op === 'refine') x.push(u);
     }
     if (found && !out.includes(+i.x)) out.push(+i.x);
   }
@@ -1202,7 +1202,10 @@ export class Analysis {
         case 'phi': case 'refine': case 'tdz': return this.changes(c, u, seen);
         case 'bin': case 'un': case 'br': case 'typeof': case 'instanceof': case 'in': case 'getelem': return false;
         case 'getprop': return u.x === 'prototype' && this.changes(c, u, seen);
-        case 'setvar': case 'setmem': return [ ...new Set(this.clones.values()) ].some(d => d.ssa.instrs.some(x => (x.op === 'getvar' || x.op === 'getmem') && x.x === u.x && d.reach[x.b.id] && this.changes(d, x, seen)));
+        case 'setvar': case 'setmem': case 'makeenv': {
+          const vars = u.op === 'makeenv' ? u.x.env.filter((_, n) => u.a[n + 2] === p) : [ u.x ];
+          return [ ...new Set(this.clones.values()) ].some(d => d.ssa.instrs.some(x => (x.op === 'getvar' || x.op === 'getmem') && vars.includes(x.x) && d.reach[x.b.id] && this.changes(d, x, seen)));
+        }
         case 'setprop': return at > 0 || [ 'next', 'return', this.ITERATOR, 'valueOf', this.TO_PRIMITIVE ].includes(u.x);
         case 'rt': return u.x.name !== 'setproto';
         case 'call': return !looks(o, at - 2);
@@ -1931,6 +1934,11 @@ export class Analysis {
         return e;
       }
       case 'copyenv': return val(0);
+      case 'makeenv': {
+        const e = val(0);
+        if (e !== BOT) i.x.env.forEach((b, n) => { if (i.a[n + 2] !== c.ssa.unset) this.write(this.varSlot(e, b), val(n + 2)); });
+        return e;
+      }
       case 'getvar': return val(0) === BOT ? BOT : this.read(this.varSlot(val(0), i.x));
       case 'setvar': if (val(0) !== BOT) this.write(this.varSlot(val(0), i.x), val(1)); return;
       case 'getmem': {
@@ -4642,10 +4650,10 @@ const checkInit = a => {
       for (const [ b, l ] of parts) parts.set(b, [ ...l ].sort((x, y) => ssa.places[x.id] - ssa.places[y.id]));
     } else {
       for (const x of ssa.instrs) if ((x.op === 'refine' || x.op === 'tdz') && isThis.has(x.a[0]) || isThis.has(target(x)) && assigns(c, x)) isThis.add(x);
-      if (ssa.ops.has('closure') && (ssa.ops.has('setvar') || ssa.ops.has('setmem'))) {
+      if (ssa.ops.has('closure') && (ssa.ops.has('setvar') || ssa.ops.has('setmem') || ssa.ops.has('makeenv'))) {
         held = holders(c, cls, isThis, false);
         // its variables have it, and so any closure can
-        kept = ssa.instrs.some(x => (x.op === 'setvar' || x.op === 'setmem') && x.x !== fn.thisBinding && held.has(x.a[1]));
+        kept = ssa.instrs.some(x => x.op === 'makeenv' ? x.x.env.some((b, n) => b !== fn.thisBinding && held.has(x.a[n + 2])) : (x.op === 'setvar' || x.op === 'setmem') && x.x !== fn.thisBinding && held.has(x.a[1]));
         if (kept) held = holders(c, cls, isThis, true);
       }
       // a handler can come after any of it
@@ -4700,6 +4708,11 @@ const checkInit = a => {
             }
             case 'bin': if (/^[=!]==?$/.test(key) && (key.length > 2 || x.a.some(y => !(c.vals[y.id].f & ~NIL) && !c.vals[y.id].o.length))) continue; break;
             case 'object': case 'array': if (made) break; s = share(s); continue;
+            case 'makeenv':
+              if (key.env.every((b, n) => b === fn.thisBinding || !holds(s, x.a[n + 2]))) continue;
+              if (made) break;
+              s = share(s);
+              continue;
             case 'setvar': case 'setmem':
               if (made) break;
               if (key === fn.thisBinding) continue;
@@ -4887,8 +4900,8 @@ const checkVars = (a, found) => {
   // undefined is seen when a read can come before every write
   const need = new Set();
   for (const c of a.clones.values()) {
-    for (const x of c.ssa.scopes ??= c.ssa.ops.has('newenv') ? c.ssa.instrs.filter(x => x.op === 'newenv') : []) if (c.reach[x.b.id]) {
-      const vars = x.x.env.filter(b => b.kind === 'var' && !need.has(b)), early = new Set(), seen = new Map();
+    for (const x of c.ssa.scopes ??= c.ssa.ops.has('newenv') ? c.ssa.instrs.filter(x => x.op === 'makeenv' || x.op === 'newenv' && !x.x.lazy) : []) if (c.reach[x.b.id]) {
+      const vars = x.x.env.filter((b, n) => b.kind === 'var' && !need.has(b) && (x.op === 'newenv' || x.a[n + 2] === c.ssa.unset)), early = new Set(), seen = new Map();
       const stack = [ [ x.b, x.b.ins.indexOf(x) + 1, new Set(vars) ] ];
       while (stack.length) {
         const [ blk, from, open ] = stack.pop();

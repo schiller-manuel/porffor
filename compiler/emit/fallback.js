@@ -687,7 +687,7 @@ export default (Body, Emitter) => {
     return `\x01F${f.index}\x01`;
   };
   E.scratch = function (f) {
-    const b = new Body(this, { ssa: { instrs: [], blocks: [], ops: new Set() }, mem: new Map(), sig: { params: [] }, nodes: [], fn: null }, { vals: [], reach: [], checks: null }, null);
+    const b = new Body(this, { ssa: { instrs: [], blocks: [], ops: new Set(), none: new Set() }, mem: new Map(), sig: { params: [] }, nodes: [], fn: null }, { vals: [], reach: [], checks: null }, null);
     b.views = new Map();
     b.tries = 0;
     b.begin(f);

@@ -40,6 +40,8 @@ export class Scope {
     this.names = new Map();
     this.bindings = [];
     this.loop = false;
+    this.lazy = false; // see enterScope
+    this.makes = 0; // functions made in it
     this.tries = parent?.func === func ? parent.tries : 0; // try blocks of the function around it
     this.privates = null; // private names of a class
     this.object = null; // the binding of a with statement's object
@@ -244,6 +246,7 @@ export default (program, { module = false, outside = null, shared = null } = {})
   const func = (node, parent, parentScope, kind = '', cls = null) => {
     const f = new FuncInfo(node, parent, kind);
     f.made = refs.length;
+    for (let s = parentScope; s && s.func === parent; s = s.parent) s.makes++;
     f.unit = unit;
     node._f = f;
     f.cls = cls;

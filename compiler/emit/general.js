@@ -488,7 +488,12 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
     if (seen) link.uses(TYPES.array);
     const items = nodes.length ? this.staticItems(nodes) : null;
     if (items) return made(this.temp('u32', `porf_arr_clone_static(${this.dataOf(link.staticArray(this.f, items))})`));
-    if (nodes.length && nodes.length <= 16 && nodes.every(x => x && x.type !== 'SpreadElement')) return made(this.temp('u32', `porf_arr_of(${nodes.length}, (jsval[]){ ${nodes.map(x => this.jv(this.evaluate(x))).join(', ')} })`));
+    if (nodes.length && nodes.length <= 16 && nodes.every(x => x && x.type !== 'SpreadElement')) {
+      if (nodes.length > 4) return made(this.temp('u32', `porf_arr_of(${nodes.length}, (jsval[]){ ${nodes.map(x => this.jv(this.evaluate(x))).join(', ')} })`));
+      const vals = nodes.map(x => this.hold(this.evaluate(x))), a = this.temp('u32', `porf_arr_small(${nodes.length})`);
+      vals.forEach((v, i) => this.line(`*(jsbits*)(MEM + ${a} + ${16 + i * 8}u) = porf_arr_pack(${v.code});`));
+      return made(a);
+    }
     const a = this.temp('u32', `porf_arr_new(0, ${Math.max(nodes.length, 2)})`), self = made(a);
     for (const x of nodes) {
       if (!x) this.line(`porf_arr_set_len(${a}, *(u32*)(MEM + ${a}) + 1);`);
@@ -526,10 +531,12 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
       return { ...o, type: TYPES.object };
     }
     const vals = values.map(x => this.hold(x));
-    const o = this.hold(this.lib('__Porffor_object_new', [ num32(Math.max(keys.length, 2)) ], OBJECT)), p = `(u32)${o.code}.val`;
+    const room = Math.max(keys.length, 2) | (keys.length < 8 ? 1 : 0), small = room <= 8 && this.temp('u32', `porf_obj_small(${keys.length | room << 16}, ${(room * 8 + 39) & ~15})`);
+    const o = small ? { av: OBJECT, rep: 'box', code: `(${KINDS(TYPES.object)} | (u64)${small})`, type: TYPES.object } : this.hold(this.lib('__Porffor_object_new', [ num32(room) ], OBJECT));
+    const p = small || `(u32)${o.code}.val`;
     if (keys.length) {
       vals.forEach((v, i) => this.line(`*(f64*)(MEM + ${p} + ${24 + i * 8 + (i >> 3 << 3)}u) = ${v.code}.val; *(u8*)(MEM + ${p} + ${16 + i + (i >> 3 << 6)}u) = (u8)${v.code}.type;`));
-      this.line(`*(u16*)(MEM + ${p}) = ${keys.length};`);
+      if (!small) this.line(`*(u16*)(MEM + ${p}) = ${keys.length};`);
       const names = () => this.arrayOf(keys.map(value => ({ type: 'Literal', value })));
       const site = this.once() ? null : link.site(this.f);
       if (!site) this.lib('__Porffor_object_literalShape', [ o, link.scratch(this.f), names() ]);
