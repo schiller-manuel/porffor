@@ -749,7 +749,7 @@ export const __Porffor_string_replaceCalling = (str: any, count: i32, groups: i3
     total += SLEN(text[i]) - (u64)(from[i * each + 1] - from[i * each]);
     wide |= SWIDE(text[i]);
   }
-  if (total > 0x1FFFFFE8) porf_throw_new(${error}, 0);
+  if (total > 0x1FFFFFE8) porf_throw_text(${error}, "Invalid string length");
   if (total != 0) {
     const u32 r = str_new((u32)total, wide);
     u8 *to = MEM + r + 4;

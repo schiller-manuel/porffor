@@ -107,7 +107,7 @@ export const __Array_from = function (this: any, items: any, mapper: any = undef
   // 3. Else, if IsCallable(mapper) is false, throw a TypeError exception; else let mapping be true.
   const mapping: boolean = Porffor.type(mapper) != Porffor.TYPES.undefined;
   if (mapping) if (typeof mapper != 'function') throw new TypeError('Called Array.from with a non-function mapper');
-  if (items == null) throw new TypeError('Argument cannot be nullish');
+  if (items == null) throw new TypeError(items === undefined ? 'undefined is not iterable (cannot read property Symbol(Symbol.iterator))' : 'object null is not iterable (cannot read property Symbol(Symbol.iterator))');
 
   if (!custom) if (__Porffor_iterator_inPlace(Porffor.type(items))) {
     const out: any[] = Porffor.array.new(4);
@@ -214,7 +214,6 @@ export const __Array_fromAsync = async function (this: any, items: any, mapper: 
   // 3.b. Else, if IsCallable(mapper) is false, throw a TypeError exception; else let mapping be true.
   const mapping: boolean = Porffor.type(mapper) != Porffor.TYPES.undefined;
   if (mapping) if (typeof mapper != 'function') throw new TypeError('Called Array.fromAsync with a non-function mapper');
-  if (items == null) throw new TypeError('Argument cannot be nullish');
 
   // c. Let usingAsyncIterator be ? GetMethod(asyncItems, %Symbol.asyncIterator%).
   const usingAsyncIterator: any = items[Symbol.asyncIterator];
@@ -412,7 +411,7 @@ export const __Porffor_array_get = (O: any, k: number): any => {
 export const __Porffor_array_set = (O: any, k: number, V: any): void => {
   if (Porffor.type(O) == Porffor.TYPES.array) {
     if (__Porffor_array_has(O as any[], k)) {
-      if (__Porffor_array_fixed(O as any[]) == 2) throw new TypeError('Cannot assign to read only property');
+      if (__Porffor_array_fixed(O as any[]) == 2) __Porffor_object_refuseWrite(O, k, O);
       (O as any[])[k] = V;
       return;
     }
@@ -441,7 +440,7 @@ export const __Porffor_array_set = (O: any, k: number, V: any): void => {
 export const __Porffor_array_deleteProperty = (O: any, k: number): void => {
   if (Porffor.type(O) == Porffor.TYPES.array) {
     if (__Porffor_array_has(O as any[], k)) {
-      if (__Porffor_array_fixed(O as any[]) != 0) throw new TypeError('Cannot delete non-configurable property of object');
+      if (__Porffor_array_fixed(O as any[]) != 0) __Porffor_object_refuseDelete(O, k);
       __Porffor_array_delete(O as any[], k);
       return;
     }
@@ -468,6 +467,14 @@ export const __Porffor_array_lengthEntry = (arr: any[]): i32 => {
   }
 
   return entryPtr;
+};
+
+// whether a read-only length keeps it from getting an element there
+export const __Porffor_array_isFull = (arr: any[], index: number): boolean => {
+  if (Porffor.fastOr(index < arr.length, __Porffor_object_underlyingPtr(arr) == 0)) return false;
+  const u: any = __Porffor_object_underlying(arr);
+  const slot: i32 = __Porffor_object_find(u, 'length', __Porffor_object_hash('length'));
+  return slot != 0 && (__Porffor_object_slotFlags(u, slot - 1) & 0b1000) == 0;
 };
 
 export const __Porffor_array_truncate = (arr: any[], newLen: number): number => {
@@ -526,13 +533,19 @@ export const __Porffor_array_setLengthValue = (arr: any[], value: any, strict: b
 
   const entryPtr: i32 = __Porffor_array_lengthEntry(arr);
   if (entryPtr != 0) if ((Porffor.IR.loadU8(entryPtr, 16) & 0b1000) == 0) {
-    if (strict) throw new TypeError('Cannot assign to read only property \'length\'');
+    if (strict) __Porffor_object_refuseWrite(arr, 'length', arr);
     return;
   }
 
-  if (__Porffor_array_truncate(arr, newLen) != newLen) {
-    if (strict) throw new TypeError('Cannot delete non-configurable array element');
-  }
+  const left: number = __Porffor_array_truncate(arr, newLen);
+  if (left != newLen) if (strict) __Porffor_object_refuseDelete(arr, left - 1);
+};
+
+export const __Porffor_array_fixLength = (arr: any[]): void => {
+  const entryPtr: i32 = __Porffor_array_lengthEntry(arr);
+  Porffor.IR.storeU8(entryPtr, 16, Porffor.IR.loadU8(entryPtr, 16) & 0b0111);
+  // quick writes would make it longer
+  __Porffor_array_mark(arr, 0b0100);
 };
 
 // a sealed array with a read-only length would count as frozen, so its elements become properties with flags of their own
@@ -572,17 +585,20 @@ export const __Porffor_array_defineLength = (A: any[], desc: any): void => {
     if (!oldWritable) throw new TypeError('Cannot redefine property: length');
 
     if (newLen > oldLen) __Porffor_array_setLength(A, newLen);
-      else if (__Porffor_array_truncate(A, newLen) != newLen) {
-        if (!newWritable) {
-          Porffor.IR.storeU8(__Porffor_array_lengthEntry(A), 16, flags & 0b0111);
-          if (sealed) __Porffor_array_flagElements(A);
+      else {
+        const left: number = __Porffor_array_truncate(A, newLen);
+        if (left != newLen) {
+          if (!newWritable) {
+            __Porffor_array_fixLength(A);
+            if (sealed) __Porffor_array_flagElements(A);
+          }
+          __Porffor_object_refuseDelete(A, left - 1);
         }
-        throw new TypeError('Cannot delete non-configurable array element');
       }
   }
 
   if (!newWritable) {
-    Porffor.IR.storeU8(__Porffor_array_lengthEntry(A), 16, flags & 0b0111);
+    __Porffor_array_fixLength(A);
     if (sealed) __Porffor_array_flagElements(A);
   }
 };
@@ -594,7 +610,7 @@ export const __Porffor_array_setLengthOf = (O: any, len: number): void => {
     const u: any = __Porffor_object_underlyingIfAny(O);
     if (u != null) {
       const entryPtr: i32 = __Porffor_object_lookup(u, 'length', __Porffor_object_hash('length'));
-      if (entryPtr != 0) if ((Porffor.IR.loadU8(entryPtr, 16) & 0b1000) == 0) throw new TypeError('Cannot assign to read only property \'length\'');
+      if (entryPtr != 0) if ((Porffor.IR.loadU8(entryPtr, 16) & 0b1000) == 0) __Porffor_object_refuseWrite(O, 'length', O);
     }
 
     __Porffor_array_setLength(O as any[], len);
@@ -617,6 +633,7 @@ export const __Porffor_array_createDataProperty = (A: any, k: number, V: any): v
     if (entryPtr == 0) {
       const had: boolean = __Porffor_array_has(A as any[], k);
       if (had ? __Porffor_array_fixed(A as any[]) != 0 : Porffor.object.isInextensible(u)) __Porffor_object_refuseKey(P, had);
+      if (__Porffor_array_isFull(A as any[], k)) __Porffor_object_refuseWrite(A, P, A);
       (A as any[])[k] = V;
       return;
     }

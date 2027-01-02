@@ -3,7 +3,7 @@ import { litOf, NoClone, suspends, WRAPPED, SOME, slicesArgs, isOwnList } from '
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst } from './ops.js';
 import { tries } from '../analyze/build.js';
-import { ELEMENTS, C_TYPES, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, onlyBig, isBot, isTyped, isPrivate, isSymbolName, symbolName, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, isStatic, mayTrue, mayFalse } from '../analyze/value.js';
+import { ELEMENTS, C_TYPES, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, onlyBig, isBot, isTyped, isPrivate, isSymbolName, symbolName, keyText, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, isStatic, mayTrue, mayFalse } from '../analyze/value.js';
 import { valueRep, slotRep, argRep, SIZE, CTYPE } from './layout.js';
 import specialize, { intish } from '../analyze/specialize.js';
 import { TYPES } from '../types.js';
@@ -819,7 +819,7 @@ export class Body {
   effect(i) { return this.checked(i) || this.acts(i); }
   // passed: it didn't throw the first time
   acts(i, passed = false) {
-    if (i.op === 'rt' && i.x.name === 'coercible') return !!this.early.get(i)?.runs || !passed && (this.av(i.a[0]).f & NIL) !== 0;
+    if (i.op === 'rt' && i.x.name === 'coercible') return !!this.early.get(i)?.runs || !passed && this.asksNil(i);
     if (i.op === 'rt' && i.x.name === 'ctorret') return (this.av(i.a[1]).f & TDZ) !== 0 || (this.av(i.a[0]).f & ~(U | O)) !== 0;
     if (i.op === 'intrinsic') return !/^(IR\.(load|ptr|f32|bits)|argc$|type$|fast|as$|array\.has$|regex\.[cg]|text\.(index|sub)$)/.test(i.x.path);
     if (this.onlyGives(i) || i.op === 'call' && this.idle(i)) return false;
@@ -853,6 +853,8 @@ export class Body {
     }
     return idles.get(i);
   }
+  // a coercible before a key is converted: when that does nothing, what uses the key checks and says it
+  asksNil(i) { return (this.av(i.a[0]).f & NIL) !== 0 && !(i.x.of && !(this.av(i.x.of).f & O) && !this.av(i.x.of).o.length); }
   // other code relies on the check even when the value is unused
   checked(i) { return this.fast && this.v.checks.has(i) && (i.uses.length > 0 || this.early.has(i)); }
   known(i) { return this.isConst(i) && !this.checked(i); }
@@ -1621,13 +1623,19 @@ export class Body {
   throwNil(v, i) {
     const test = { ref: `${v.code} < 2`, box: `ISNIL(${v.code})`, f64: `BD(${v.code}) == UNDEF_N`, ti: `${v.code} == UNDEF_N` }[v.rep];
     if (!test) return;
-    const { f } = v.av, set = /^set/.test(i.op);
-    const target = f & N && f & U ? null : f & N ? 'null' : 'undefined';
-    const text = t => this.throwText('TypeError', `Cannot ${set ? 'set' : 'read'} property of ${t}`);
-    if (target) return this.line(`if (UNLIKELY(${test})) ${text(target)}`);
+    const { f } = v.av;
+    this.named();
     // out of line, there are many of these
-    const isNull = v.rep === 'ref' ? `${v.code} == 0` : this.wideCode(v.code) ? `${this.wideCode(v.code)}.type` : `${v.code} == NULL_B`;
-    this.line(`if (UNLIKELY(${test})) throw_nil(${isNull}, ${[ 'null', 'undefined' ].map(t => this.link.message(`Cannot ${set ? 'set' : 'read'} property of ${t}`)).join(', ')}, ${this.link.errorType('TypeError')});`);
+    const isNull = !(f & U) ? 1 : !(f & N) ? 0 : v.rep === 'ref' ? `${v.code} == 0` : this.wideCode(v.code) ? `${this.wideCode(v.code)}.type` : `${v.code} == NULL_B`;
+    this.line(`if (UNLIKELY(${test})) throw_nil(${isNull}, ${this.propertyOf(i)}, ${+/^set/.test(i.op)});`);
+  }
+  // how errors call the property that i reads or writes
+  propertyOf(i) {
+    const of = /elem$/.test(i.op) ? i.a[1] : i.x?.of, k = of && !(i.x?.of && this.av(of).o.length) ? this.val(of) : null, known = k && constOf(k.av);
+    const key = known ? typeof known.v === 'symbol' ? symbolName(known.v) : String(known.v) : i.op === 'rt' ? i.x.call?.x.key : i.x?.key ?? i.x;
+    if (!k || known) return typeof key === 'string' ? this.em.str(keyText(key)) : 'JV_UNDEFINED_BITS';
+    if (!k.av.o.length && !(k.av.f & (O | BIG | SYM))) return this.str(k);
+    return this.em.conv(this.builtin('__Porffor_object_nameOf', [ k ]), 'box');
   }
   wideCode(code) { return /^(?:porf_pack|pk_obj|pk_num)\((\w+)\)$/.exec(code)?.[1] ?? null; }
   named() { if (!this.em.names) { this.em.names = true; this.link.include('__ecma262_ToString'); } }
@@ -1641,6 +1649,20 @@ export class Body {
       if (f.exists) return null;
     }
     return null;
+  }
+  // how errors show it, as __Porffor_object_shown does
+  inWords(cls) {
+    if (cls.kind === 'array') return '[object Array]';
+    if (cls.kind === 'func') return `function ${cls.fn?.jsName ?? cls.single.native.slice(cls.single.native.lastIndexOf('.') + 1)}() { [native code] }`;
+    const held = key => {
+      for (let p = cls; p && isTyped(p); p = p.proto) {
+        const f = p.fields.get(key);
+        if (f?.exists) return f.av.o;
+        if (p.single?.props.has(key)) return [ p.single.props.get(key).v ];
+      }
+    };
+    const made = held('constructor'), name = !made ? 'Object' : made.length === 1 ? made[0]?.fn?.jsName : '';
+    return name && !held('toString') ? `#<${name}>` : '[object Object]';
   }
   accessible(av, key) { return typeof key === 'string' && av.o.some(x => isTyped(x) && this.accessor(x, key)); }
   // classes extending RegExp, which its accessors refuse
@@ -1809,8 +1831,8 @@ export class Body {
   }
   unlessNumber(v, rep, code) { return rep === 'box' && v.av.f & NUM ? `if (!ISNUM(${code})) ` : ''; }
   heapValue(v) { return v.av.o.some(x => x.alloc || x.ctor || !x.insts.length) || (v.av.f & S && (!v.av.s || v.av.s.some(x => this.a.built.has(x)))) || (v.av.f & (O | BIG | SYM)) !== 0; }
-  callSetter(i, key, f, self, v) {
-    if (isBot(f.av)) { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot set property ${key} which has only a getter`)); return; }
+  callSetter(i, key, f, self, v, of) {
+    if (isBot(f.av)) { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot set property ${keyText(key)} of ${this.inWords(of)} which has only a getter`)); return; }
     this.callValue(i, f, self, [ v ], r => { if (r.effect) this.line(r.code + ';'); });
   }
   setprop(i, key = i.x, v = this.val(i.a[1]), o = this.receiver(i)) {
@@ -1820,15 +1842,15 @@ export class Body {
     this.split(o, o => { if (rope) this.ropeFlat(grows.sum); this.dispatch(o.av.o, o.code, c => {
       if (c.kind === 'array') return key === 'length' ? { text: 'len' + this.em.rep(c.elem), v: c } : { text: 'more', v: 'more' };
       const f = this.a.field(c, key);
-      if (f.ro && c.realm) return { text: 'ro', v: 'ro' };
+      if (f.ro && c.realm) return { text: `ro ${c.id}`, v: { ro: c } };
       const set = f.accessor ? f : !f.exists || f.absent ? this.accessor(c, key) : null;
-      if (set) return { text: `set${set.id} ${c.id}`, v: { sets: this.live(c, set.setter, o.code) } };
+      if (set) return { text: `set${set.id} ${c.id}`, v: { sets: this.live(c, set.setter, o.code), of: set.cls } };
       if (!f.stored || this.layout.isConst(this.a.lookup(c, key))) return { text: '', v: null };
       return { text: 'g' + this.layout.group(f).id, v: f };
     }, (f, classes) => {
       if (!f) return;
-      if (f === 'ro') { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot assign to read only property '${key}'`)); return; }
-      if (f.sets) return this.callSetter(i, key, f.sets, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, v);
+      if (f.ro && !f.cls) { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot assign to read only property '${keyText(key)}' of ${f.ro.kind === 'func' ? 'function' : 'object'} '${this.inWords(f.ro)}'`)); return; }
+      if (f.sets) return this.callSetter(i, key, f.sets, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, v, f.of);
       if (f === 'more') return this.line(`${this.em.typedSet(this.f.strict)}(TYPED_B | ${o.code}, ${this.em.str(key)}, ${this.em.conv(v, 'box')});`);
       if (f.kind === 'array') { this.line(`arr_setlen(${o.code}, ${KIND[this.em.rep(f.elem)]}, ${this.f64(v)});`); return; }
       this.store(f, o.code, this.layout.group(f).off, v);

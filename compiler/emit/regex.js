@@ -946,7 +946,7 @@ class Matcher {
     const apart = !anchor && !this.sticky && (vector?.front || JSON.stringify(rest) !== JSON.stringify(ast));
     if (vector) s += `u32 base = ${apart ? '-15' : 0}; u64 mask = 0;\n`;
     s += `${apart ? 'if (!start) goto here;\n' : ''}goto first;\n`;
-    s += this.pushes ? `bt:\nif (sp != rx_stack) {\nsp--; i = sp->pos; u32 x = sp->extra;\nswitch (sp->id) {\n${this.resume.map((c, k) => `case ${k}: ${c}`).join('\n')}\n${`case 1000: cap[x] = (int)i; goto bt;\n${[ ...this.restored ].map(k => `case ${1001 + k}: g${k} = i; goto bt;`).join('\n')}\n`}}\nfull: porf_throw_new(${TYPES.rangeerror}, 0);\n__builtin_unreachable();\n}\n` : 'bt:\n';
+    s += this.pushes ? `bt:\nif (sp != rx_stack) {\nsp--; i = sp->pos; u32 x = sp->extra;\nswitch (sp->id) {\n${this.resume.map((c, k) => `case ${k}: ${c}`).join('\n')}\n${`case 1000: cap[x] = (int)i; goto bt;\n${[ ...this.restored ].map(k => `case ${1001 + k}: g${k} = i; goto bt;`).join('\n')}\n`}}\nfull: porf_throw_text(${TYPES.rangeerror}, "Maximum call stack size exceeded");\n__builtin_unreachable();\n}\n` : 'bt:\n';
     if (this.lead) s += `if (run > start${this.lead.w ? ` + ${this.lead.w}` : ''}) { start = run + 1${this.lead.w ? ` - ${this.lead.w}` : ''}; goto first; }\n`;
     const scalar = f.eps ? '' : `while (start < n && !${this.rc.test(f.r, this.wide, 's[start]')}) start++;\n`;
     if (anchor || this.sticky) s += 'return 0;\nfirst:\n' + (anchor ? 'if (start) return 0;\n' : '');

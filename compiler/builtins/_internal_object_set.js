@@ -1,6 +1,6 @@
 export default () => [ false, true ].map(strict => {
   const name = strict ? '__Porffor_object_setStrict' : '__Porffor_object_set';
-  const fail = message => strict ? `throw new TypeError('${message}');` : 'return value;';
+  const fail = strict ? '{ __Porffor_object_refuseWrite(_obj, key, _obj); return value; }' : 'return value;';
 
   const proxySet = (key, proxy = '_obj') => `__Porffor_proxy_put(${proxy}, ${key}, value, _obj, ${strict});`;
 
@@ -41,7 +41,7 @@ ${dynamic ? `    if (hash == 1852231000) if (Porffor.strcmp(key, '__proto__')) i
         }
         if (t != Porffor.TYPES.object) {
           if (__Porffor_object_hasElements(t) != 0) {
-            if (!__Porffor_object_setWithReceiver(proto, key, value, _obj)) ${fail('Cannot assign to read only property')}
+            if (!__Porffor_object_setWithReceiver(proto, key, value, _obj)) ${fail}
             return value;
           }
           proto = __Porffor_object_underlying(proto);
@@ -56,17 +56,17 @@ ${dynamic ? `    if (hash == 1852231000) if (Porffor.strcmp(key, '__proto__')) i
         const tail: i32 = __Porffor_object_slotFlags(proto, slot - 1);
         if (tail & 0b0001) {
           const set: Function = __Porffor_object_slotSetter(proto, slot - 1);
-          if (Porffor.IR.ptr(set) == 0) ${fail('Cannot set property with only getter')}
+          if (Porffor.IR.ptr(set) == 0) ${fail}
 
           Porffor.callThis(set, _obj, value);
           return value;
         }
-        if ((tail & 0b1000) == 0) ${fail('Cannot assign to read only property')}
+        if ((tail & 0b1000) == 0) ${fail}
       }
     }
 
     if (__Porffor_object_isInextensible(obj)) {
-      ${fail('Cannot add property to inextensible object')}
+      ${fail}
     }
 
     slot = __Porffor_object_add(obj, key, hash, 0b1110) + 1;
@@ -75,14 +75,14 @@ ${dynamic ? `    if (hash == 1852231000) if (Porffor.strcmp(key, '__proto__')) i
 
     if (tail & 0b0001) {
       const set: Function = __Porffor_object_slotSetter(obj, slot - 1);
-      if (Porffor.IR.ptr(set) == 0) ${fail('Cannot set property with only getter')}
+      if (Porffor.IR.ptr(set) == 0) ${fail}
 
       Porffor.callThis(set, _obj, value);
       return value;
     }
 
     if (!(tail & 0b1000)) {
-      ${fail('Cannot modify read-only property of object')}
+      ${fail}
     }
   }
 
@@ -146,15 +146,15 @@ ${fast(true)}
     if (trueType == Porffor.TYPES.regexp) if (__Porffor_object_regexLiKey(_obj, key)) if (__Porffor_object_regexLiStore(_obj, value)) return value;
     obj = __Porffor_object_underlying(obj);
     if (Porffor.type(obj) != Porffor.TYPES.object) {${strict ? '' : `
-      if (trueType == Porffor.TYPES.undefined) throw new TypeError('Cannot set property of undefined');`}
+      if (trueType == Porffor.TYPES.undefined) __Porffor_object_refuseNil(_obj, key, 1);`}
       return value;
     }
   }
 
-  if (Porffor.IR.ptr(obj) == 0) throw new TypeError('Cannot set property of null');
+  if (Porffor.IR.ptr(obj) == 0) __Porffor_object_refuseNil(_obj, key, 1);
 
   key = ecma262.ToPropertyKey(key);
-  if (trueType == Porffor.TYPES.stringobject) if (__Porffor_string_ownGet(_obj, key) !== undefined) ${fail('Cannot modify read-only property of object')}
+  if (trueType == Porffor.TYPES.stringobject) if (__Porffor_string_ownGet(_obj, key) !== undefined) ${fail}
   const hash: i32 = __Porffor_object_hash(key);
   if (trueType == Porffor.TYPES.array) {
     if (__Porffor_array_isLengthKey(key)) {
@@ -167,8 +167,8 @@ ${fast(true)}
       // a new index may hit setters or read-only props on the prototype chain
       if (Porffor.fastOr(__Porffor_object_indexKeysUsed() != 0, Porffor.IR.loadU8(obj, 5) != 0)) if (!__Porffor_array_has(_obj as any[], index)) if (__Porffor_object_setIndexProto(_obj, key, hash, value, ${strict})) return value;
 
-      if (!__Porffor_array_has(_obj as any[], index)) { if (__Porffor_object_isInextensible(obj)) ${fail('Cannot add property to inextensible object')} }
-        else if (__Porffor_array_fixed(_obj as any[]) == 2) ${fail('Cannot assign to read only property')}
+      if (!__Porffor_array_has(_obj as any[], index)) { if (Porffor.fastOr(__Porffor_object_isInextensible(obj), __Porffor_array_isFull(_obj as any[], index))) ${fail} }
+        else if (__Porffor_array_fixed(_obj as any[]) == 2) ${fail}
       let arr: i32 = Porffor.IR.ptr(_obj);
       const needed: i32 = index + 1;
       const entries: i32 = __Porffor_array_ensure(arr, needed);
@@ -205,15 +205,15 @@ ${fast(false)}
   if (Porffor.type(obj) != Porffor.TYPES.object) {
     // integer-indexed exotic objects take numeric keys without the prototype chain
     if (Porffor.fastAnd(trueType >= Porffor.TYPES.uint8clampedarray, trueType <= Porffor.TYPES.float64array)) return ${name}(_obj, key, value);
-    if (trueType == Porffor.TYPES.stringobject) if (__Porffor_string_ownGet(_obj, key) !== undefined) ${fail('Cannot modify read-only property of object')}
+    if (trueType == Porffor.TYPES.stringobject) if (__Porffor_string_ownGet(_obj, key) !== undefined) ${fail}
     obj = __Porffor_object_underlying(obj);
     if (Porffor.type(obj) != Porffor.TYPES.object) {${strict ? '' : `
-      if (trueType == Porffor.TYPES.undefined) throw new TypeError('Cannot set property of undefined');`}
+      if (trueType == Porffor.TYPES.undefined) __Porffor_object_refuseNil(_obj, key, 1);`}
       return value;
     }
   }
 
-  if (Porffor.IR.ptr(obj) == 0) throw new TypeError('Cannot set property of null');
+  if (Porffor.IR.ptr(obj) == 0) __Porffor_object_refuseNil(_obj, key, 1);
 ${ordinary(false)}
 };
 `;

@@ -119,7 +119,7 @@ static inline __attribute__((always_inline)) u64 pk_obj(jsval v) { return JV_PAT
 static inline __attribute__((always_inline)) jsval up_obj(u64 b) { return (jsval){ (f64)(u32)b, (b >> 43) & 0xFF }; }
 static inline __attribute__((always_inline)) u64 pk_num(jsval v) { return v.val == v.val ? BD(v.val) : 0x7FF8000000000000ull; }
 static inline __attribute__((always_inline)) jsval up_num(u64 b) { return porf_box_num(UD(b)); }
-static COLD __attribute__((noreturn)) void throw_nil(u64 null, u32 a, u32 b, i32 type) { porf_throw_new(type, null ? a : b); __builtin_unreachable(); }
+static COLD __attribute__((noreturn)) void throw_nil(u64 null, u64 name, int sets) { porf_throw_nil(null != 0, porf_unpack(name), sets); __builtin_unreachable(); }
 static inline __attribute__((always_inline)) int JISTYPED(jsval x) { return x.type == ${TYPES.__porffor_typed}; }
 static inline __attribute__((always_inline)) int JISSTR(jsval x) { return (x.type | 0x80) == ${TYPES.bytestring}; }
 static inline __attribute__((always_inline)) int JISBOOL(jsval x) { return x.type == ${TYPES.boolean}; }
@@ -267,6 +267,8 @@ static inline __attribute__((always_inline)) u32 str_unit(u64 s, u32 i) { return
 static NOINLINE u64 str_cat(u64 a, u64 b) { return pk_obj(porf_str_concat(up_obj(a), up_obj(b))); }
 static u32 str_new(u32 n, int wide) { const u32 p = porf_alloc(4 + (wide ? n * 2 : n), wide ? ${TYPES.string} : ${TYPES.bytestring}); *(u32*)(MEM + p) = n; return p; }
 #define STR_B(p, wide) (${hex(tag(TYPES.string))} | (u64)!(wide) << 50 | (p))
+#define BAD_LENGTH() porf_throw_text(${TYPES.rangeerror}, "Invalid array length")
+#define BAD_TEXT() porf_throw_text(${TYPES.rangeerror}, "Invalid string length")
 static NOINLINE u64 str_append(u64 a, u64 b) { return pk_obj(porf_str_append(up_obj(a), up_obj(b))); }
 static inline __attribute__((always_inline)) u64 str_seal(u64 s) { if (ISSTR(s)) porf_str_seal_call((u32)s); return s; }
 static inline __attribute__((always_inline)) int ISROPE(u64 x) { return (x >> 43) == (${hex(tag(TYPES.__porffor_rope))} >> 43); }
@@ -546,7 +548,7 @@ static double str_num(u64 s) {
 }
 static NOINLINE double key_num(u64 x) { return ISNUM(x) ? UD(x) : ISSTR(x) ? str_num(x) : porf_to_num(porf_unpack(x)); }
 static NOINLINE double box_num_slow(u64 x) {
-  if (!ISSTR(x)) { const i32 t = porf_unpack(x).type; if (t == ${TYPES.bigint} || t == ${TYPES.symbol}) porf_throw_new(${TYPES.typeerror}, 0); }
+  if (!ISSTR(x)) { const i32 t = porf_unpack(x).type; if (t == ${TYPES.bigint} || t == ${TYPES.symbol}) porf_throw_text(${TYPES.typeerror}, t == ${TYPES.symbol} ? "Cannot convert a Symbol value to a number" : "Cannot convert a BigInt value to a number"); }
   return key_num(x);
 }
 static inline __attribute__((always_inline)) double box_num(u64 x) { return LIKELY(ISNUM(x)) ? UD(x) : box_num_slow(x); }
@@ -640,7 +642,7 @@ ${Array.from({ length: 17 }, (_, i) => `    case ${17 - i}: M(Raw8, p, ${(17 - i
   } else for (u32 i = 0; i < n; i++) M(Raw8, p, 8 + i * 8) = x;
 }
 static u32 els_new(u32 kind, u32 cap) {
-  if (cap > 0x1FFFFFFFu) porf_throw_new(${TYPES.rangeerror}, 0);
+  if (cap > 0x1FFFFFFFu) BAD_LENGTH();
   const u32 p = ALLOC((8 + cap * (kind == EL4 || kind == ELREF ? 4 : 8) + 7) & ~7u);
   M(Raw, p, 0) = ELS_TAG | kind;
   els_clear(p, kind, cap);
@@ -675,7 +677,7 @@ static void arr_clear(u32 a, u32 kind, u32 from, u32 to) {
 }
 // the caller writes those from the end to that one before anything else is allocated
 static NOINLINE void arr_more(u32 a, u32 kind, u32 to, u64 cap) {
-  if (cap > 0x1FFFFFFEu) porf_throw_new(${TYPES.rangeerror}, 0);
+  if (cap > 0x1FFFFFFEu) BAD_LENGTH();
   const u32 w = kind == EL4 || kind == ELREF ? 4 : 8, n = LEN(a), old = ELS(a), size = (8 + (u32)cap * w + 7) & ~7u, e = ALLOC(size);
   M(Raw, e, 0) = M(Raw, old, 0) & ~(ASKED | MOVED | INSIDE);
   if (n) memcpy(P(e, 8), P(old, 8), (size_t)n * w);
@@ -690,7 +692,7 @@ static NOINLINE void arr_gaps(u32 a, u32 kind, u32 from, u32 to) {
   M(Raw, e, 0) = (M(Raw, e, 0) & ~INTS) | GAPS;
 }
 ${shifts ? 'static int arr_back(u32 a, u32 kind, i64 at);\n' : ''}static NOINLINE void arr_grow(u32 a, u32 kind, i64 at) {
-  if (UNLIKELY(at < 0 || at > ${MAX_LENGTH})) porf_throw_new(${TYPES.rangeerror}, 0);
+  if (UNLIKELY(at < 0 || at > ${MAX_LENGTH})) BAD_LENGTH();
   const u32 n = LEN(a), i = (u32)at;
   if (i >= CAP(a)${shifts ? ' && !arr_back(a, kind, i)' : ''}) arr_more(a, kind, n, i + 1 + (i >> 1) + (i < 32 ? 4 : 16));
   if (i != n) arr_gaps(a, kind, n, i);
@@ -710,13 +712,13 @@ static NOINLINE u32 arr_ints_slow(u32 e, u32 n) {
 static inline __attribute__((always_inline)) u32 arr_ints(u32 e, u32 n) { return LIKELY(ELKIND(e) & INTS) ? n : arr_ints_slow(e, n); }
 static void arr_setlen(u32 a, u32 kind, double d) {
   const u32 n = LEN(a), m = (u32)d;
-  if ((double)m != d) porf_throw_new(${TYPES.rangeerror}, 0);
+  if ((double)m != d) BAD_LENGTH();
   if (m > n) { arr_grow(a, kind, m - 1); arr_gaps(a, kind, m - 1, m); return; }
   arr_clear(a, kind, m, n);
   LEN(a) = m;
 }
 static u32 arr_room(u32 cid, u32 size, u32 kind, i64 n) {
-  if (UNLIKELY((u64)n > ${MAX_LENGTH})) porf_throw_new(${TYPES.rangeerror}, 0);
+  if (UNLIKELY((u64)n > ${MAX_LENGTH})) BAD_LENGTH();
   const u32 a = arr_new(cid, size, kind, (u32)n, n ? ((u32)n + 1) & ~1u : 4);
   if (n) arr_gaps(a, kind, 0, (u32)n);
   return a;
@@ -774,10 +776,10 @@ static int arr_back(u32 a, u32 kind, i64 at) {
 static i32 *str_spots;
 static u32 str_spot_room;
 static NOINLINE void str_spots_more(u32 n) {
-  if (n > 1u << 28) porf_throw_new(${TYPES.rangeerror}, 0);
+  if (n > 1u << 28) BAD_LENGTH();
   str_spot_room = n < 1024 ? 2048 : n * 2;
   str_spots = realloc(str_spots, (size_t)str_spot_room * 4);
-  if (!str_spots) porf_throw_new(${TYPES.rangeerror}, 0);
+  if (!str_spots) BAD_LENGTH();
 }
 // those of the text t, at most this many
 static inline __attribute__((always_inline)) u32 str_finds_in(u64 s, u64 t, u32 from, u32 most, int wide) {
@@ -858,7 +860,7 @@ static NOINLINE u64 str_fill(u64 s, u64 to, u32 count, u32 each, int refers) {
     total -= p[1] - p[0];
     for (const i32 *part = parts; part < end; part += 3) total += TO - FROM;
   }
-  if (total > 0x1FFFFFE8) porf_throw_new(${TYPES.rangeerror}, 0);
+  if (total > 0x1FFFFFE8) BAD_TEXT();
   if (!total) return EMPTY_B;
   const u32 r = str_new((u32)total, wide);
   u8 *out = MEM + r + 4;

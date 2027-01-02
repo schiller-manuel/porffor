@@ -158,7 +158,7 @@ export const __Porffor_object_list = (obj: any, what: i32): any => {
 export const __Object_keys = (obj: any): (string | bytestring)[] => {
   const list: any = __Porffor_object_list(obj, 0);
   if (list !== undefined) return list;
-  if (obj == null) throw new TypeError('Argument is nullish, expected object');
+  if (obj == null) throw new TypeError('Cannot convert undefined or null to object');
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(obj) == Porffor.TYPES.proxy) {
       const lister: any = __Porffor_proxy_lister(obj);
@@ -183,7 +183,7 @@ export const __Porffor_object_stillListed = (obj: any, key: any): boolean => {
 export const __Object_values = (obj: any): any[] => {
   const list: any = __Porffor_object_list(obj, 1);
   if (list !== undefined) return list;
-  if (obj == null) throw new TypeError('Argument is nullish, expected object');
+  if (obj == null) throw new TypeError('Cannot convert undefined or null to object');
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(obj) == Porffor.TYPES.proxy) return __Porffor_proxy_list(obj, 1);
   }
@@ -251,7 +251,7 @@ export const __Object_prototype_hasOwnProperty = function (this: any, prop: any)
   const own: i32 = __Porffor_object_owns(this, prop);
   if (own != -1) return own == 1;
   const p: any = ecma262.ToPropertyKey(prop);
-  if (this == null) throw new TypeError('Argument is nullish, expected object');
+  if (this == null) throw new TypeError('Cannot convert undefined or null to object');
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(this) == Porffor.TYPES.proxy) return __Porffor_proxy_ownFlags(this, p) != -1;
   }
@@ -284,7 +284,7 @@ export const __Object_prototype_hasOwnProperty = function (this: any, prop: any)
 export const __Object_hasOwn = (obj: any, prop: any): boolean => {
   const own: i32 = __Porffor_object_owns(obj, prop);
   if (own != -1) return own == 1;
-  if (obj == null) throw new TypeError('Argument is nullish, expected object');
+  if (obj == null) throw new TypeError('Cannot convert undefined or null to object');
   return Porffor.callThis(__Object_prototype_hasOwnProperty, obj, prop);
 };
 
@@ -565,7 +565,7 @@ export const __Object_assign = <T>(target: T, ...sources: any[]): T | NumberObje
 
 export const __Object_prototype_propertyIsEnumerable = function (this: any, prop: any): boolean {
   const p: any = ecma262.ToPropertyKey(prop);
-  if (this == null) throw new TypeError('Argument is nullish, expected object');
+  if (this == null) throw new TypeError('Cannot convert undefined or null to object');
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(this) == Porffor.TYPES.proxy) return __Porffor_proxy_enumerable(this, p);
   }
@@ -743,7 +743,7 @@ export const __Object_isSealed = (obj: any): boolean => {
 
 
 export const __Object_getOwnPropertyDescriptor = (obj: any, prop: any): object | undefined => {
-  if (obj == null) throw new TypeError('Argument is nullish, expected object');
+  if (obj == null) throw new TypeError('Cannot convert undefined or null to object');
   const p: any = ecma262.ToPropertyKey(prop);
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(obj) == Porffor.TYPES.proxy) return __Porffor_proxy_getOwnPropertyDescriptor(obj, p);
@@ -794,7 +794,7 @@ export const __Object_getOwnPropertyDescriptor = (obj: any, prop: any): object |
 };
 
 export const __Object_getOwnPropertyDescriptors = (obj: any): object => {
-  if (obj == null) throw new TypeError('Argument is nullish, expected object');
+  if (obj == null) throw new TypeError('Cannot convert undefined or null to object');
   const out: object = {};
 
   const keys: any[] = Porffor.object.isObject(obj) ? Reflect.ownKeys(obj) : __Porffor_object_ownKeys(obj, 0b011);
@@ -807,7 +807,7 @@ export const __Object_getOwnPropertyDescriptors = (obj: any): object => {
 
 
 export const __Object_getOwnPropertyNames = (obj: any): (string | bytestring)[] => {
-  if (obj == null) throw new TypeError('Argument is nullish, expected object');
+  if (obj == null) throw new TypeError('Cannot convert undefined or null to object');
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(obj) == Porffor.TYPES.proxy) return __Porffor_proxy_keys(obj, 1);
   }
@@ -818,7 +818,7 @@ export const __Object_getOwnPropertyNames = (obj: any): (string | bytestring)[] 
 };
 
 export const __Object_getOwnPropertySymbols = (obj: any): symbol[] => {
-  if (obj == null) throw new TypeError('Argument is nullish, expected object');
+  if (obj == null) throw new TypeError('Cannot convert undefined or null to object');
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(obj) == Porffor.TYPES.proxy) return __Porffor_proxy_keys(obj, 2);
   }
@@ -1146,24 +1146,24 @@ export const __Porffor_object_forInKeys = (obj: any): any[] => {
 };
 
 export const __Object_getPrototypeOf = (obj: any): object | null => {
-  if (obj == null) throw new TypeError('Object is nullish, expected object');
+  if (obj == null) throw new TypeError('Cannot convert undefined or null to object');
   return Porffor.object.getPrototypeWithHidden(obj, Porffor.type(obj));
 };
 
 export const __Object_setPrototypeOf = <T>(obj: T, proto: any): T => {
-  if (obj == null) throw new TypeError('Object is nullish, expected object');
+  if (obj == null) throw new TypeError('Object.setPrototypeOf called on null or undefined');
   if (!Porffor.object.isObjectOrNull(proto)) throw new TypeError('Prototype should be an object or null');
   if (!Porffor.object.isObject(obj)) return obj;
 
   // proxies run their own trap
   if (Porffor.type(obj) != Porffor.TYPES.proxy) {
     if (proto === Porffor.object.getPrototypeWithHidden(obj, Porffor.type(obj))) return obj;
-    if (Porffor.object.isInextensible(obj)) throw new TypeError('Cannot set prototype of non-extensible object');
-    if (obj === __Object_prototype) throw new TypeError('Cannot set prototype of Object.prototype');
+    if (Porffor.object.isInextensible(obj)) throw new TypeError(__Porffor_strcat(__Porffor_object_shown(obj), ' is not extensible'));
+    if (obj === __Object_prototype) throw new TypeError('Immutable prototype object \'Object.prototype\' cannot have their prototype set');
 
     let p: any = proto;
     while (p != null) {
-      if (p === obj) throw new TypeError('Cyclic prototype value');
+      if (p === obj) throw new TypeError('Cyclic __proto__ value');
       if (Porffor.type(p) == Porffor.TYPES.proxy) break;
       p = Porffor.object.getPrototypeWithHidden(p, Porffor.type(p));
     }
@@ -1178,13 +1178,13 @@ export const __Object_prototype___proto__$get = function (this: any): object | n
 };
 
 export const __Object_prototype___proto__$set = function (this: any, proto: any): void {
-  if (this == null) throw new TypeError('Object is nullish, expected object');
+  if (this == null) throw new TypeError('set Object.prototype.__proto__ called on null or undefined');
   if (Porffor.fastAnd(Porffor.object.isObject(this), Porffor.object.isObjectOrNull(proto))) __Object_setPrototypeOf(this, proto);
 };
 
 export const __Object_prototype_isPrototypeOf = function (this: any, obj: any): boolean {
   if (!Porffor.object.isObject(obj)) return false;
-  if (this == null) throw new TypeError('This is nullish, expected object');
+  if (this == null) throw new TypeError('Cannot convert undefined or null to object');
   // these get here only when they don't inherit from it
   if (Porffor.comptime.flag`blandTexts`) if (Porffor.type(obj) == Porffor.TYPES.__porffor_typed) return false;
 

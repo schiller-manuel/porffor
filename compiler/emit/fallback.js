@@ -946,7 +946,7 @@ export default (Body, Emitter) => {
         }
         if (c.kind === 'func') for (const name of [ 'name', 'length', 'prototype' ]) if (name === 'prototype' ? hasPrototype(c) : !c.fields.get(name)?.exists) {
           // prototypes that could be replaced are taken not to be
-          b.line(`if (str_eq(s, ${this.str(name)})) ${strict || name === 'prototype' && !c.fn.cls ? b.throwText('TypeError', `Cannot assign to read only property '${name}' of a function`) : 'return;'}`);
+          b.line(`if (str_eq(s, ${this.str(name)})) ${strict || name === 'prototype' && !c.fn.cls ? b.throwText('TypeError', `Cannot assign to read only property '${name}' of function '${b.inWords(c)}'`) : 'return;'}`);
         }
         const g = layout.group(c.more);
         b.line(`if (M(G${g.id}, o, ${g.off}) == JV_UNDEFINED_BITS) {`);

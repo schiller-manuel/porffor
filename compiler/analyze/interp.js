@@ -3,7 +3,7 @@
 import { SHARED, makesFunctions, isFunc, isClass, isRaw } from '../syntax/scope.js';
 import { children } from '../syntax/walk.js';
 import { Later } from './later.js';
-import { symbolName, isSymbolName, isPrivate, nameOf, fold, foldBig } from './value.js';
+import { symbolName, isSymbolName, isPrivate, nameOf, keyText, fold, foldBig } from './value.js';
 import { kindOf } from '../library/names.js';
 
 const NO_CONSTRUCTOR = /\.prototype\b|^(Math|JSON|Reflect|Object|Array|Number|String|Symbol|Date|Promise)\.|^(Symbol|BigInt|parseInt|parseFloat|isNaN|isFinite)$/;
@@ -271,6 +271,13 @@ export class Interp {
     if (p.get || p.set) return p.get ? this.call(p.get, o, []) : undefined;
     return p.v;
   }
+  // how V8 shows it in the texts of errors, null when that takes more than this
+  shown(o) {
+    if (o.kind === 'array') return '[object Array]';
+    const made = this.findProp(o, 'toString')?.v?.native === 'Object.prototype.toString' && this.findProp(o, 'constructor')?.v;
+    const name = made?.kind === 'function' && this.get(made, 'name');
+    return name && typeof name === 'string' ? `#<${name}>` : null;
+  }
   // strict: null when that is not known
   set(o, key, v, strict = null) {
     if (o === undefined || o === null) this.throwError('TypeError', `Cannot set properties of ${o} (setting '${String(key)}')`);
@@ -312,9 +319,10 @@ export class Interp {
     if (o.kind === 'array' && String(Number(key)) === key) stop('number that is no index');
     const found = this.findProp(o, key, true);
     if (found?.ro) {
-      if (strict === null) stop('read-only');
-      if (strict) this.throwError('TypeError', 'Cannot assign to read only property');
-      return;
+      if (strict === false) return;
+      const text = strict && this.shown(o);
+      if (!text) stop('read-only');
+      this.throwError('TypeError', `Cannot assign to read only property '${keyText(key)}' of object '${text}'`);
     }
     if (o.list) stop('property of bytes');
     if (found && (found.get || found.set)) {

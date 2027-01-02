@@ -118,17 +118,17 @@ export const __BigInt_asUintN = (bits: any, bigint: any): bigint => {
 };
 
 export const __BigInt_prototype_toString = function (this: any, radix: any): bytestring {
-  if (Porffor.type(this) != Porffor.TYPES.bigint) throw new TypeError("BigInt.prototype.toString expects 'this' to be a BigInt");
+  if (Porffor.type(this) != Porffor.TYPES.bigint) throw new TypeError("BigInt.prototype.toString requires that 'this' be a BigInt");
   return __Porffor_bigint_toString(this, radix);
 };
 
 export const __BigInt_prototype_toLocaleString = function (this: any): bytestring {
-  if (Porffor.type(this) != Porffor.TYPES.bigint) throw new TypeError("BigInt.prototype.toLocaleString expects 'this' to be a BigInt");
+  if (Porffor.type(this) != Porffor.TYPES.bigint) throw new TypeError("BigInt.prototype.toLocaleString requires that 'this' be a BigInt");
   return __Porffor_bigint_toString(this, 10);
 };
 
 export const __BigInt_prototype_valueOf = function (this: any): bigint {
-  if (Porffor.type(this) != Porffor.TYPES.bigint) throw new TypeError("BigInt.prototype.valueOf expects 'this' to be a BigInt");
+  if (Porffor.type(this) != Porffor.TYPES.bigint) throw new TypeError("BigInt.prototype.valueOf requires that 'this' be a BigInt");
   return this;
 };
 
