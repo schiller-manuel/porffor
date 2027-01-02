@@ -2,7 +2,7 @@
 import { SHARED } from '../syntax/scope.js';
 import { ERRORS } from '../library/names.js';
 import { canMatch, hasNames } from '../emit/regex.js';
-import { known, LOOKS } from './index.js';
+import { Field, known, LOOKS } from './index.js';
 import { canBeArray } from './tests.js';
 import * as V from './value.js';
 import { effects, iterator, pairs, converts, arr, CUSTOM, refuses } from './effects.js';
@@ -104,7 +104,7 @@ pure['String.fromCodePoint'] = (a, c, i, t, args) => {
   return points.length === 1 && points[0].hi < 65536 ? V.CHARACTER : STRING;
 };
 export const isPoint = x => !(x.f & (D | NAN)) && x.lo >= 0 && x.hi <= 0x10ffff;
-for (const x of [ 'Number.prototype.toString', 'Number.prototype.toFixed', 'Number.prototype.toPrecision', 'Boolean.prototype.toString', 'RegExp.prototype.toString', 'Array.prototype.toString' ]) pure[x] = () => STRING;
+for (const x of [ 'Number.prototype.toString', 'Number.prototype.toFixed', 'Number.prototype.toPrecision', 'Number.prototype.toExponential', 'Boolean.prototype.toString', 'RegExp.prototype.toString', 'Array.prototype.toString' ]) pure[x] = () => STRING;
 pure['Error.prototype.toString'] = (a, c, i, t) => { converts(a, t); return STRING; };
 for (const x of [ 'startsWith', 'endsWith', 'includes' ]) pure['String.prototype.' + x] = () => BOOLEAN;
 pure['String.prototype.localeCompare'] = () => int(-1, 1);
@@ -159,11 +159,28 @@ const elems = (a, t) => {
 const groupsOf = v => v.o.map(o => { const { source, flags } = regexOf(o); return canMatch(source, flags) || bail('an expression without code'); });
 // whether a group takes part in every match
 export const takesPart = (v, k) => v.o.every(o => { const { source, flags } = o.single ?? o, all = canMatch(source, flags); return all && all.always.has(k); });
+// the object with the groups that have a name, for each list of names
+export const groupsAt = (a, i, names) => {
+  const c = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'groups ' + [ ...names ].map(([ k, n ]) => n + k).join());
+  c.proto = null;
+  c.names = names;
+  c.keys ??= [ ...names.keys() ];
+  return c;
+};
 const matchArray = (a, i, v) => {
   if (v.o.some(o => regexOf(o).flags.includes('d'))) bail('where groups are');
   const c = a.arrayAt(i.x.node, 'match'), all = groupsOf(v), n = Math.max(...all.map(x => x.count));
-  if (!c.named && all.some(x => x.names.size)) { c.named = true; for (const n of c.unnamed ?? []) a.push(n); }
+  if (all.some(x => x.names.has('__proto__'))) bail('a group that would be the prototype');
   c.match = true;
+  c.groups ??= new Field('groups', c);
+  for (const { names, always } of all) {
+    if (!names.size) { a.write(c.groups, UNDEF); continue; }
+    const g = groupsAt(a, i, names);
+    a.asking(g);
+    if (g.loose) a.expose(c);
+    for (const [ k, n ] of names) a.writeField(a.field(g, k), always.has(n) ? STRING : join(STRING, UNDEF), true);
+    a.write(c.groups, objOf(g));
+  }
   if (all.some(x => x.count < n)) a.mix(c);
   return a.madeOf(c, [ STRING, ...Array.from({ length: n }, (_, k) => takesPart(v, k + 1) ? STRING : join(STRING, UNDEF)) ]);
 };
@@ -172,7 +189,8 @@ export const regexOf = o => {
   const r = o.single ?? o;
   return o.kind === 'regexp' && r.source !== undefined ? r : bail('a regular expression method on something else');
 };
-const matching = (a, v, reads) => {
+// reads: asks where to start, which has to be kept unless it's the same for all. moves: writes it
+const matching = (a, v, reads, moves = true) => {
   if (v.f & ~V.NIL || !v.o.length) bail('a regular expression method on something else');
   for (const o of v.o) {
     const f = a.lookup(o, 'exec');
@@ -182,10 +200,9 @@ const matching = (a, v, reads) => {
   for (const o of v.o) {
     const at = a.read(a.field(o, 'lastIndex'));
     if (at.o.length || at.f & (O | SYM | BIG)) { a.loosen(o); bail('something else for where to start'); }
-    if (!/[gy]/.test(regexOf(o).flags)) continue;
-    a.writeField(a.field(o, 'lastIndex'), LENGTH);
-    if (reads) { a.read(a.field(o, 'lastIndex')); a.lastIndexes.add(o); }
+    if (moves && /[gy]/.test(regexOf(o).flags)) a.writeField(a.field(o, 'lastIndex'), LENGTH);
   }
+  if (reads && /[gy]/.test(regexOf(v.o[0]).flags) && !constOf(v.o.reduce((r, o) => join(r, a.read(a.field(o, 'lastIndex'))), BOT))) for (const o of v.o) a.lastIndexes.add(o);
 };
 
 export const searches = (a, v) => {
@@ -207,6 +224,7 @@ const owning = (a, o, k = UNDEF) => {
     if (r !== false) yes = true;
     if (r !== true) no = true;
     if (r !== null) continue;
+    if (a.alters(x, name ? String(name.v) : null, k)) bail();
     if (a.now && !a.frozen) (x.enumerated ??= new Set()).add(a.now);
     a.anyKey(x);
     for (const p of x.insts) for (const n of p.props.keys()) a.field(x, n);
@@ -284,7 +302,7 @@ export const heap = {
     return LENGTH;
   },
   'Array.prototype.unshift': (a, c, i, t, args) => heap['Array.prototype.push'](a, c, i, t, args),
-  'Array.prototype.pop': (a, c, i, t) => { for (const x of arrays(t)) a.shortens(x); return join(elems(a, t), UNDEF); },
+  'Array.prototype.pop': (a, c, i, t) => join(elems(a, t), UNDEF),
   'Array.prototype.shift': (a, c, i, t) => heap['Array.prototype.pop'](a, c, i, t),
   'Array.prototype.reverse': (a, c, i, t) => t,
   'Array.prototype.slice': (a, c, i, t) => {
@@ -329,7 +347,20 @@ export const heap = {
       a.write(c.elem, STRING);
       return join(NULL, objOf(c));
     }
-    return join(NULL, matchArray(a, i, args[0]));
+    const r = matchArray(a, i, args[0]);
+    if (args[0].f) a.write(r.o[0].groups, UNDEF);
+    return join(NULL, r);
+  },
+  // the loop over it looks for one match after the other
+  'String.prototype.matchAll': (a, c, i, t, args) => {
+    const [ v ] = args;
+    if (i.op !== 'callm' || c.vals[i.a[0].id].o.length || !v || v.f || !a.onlyWalked(c, i, false)) bail('matchAll');
+    // after the empty text the next place isn't the next character with y and u
+    if (v.o.some(o => { const { flags } = regexOf(o); return !flags.includes('g') || flags.includes('y') && flags.includes('u'); })) bail('flags of matchAll');
+    matching(a, v, true, false);
+    const r = iterator(a, i, matchArray(a, i, v));
+    r.o[0].finds = true;
+    return r;
   },
   'String.prototype.replace': (a, c, i, t, args) => {
     if (args[0]?.o.some(o => /y/.test(regexOf(o).flags))) bail('sticky');
@@ -422,7 +453,11 @@ const RETURNS = [
 const moved = (a, name, thisv) => {
   if (name.startsWith('Array.prototype.') && MUTATING.has(name.slice(16))) for (const x of thisv.o) if (x.kind === 'array') {
     a.mix(x);
-    if (!a.frozen) { if (!name.endsWith('.push')) x.rewritten = true; if (/(push|unshift|splice)$/.test(name)) x.grows = true; }
+    if (!a.frozen) {
+      if (!name.endsWith('.push')) x.rewritten = true;
+      if (/(push|unshift|splice)$/.test(name)) x.grows = true;
+      if (/\.(pop|shift|splice)$/.test(name)) a.shortens(x);
+    }
   }
 };
 // what maps and sets hold is known when general code calls their methods, null when it can be anything's
@@ -549,8 +584,9 @@ export const nativeCall = (a, c, i, name, thisv, args, isNew) => {
     if (!node?.apart || !parts) {
       const r = modelled(a, c, i, name, thisv, args, isNew);
       if (!MAKES.test(name)) return r;
-      if (node) node.makes = r.o;
-      return r.o.some(x => x.loose && !x.realm) ? bail() : r;
+      const makes = r.o[0]?.finds ? a.read(r.o[0].gives).o : r.o;
+      if (node) node.makes = makes;
+      return makes.some(x => x.loose && !x.realm) ? bail() : r;
     }
   } catch (e) {
     if (e !== GENERAL) throw e;
@@ -574,7 +610,7 @@ export const asked = (name, thisv, args, of) => {
 const UNTYPED = new Set([ 'unshift', 'reverse', 'concat', 'sort', 'indexOf' ].map(x => 'Array.prototype.' + x));
 const loose = x => (x.f & (O | BIG | SYM)) !== 0 || x.o.some(c => c.loose && !c.realm);
 const READS = new Set([ 'Array.prototype.join', 'Array.prototype.toString', 'Array.isArray', 'Boolean', 'Object.prototype.valueOf', 'Object.prototype.toString', 'Function.prototype.toString' ]);
-const MAKES = /^((Weak)?(Map|Set)|__Porffor_AsyncLocalStorage|Array|Object(\.create)?|Array\.prototype\.slice|String\.prototype\.(split|match)|RegExp\.prototype\.exec)$/;
+const MAKES = /^((Weak)?(Map|Set)|__Porffor_AsyncLocalStorage|Array|Object(\.create)?|Array\.prototype\.slice|String\.prototype\.(split|match(All)?)|RegExp\.prototype\.exec)$/;
 const STORES = /^((Weak)?(Map|Set)\.prototype\.\w+|__Porffor_AsyncLocalStorage\.prototype\.\w+|Array|Boolean|Array\.isArray|Array\.prototype\.(push|unshift))$/;
 // printing gets copies of typed objects
 export const PRINTS = /^console\.(log|error|warn|info|debug)$/;
@@ -693,9 +729,8 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
     const seen = new Set(), look = v => {
       for (const y of v.o) if (!y.realm && !seen.has(y)) {
         seen.add(y);
-        if (y.match && y.named) a.expose(y);
         if (!V.isTyped(y)) { a.open(y); continue; }
-        if (y.match) { y.asked = y.input = true; if (a.now) (y.unnamed ??= new Set()).add(a.now); }
+        if (y.match) { y.asked = y.input = y.grouped = true; look(a.read(y.groups)); }
         if (y.accessors) { a.loosen(y); continue; }
         if (a.now && !a.frozen) (y.enumerated ??= new Set()).add(a.now);
         if (y.ctor || y.heir) for (let p = y.proto; p && !p.realm; p = y.heir && p.proto) {

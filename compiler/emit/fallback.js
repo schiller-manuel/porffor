@@ -1295,6 +1295,7 @@ export default (Body, Emitter) => {
           b.builtinVoid('__Porffor_object_setPrototype', [ r, { av: ANY, rep: 'box', code: 'up' } ]);
           b.line('}');
         }
+        if (c.kind === 'object' && !c.proto && !c.protoSlot) b.builtinVoid('__Porffor_object_setPrototype', [ r, this.constV(null) ]);
         let maker = c.kind === 'object' && c.ctor ? c.proto?.fields.get('constructor')?.av.o[0] : null;
         if (c.heir) for (let p = c.proto; p && !maker; p = p.proto) maker = p.fields.get('constructor')?.av.o.find(x => x.fields.get('prototype')?.av.o.includes(p));
         const from = !stand && (c.ctor || c.heir) && c.proto && !c.proto.realm && !c.late && (c.up || c.proto.single) ? b.parent(c, 'o').v : null;
@@ -1316,7 +1317,7 @@ export default (Body, Emitter) => {
           b.line(`const u64 x = ${isBot(c.elem.av) ? 'JV_UNDEFINED_BITS' : `${self}(${this.conv({ av: c.elem.av, rep, code: `M(G${g.id}, ELS(o), 8 + i * ${SIZE[rep]})` }, 'box')})`};`);
           b.genVoid(callOf(member(b.operand({ av: OBJECT, rep: 'box', code: 'r' }), 'push'), [ b.operand({ av: ANY, rep: 'box', code: 'x' }) ]));
           b.line('}');
-          if (c.match) for (const [ key, v ] of [ [ 'index', b.source(c, 'index', 'o').v ], [ 'input', b.source(c, 'input', 'o').v ], [ 'groups', this.constV(undefined) ] ])
+          if (c.match) for (const [ key, v ] of [ [ 'index', b.source(c, 'index', 'o').v ], [ 'input', b.source(c, 'input', 'o').v ], [ 'groups', { av: ANY, rep: 'box', code: `${self}(${this.conv(b.source(c, 'groups', 'o').v, 'box')})` } ] ])
             b.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(b.operand(r), key), right: b.operand(v) });
         } else for (const f of c.ranked ? c.fields.values() : new Set([ ...[ ...c.insts ].sort((x, y) => y.props.size - x.props.size).flatMap(x => [ ...x.props.keys() ].map(k => c.fields.get(k)).filter(Boolean)), ...c.fields.values() ])) if (shown(f)) {
           b.line('{');

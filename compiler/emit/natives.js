@@ -1,9 +1,9 @@
 import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, BOOL, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, BIGINT, LENGTH, TIME, ELEMENTS, join, constOf, onlyBig, isBot, isTyped, int, withFlags, objOf, bigint, endsOf } from '../analyze/value.js';
-import { hintOf, turns, regexOf, isDate, isPoint, asked, ASKS } from '../analyze/natives.js';
+import { hintOf, turns, regexOf, groupsAt, isDate, isPoint, asked, ASKS } from '../analyze/natives.js';
 import { valueRep, isWord, SIZE, CTYPE } from './layout.js';
 import { hex, boxBits } from './heap.js';
 import { KIND, ARRAY_B } from './index.js';
-import { textOf } from './regex.js';
+import { RX_NONE, textOf, canMatch } from './regex.js';
 import { TYPES } from '../types.js';
 
 const ref = (av, code) => ({ av, rep: 'ref', code, effect: true });
@@ -59,6 +59,21 @@ const rounding = (fn, round) => (b, i, t, args) => {
     return { av: out, rep, code: `${fn}_${rep}(${x.code})` };
   }
   return dbl(`${fn}_f64(${x.code})`, out);
+};
+// a number with so many digits. some: how many when nothing says so
+const inDigits = (name, least, some) => (b, i, t, args, isNew, key) => {
+  const [ n ] = args, number = v => !v.av.o.length && !(v.av.f & ~(NUM | NZ)), call = k => `porf_pack(porf_num_to_${name}(${b.f64(t)}, ${k}))`;
+  if (!number(t)) none();
+  if (missing(n)) return string(some === null ? b.str(t) : call(some));
+  const known = constOf(n.av)?.v;
+  if (known !== undefined) return Number.isInteger(known) && known >= least && known <= 100 ? string(call(known)) : none();
+  if (!number(n) || n.rep !== 'i32') none();
+  const r = b.temp('u64', '0');
+  b.line(`if (LIKELY((u32)${n.code} - ${least} < ${101 - least})) ${r} = ${call(n.code)};`);
+  b.line('else {');
+  b.genericNative(i, key, t, args, false, v => b.line(`${r} = ${b.em.conv(v, 'box')};`));
+  b.line('}');
+  return string(r);
 };
 // BigInt.asIntN and asUintN
 const wrapped = signed => (b, i, t, args) => {
@@ -132,31 +147,41 @@ static u64 str_trim(u64 s, int ends) {
   if (ends & 2) while (b > a && is_space(str_unit(s, b - 1))) b--;
   return str_sub(s, a, b);
 }`;
-// up to as many digits as a double holds exactly
 const READS = `
+static NOINLINE double str_int_far(u64 s, u32 at, u32 n, int radix) { return porf_parse_int(porf_unpack(str_sub(s, at, at + n)), radix); }
 static NOINLINE double str_int(u64 s, u32 at, u32 n, int radix) {
-  const u32 by = radix ? radix : 10;
-  if (LIKELY(!SWIDE(s) && by - 2 < 35)) {
+  if (LIKELY(!SWIDE(s))) {
     const u8 *p = SCHARS(s) + at, *const end = p + n;
+    u64 v;
+    if (radix == 10 || radix == 0) {
+      const u32 k = porf_read_digits_to(p, end, &v);
+      if (k && (k == n || (k < 8 && (p[k] | 32) != 'x'))) return (double)v;
+    }
     while (p < end && is_space(*p)) p++;
     const int minus = p < end && *p == '-';
     if (p < end && (*p == '-' || *p == '+')) p++;
+    if ((radix | 16) == 16 && end - p > 1 && *p == '0' && (p[1] | 32) == 'x') { p += 2; radix = 16; }
+    const u32 by = radix ? radix : 10;
+    if (by - 2 > 34) return NAN;
     const u8 *const from = p;
-    u64 v = 0;
-    for (; p < end; p++) {
+    v = 0;
+    if (by == 10) p = porf_read_all(p, end, &v);
+    else for (; p < end; p++) {
       const u32 c = *p, d = c - '0' < 10 ? c - '0' : (c | 32) - 'a' < 26 ? (c | 32) - 'a' + 10 : 36;
       if (d >= by) break;
       v = v * by + d;
     }
     if (p == from) return NAN;
-    if (p - from < (by > 10 ? 13 : 19) && v <= 1ull << 53 && !(p == from + 1 && p < end && (*p | 32) == 'x')) return minus ? -(double)v : (double)v;
+    // as many as 64 bits or a double hold exactly
+    if (by == 10 ? p - from < 20 : p - from < (by > 10 ? 13 : 19) && v <= 1ull << 53) return minus ? -(double)v : (double)v;
   }
-  return porf_parse_int(porf_unpack(str_sub(s, at, at + n)), radix);
+  return str_int_far(s, at, n, radix);
 }
 static NOINLINE double str_float(u64 s, u32 at, u32 n) {
+  double d;
+  if (LIKELY(n - 1 < 8 && !SWIDE(s)) && porf_read_short(SCHARS(s) + at, n, &d)) return d;
   const u32 end = at + n;
   while (at < end && is_space(str_unit(s, at))) at++;
-  double d;
   if (!SWIDE(s) && porf_dec(SCHARS(s) + at, SCHARS(s) + end, 0, &d)) return d;
   return porf_str_to_num(porf_unpack(str_sub(s, at, end)), 0);
 }`;
@@ -195,32 +220,60 @@ static NOINLINE u64 str_cased(u64 s, int upper) {
   return seen & high ? 0 : STR_B(r, 0);
 }`;
 const FILLED = `
-static void str_fill_up(u8 *out, int wide, u32 n, u64 by) {
+// times this, up to eight bytes are there as often as eight bytes hold
+static const u64 put_again[] = { 0, ${[ 1, 2, 3, 4, 5, 6, 7, 8 ].map(m => `0x${Array.from({ length: Math.ceil(8 / m) }, (_, i) => 1n << BigInt(i * m * 8)).reduce((a, x) => a | x).toString(16)}ull`).join(', ')} };
+// n bytes: m of them again and again. 16 more are written
+static u8 *put_times(u8 *o, const u8 *from, u32 m, u32 n) {
+  u8 *const end = o + n;
+  // later on twice as many each time
+  const u32 first = UNLIKELY(n > 512) && m <= 128 ? 512 - 512 % m : n;
+  u8 *const near = o + first;
+  u8 *at = o;
+  if (m <= 8) {
+    u64 x;
+    memcpy(&x, from, 8);
+    x = (x & ~0ull >> (64 - m * 8)) * put_again[m];
+    if (!(m & (m - 1))) for (; at < near; at += 16) { memcpy(at, &x, 8); memcpy(at + 8, &x, 8); }
+    else for (const u32 step = m == 3 ? 6 : m; at < near; at += step * 2) { memcpy(at, &x, 8); memcpy(at + step, &x, 8); }
+  } else {
+    for (; near - at > m; at += m) put_chars(at, from, m);
+    put_chars(at, from, (u32)(near - at));
+  }
+  for (u32 i = first; i < n; i *= 2) memcpy(o + i, o, n - i < i ? n - i : i);
+  return end;
+}
+// a text again and again, up to n characters
+static u8 *put_filling(u8 *o, u64 by, u32 n, int wide) {
   const u32 m = SLEN(by);
-  if (m == 1 && !wide) { memset(out, SCHARS(by)[0], n); return; }
-  u32 i = m;
-  if (n >= m) put_text(out, by, wide);
-  else for (i = 0; i < n; i++) if (wide) ((u16*)out)[i] = str_unit(by, i); else out[i] = str_unit(by, i);
-  // twice as many each time
-  for (; i < n; i *= 2) porf_copy(out + ((size_t)i << wide), out, (size_t)(n - i < i ? n - i : i) << wide);
+  if (!wide || SWIDE(by)) return put_times(o, SCHARS(by), m << wide, n << wide);
+  put_wider(o, SCHARS(by), n < m ? n : m);
+  return n > m ? put_times(o + m * 2, o, m * 2, (n - m) * 2) : o + n * 2;
 }
 static NOINLINE u64 str_pad(u64 s, double to, u64 by, int start) {
   const u32 n = SLEN(s);
   if (!(to >= n + 1.0) || !SLEN(by)) return s;
-  if (to > 536870888) return 0;
-  const u32 all = to, wide = SWIDE(s & by), r = str_new(all, wide);
-  u8 *const out = MEM + r + 4;
-  put_text(out + (start ? (size_t)(all - n) << wide : 0), s, wide);
-  str_fill_up(out + (start ? 0 : (size_t)n << wide), wide, all - n, by);
-  return STR_B(r, wide);
+  if (to > PORF_STR_MOST) return 0;
+  const u32 all = (u32)to, wide = SWIDE(s & by);
+  u8 *o;
+  u32 p = str_some(all, wide, &o);
+  if (start) o = put_filling(o, by, all - n, wide);
+  o = wide ? put_wide(o, s) : put_short(o, s);
+  if (!start) put_filling(o, by, all - n, wide);
+  if (UNLIKELY(!p)) p = str_kept(all, wide);
+  return STR_B(p, wide);
 }
 static NOINLINE u64 str_repeat(u64 s, double by) {
-  if (by != by || (by > -1 && by < 1)) return EMPTY_B;
-  if (by >= 1 && by < 2) return s;
-  if (!(by > 0 && by * SLEN(s) <= 536870888) || !SLEN(s)) return 0;
-  const u32 n = SLEN(s) * (u32)by, wide = SWIDE(s), r = str_new(n, wide);
-  str_fill_up(MEM + r + 4, wide, n, s);
-  return STR_B(r, wide);
+  const u32 m = SLEN(s), wide = SWIDE(s);
+  if (!(by >= 2 && by * m <= PORF_STR_MOST && m)) {
+    if (by >= 1 && by < (m ? 2 : 1.0 / 0)) return s;
+    return by != by || (by > -1 && by < 1) ? EMPTY_B : 0;
+  }
+  const u32 n = m * (u32)by;
+  u8 *o;
+  u32 p = str_some(n, wide, &o);
+  put_times(o, SCHARS(s), m << wide, n << wide);
+  if (UNLIKELY(!p)) p = str_kept(n, wide);
+  return STR_B(p, wide);
 }`;
 // whether t is in s at a place where there is room for it
 const THERE = `
@@ -328,7 +381,7 @@ const replaced = (b, i, t, args, isNew, name) => {
   if (re.state) re.last('0');
   if (re.text) return string(`str_replace(${s}, ${b.str(re.text)}, ${b.str(arg(b, args, 1))}, ${re.global})`);
   if (!used) { b.line(`rx_each(${re.fn}, ${s}, ${re.global});`); return b.em.constV(''); }
-  return string(`rx_replace(${re.fn}, ${s}, ${b.str(arg(b, args, 1))}, ${re.global}, ${re.groups})`);
+  return string(`rx_replace(${re.fn}, ${re.global === '0' || k && expand && re.groups !== '1' ? RX_NONE : re.every}, ${s}, ${b.str(arg(b, args, 1))}, ${re.global}, ${expand ? re.groups : 0})`);
 };
 
 const table = {
@@ -426,7 +479,16 @@ const table = {
   'String.prototype.endsWith': beside(true),
   'String.prototype.toUpperCase': cased(1),
   'String.prototype.toLowerCase': cased(0),
-  'String.prototype.padStart': padded(1),
+  'String.prototype.padStart': (b, i, t, args, isNew, name) => {
+    const d = b.filled(i), fill = padded(1);
+    if (!d) return fill(b, i, t, args, isNew, name);
+    if (d.sure) return string(b.numeralText(d));
+    const r = b.temp('u64', b.numeralText(d));
+    b.line(`if (UNLIKELY(!${r})) {`);
+    b.line(`${r} = ${fill(b, i, t, args, isNew, name).code};`);
+    b.line('}');
+    return string(r);
+  },
   'String.prototype.padEnd': padded(0),
   'String.prototype.repeat': (b, i, t, args, isNew, name) => {
     extra(b, FILLED);
@@ -442,10 +504,14 @@ const table = {
     b.line('}');
     return i32(r, int(-1, 1));
   },
-  'String.prototype.concat': (b, i, t, args) => string(args.reduce((r, x) => `str_cat(${r}, ${b.str(x)})`, b.str(t))),
+  'String.prototype.concat': (b, i, t, args) => {
+    const some = [ t, ...args ].filter(x => constOf(x.av)?.v !== '');
+    return string(some.length > 1 ? b.textFrom(i, some) : b.str(some[0] ?? t));
+  },
   'String.fromCharCode': (b, i, t, args) => {
     if (args.length === 1) return string(`${b.char(i) ? b.withChars('chr_box') : 'str_char'}((u16)${b.int32(args[0])})`);
-    return string(args.reduce((r, x) => `str_cat(${r}, str_char((u16)${b.int32(x)}))`, 'EMPTY_B'));
+    if (!args.length) return string('EMPTY_B');
+    return string(b.textOfParts(args.map(x => { const c = b.temp('const int', `(u16)${b.int32(x)}`); return { chr: c, unit: true, box: `str_char(${c})` }; })));
   },
   'String.fromCodePoint': (b, i, t, args) => {
     const texts = args.map(x => {
@@ -500,12 +566,21 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
     return onlyBig(t.av) && r >= 2 && r <= 36 ? string(`porf_pack(porf_big_text(${b.em.conv(t, 'big')}, ${Math.trunc(r)}))`) : none();
   },
   'BigInt.prototype.valueOf': (b, i, t) => onlyBig(t.av) ? t : none(),
-  'Number.prototype.toString': (b, i, t, args) => string(missing(args[0]) && !t.av.o.length && !(t.av.f & ~(NUM | NZ)) ? b.str(t) : none()),
-  'Number.prototype.toFixed': (b, i, t, args) => {
-    const f = missing(args[0]) ? 0 : constOf(args[0].av)?.v;
-    if (t.av.o.length || t.av.f & ~(NUM | NZ) || !Number.isInteger(f) || f < 0 || f > 100) none();
-    return string(`porf_pack(porf_num_to_fixed(${b.f64(t)}, ${f}))`);
+  'Number.prototype.toString': (b, i, t, args, isNew, name) => {
+    const [ radix ] = args, number = v => !v.av.o.length && !(v.av.f & ~(NUM | NZ));
+    if (!number(t)) none();
+    if (missing(radix)) return string(b.str(t));
+    const x = number(radix) && b.inBase(t, radix) || none();
+    if (x.sure) return string(x.code);
+    const r = b.temp('u64', x.code);
+    b.line(`if (UNLIKELY(!${r})) {`);
+    b.genericNative(i, name, t, args, false, v => b.line(`${r} = ${b.em.conv(v, 'box')};`));
+    b.line('}');
+    return string(r);
   },
+  'Number.prototype.toFixed': inDigits('fixed', 0, 0),
+  'Number.prototype.toExponential': inDigits('exponential', 0, -1),
+  'Number.prototype.toPrecision': inDigits('precision', 1, null),
   'Array.isArray': (b, i, t, args, isNew, name) => {
     const v = arg(b, args, 0), arrays = b.arrays(v.av);
     if (!v.av.o.some(isTyped) && (v.av.o.length || v.av.f & O)) none();
@@ -645,8 +720,9 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
     if (re.global !== '1') none();
     const c = madeAt(b, i, 'matches'), s = b.temp('u64', b.str(t));
     re.last('0');
-    return ref(b.av(i), `rx_all(${re.fn}, ${s}, ${c.cid}, ${c.size}, ${KIND[b.em.rep(c.elem)]})`);
+    return ref(b.av(i), `rx_all(${re.fn}, ${re.every}, ${s}, ${c.cid}, ${c.size})`);
   },
+  'String.prototype.matchAll': (b, i, t, args) => b.startFinding(i, t, args[0]),
   'String.prototype.search': (b, i, t, args) => {
     const re = regex(b, args[0], false, '(?:)');
     return i32(`(${ran(re, lookedAt(b, t, re), 0)} ? rx_cap[0] : -1)`, int(-1, 2 ** 30));
@@ -654,28 +730,33 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
   'String.prototype.replace': replaced,
   'String.prototype.replaceAll': replaced,
   'String.prototype.split': (b, i, t, args) => {
-    const c = madeAt(b, i, 'split'), s = b.temp('u64', b.str(t)), kind = KIND[b.em.rep(c.elem)];
+    if (b.used.has(i) && b.hit(i)) return b.madeParts(i, t, args[0]);
+    const c = madeAt(b, i, 'split'), s = b.temp('u64', b.str(t));
     const whole = () => b.typedArray(c, [ string(s) ]);
+    const by = v => {
+      const k = constOf(v.av)?.v, n = k?.length, made = `${c.cid}, ${c.size}`;
+      if (n === 1 || n === 2 && k[0] !== k[1]) return `str_split_at(${s}, ${k.charCodeAt(0)}, ${k.charCodeAt(n - 1)}, ${n}, ${made})`;
+      return n === 0 ? `str_split_chars(${s}, ${made})` : `str_split(${s}, ${b.str(v)}, ${made})`;
+    };
     if (missing(args[0])) return ref(objOf(c), whole());
     if (!args[0].av.o.length) {
-      const by = code => `str_split(${s}, ${code}, ${c.cid}, ${c.size})`;
-      if (!(args[0].av.f & U)) return ref(objOf(c), by(b.str(args[0])));
+      if (!(args[0].av.f & U)) return ref(objOf(c), by(args[0]));
       const x = b.temp('u64', b.em.conv(args[0], 'box')), r = b.temp('u32', '0');
       b.line(`if (${x} == JV_UNDEFINED_BITS) {`);
       b.line(`${r} = ${whole()};`);
-      b.line(`} else ${r} = ${by(b.str({ av: withFlags(args[0].av, ~U), rep: 'box', code: x }))};`);
+      b.line(`} else ${r} = ${by({ av: withFlags(args[0].av, ~U), rep: 'box', code: x })};`);
       return ref(objOf(c), r);
     }
     const re = regex(b, args[0], true, 'null', true);
-    if (re.text) return ref(b.av(i), `str_split(${s}, ${b.str(re.text)}, ${c.cid}, ${c.size})`);
+    if (re.text) return ref(b.av(i), by(re.text));
     if (args[0].av.f & U) {
       const r = b.temp('u32', '0');
       b.line(`if (${re.code} == 1) {`);
       b.line(`${r} = ${whole()};`);
-      b.line(`} else ${r} = rx_split(${re.fn}, ${s}, ${c.cid}, ${c.size}, ${kind}, ${re.groups});`);
+      b.line(`} else ${r} = rx_split(${re.fn}, ${re.every}, ${s}, ${c.cid}, ${c.size}, ${re.groups});`);
       return ref(objOf(c), r);
     }
-    return ref(b.av(i), `rx_split(${re.fn}, ${s}, ${c.cid}, ${c.size}, ${kind}, ${re.groups})`);
+    return ref(b.av(i), `rx_split(${re.fn}, ${re.every}, ${s}, ${c.cid}, ${c.size}, ${re.groups})`);
   }
 };
 for (const x of [ 'slice', 'substring', 'substr' ]) table['String.prototype.' + x] = (b, i, t, args) => {
@@ -687,7 +768,7 @@ for (const x of [ 'slice', 'substring', 'substr' ]) table['String.prototype.' + 
 table['Array.prototype.toString'] = (b, i, t) => table['Array.prototype.join'](b, i, t, []);
 
 // none: what undefined and null are as a pattern. split looks everywhere, also with y
-const regex = (b, v, caps, none_ = null, split = false) => {
+export const regex = (b, v, caps, none_ = null, split = false) => {
   const code = b.temp('u32', b.em.conv(v, 'ref')), list = v.av.o;
   if (v.av.f & ~(U | N) || !list.every(isTyped)) none();
   const nil = v.av.f !== 0;
@@ -699,9 +780,10 @@ const regex = (b, v, caps, none_ = null, split = false) => {
   const { regexps } = b.em, of = list.map(regexOf).map(({ source, flags }) => ({ source, flags: split ? flags.replace('y', '') : flags }));
   const all = compiled => sel((o, k) => compiled(of[k].source, of[k].flags), nil && none_ && `(${code} == 1 ? ${compiled(none_, '')} : ${compiled('null', '')})`);
   const re = {
-    code, list,
+    code, list, nil,
     get fn() { return all((source, flags) => regexps.compile(source, flags, caps)); },
     get part() { return all((source, flags) => regexps.compilePart(source, flags, caps)); },
+    get every() { return all((source, flags) => split && regexps.groups(source, flags) > 1 ? RX_NONE : regexps.every(source, flags)); },
     global: sel(o => regexOf(o).flags.includes('g') ? 1 : 0, 0),
     groups: sel(o => regexps.groups(regexOf(o).source, regexOf(o).flags), nil && none_ && regexps.groups(none_, '')),
     get counts() { return [ ...of.map(r => regexps.groups(r.source, r.flags)), ...nil && none_ ? [ regexps.groups(none_, '') ] : [] ]; },
@@ -775,7 +857,7 @@ export const finding = {
   'text.put': (b, [ s, from, to, v ]) => { text(b); return { rep: 'box', code: `tx_swap(${b.str(s)}, ${b.index(from)}, ${b.index(to)}, ${b.str(v)})`, effect: true }; }
 };
 // where it looks: a text or a part of one
-const byPoint = re => re.state && re.list.some(o => regexOf(o).flags.includes('u'));
+export const byPoint = re => re.state && re.list.some(o => regexOf(o).flags.includes('u'));
 const lookedAt = (b, v, re, whole) => {
   if (v.slice && !whole && !byPoint(re)) return { slice: v.slice, n: v.slice + '.n' };
   const s = b.temp('u64', b.str(v));
@@ -788,7 +870,7 @@ const match = (b, re, on) => {
   re.last(`(${ok} ? rx_cap[1] : 0)`);
   return ok;
 };
-const groupsAsked = (b, i) => b.used.has(i) && (!b.hit(i) || b.hit(i).groups.some(k => k));
+export const groupsAsked = (b, i) => b.used.has(i) && (!b.hit(i) || b.hit(i).groups.some(k => k));
 const PART = `
 static NOINLINE u32 rx_array_at(slice v, u32 cid, u32 size, u32 kind, u32 n) {
   const int first = rx_cap[0];
@@ -801,9 +883,28 @@ const matchResult = (b, i, re, v) => {
   const on = lookedAt(b, v, re, b.used.has(i) && b.keepsInput(i)), ok = match(b, re, on);
   if (!b.used.has(i)) return b.em.constV(null);
   if (b.hit(i)) return b.madeHit(i, ok, on, re);
-  const c = madeAt(b, i, 'match'), rest = `${c.cid}, ${c.size}, ${KIND[b.em.rep(c.elem)]}, ${re.groups}`;
   if (on.slice) extra(b, PART);
-  return ref(b.av(i), `(${ok} ? ${on.slice ? `rx_array_at(${on.slice}, ${rest})` : `rx_array(${on.s}, ${rest})`} : 0u)`);
+  return foundArray(b, i, b.av(i), re, rest => `(${ok} ? ${on.slice ? `rx_array_at(${on.slice}, ${rest})` : `rx_array(${on.s}, ${rest})`} : 0u)`);
+};
+// what the call i just found as an array, or 0. make: calls what makes it
+export const foundArray = (b, i, av, re, make) => {
+  const c = madeAt(b, i, 'match'), made = make(`${c.cid}, ${c.size}, ${KIND[b.em.rep(c.elem)]}, ${re.groups}`);
+  if (!c.groups.stored) return ref(av, made);
+  const a = b.temp('u32', made), of = re.list.map(o => { const { source, flags } = regexOf(o), { names } = canMatch(source, flags); return names.size ? groupsAt(b.a, i, names) : null; });
+  b.line(`if (${a}) {`);
+  for (const g of new Set(of)) if (g) {
+    const those = re.list.filter((_, k) => of[k] === g), only = those.length < of.length || re.nil;
+    if (only) b.line(`if (${re.nil ? `${re.code} >= 8 && ` : ''}(${those.map(o => `CID(${re.code}) == ${o.cid}`).join(' || ')})) {`);
+    const o = b.temp('u32', `${b.em.allocator(g)}()`), e = b.temp('u32', `ELS(${a})`);
+    for (const [ k, n ] of g.names) {
+      const f = b.a.field(g, k);
+      if (f.stored) b.store(f, o, b.layout.group(f).off, { av: f.av, rep: 'box', code: `M(Raw8, ${e}, ${8 + n * 8})` }, 'only');
+    }
+    b.store(c.groups, a, b.layout.group(c.groups).off, { av: objOf(g), rep: 'ref', code: o });
+    if (only) b.line('}');
+  }
+  b.line('}');
+  return ref(av, a);
 };
 for (const x in math1) table[x] = (b, i, t, args) => dbl(`${math1[x]}(${b.f64(arg(b, args, 0))})`);
 for (const [ name, op ] of [ [ 'Math.max', '>' ], [ 'Math.min', '<' ] ]) table[name] = (b, i, t, args) => {
@@ -1004,8 +1105,8 @@ static NOINLINE u64 str_reversed(u64 s) {
     else for (u32 i = 0; i < n; i++) MEM[r + 4 + i] = SCHARS(s)[n - 1 - i];
   return STR_B(r, wide);
 }`, RX_REJOIN = `
-static NOINLINE u64 rx_rejoin(rx_fn f, u64 s, u64 to) {
-  const u32 count = SLEN(s) ? rx_spots(f, s, 0, -1, 1, 1) : 0;
+static NOINLINE u64 rx_rejoin(rx_fn f, rx_every every, u64 s, u64 to) {
+  const u32 count = SLEN(s) ? rx_spots(f, every, s, 0, -1, 1, 1) : 0;
   return count ? str_fill(s, to, count, 2, 0) : s;
 }`;
 // see unsplit in strings.js
@@ -1018,7 +1119,7 @@ export const rejoin = (b, i) => {
   const to = b.str(i.a[1] ? b.val(i.a[1]) : b.em.constV(',')), re = by.av.o.length ? regex(b, by, true, null, true) : { text: by };
   if (re.text) return string(`str_rejoin(${text}, ${b.str(re.text)}, ${to})`);
   extra(b, RX_REJOIN);
-  return string(`rx_rejoin(${re.fn}, ${text}, ${to})`);
+  return string(`rx_rejoin(${re.fn}, ${re.every}, ${text}, ${to})`);
 };
 
 // arguments that have to be a text or a number, for typed code and for the library

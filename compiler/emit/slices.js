@@ -73,22 +73,13 @@ static inline __attribute__((always_inline)) int slice_is(slice v, u32 n, u64 te
   return ((str_word(v.s, v.at) ^ text) << (64 - n * 8)) == 0;
 }
 static NOINLINE double slice_num(slice v) {
-  if (!SWIDE(v.s)) {
-    const u8 *x = slice_chars(v);
-    u32 m = 0, k = 0;
-    while (k < v.n && k < 9 && (u8)(x[k] - '0') < 10) m = m * 10 + (x[k++] - '0');
-    if (k == v.n) return m;
-  }
-  v = slice_trim(v, 3);
   double d;
+  if (LIKELY(v.n - 1 < 8 && !SWIDE(v.s)) && porf_read_short(slice_chars(v), v.n, &d)) return d;
+  v = slice_trim(v, 3);
   if (!SWIDE(v.s) && porf_dec(slice_chars(v), slice_chars(v) + v.n, 1, &d)) return d;
   return v.n ? str_num(slice_text(v)) : 0;
 }
-static inline __attribute__((always_inline)) u8 *slice_put(u8 *o, slice v) {
-  memcpy(o, slice_chars(v), 16);
-  if (UNLIKELY(v.n > 16)) memcpy(o + 16, slice_chars(v) + 16, v.n - 16);
-  return o + v.n;
-}`;
+static inline __attribute__((always_inline)) u8 *slice_put(u8 *o, slice v) { return put_chars(o, slice_chars(v), v.n); }`;
 
 export const CUTS = /^(slice|substring|substr|trim|trimStart|trimEnd)$/;
 const LOOKS_FOR = /^(exec|test|match|search)$/;
@@ -119,11 +110,12 @@ export default (B, E) => {
   B.mayBeSlice = function (i) {
     if (!this.cutsLater(i) || i.t || !this.used.has(i) || this.isConst(i) || !only(this.av(i), S)) return false;
     // a group of a match, see matches.js
-    if (i.op === 'getelem') return !this.checked(i) && !this.isConst(i.a[0]) && !!this.hit(i.a[0]);
+    if (i.op === 'getelem' || this.namesGroup(i)) return !this.checked(i) && !this.isConst(i.a[0]) && !!this.hit(i.a[0]);
+    if (i.op === 'getvar' || i.op === 'getprop') return !this.checked(i);
     return passes(i) || i.op === 'param' ? !this.char(i) && !this.spares.has(i) && !this.tabled.has(i) && !this.c.appends?.has(i) : this.cutsText(i);
   };
   // before mayBeSlice can tell
-  B.cutsLater = function (i) { return GIVES.has(i.op) || i.op === 'param' && !!this.em.cuts?.has(this.c.args[i.x]); };
+  B.cutsLater = function (i) { return GIVES.has(i.op) || this.namesGroup(i) || i.op === 'param' && !!this.em.cuts?.has(this.c.args[i.x]) || this.holdsPart(i); };
   // those that get to each other are all slices or none is. made: something may need them as texts
   B.sliced = function (i) {
     if (!this.cutsLater(i) || !this.spares) return null;
@@ -166,7 +158,7 @@ export default (B, E) => {
       case 'getprop': return i.x === 'length';
       case 'getelem': return i.a[0] === x && i.a[1] !== x && only(this.av(i.a[1]), NUM | NZ) && !this.isGeneral(i);
       case 'callm': {
-        if (LOOKS_FOR.test(i.x.key) && this.findsIn(i, x)) return true;
+        if (LOOKS_FOR.test(i.x.key) && this.findsIn(i, x) || this.cutsIn(i, x)) return true;
         if (i.a[0] !== x) return this.givesPart(i, x);
         if (i.a.includes(x, 1) || this.isGeneral(i)) return false;
         const text = /^(startsWith|endsWith|includes|indexOf)$/.test(i.x.key);
@@ -177,6 +169,7 @@ export default (B, E) => {
         return i.a.indexOf(x) === 2 && !f.f && f.o.length === 1 && /^(Number|parseInt|parseFloat)$/.test(f.o[0].native) || this.givesPart(i, x);
       }
       case 'new': return this.givesPart(i, x);
+      case 'setvar': case 'setprop': case 'object': return this.keepsPart(i, x);
       case 'bin': {
         const y = this.av(i.a[i.a[0] === x ? 1 : 0]);
         if (i.x === '+') return only(y, ~(O | ARGS)) && !(i.a[0] === x && (this.extended.has(i) || this.tabled.has(i) || this.c.appends?.has(i))) && !this.c.appends?.get(i)?.general;
@@ -197,14 +190,17 @@ export default (B, E) => {
     return c === null ? `slice_index(${v}, ${text}, ${from})` : `slice_index_unit(${v}, ${c}, ${from})`;
   };
   B.ownText = function (x) {
-    const v = 'v' + x.id;
+    const v = 'v' + x.id, place = this.placeOf(x);
     // what changes after a setjmp isn't sure to be seen behind the longjmp
-    if (this.c.ssa.ops.has('trypush')) return this.temp('const u64', `slice_text(${v})`);
-    this.line(`if (${v}.n != SLEN(${v}.s)) ${v} = (slice){ slice_new(${v}), 0, ${v}.n };`);
+    if (this.c.ssa.ops.has('trypush')) return this.temp('const u64', place ? `part_of(${v}, ${place})` : `slice_text(${v})`);
+    this.line(`if (${v}.n != SLEN(${v}.s)) ${v} = (slice){ ${place ? `part_own(${v}, ${place})` : `slice_new(${v})`}, 0, ${v}.n };`);
     return v + '.s';
   };
   // the part there is C for
-  E.sliceOf = function (code) { return /^slice_text\(/.test(code) && whole(code.slice(10)) ? code.slice(11, -1) : this.withSlices(`slice_of(${code})`); };
+  E.sliceOf = function (code) {
+    if (/^slice_text\(/.test(code) && whole(code.slice(10))) return code.slice(11, -1);
+    return /^part_text\(/.test(code) && whole(code.slice(9)) ? 'M' + code.slice(9) : this.withSlices(`slice_of(${code})`);
+  };
   B.sliceOf = function (code) { return this.em.sliceOf(code); };
   B.compareSlices = function (op, a, b) {
     if (op[0] !== '=' && op[0] !== '!') return null;

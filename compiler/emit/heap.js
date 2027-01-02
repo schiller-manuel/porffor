@@ -235,18 +235,30 @@ static inline __attribute__((always_inline)) u32 clampi(double x, u32 n) { retur
 
 #if !PORF_GC_ENABLED
 #define ALLOC(size) porf_alloc(size, ${TYPES.__porffor_typed})
+#define alloc_left(size, type) porf_alloc(size, type)
+#define ALLOC_MORE(size) ALLOC(size)
 #define WB(o, off) ((void)0)
 #define WBA(a, e, off) ((void)0)
 #define WBS(a, e, off, n) ((void)0)
 #define WBG(a, e, off, n) ((void)0)
 #else
 static PORF_SELDOM u32 alloc_large(u32 size) { return porf_alloc_slow(size, ${TYPES.__porffor_typed}); }
+#define ALLOC_MORE(size) alloc_large(size)
 static inline __attribute__((always_inline)) u32 ALLOC(u32 size) {
   if (size > PORF_GC_MAX_SMALL) return alloc_large(size);
   // the first classes are 16 bytes apart, other files don't see what the tables hold
   if (__builtin_constant_p(size) && size <= 256) return porf_alloc_window((size - 1) >> 4, (size + 15) & ~15u, ${TYPES.__porffor_typed});
   const u32 ci = porf_gc_cls_lut[(size + 7u) >> 3];
   return porf_alloc_window(ci, porf_gc_cls_size[ci], ${TYPES.__porffor_typed});
+}
+// up to 256 bytes, 0 when the next window has to be looked for: what only tries this needs no calls
+static inline __attribute__((always_inline)) u32 alloc_left(u32 size, u32 type) {
+  struct porf_gc_window *w = &porf_gc_active[(size - 1) >> 4];
+  const u32 p = w->cur;
+  if (UNLIKELY(p >= w->end)) return 0;
+  w->cur = p + ((size + 15) & ~15u);
+  porf_gc_kinds[p >> 4] = (u8)type;
+  return p;
 }
 // a new block's card would only rescan its old neighbours, those in the image are roots
 #define WB(o, off) do { const u32 _o = (u32)(o); if (OLD(_o)) porf_gc_cards[(_o + (u32)(off)) >> 9] = 1; } while (0)
@@ -318,11 +330,130 @@ static void porf_gc_mark_typed_roots(void) {
 #define SCHARS(s) ((const u8*)MEM + (u32)(s) + 4)
 static inline __attribute__((always_inline)) int SWIDE(u64 s) { return !(s >> 50 & 1); }
 static inline __attribute__((always_inline)) u32 str_unit(u64 s, u32 i) { return SWIDE(s) ? ((const u16*)SCHARS(s))[i] : SCHARS(s)[i]; }
-static NOINLINE u64 str_cat(u64 a, u64 b) { return pk_obj(porf_str_concat(up_obj(a), up_obj(b))); }
-static u32 str_new(u32 n, int wide) { const u32 p = porf_alloc(4 + (wide ? n * 2 : n), wide ? ${TYPES.string} : ${TYPES.bytestring}); *(u32*)(MEM + p) = n; return p; }
+static inline u32 str_new(u32 n, int wide) {
+  const u32 size = 4 + (n << !!wide);
+  u32 p;
+  if (UNLIKELY(size > 256) || !(p = alloc_left(size, wide ? ${TYPES.string} : ${TYPES.bytestring}))) p = porf_str_new_far(n, !!wide);
+  *(u32*)(MEM + p) = n;
+  return p;
+}
 #define STR_B(p, wide) (${hex(tag(TYPES.string))} | (u64)!(wide) << 50 | (p))
 #define BAD_LENGTH() porf_throw_text(${TYPES.rangeerror}, "Invalid array length")
-#define BAD_TEXT() porf_throw_text(${TYPES.rangeerror}, "Invalid string length")
+#define BAD_TEXT() porf_str_too_long()
+// room for a text whose characters are written next. 16 bytes behind them can be written as well until something else is
+// allocated: they are free, or its own
+static NOINLINE u32 str_found(u32 n, int wide) {
+  if (n > PORF_STR_MOST) BAD_TEXT();
+  const u32 size = 4 + (n << wide), type = wide ? ${TYPES.string} : ${TYPES.bytestring};
+  u32 p, last = 1;
+#if PORF_GC_ENABLED
+  if (size <= PORF_GC_MAX_SMALL) {
+    const u32 k = porf_gc_cls_lut[(size + 7) >> 3];
+    p = porf_alloc(size, type);
+    // the last one before something in use is given up when the text fills it
+    last = porf_gc_cls_size[k] - size < 16 && porf_gc_active[k].cur >= porf_gc_active[k].end;
+  }
+#endif
+  if (last) p = porf_alloc(size + 16, type);
+  *(u32*)(MEM + p) = n;
+  return p;
+}
+#if PORF_GC_ENABLED
+// clang gives a function that keeps all registers and needs many for itself a broken frame: str_found is one of its own
+static PORF_RARE u32 str_far(u32 n, int wide) { return str_found(n, wide); }
+// 0 when there is none left, or none behind it and it doesn't have the 16 bytes itself
+static inline __attribute__((always_inline)) u32 str_next(u32 n, int wide, struct porf_gc_window *w, u32 size, int free) {
+  const u32 p = w->cur, next = p + size;
+  if (UNLIKELY(next >= w->end) && (!free || next != w->end)) return 0;
+  // windows that aren't set up end at 0
+  if (!p) __builtin_unreachable();
+  w->cur = next;
+  porf_gc_kinds[p >> 4] = wide ? ${TYPES.string} : ${TYPES.bytestring};
+  *(u32*)(MEM + p) = n;
+  return p;
+}
+static inline __attribute__((always_inline)) u32 str_large_next(u32 n, int wide) {
+  const u32 size = 4 + (n << wide);
+  if (UNLIKELY(size > PORF_GC_MAX_SMALL)) return 0;
+  const u32 k = porf_gc_cls_lut[(size + 7) >> 3], all = porf_gc_cls_size[k];
+  return str_next(n, wide, &porf_gc_active[k], all, all - size >= 16);
+}
+static PORF_LEAF u32 str_large(u32 n, int wide) {
+  const u32 p = str_large_next(n, wide);
+  return LIKELY(p) ? p : str_far(n, wide);
+}
+#else
+#define str_large str_found
+#endif
+// for one of (more + 1) * 16 bytes with its length, up to 256, whose characters are written to o. without a place of its
+// own for now it is put together in str_apart, see str_kept
+static u8 str_apart[272];
+static inline __attribute__((always_inline)) u32 str_few(u32 n, int wide, u32 more, u8 **o) {
+#if PORF_GC_ENABLED
+  const u32 p = str_next(n, wide, &porf_gc_active[more], more * 16 + 16, 0);
+  if (UNLIKELY(!p)) { *o = str_apart; return 0; }
+#else
+  const u32 p = str_found(n, wide);
+#endif
+  *o = MEM + p + 4;
+  return p;
+}
+static inline __attribute__((always_inline)) u32 str_some(u32 n, int wide, u8 **o) {
+  const u32 size = 4 + (n << wide);
+  if (LIKELY(size <= 256)) return str_few(n, wide, (size - 1) >> 4, o);
+  const u32 p = str_large(n, wide);
+  *o = MEM + p + 4;
+  return p;
+}
+static NOINLINE u32 str_kept(u32 n, int wide) {
+  const u32 p = str_new(n, wide);
+  porf_copy(MEM + p + 4, str_apart, n << wide);
+  return p;
+}
+static PORF_RARE void put_long(u8 *o, const u8 *from, u32 n) { memcpy(o, from, n); }
+// more than 16 bytes. up to 256 it's both ends, which overlap: how many rounds a loop takes can't be foreseen. a longer
+// one takes half the time when what is written at once is in one line of the cache
+static PORF_LEAF void put_rest(u8 *o, const u8 *from, u32 n) {
+  memcpy(o + 16, from + 16, 16);
+  if (n <= 32) return;
+  u8 *const end = o + n - 32;
+  const u8 *const last = from + n - 32;
+  if (n > 64) {
+    memcpy(o + 32, from + 32, 32);
+    if (n <= 256) {
+      // not more than 64 at once, that would be a call
+      if (n > 128) {
+        memcpy(o + 64, from + 64, 64);
+        memcpy(end - 96, last - 96, 64);
+      }
+      memcpy(end - 32, last - 32, 32);
+    } else {
+      if (UNLIKELY(n > 16384)) { put_long(o, from, n); return; }
+      const u32 even = 64 - ((u32)(size_t)o & 31);
+      for (o += even, from += even; o < end; o += 32, from += 32) memcpy(o, from, 32);
+    }
+  }
+  memcpy(end, last, 32);
+}
+// writes up to 16 bytes more, and reads them
+static inline __attribute__((always_inline)) u8 *put_chars(u8 *o, const u8 *from, u32 n) {
+  memcpy(o, from, 16);
+  if (UNLIKELY(n > 16)) put_rest(o, from, n);
+  return o + n;
+}
+static inline __attribute__((always_inline)) u8 *put_short(u8 *o, u64 s) { return put_chars(o, SCHARS(s), SLEN(s)); }
+static NOINLINE u64 str_cat(u64 a, u64 b) {
+  const u32 n = SLEN(a), all = n + SLEN(b);
+  // one without characters gives the other one itself
+  if (LIKELY((a & b) >> 50 & 1 && n && n != all)) {
+    u8 *o;
+    u32 p = str_some(all, 0, &o);
+    put_short(put_short(o, a), b);
+    if (UNLIKELY(!p)) p = str_kept(all, 0);
+    return STR_B(p, 0);
+  }
+  return pk_obj(porf_str_concat(up_obj(a), up_obj(b)));
+}
 static inline __attribute__((always_inline)) u64 str_append(u64 a, u64 b) { return pk_obj(porf_str_append(up_obj(a), up_obj(b))); }
 static inline __attribute__((always_inline)) u64 str_grow(u64 a, u64 b) { return pk_obj(porf_str_append_slow(up_obj(a), up_obj(b))); }
 static inline __attribute__((always_inline)) u64 str_seal(u64 s) { if (ISSTR(s)) porf_str_seal_at((u32)s); return s; }
@@ -343,8 +474,34 @@ static u8 *put_text(u8 *out, u64 x, int wide) {
   return out + l * 2;
 }
 static inline __attribute__((always_inline)) u8 *put_16(u8 *out, u64 s) { memcpy(out, SCHARS(s), 16); return out + SLEN(s); }
+// as characters of two bytes, 16 at a time
+static inline void put_wider(u8 *o, const u8 *from, u32 n) {
+  for (u32 i = 0; i < n; i += 8) {
+#ifdef __TINYC__
+    for (u32 k = 0; k < 8; k++) ((u16*)(o + i * 2))[k] = from[i + k];
+#else
+    u8 x __attribute__((vector_size(8)));
+    memcpy(&x, from + i, 8);
+    const porf_8x16 y = __builtin_convertvector(x, porf_8x16);
+    memcpy(o + i * 2, &y, 16);
+#endif
+  }
+}
+static PORF_LEAF u8 *put_wide_digits(u8 *o, u32 v) {
+  u8 digits[16];
+  const u32 n = (u32)(porf_write_u32(digits, v) - digits);
+  put_wider(o, digits, n);
+  return o + n * 2;
+}
+static inline __attribute__((always_inline)) u8 *put_wide_text(u8 *o, u64 x) {
+  const u32 n = SLEN(x);
+  if (SWIDE(x)) return put_chars(o, SCHARS(x), n * 2);
+  put_wider(o, SCHARS(x), n);
+  return o + n * 2;
+}
+static u8 *put_wide(u8 *o, u64 x) { return ISSTR(x) ? put_wide_text(o, x) : put_wide_digits(o, (u32)UD(x)); }
 static u64 str_join(u32 n, u64 *parts) {
-  u32 len = 0;
+  u64 len = 0;
   int wide = 0;
   for (u32 i = 0; i < n; i++) {
     if (!ISSTR(parts[i])) {
@@ -354,7 +511,16 @@ static u64 str_join(u32 n, u64 *parts) {
     len += SLEN(parts[i]); wide |= SWIDE(parts[i]);
   }
   if (!len) return EMPTY_B;
-  const u32 p = str_new(len, wide);
+  if (UNLIKELY(len > PORF_STR_MOST)) BAD_TEXT();
+  u32 p;
+  if (wide) {
+    u8 *o;
+    p = str_some((u32)len, 1, &o);
+    for (u32 i = 0; i < n; i++) o = put_wide(o, parts[i]);
+    if (UNLIKELY(!p)) p = str_kept((u32)len, 1);
+    return STR_B(p, 1);
+  }
+  p = str_new((u32)len, wide);
   u8 *out = MEM + p + 4;
   for (u32 i = 0; i < n; i++) out = put_text(out, parts[i], wide);
   return STR_B(p, wide);
@@ -449,18 +615,56 @@ static PORF_SELDOM u64 str_char_wide(u32 c) {
   return STR_B(p, 1);
 }
 static inline u64 str_char(u32 c) { return LIKELY(c < 256) ? STR_B(porf_char_str(c), 0) : str_char_wide(c); }
-// a block is a multiple of 16 bytes, and strings can be read past their end
+// a new text with the n characters 4 bytes behind x, 0 when the current window has no room for it. copies 32 bytes at a time: what is free behind a block can have any contents
+static inline __attribute__((always_inline)) u32 part_left(const u8 *x, u32 n, u32 wide) {
+#if PORF_GC_ENABLED
+  const u32 size = 4 + (n << wide);
+  struct porf_gc_window *const w = &porf_gc_active[(size - 1) >> 4];
+  const u32 p = w->cur, end = p + ((size + 15) & ~15u);
+  if (LIKELY(end + 16 <= w->end)) {
+    w->cur = end;
+    porf_gc_kinds[p >> 4] = wide ? ${TYPES.string} : ${TYPES.bytestring};
+    memcpy(MEM + p, x, 32);
+    *(u32*)(MEM + p) = n;
+    for (u32 k = 32; UNLIKELY(k < size); k += 32) memcpy(MEM + p + k, x + k, 32);
+    return p;
+  }
+#endif
+  return 0;
+}
+// the same for more bytes
+static PORF_LEAF u32 part_large(const u8 *x, u32 n, int wide) {
+#if PORF_GC_ENABLED
+  const u32 p = str_large_next(n, wide);
+  if (LIKELY(p)) {
+    memcpy(MEM + p + 4, x + 4, 16);
+    put_rest(MEM + p + 4, x + 4, n << wide);
+  }
+  return p;
+#else
+  return 0;
+#endif
+}
+static NOINLINE u64 str_sub_far(u64 s, u32 from, u32 n) {
+  const u32 wide = SWIDE(s);
+  const u8 *const x = SCHARS(s) + ((size_t)from << wide);
+  if (n == 1) return str_char(str_unit(s, from));
+  u32 p = wide && n <= 126 ? part_left(x - 4, n, 1) : 0;
+  if (!p) {
+    p = str_new(n, wide);
+    memcpy(MEM + p + 4, x, (size_t)n << wide);
+  }
+  return STR_B(p, wide);
+}
 static u64 str_sub(u64 s, u32 from, u32 to) {
   if (from >= to) return EMPTY_B;
-  const u32 n = to - from, wide = SWIDE(s), l = n << wide;
+  const u32 n = to - from;
   if (n == SLEN(s)) return s;
-  if (n == 1) return str_char(str_unit(s, from));
-  const u32 p = str_new(n, wide);
-  const u8 *x = SCHARS(s) + ((size_t)from << wide);
-  memcpy(MEM + p + 4, x, 12);
-  if (l > 76) memcpy(MEM + p + 16, x + 12, l - 12);
-    else for (u32 k = 12; k < l; k += 16) memcpy(MEM + p + 4 + k, x + k, 16);
-  return STR_B(p, wide);
+  const u8 *const x = SCHARS(s) + from;
+  u32 p;
+  if (UNLIKELY(SWIDE(s)) || n > 252) return str_sub_far(s, from, n);
+  if (n == 1) return STR_B(porf_char_str(*x), 0);
+  return LIKELY(p = part_left(x - 4, n, 0)) ? STR_B(p, 0) : str_sub_far(s, from, n);
 }
 static u32 str_points(u64 s, u32 i) { return SWIDE(s) && i + 1 < SLEN(s) && (str_unit(s, i) & 0xFC00) == 0xD800 && (str_unit(s, i + 1) & 0xFC00) == 0xDC00 ? 2 : 1; }
 static NOINLINE u64 str_point_at(u64 s, u32 i) { return str_points(s, i) == 1 ? str_char(str_unit(s, i)) : str_sub(s, i, i + 2); }
@@ -510,6 +714,7 @@ static inline __attribute__((always_inline)) u64 unit_marks(const u8 *x, u32 c, 
 #define FIRSTS 0x1111111111111111ull
 typedef u8 u8x16 __attribute__((vector_size(16)));
 typedef u16 u16x8 __attribute__((vector_size(16)));
+typedef u16 u16x16 __attribute__((vector_size(32)));
 typedef u8 u8x8 __attribute__((vector_size(8)));
 static inline __attribute__((always_inline)) u64 byte_marks(const u8 *x, u32 c) {
   u8x16 v;
@@ -521,6 +726,43 @@ static inline __attribute__((always_inline)) u64 byte_marks(const u8 *x, u32 c) 
   return r;
 }
 #endif
+#if defined(__aarch64__) && !defined(__TINYC__)
+static inline __attribute__((always_inline)) u8x16 add_pairs(u8x16 a, u8x16 b) { __asm__("addp %0.16b, %0.16b, %1.16b" : "+w"(a) : "w"(b)); return a; }
+#endif
+// which of the 64 units at x are c, one bit each
+static inline __attribute__((always_inline)) u64 far_marks(const u8 *x, u32 c, int wide) {
+#if defined(__aarch64__) && !defined(__TINYC__)
+  const u8x16 bit = { 1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128 };
+  u8x16 v[4];
+  for (u32 k = 0; k < 4; k++) if (wide) {
+    u16x16 w;
+    memcpy(&w, x + k * 32, 32);
+    v[k] = (u8x16)__builtin_convertvector(w == (u16)c, u8x16) & bit;
+  } else {
+    memcpy(&v[k], x + k * 16, 16);
+    v[k] = (u8x16)(v[k] == (u8)c) & bit;
+  }
+  const u8x16 y = add_pairs(add_pairs(v[0], v[1]), add_pairs(v[2], v[3])), z = add_pairs(y, y);
+  u64 r;
+  memcpy(&r, &z, 8);
+  return r;
+#elif defined(__SSE2__) && !defined(__TINYC__)
+#define AT(k) _mm_loadu_si128((const __m128i*)(x + (k) * 16))
+  const __m128i y = wide ? _mm_set1_epi16((short)c) : _mm_set1_epi8((char)c);
+  u64 r = 0;
+  for (u32 k = 0; k < 4; k++) {
+    const __m128i v = wide ? _mm_packs_epi16(_mm_cmpeq_epi16(AT(k * 2), y), _mm_cmpeq_epi16(AT(k * 2 + 1), y)) : _mm_cmpeq_epi8(AT(k), y);
+    r |= (u64)(u32)_mm_movemask_epi8(v) << k * 16;
+  }
+#undef AT
+  return r;
+#else
+  u64 r = 0;
+  if (wide) for (u32 k = 0; k < 16; k++) r |= (unit_marks(x + k * 8, c, 1) >> 15) * 0x0001000200040008ull >> 48 << k * 4;
+    else for (u32 k = 0; k < 8; k++) r |= (unit_marks(x + k * 8, c, 0) >> 7) * 0x0102040810204080ull >> 56 << k * 8;
+  return r;
+#endif
+}
 // goes on to the unit c, or at most 32 bytes before it
 static NOINLINE u32 str_skip(u64 s, u32 i, u32 n, u32 c) {
   const u8 *x = SWIDE(s) ? 0 : memchr(SCHARS(s) + i, c, n - i);
@@ -602,18 +844,35 @@ static u64 num_str(double d) { return porf_pack(porf_num_to_str(d)); }
 static NOINLINE u64 box_str_slow(u64 x) { return porf_pack(porf_to_str(porf_unpack(x))); }
 static inline __attribute__((always_inline)) u64 box_str(u64 x) { return LIKELY(ISSTR(x)) ? x : box_str_slow(x); }
 static int is_space(u32 c) { return c < 160 ? c == 32 || c - 9 < 5 : c == 160 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff; }
-static double str_num(u64 s) {
-  if (PORF_NUM_TEXT(s)) return (double)PORF_NUM_OF_TEXT(s);
+static NOINLINE double str_num_long(u64 s) {
   u32 a = 0, b = SLEN(s);
+  double d;
+  if (!SWIDE(s)) {
+    const u8 *const x = SCHARS(s);
+    const u32 first = b ? x[0] : ' ';
+    if (first - '+' <= '9' - '+') { if (x[b - 1] > 32 && porf_dec(x, x + b, 1, &d)) return d; }
+    else if (first > 32 && first < 160 && first != 'I') return NAN;
+  }
   while (a < b && is_space(str_unit(s, a))) a++;
   while (b > a && is_space(str_unit(s, b - 1))) b--;
+  if (a == b) return 0;
+  if (!SWIDE(s) && b - a < SLEN(s)) {
+    const u8 *const x = SCHARS(s) + a;
+    if (b - a <= 8 && porf_read_short(x, b - a, &d)) return d;
+    if (porf_dec(x, x + (b - a), 1, &d)) return d;
+  }
+  return porf_str_to_num(porf_unpack(str_sub(s, a, b)), 1);
+}
+static NOINLINE double str_num(u64 s) {
   double d;
-  if (!SWIDE(s) && porf_dec(SCHARS(s) + a, SCHARS(s) + b, 1, &d)) return d;
-  return a == b ? 0 : porf_str_to_num(porf_unpack(str_sub(s, a, b)), 1);
+  if (PORF_NUM_TEXT(s)) return (double)PORF_NUM_OF_TEXT(s);
+  if (LIKELY(SLEN(s) - 1 < 8 && !SWIDE(s)) && porf_read_short(SCHARS(s), SLEN(s), &d)) return d;
+  return str_num_long(s);
 }
 static NOINLINE double key_num(u64 x) { return ISNUM(x) ? UD(x) : ISSTR(x) ? str_num(x) : porf_to_num(porf_unpack(x)); }
 static PORF_SELDOM double box_num_slow(u64 x) {
-  if (!ISSTR(x)) { const i32 t = porf_jv_type(porf_unpack(x)); if (t == ${TYPES.bigint} || t == ${TYPES.symbol}) porf_throw_text(${TYPES.typeerror}, t == ${TYPES.symbol} ? "Cannot convert a Symbol value to a number" : "Cannot convert a BigInt value to a number"); }
+  if (LIKELY(ISSTR(x))) return str_num(x);
+  { const i32 t = porf_jv_type(porf_unpack(x)); if (t == ${TYPES.bigint} || t == ${TYPES.symbol}) porf_throw_text(${TYPES.typeerror}, t == ${TYPES.symbol} ? "Cannot convert a Symbol value to a number" : "Cannot convert a BigInt value to a number"); }
   return key_num(x);
 }
 static inline __attribute__((always_inline)) double box_num(u64 x) { return LIKELY(ISNUM(x)) ? UD(x) : box_num_slow(x); }
@@ -870,13 +1129,48 @@ static inline __attribute__((always_inline)) u32 str_finds_in(u64 s, u64 t, u32 
   }
   return k;
 }
-static NOINLINE u32 str_finds(u64 s, u64 t, u32 from, u32 most) {
-  if (SLEN(t)) return SWIDE(s) ? str_finds_in(s, t, from, most, 1) : str_finds_in(s, t, from, most, 0);
+// the bits of at are places, counted from i. four are written at once: guessing how many there are would take longer
+static inline __attribute__((always_inline)) u32 str_finds_put(u32 k, u32 i, u64 at, u32 m) {
+  if (!at) return k;
+  if (k * 2 + 128 > str_spot_room) str_spots_more(k * 2 + 128);
+  i32 *p = str_spots + k * 2;
+  k += (u32)__builtin_popcountll(at);
+  for (; at; p += 8) for (u32 j = 0; j < 8; j += 2, at &= at - 1) {
+    const u64 place = (i + (u32)__builtin_ctzll(at)) * 0x100000001ull + ((u64)m << 32);
+    memcpy(p + j, &place, 8);
+  }
+  return k;
+}
+// all of one character, or of two that differ
+static inline __attribute__((always_inline)) u32 str_finds_each(u64 s, u32 c, u32 d, u32 m, u32 from, int wide) {
+  const u32 n = SLEN(s) - m + 1;
+  u32 k = 0;
+  for (u32 i = from; i < n; i += 64) {
+    const u8 *const x = SCHARS(s) + ((size_t)i << wide);
+    u64 at = far_marks(x, c, wide);
+    if (m == 2) at &= far_marks(x + 1 + wide, d, wide);
+    if (n - i < 64) at &= (1ull << (n - i)) - 1;
+    k = str_finds_put(k, i, at, m);
+  }
+  return k;
+}
+static NOINLINE u32 str_finds_all(u64 s, u32 c, u32 d, u32 m, u32 from) { return SWIDE(s) ? str_finds_each(s, c, d, m, from, 1) : str_finds_each(s, c, d, m, from, 0); }
+static NOINLINE u32 str_finds_far(u64 s, u64 t, u32 from, u32 most) {
+  const u32 m = SLEN(t);
+  if (m) return SWIDE(s) ? str_finds_in(s, t, from, most, 1) : str_finds_in(s, t, from, most, 0);
   if (from > SLEN(s)) return 0;
   const u32 k = SLEN(s) - from < most ? SLEN(s) - from + 1 : most;
   if (k * 2 > str_spot_room) str_spots_more(k * 2);
   for (u32 i = 0; i < k; i++) str_spots[i * 2] = str_spots[i * 2 + 1] = from + i;
   return k;
+}
+static u32 str_finds(u64 s, u64 t, u32 from, u32 most) {
+  const u32 m = SLEN(t);
+  if (most == -1 && m - 1 < 2 && SLEN(s) >= m) {
+    const u32 c = str_unit(t, 0), d = str_unit(t, m - 1);
+    if ((m == 1 || c != d) && (SWIDE(s) || (c | d) < 256)) return str_finds_all(s, c, d, m, from);
+  }
+  return str_finds_far(s, t, from, most);
 }
 static int str_has_unit(u64 s, u32 c) { return str_index_unit(s, c, 0) >= 0; }
 static inline __attribute__((always_inline)) u8 *put_part(u8 *out, u64 s, u32 from, u32 to, u32 wide, const u8 *last) {
@@ -888,6 +1182,24 @@ static inline __attribute__((always_inline)) u8 *put_part(u8 *out, u64 s, u32 fr
   const u8 *x = SCHARS(s) + ((size_t)from << wide);
   if (l <= 16 && out <= last) memcpy(out, x, 16); else porf_copy(out, x, l);
   return out + l;
+}
+// the same bytes at each place: 16 at once of them and of what is between two places when that is enough
+static inline __attribute__((always_inline)) u8 *put_between(u8 *out, u64 s, const u8 *y, u32 size, const i32 *p, const i32 *end, u32 wide, const u8 *last) {
+  const u8 *const x = SCHARS(s);
+  for (u32 at = 0; p < end; p += 2) {
+    const u32 l = ((u32)p[0] - at) << wide;
+    const u8 *const from = x + ((size_t)at << wide);
+    if (LIKELY(l <= 16 && size <= 16 && out + l <= last)) {
+      memcpy(out, from, 16);
+      memcpy(out + l, y, 16);
+    } else {
+      porf_copy(out, from, l);
+      porf_copy(out + l, y, size);
+    }
+    out += l + size;
+    at = (u32)p[1];
+  }
+  return out;
 }
 // s with the text to at each of these places. each: the numbers of a place, more than 2 when to refers to groups. refers: there is a $ in it
 static NOINLINE u64 str_fill(u64 s, u64 to, u32 count, u32 each, int refers) {
@@ -932,7 +1244,14 @@ static NOINLINE u64 str_fill(u64 s, u64 to, u32 count, u32 each, int refers) {
   u8 *out = MEM + r + 4;
   const u8 *last = MEM + r + ((4 + (total << wide) + 15) & ~15ull) - 16;
   u32 at = 0;
-  for (const i32 *p = str_spots; p < parts; p += each) {
+  u16 few[8];
+  const int widen = SWIDE(s) && !SWIDE(to) && tn <= 8;
+  if (widen) for (u32 i = 0; i < tn; i++) few[i] = SCHARS(to)[i];
+  if (!np && (widen || SWIDE(s) == SWIDE(to))) {
+    const u8 *const y = widen ? (const u8*)few : SCHARS(to);
+    out = wide ? put_between(out, s, y, tn * 2, str_spots, parts, 1, last) : put_between(out, s, y, tn, str_spots, parts, 0, last);
+    at = (u32)parts[-1];
+  } else for (const i32 *p = str_spots; p < parts; p += each) {
     out = put_part(out, s, at, p[0], wide, last);
     if (!np) out = put_part(out, to, 0, tn, wide, last);
     for (const i32 *part = parts; part < end; part += 3) if (FROM != TO) out = put_part(out, part[0] ? s : to, FROM, TO, wide, last);
@@ -966,20 +1285,178 @@ static u64 str_replace(u64 s, u64 from, u64 to, int all) {
   SLEN(r) = n;
   return STR_B(r, wide);
 }
-static u32 str_split(u64 s, u64 sep, u32 cid, u32 size) {
-  const u32 n = SLEN(s), m = SLEN(sep), count = m ? str_finds(s, sep, 0, -1) + 1 : n;
-  const u32 a = arr_new(cid, size, ELBOX, 0, count | 1), e = ELS(a);
-  const i32 *const p = str_spots;
-  u32 k = 0, at = 0;
-#define ADD(x) do { const u64 part = (x); M(Raw8, e, 8 + k * 8) = part; WBA(a, e, 8 + k * 8); k++; } while (0)
-  if (m == 0) while (k < n) ADD(str_char(str_unit(s, k)));
-  else {
-    for (u32 i = 0; i + 1 < count; i++) { ADD(str_sub(s, at, p[i * 2])); at = p[i * 2 + 1]; }
-    ADD(str_sub(s, at, n));
+// the parts of a text on their way into an array: out is the next element, those before done have their cards. most parts
+// fit into 16 bytes, and the window with such blocks is held meanwhile: nothing else may take one
+struct cuts { u32 next, end; u8 *kind; u64 *out, *done; };
+static inline __attribute__((always_inline)) void cuts_from(struct cuts *w, u64 *out) {
+#if PORF_GC_ENABLED
+  w->next = porf_gc_active->cur; w->end = porf_gc_active->end;
+  w->kind = &porf_gc_kinds[w->next >> 4];
+#else
+  w->next = w->end = 0;
+#endif
+  w->out = w->done = out;
+}
+static inline __attribute__((always_inline)) void cuts_end(struct cuts *w, u32 a) {
+#if PORF_GC_ENABLED
+  porf_gc_active->cur = w->next;
+#endif
+  WBS(a, 0, (u8*)w->done - MEM, (u8*)w->out - (u8*)w->done);
+}
+// the one from the allocator. the collector can come and looks at all there is room for, which isn't written yet in the
+// small ones
+static PORF_SELDOM void cut_far(u32 a, u64 *out, u64 *done, u64 s, u32 from, u32 to) {
+  const u32 e = ELS(a);
+  if (M(Raw, e, 0) & INSIDE && done == (u64*)P(e, 8)) for (u64 *p = out; p < done + CAP(a); p++) *p = JV_UNDEFINED_BITS;
+  *out = str_sub(s, from, to);
+}
+static inline __attribute__((always_inline)) void cut_put(struct cuts *w, u32 a, u64 s, u32 from, u32 to, int wide) {
+  const u32 n = to - from;
+  // 4 bytes before its characters
+  const u8 *const x = SCHARS(s) - 4 + ((size_t)from << wide);
+  u32 p;
+  if (LIKELY(n - 2 < (wide ? 5 : 11)) || (wide && n == 1 && *(const u16*)(x + 4) > 255)) {
+    p = w->next;
+    if (UNLIKELY(p >= w->end)) goto far;
+#if PORF_GC_ENABLED
+    w->next = p + 16;
+    *w->kind++ = wide ? ${TYPES.string} : ${TYPES.bytestring};
+#endif
+    memcpy(MEM + p, x, 16);
+    *(u32*)(MEM + p) = n;
+  } else if (n < 2) {
+    *w->out++ = n ? STR_B(porf_char_str(wide ? *(const u16*)(x + 4) : x[4]), 0) : EMPTY_B;
+    return;
+  } else if (LIKELY(n <= (wide ? 126 : 252))) {
+    if (UNLIKELY(!(p = part_left(x, n, wide)))) goto far;
+  } else if (UNLIKELY(!(p = part_large(x, n, wide)))) goto far;
+  *w->out++ = STR_B(p, wide);
+  return;
+far:
+  cuts_end(w, a);
+  cut_far(a, w->out, w->done, s, from, to);
+  cuts_from(w, w->out);
+  w->out++;
+}
+// parts of s as the elements of a new array: from there to p[0], from p[1] to p[2] and so on
+static inline __attribute__((always_inline)) void str_parts_in(u32 a, u64 s, u32 count, u32 from, const i32 *p, int wide) {
+  struct cuts w;
+  cuts_from(&w, (u64*)P(ELS(a), 8));
+  for (const i32 *const end = p + (size_t)count * 2; p != end; p += 2) {
+    cut_put(&w, a, s, from, (u32)p[0], wide);
+    from = (u32)p[1];
   }
-#undef ADD
+  cuts_end(&w, a);
   LEN(a) = count;
+}
+static NOINLINE void str_parts(u32 a, u64 s, u32 count, u32 from, const i32 *p) {
+  if (count == 1) { M(Raw8, ELS(a), 8) = str_sub(s, from, (u32)p[0]); WBA(a, ELS(a), 8); LEN(a) = 1; }
+  else if (SWIDE(s)) str_parts_in(a, s, count, from, p, 1);
+  else str_parts_in(a, s, count, from, p, 0);
+}
+static NOINLINE u32 str_alone(u64 s, u32 cid, u32 size) {
+  const u32 a = arr_new(cid, size, ELBOX, 1, 1);
+  M(Raw8, ELS(a), 8) = s; WBA(a, ELS(a), 8);
   return a;
+}
+// one for the parts of a text. the elements of a small one are written before anything else is allocated
+static inline __attribute__((always_inline)) u32 cuts_array(u32 cid, u32 size, u32 count) {
+  const u32 cap = count | 1, bytes = 24 + cap * 8;
+  if (size != 16 || bytes > 256) return arr_new(cid, size, ELBOX, count, cap);
+  u32 a = alloc_left(bytes, ${TYPES.__porffor_typed});
+  if (UNLIKELY(!a)) a = ALLOC_MORE(bytes);
+  const u32 e = a + 16;
+  SETCID(a, cid); LEN(a) = count; CAP(a) = cap; ELS(a) = e;
+  M(Raw, e, 0) = ELS_TAG | INSIDE | ELBOX; LEN(e) = cap;
+  M(Raw8, e, cap * 8) = JV_UNDEFINED_BITS;
+  return a;
+}
+static NOINLINE u32 str_split_chars(u64 s, u32 cid, u32 size) {
+  const u32 n = SLEN(s), a = cuts_array(cid, size, n);
+  u64 *const out = (u64*)P(ELS(a), 8);
+  if (!SWIDE(s)) for (u32 k = 0; k < n; k++) out[k] = STR_B(porf_char_str(SCHARS(s)[k]), 0);
+  else {
+    struct cuts w;
+    cuts_from(&w, out);
+    for (u32 k = 0; k < n; k++) cut_put(&w, a, s, k, k + 1, 1);
+    cuts_end(&w, a);
+  }
+  return a;
+}
+// those of the marks of 64 units from i on where all of sep is. they don't overlap: the next one begins at next or later
+static NOINLINE u64 cuts_kept(u64 s, u64 sep, u64 marks, u32 i, u32 *next) {
+  u64 kept = 0;
+  for (; marks; marks &= marks - 1) {
+    const u32 at = i + (u32)__builtin_ctzll(marks);
+    if (at < *next || !str_has(s, sep, at)) continue;
+    *next = at + SLEN(sep);
+    kept |= marks & -marks;
+  }
+  return kept;
+}
+// s cut where the m units of sep are, which begin with c and d. without sep they are all of it, and not the same
+static inline __attribute__((always_inline)) u32 str_split_in(u64 s, u64 sep, u32 c, u32 d, u32 m, u32 cid, u32 size, int wide) {
+  const u32 n = SLEN(s), blocks = (n >> 6) + 1;
+  if (blocks * 2 > str_spot_room) str_spots_more(blocks * 2);
+  u64 *const marks = (u64*)str_spots;
+  u32 count = 0, next = 0;
+  for (u32 b = 0; b < blocks; b++) {
+    const u32 i = b * 64, left = n - i;
+    const u8 *const x = SCHARS(s) + ((size_t)i << wide);
+    u64 at = far_marks(x, c, wide);
+    if (m > 1) at &= far_marks(x + 1 + wide, d, wide);
+    if (left < 64) at &= (1ull << left) - 1;
+    // the last unit isn't the first one of two
+    if (m > 1 && left - 1 < 64) at &= ~(1ull << (left - 1));
+    if (UNLIKELY(sep && at)) at = cuts_kept(s, sep, at, i, &next);
+    // so the end is one more place
+    if (left < 64) at |= 1ull << left;
+    marks[b] = at;
+    count += (u32)__builtin_popcountll(at);
+  }
+  if (count == 1) return str_alone(s, cid, size);
+  const u32 a = cuts_array(cid, size, count);
+  struct cuts w;
+  cuts_from(&w, (u64*)P(ELS(a), 8));
+  for (u32 b = 0, from = 0; b < blocks; b++) for (u64 at = marks[b]; at; at &= at - 1) {
+    const u32 to = b * 64 + (u32)__builtin_ctzll(at);
+    cut_put(&w, a, s, from, to, wide);
+    from = to + m;
+  }
+  cuts_end(&w, a);
+  return a;
+}
+static NOINLINE u32 str_split_far(u64 s, u64 sep, u32 c, u32 d, u32 m, u32 cid, u32 size) {
+  if (SWIDE(s)) return str_split_in(s, sep, c, d, m, cid, size, 1);
+  return (c | d) > 255 ? str_alone(s, cid, size) : str_split_in(s, sep, c, d, m, cid, size, 0);
+}
+// s cut at each c, with m = 2 at each that d follows, which is another one. most are lines and words: less than 64
+// characters, and one look finds all places
+static NOINLINE u32 str_split_at(u64 s, u32 c, u32 d, u32 m, u32 cid, u32 size) {
+  const u32 n = SLEN(s);
+  if (UNLIKELY(n > 63 || SWIDE(s) || (c | d) > 255 || size != 16)) return str_split_far(s, 0, c, d, m, cid, size);
+  u64 at = far_marks(SCHARS(s), c, 0);
+  if (m > 1) at &= far_marks(SCHARS(s) + 1, d, 0);
+  at = (at & ((1ull << n) - 1) >> (m - 1)) | 1ull << n;
+  const u32 count = (u32)__builtin_popcountll(at);
+  if (UNLIKELY(count == 1)) return str_alone(s, cid, size);
+  if (UNLIKELY(count > 29)) return str_split_far(s, 0, c, d, m, cid, size);
+  const u32 a = cuts_array(cid, size, count);
+  struct cuts w;
+  cuts_from(&w, (u64*)P(a, 24));
+  for (u32 from = 0; at; at &= at - 1) {
+    const u32 to = (u32)__builtin_ctzll(at);
+    cut_put(&w, a, s, from, to, 0);
+    from = to + m;
+  }
+  cuts_end(&w, a);
+  return a;
+}
+static NOINLINE u32 str_split(u64 s, u64 sep, u32 cid, u32 size) {
+  const u32 m = SLEN(sep);
+  if (!m) return str_split_chars(s, cid, size);
+  const u32 c = str_unit(sep, 0), d = str_unit(sep, m > 1);
+  return m == 1 || (m == 2 && c != d) ? str_split_at(s, c, d, m, cid, size) : str_split_far(s, sep, c, d, m, cid, size);
 }
 
 static inline __attribute__((always_inline)) double js_max(double a, double b) { return a != a || b != b ? NAN : a > b || (a == b && !signbit(a)) ? a : b; }

@@ -5151,11 +5151,28 @@ ${toStr ? `
     const jsval _s = porf_typed_text && porf_jv_is(v, ${TYPES.__porffor_typed}) ? porf_unpack(porf_typed_text(porf_pack(v))) : ${toStr}(v);
     const i32 _st = porf_jv_type(_s);
     const u32 _sp = porf_jv_ptr(_s);
-    if (_st == ${TYPES.bytestring} && _sp) { fprintf(stderr, "Uncaught %.*s\\n", (int)*(u32*)(MEM + _sp), (const char*)(MEM + _sp + 4)); exit(1); }
-    if (_st == ${TYPES.string} && _sp) {
+    if ((_st == ${TYPES.bytestring} || _st == ${TYPES.string}) && _sp) {
       const u32 _sl = *(u32*)(MEM + _sp);
-      fprintf(stderr, "Uncaught ");
-      for (u32 _i = 0; _i < _sl; _i++) { const u16 _c = porf_load_un_u16(MEM + _sp + 4 + _i * 2); fputc(_c < 128 ? (int)_c : '?', stderr); }
+      u8* const _utf8 = malloc((size_t)_sl * 3 + 1);
+      size_t _n = 0;
+      for (u32 _i = 0; _utf8 && _i < _sl; _i++) {
+        u32 _c = _st == ${TYPES.bytestring} ? MEM[_sp + 4 + _i] : porf_load_un_u16(MEM + _sp + 4 + _i * 2);
+        if (_c >> 10 == 0x36 && _i + 1 < _sl) {
+          const u32 _d = porf_load_un_u16(MEM + _sp + 6 + _i * 2);
+          if (_d >> 10 == 0x37) { _c = 0x10000 + ((_c & 0x3ff) << 10) + (_d & 0x3ff); _i++; }
+        }
+        if (_c >> 11 == 0x1b) _c = 0xfffd;
+        if (_c < 0x80) { _utf8[_n++] = _c; continue; }
+        if (_c < 0x800) _utf8[_n++] = 0xc0 | _c >> 6;
+        else {
+          if (_c < 0x10000) _utf8[_n++] = 0xe0 | _c >> 12;
+          else { _utf8[_n++] = 0xf0 | _c >> 18; _utf8[_n++] = 0x80 | (_c >> 12 & 0x3f); }
+          _utf8[_n++] = 0x80 | (_c >> 6 & 0x3f);
+        }
+        _utf8[_n++] = 0x80 | (_c & 0x3f);
+      }
+      fputs("Uncaught ", stderr);
+      if (_n) fwrite(_utf8, 1, _n, stderr);
       fputc('\\n', stderr);
       exit(1);
     }
@@ -5215,6 +5232,9 @@ PORF_NORETURN ${st}void porf_unreachable(const char* msg) {
 #define PORF_STR_ROOM(p) ((u32)(u8)(porf_gc_kinds[(p) >> 4] - PORF_GC_KIND_GROWS))
 // how many texts were read to add to them while something else runs first, which must not free them
 static u32 porf_str_held = 0;
+// characters of the longest text, the same as in Node
+#define PORF_STR_MOST 536870888u
+PORF_NORETURN ${st}void porf_str_too_long(void) { porf_throw_text(${TYPES.rangeerror}, "Invalid string length"); }
 
 // deepest stack a collection has scanned
 static uintptr_t porf_gc_stack_lo = UINTPTR_MAX;
@@ -5764,6 +5784,12 @@ ${st}jsval porf_arr_push_all(u32 a, u32 n, const jsval* v) {
   return porf_box_num((f64)(len + n));
 }
 
+// only texts of more than PORF_STR_NEAR characters can be too long. up to there they fit in a small block, which saves the allocator asking
+#define PORF_STR_NEAR 4000u
+${st}PORF_NOINLINE u32 porf_str_new_far(u32 n, u32 wide) {
+  if (n > PORF_STR_MOST) porf_str_too_long();
+  return porf_alloc(4 + (n << wide), wide ? ${TYPES.string} : ${TYPES.bytestring});
+}
 ${st}u32 porf_bstr_new(u32 len) {
   const u32 s = porf_alloc(4 + len, ${TYPES.bytestring});
   *(u32*)(MEM + s) = len;
@@ -5806,11 +5832,11 @@ ${sti}PORF_ALWAYS_INLINE u32 porf_str_again(u32 a, u64 n) {
 ${st}PORF_NOINLINE jsval porf_str_widen(jsval a, u64 n, u32 wide) {
   volatile u32 keep_a = porf_jv_ptr(a);
   const u32 pa = keep_a, la = *(u32*)(MEM + pa), room = PORF_STR_ROOM(pa), was = porf_jv_is(a, ${TYPES.string});
-  const u64 bytes = ((la + n) << wide) + 20u;
-  if (room < 32u && wide == was && bytes <= 1ull << room) return a;
-  const u32 bits = porf_str_bits(bytes - 20u);
-  const u32 s = porf_alloc(bits < 31u ? 1u << bits : bytes < 0xffffe000u ? (u32)bytes : 0xffffe000u, wide ? ${TYPES.string} : ${TYPES.bytestring});
-  if (bits < 31u) porf_gc_kinds[s >> 4] = (u8)(PORF_GC_KIND_GROWS + bits);
+  if (la + n > PORF_STR_MOST) porf_str_too_long();
+  const u64 bytes = (la + n) << wide;
+  if (room < 32u && wide == was && bytes + 20u <= 1ull << room) return a;
+  const u32 bits = porf_str_bits(bytes), s = porf_alloc(1u << bits, wide ? ${TYPES.string} : ${TYPES.bytestring});
+  porf_gc_kinds[s >> 4] = (u8)(PORF_GC_KIND_GROWS + bits);
   if (wide == was) memcpy(MEM + s + 4, MEM + pa + 4, (size_t)la << wide);
     else for (u32 i = 0; i < la; i++) ((u16*)(MEM + s + 4))[i] = MEM[pa + 4 + i];
   *(u32*)(MEM + s) = la;
@@ -5862,14 +5888,14 @@ ${sti}__attribute__((always_inline)) jsval porf_str_concat(jsval a, jsval b) {
   if (la == 0 && (porf_jv_is(a, ${TYPES.bytestring}) || porf_jv_is(b, ${TYPES.string}))) return porf_str_seal(b);
   if (lb == 0 && (porf_jv_is(b, ${TYPES.bytestring}) || porf_jv_is(a, ${TYPES.string}))) return porf_str_seal(a);
   if (porf_jv_is(a, ${TYPES.bytestring}) && porf_jv_is(b, ${TYPES.bytestring})) {
-    const u32 s = porf_alloc(4 + la + lb, ${TYPES.bytestring});
+    const u32 s = la + lb > PORF_STR_NEAR ? porf_str_new_far(la + lb, 0) : porf_alloc(4 + la + lb, ${TYPES.bytestring});
     *(u32*)(MEM + s) = la + lb;
     porf_copy(MEM + s + 4, MEM + pa + 4, la);
     porf_copy(MEM + s + 4 + la, MEM + pb + 4, lb);
     return porf_box((f64)s, ${TYPES.bytestring});
   }
 
-  const u32 s = porf_alloc(4 + (la + lb) * 2, ${TYPES.string});
+  const u32 s = la + lb > PORF_STR_NEAR ? porf_str_new_far(la + lb, 1) : porf_alloc(4 + (la + lb) * 2, ${TYPES.string});
   *(u32*)(MEM + s) = la + lb;
   u16* out = (u16*)(MEM + s + 4);
   if (porf_jv_is(a, ${TYPES.bytestring})) {
@@ -5933,7 +5959,8 @@ ${st}jsval porf_rope_append(jsval r, jsval s) {
   u32 buf = *(u32*)(MEM + pr + 4);
   const u32 buf_wide = *(u32*)(MEM + buf + 8);
   if (len != *(u32*)(MEM + buf) || len + ls > *(u32*)(MEM + buf + 4) || wide > buf_wide) {
-    const u32 grown = porf_rope_buffer((len + ls) * 2, wide | buf_wide);
+    if (len + ls > PORF_STR_MOST) porf_str_too_long();
+    const u32 grown = porf_rope_buffer(len + ls < PORF_STR_MOST / 2 ? (len + ls) * 2 : PORF_STR_MOST, wide | buf_wide);
     porf_rope_copy(grown, MEM + buf + 12, len, buf_wide);
     buf = grown;
   }
@@ -5945,7 +5972,9 @@ ${st}jsval porf_rope_append(jsval r, jsval s) {
 // a + b of strings for x[k] += b: long results become ropes
 ${st}jsval porf_rope_add(jsval a, jsval b) {
   if (!porf_jv_is(a, ${TYPES.__porffor_rope})) {
-    if (*(u32*)(MEM + porf_jv_ptr(a)) + *(u32*)(MEM + porf_jv_ptr(b)) < 1024) return porf_str_concat(a, b);
+    const u32 len = *(u32*)(MEM + porf_jv_ptr(a)) + *(u32*)(MEM + porf_jv_ptr(b));
+    if (len < 1024) return porf_str_concat(a, b);
+    if (len > PORF_STR_MOST) porf_str_too_long();
     volatile u32 keep_a = porf_jv_ptr(a), keep_b = porf_jv_ptr(b);
     a = porf_rope_append(porf_rope_new(0, porf_rope_buffer(0, 0)), a);
   }
@@ -6063,22 +6092,6 @@ static int porf_digits_inc(char* s, i32 n) {
   return 1;
 }
 
-// C rounds exact ties to even, JS away from zero
-static i32 porf_num_digits(f64 x, i32 prec, char* digits) {
-  char buf[128];
-  snprintf(buf, sizeof buf, "%.*e", prec - 1, x);
-  i32 e = atoi(strchr(buf, 'e') + 1);
-  const int tie = porf_num_tie(x, prec - 1 - e);
-  if (tie) snprintf(buf, sizeof buf, "%.*e", prec, x);
-  digits[0] = buf[0];
-  memcpy(digits + 1, buf + 2, (size_t)(prec - 1));
-  if (tie && porf_digits_inc(digits, prec)) {
-    digits[0] = '1';
-    e++;
-  }
-  return e;
-}
-
 ${numbersOf(st)}
 ${st}jsval porf_num_to_str(f64 d) {
   if (d > -1e9 && d < 1e9 && (f64)(i32)d == d) {
@@ -6104,7 +6117,60 @@ ${st}jsval porf_num_to_str(f64 d) {
   return porf_bstr_of((const char*)buf, (u32)(porf_num_write(buf, d) - buf));
 }
 
-static const u64 porf_tens[16] = { ${Array.from({ length: 16 }, (_, i) => '1' + '0'.repeat(i)).join(', ')} };
+// x above 0 as a whole number of prec digits, what is in the middle goes up, and where the first one is. 0 when it has to
+// be found another way
+static inline u64 porf_num_rounded(f64 x, i32 prec, i32* e) {
+  u64 m, n, low, none;
+  memcpy(&m, &x, 8);
+  // x is 2^two or a bit more: 10^ten <= x < 2 * 10^(ten + 1)
+  const i32 two = (i32)(m >> 52) - 1023, ten = (two * 78913) >> 18, k = prec - ten;
+  if (prec > 17 || k > 55) return 0;
+  // x * 10^k without what is behind the point: exact, and one or two digits more than asked for
+  if (k < 0) {
+    if (two > 63) return 0;
+    n = (u64)x / porf_tens[-k];
+  } else {
+    const u64* pow = porf_pow10s[k + 342];
+    if (!pow[0]) pow = porf_pow10(k);
+    m = m << 11 | 1ull << 63;
+    n = porf_mul64(m, pow[0], &low);
+    const u64 rest = porf_mul64(m, pow[1], &none);
+    n = (n + (low + rest < low)) >> (62 - two - (k * 217707 >> 16));
+  }
+  const i32 two_more = n >= porf_tens[prec + 1];
+  n = two_more ? (n + 50) / 100 : (n + 5) / 10;
+  const i32 over = n == porf_tens[prec];
+  *e = ten + two_more + over;
+  return over ? porf_tens[prec - 1] : n;
+}
+// C rounds exact ties to even, JS away from zero. digits has room for 128
+static i32 porf_num_digits(f64 x, i32 prec, char* digits) {
+  i32 e;
+  u64 n = porf_num_rounded(x, prec, &e), text[2];
+  if (n) {
+    if (prec > 16) {
+      *digits++ = (char)('0' + n / 10000000000000000);
+      n %= 10000000000000000;
+      prec = 16;
+    }
+    porf_16_digits(n * porf_tens[16 - prec], text, text + 1);
+    memcpy(digits, text, 16);
+    return e;
+  }
+  char buf[128];
+  snprintf(buf, sizeof buf, "%.*e", prec - 1, x);
+  e = atoi(strchr(buf, 'e') + 1);
+  const int tie = porf_num_tie(x, prec - 1 - e);
+  if (tie) snprintf(buf, sizeof buf, "%.*e", prec, x);
+  digits[0] = buf[0];
+  memcpy(digits + 1, buf + 2, (size_t)(prec - 1));
+  if (tie && porf_digits_inc(digits, prec)) {
+    digits[0] = '1';
+    e++;
+  }
+  return e;
+}
+
 ${st}jsval porf_num_to_fixed(f64 d, i32 f) {
   char buf[128];
   const f64 x = fabs(d);
@@ -6155,7 +6221,7 @@ ${st}jsval porf_num_to_fixed(f64 d, i32 f) {
 // f < 0: as many digits as needed
 ${st}jsval porf_num_to_exponential(f64 d, i32 f) {
   if (!isfinite(d)) return porf_num_to_str(d);
-  char buf[128], digits[101];
+  char buf[128], digits[128];
   char* p = buf;
   if (d < 0) {
     *p++ = '-';
@@ -6172,9 +6238,14 @@ ${st}jsval porf_num_to_exponential(f64 d, i32 f) {
   return porf_bstr_of(buf, (u32)(p - buf));
 }
 
+static inline char* porf_digits_put(char* p, const char* digits, i32 n) {
+  if (n <= 24) memcpy(p, digits, 24);
+    else memcpy(p, digits, (size_t)n);
+  return p + n;
+}
 ${st}jsval porf_num_to_precision(f64 d, i32 prec) {
   if (!isfinite(d)) return porf_num_to_str(d);
-  char buf[128], digits[100];
+  char buf[160], digits[128];
   char* p = buf;
   if (d < 0) {
     *p++ = '-';
@@ -6185,21 +6256,17 @@ ${st}jsval porf_num_to_precision(f64 d, i32 prec) {
   if (d == 0) memset(digits, '0', (size_t)prec);
     else e = porf_num_digits(d, prec, digits);
   if (e < -6 || e >= prec) p = porf_num_write_exp(p, digits, prec, e);
-  else if (e >= 0) {
-    memcpy(p, digits, (size_t)(e + 1));
-    p += e + 1;
-    if (e + 1 < prec) {
-      *p++ = '.';
-      memcpy(p, digits + e + 1, (size_t)(prec - e - 1));
-      p += prec - e - 1;
-    }
+  else if (e < 0) {
+    memcpy(p, "0.000000", 8);
+    p = porf_digits_put(p + 1 - e, digits, prec);
   } else {
-    *p++ = '0';
-    *p++ = '.';
-    memset(p, '0', (size_t)(-e - 1));
-    p += -e - 1;
-    memcpy(p, digits, (size_t)prec);
-    p += prec;
+    char* const end = porf_digits_put(p, digits, prec);
+    p += e + 1;
+    if (p < end) {
+      *p++ = '.';
+      porf_digits_put(p, digits + e + 1, prec - e - 1);
+      p = end + 1;
+    }
   }
   return porf_bstr_of(buf, (u32)(p - buf));
 }
@@ -6272,46 +6339,74 @@ static char* porf_str_cstr(jsval s, char* small, u32 cap) {
   return buf;
 }
 
+// a power of two as the radix rounds once: behind the first 58 bits digits only tell whether the rest is 0.
+// others add as many digits as 32 bits hold at a time, like v8, whose compilers make one step of it on arm
 static f64 porf_digits_radix(const char* q, i32 radix, const char** end) {
+  const i32 shift = radix & (radix - 1) ? 0 : __builtin_ctz(radix);
+  u64 bits = 0;
+  i32 more = 0;
   f64 n = 0;
+  u32 part = 0, by = 1;
+  while (*q == '0') q++;
   for (;; q++) {
     const i32 v = *q >= '0' && *q <= '9' ? *q - '0' : (*q | 32) >= 'a' && (*q | 32) <= 'z' ? (*q | 32) - 'a' + 10 : 36;
-    if (v >= radix) break;
-    n = n * radix + v;
+    if (v >= radix || by * (u32)radix > 0xffffffffu / 36) {
+#ifdef __aarch64__
+      n = fma(n, by, part);
+#else
+      n = n * by + part;
+#endif
+      if (v >= radix) break;
+      part = 0;
+      by = 1;
+    }
+    if (!shift) {
+      part = part * (u32)radix + (u32)v;
+      by *= (u32)radix;
+    } else if (bits >> 58) {
+      bits |= v != 0;
+      if (more < 2048) more += shift;
+    } else bits = bits << shift | (u64)v;
   }
   *end = q;
-  return n;
+  return shift ? ldexp((f64)bits, more) : n;
 }
 
-// up to 19 digits and a power of ten a double holds exactly: rounds once, like strtod. whole: nothing may follow
+// a decimal number of up to 19 digits. whole: nothing may follow, NaN if something does. 0: it can be something else
 ${st}int porf_dec(const u8* p, const u8* end, int whole, f64* out) {
-  static const f64 tens[] = { 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22 };
   const int neg = p < end && *p == '-';
   if (p < end && (*p == '-' || *p == '+')) p++;
   const u8* from = p;
   u64 m = 0;
-  i32 e = 0;
-  while (p < end && (u8)(*p - '0') < 10) m = m * 10u + (u64)(*p++ - '0');
+  p = porf_read_all(p, end, &m);
   i64 n = p - from;
+  i32 e = 0;
   if (p < end && *p == '.') {
     from = ++p;
-    while (p < end && (u8)(*p - '0') < 10) m = m * 10u + (u64)(*p++ - '0');
+    p = porf_read_all(p, end, &m);
     e = (i32)(from - p);
-    n += p - from;
+    n -= e;
   }
   if (n == 0 || n > 19) return 0;
   if (p < end && (*p | 32) == 'e') {
-    if (++p == end) return 0;
-    const int down = *p == '-';
-    if (*p == '-' || *p == '+') p++;
-    from = p;
-    i32 x = 0;
-    while (p < end && (u8)(*p - '0') < 10 && p - from < 4) x = x * 10 + (*p++ - '0');
-    if (p == from || p - from == 4) return 0;
-    e += down ? -x : x;
-  } else if (p < end && (whole || (*p | 32) == 'x' || (*p | 32) == 'o' || (*p | 32) == 'b')) return 0;
-  if ((whole && p != end) || m > 1ull << 53 || e < -22 || e > 22) return 0;
-  const f64 d = e < 0 ? (f64)m / tens[-e] : (f64)m * tens[e];
+    const u8* q = p + 1;
+    const int down = q < end && *q == '-';
+    if (q < end && (*q == '-' || *q == '+')) q++;
+    const u8* const digits = q;
+    i32 by = 0;
+    while (q < end && (u8)(*q - '0') < 10 && q - digits < 4) by = by * 10 + (*q++ - '0');
+    if (q - digits == 4) return 0;
+    if (q != digits) {
+      p = q;
+      e += down ? -by : by;
+    }
+  }
+  if (whole && p != end) {
+    const u32 c = *p | 32;
+    *out = NAN;
+    return *p > 32 && *p != 160 && c != 'x' && c != 'o' && c != 'b';
+  }
+  const f64 d = m >> 53 || (u32)(e + 22) > 44 ? porf_read_num(m, e) : e < 0 ? (f64)(i64)m / porf_powers[-e] : (f64)(i64)m * porf_powers[e];
   *out = neg ? -d : d;
   return 1;
 }
@@ -6324,16 +6419,16 @@ ${st}int porf_text_num(jsval s, f64* out) {
   return 1;
 }
 ${st}f64 porf_str_to_num(jsval s, i32 strict) {
-  if (porf_jv_is(s, ${TYPES.bytestring})) {
-    const u8* p = (const u8*)MEM + porf_jv_ptr(s) + 4;
-    f64 d;
-    if (porf_dec(p, p + *(u32*)(p - 4), strict, &d)) return d;
-  }
+  const u8* const p = (const u8*)MEM + porf_jv_ptr(s) + 4;
+  const u32 first = porf_jv_is(s, ${TYPES.string}) ? *(u16*)p : *p;
+  // a sign, a point, a digit or Infinity
+  if (first - '+' > '9' - '+' && first != 'I') return NAN;
+  f64 n = NAN;
+  if (porf_jv_is(s, ${TYPES.bytestring}) && porf_dec(p, p + *(u32*)(p - 4), strict, &n)) return n;
   char small[256];
   char* buf = porf_str_cstr(s, small, sizeof small);
   const char* q = buf + (buf[0] == '+' || buf[0] == '-');
   const char* end = q;
-  f64 n = NAN;
 
   // strtod also takes hex floats, inf and nan
   if (q[0] == '0' && ((q[1] | 32) == 'x' || (q[1] | 32) == 'o' || (q[1] | 32) == 'b')) {

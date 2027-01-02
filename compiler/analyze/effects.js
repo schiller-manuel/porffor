@@ -56,14 +56,35 @@ export const pairs = (a, node, key, value) => {
   if (c.at) { a.write(c.at[0], key); a.write(c.at[1], value); }
   return objOf(c);
 };
-export const matched = (a, i, by) => {
+// whether expressions have a flag, null when only some have it or it isn't known
+const flagged = (a, v, flag) => {
+  let r = v.f ? v.f & O ? null : false : undefined;
+  for (const x of v.o) {
+    const { flags } = x.single ?? x, has = x.kind === 'regexp' && typeof flags === 'string' ? flags.includes(flag) : null;
+    a.asking(x);
+    r = r === undefined || r === has ? has : null;
+  }
+  return r ?? null;
+};
+// those of an expression made at runtime, null when they aren't always the same
+const withFlagsOf = (a, x, [ from = UNDEF, v = UNDEF ]) => {
+  if (V.isBot(v) || x.flags === null) return;
+  const k = constOf(v), flags = !k || k.v === undefined && (from.f & O || from.o.length) ? null : String(k.v ?? '');
+  if (x.flags === flags) return;
+  x.flags = x.flags === undefined ? flags : null;
+  for (const n of x.askers ?? []) a.push(n);
+};
+// some: with g it is a list of all matches, which has nothing else
+export const matched = (a, i, by, some = false) => {
   const r = list(a, i, MAYBE_STRING, 'match'), [ c ] = r.o, groups = a.siteCls('object', i.x.node, a.realm.ObjectPrototype, 'groups');
   c.match = true;
   groups.proto = null;
-  if (!c.named) { c.named = true; for (const n of c.unnamed ?? []) a.push(n); }
   a.expose(groups);
   a.setAny(groups, MAYBE_STRING, STRING);
-  for (const [ k, v ] of [ [ 'index', LENGTH ], [ 'input', STRING ], [ 'groups', join(objOf(groups), UNDEF) ], [ 'indices', by && !(by.f & O) && by.o.every(x => x.kind === 'regexp' && x.single?.flags !== undefined && !x.single.flags.includes('d')) ? UNDEF : ANY ] ]) a.writeField(a.field(c, k), v, true);
+  for (const [ k, v ] of [ [ 'index', LENGTH ], [ 'input', STRING ], [ 'groups', join(objOf(groups), UNDEF) ], [ 'indices', by && flagged(a, by, 'd') === false ? UNDEF : ANY ] ]) {
+    a.writeField(a.field(c, k), v, true);
+    if (some) a.lacks(a.field(c, k));
+  }
   return join(r, NULL);
 };
 export const moves = (a, x) => { a.expose(x); if (x.single?.source === undefined || /[gy]/.test(x.single.flags)) a.writeField(a.field(x, 'lastIndex'), LENGTH); };
@@ -148,7 +169,7 @@ const TEXT = {
   charAt: text(STRING), charCodeAt: text(new AV(I | NAN, 0, 65535)), codePointAt: text(join(UNDEF, int(0, 0x10ffff))), substring: text(STRING), substr: text(STRING),
   trim: text(STRING), trimStart: text(STRING), trimEnd: text(STRING), toLowerCase: text(STRING), toUpperCase: text(STRING), toLocaleLowerCase: text(STRING), toLocaleUpperCase: text(STRING),
   padStart: text(STRING), padEnd: text(STRING), repeat: text(STRING), normalize: text(STRING), localeCompare: text(INDEX), startsWith: text(BOOLEAN), endsWith: text(BOOLEAN),
-  split: texts((a, i) => list(a, i, MAYBE_STRING)), search: text(INDEX), match: (a, c, i, t, args) => { plain(a, args); return args[0]?.o.length && args[0].o.every(x => x.kind === 'regexp' && (x.single?.flags ?? '').includes('g')) ? join(list(a, i, STRING), NULL) : matched(a, i, args[0]); }, matchAll: texts((a, i) => { const m = matched(a, i, null); return iterator(a, i, withFlags(m, 0)); }), replace, replaceAll: replace
+  split: texts((a, i) => list(a, i, MAYBE_STRING)), search: text(INDEX), match: (a, c, i, t, [ by = UNDEF, ...more ]) => { plain(a, [ by, ...more ]); const all = flagged(a, by, 'g'); return all ? join(list(a, i, STRING), NULL) : matched(a, i, by, all === null); }, matchAll: texts((a, i) => { const m = matched(a, i, null); return iterator(a, i, withFlags(m, 0)); }), replace, replaceAll: replace
 };
 const compared = r => (a, c, i, t, args) => {
   if (t.f || t.o.some(x => x.kind !== 'array' && !lists(x))) plain(a, args); else { elements(a, t); expose(a, args[0]); plain(a, args.slice(1)); }
@@ -596,6 +617,7 @@ export const OTHERS = {
     plain(a, args);
     const x = a.siteCls('regexp', i.x.node, a.realm.RegExpPrototype);
     moves(a, x);
+    withFlagsOf(a, x, args);
     return isNew || !args.length || args.length > 1 && !(args[1].f & U) ? objOf(x) : join(objOf(x), withFlags(args[0], 0, args[0].o.filter(y => y.kind === 'regexp')));
   },
   'JSON.stringify': (a, c, i, t, [ v = UNDEF, by = UNDEF, space = UNDEF ]) => {

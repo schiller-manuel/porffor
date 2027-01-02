@@ -51,28 +51,28 @@ const VALUE = (array, sources) => {
       // the sign counts as one of the digits
       const u32 minus = c == '-';
       memcpy(&x, p, 8);
-      const u32 n = parse_count(x, 0x8080808080808000ull);
+      const u32 n = porf_count_digits(x, 0x8080808080808000ull);
       ${array ? `// the next number waits for this, so it goes on with a quicker guess: what ends a number mostly has no 16 in it
       u64 end = ~x & 0x1010101010101000ull;
       end = end ? (u32)__builtin_ctzll(end) >> 3 : 8;
       PARSE_GUESS(end, n);
       const u8* e = p + end;` : 'const u8* e = p + n;'}
       f64 d;
-      x = parse_value(x & ~(u64)(minus * 255) | minus * '0', n);
+      x = porf_digits_value(x & ~(u64)(minus * 255) | minus * '0', n);
       if (__builtin_expect(x < parse_least[minus * 8 + n], 0)) goto ${array ? 'element' : 'member'}_far;
       if (*e == '.') {
         u64 y;
-        u32 k = parse_digits(++e, &y);
-        x = x * parse_tens[k] + y;
+        u32 k = porf_read_digits(++e, &y);
+        x = x * porf_tens[k] + y;
         if (k == 8) {
-          const u32 more = parse_digits(e + 8, &y);
+          const u32 more = porf_read_digits(e + 8, &y);
           if (more == 8 || n + 8 + more > 19) goto ${array ? 'element' : 'member'}_far;
-          x = x * parse_tens[more] + y;
+          x = x * porf_tens[more] + y;
           k += more;
         }
         e += k;
         if (__builtin_expect(!k || (*e | 32) == 'e', 0)) goto ${array ? 'element' : 'member'}_far;
-        d = __builtin_expect(x >> 53 == 0, 1) ? (f64)(i64)x / parse_powers[k] : parse_float(x, -(i32)k);
+        d = __builtin_expect(x >> 53 == 0, 1) ? (f64)(i64)x / porf_powers[k] : porf_read_num(x, -(i32)k);
       } else {
         if (__builtin_expect((*e | 32) == 'e', 0)) goto ${array ? 'element' : 'member'}_far;
         d = (f64)(i64)x;
@@ -328,8 +328,6 @@ typedef struct {
   u64 copy_n, out_n;
 } parse_state;
 static parse_state parse = { parse_stack, parse_stack + PARSE_STACK - PARSE_SPARE, parse_stack };
-static const u64 parse_tens[] = { ${Array.from({ length: 20 }, (_, i) => `${10n ** BigInt(i)}ull`).join(', ')} };
-static const f64 parse_powers[] = { ${Array.from({ length: 23 }, (_, i) => `1e${i}`).join(', ')} };
 static const signed char parse_hexes[] = { ${bytes(hex)} };
 static const u8 parse_escapes[] = { ${bytes(c => ESCAPES[c] ?? 0)} };
 ${gc ? 'static void parse_mark(void) { porf_gc_cons_scan_range(parse.base, parse.top); }' : ''}
@@ -533,59 +531,8 @@ static PORF_NOINLINE u64 parse_long(const u8* s, u64* v) {
   return parse_text(s, (u32)(p - s), v);
 }
 
-// how many digits 8 characters begin with. all: 128 for each that is looked at
-static inline u32 parse_count(u64 w, u64 all) {
-  const u64 odd = (((w ^ 0x3030303030303030ull) + 0x7676767676767676ull) | w) & all;
-  return odd ? (u32)__builtin_ctzll(odd) >> 3 : 8;
-}
-static inline u64 parse_value(u64 w, u32 n) {
-  w = (w ^ 0x3030303030303030ull) << (32 - n * 4) << (32 - n * 4);
-  w = w * 10 + (w >> 8);
-  return (u32)(((w & 0xff000000ffull) * 0xf424000000064ull + ((w >> 16) & 0xff000000ffull) * 0x271000000001ull) >> 32);
-}
-static inline u32 parse_digits(const u8* p, u64* x) {
-  u64 w;
-  memcpy(&w, p, 8);
-  const u32 n = parse_count(w, 0x8080808080808080ull);
-  *x = parse_value(w, n);
-  return n;
-}
 // what a whole number of n characters is at least, and one with a sign: nothing is for none and for 8, there can be more
 static const u32 parse_least[] = { 1, 0, 10, 100, 1000, 10000, 100000, 1000000, ~0u, 1, 0, 10, 100, 1000, 10000, 100000, ~0u };
-// m * 10^q by the method of Eisel and Lemire, https://arxiv.org/abs/2101.11408, NaN when it can't tell
-static f64 parse_scaled(u64 m, i32 q) {
-  if (q < -342 || q > 308) return NAN;
-  const u64* const power = porf_pow10(q);
-  const i32 up = __builtin_clzll(m);
-  u64 low, more, rest;
-  m <<= up;
-  u64 high = porf_mul64(m, power[0], &low);
-  if ((high & 511) == 511) {
-    more = porf_mul64(m, power[1] + (q < 0 && q >= -27), &rest); // those are rounded up
-    low += more;
-    if (low < more) high++;
-  }
-  const i32 top = (i32)(high >> 63), by = top + 9;
-  u64 bits = high >> by;
-  i32 e = ((217706 * q) >> 16) + 63 + top - up + 1023;
-  if (e <= 0 || e >= 2046) return NAN;
-  if (low <= 1 && q >= -4 && q <= 23 && (bits & 3) == 1 && bits << by == high) bits--;
-  bits = (bits + (bits & 1)) >> 1;
-  if (bits >> 53) { bits = 1ull << 52; e++; }
-  return porf_bits_to_f64((bits & 0xfffffffffffffull) | (u64)e << 52);
-}
-static PORF_NOINLINE f64 parse_float(u64 m, i32 q) {
-  if (m >> 53 == 0) {
-    if (q >= -22 && q <= 0) return (f64)(i64)m / parse_powers[-q];
-    if (q > 0 && q <= 22) return (f64)(i64)m * parse_powers[q];
-    if (!m) return 0;
-  }
-  const f64 d = parse_scaled(m, q);
-  if (d == d) return d;
-  char text[32];
-  snprintf(text, sizeof text, "%llue%d", (unsigned long long)m, (int)q);
-  return strtod(text, NULL);
-}
 // any number, no parse.p for something else
 static PORF_NOINLINE f64 parse_number(const u8* p) {
   const u8* const text = p;
@@ -599,8 +546,8 @@ static PORF_NOINLINE f64 parse_number(const u8* p) {
   for (int part = 0;; part++) {
     const u8* const from = p;
     u32 n;
-    while (all + (n = parse_digits(p, &x)) <= 19) {
-      m = m * parse_tens[n] + x;
+    while (all + (n = porf_read_digits(p, &x)) <= 19) {
+      m = m * porf_tens[n] + x;
       p += n;
       if (part) q -= (i32)n;
       if (m) all += n;
@@ -624,7 +571,7 @@ static PORF_NOINLINE f64 parse_number(const u8* p) {
   }
   parse.p = p;
   if (more) return strtod((const char*)text, NULL);
-  const f64 d = parse_float(m, q);
+  const f64 d = porf_read_num(m, q);
   return minus ? -d : d;
 }
 

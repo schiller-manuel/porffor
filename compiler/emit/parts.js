@@ -1,6 +1,7 @@
 // a function that only looks at a part of a text is told where it is instead of getting a text of its own, see slices.js
 import { S, O } from '../analyze/value.js';
 import { CUTS, only, passes } from './slices.js';
+import { readsPart } from './eaten.js';
 
 // where the arguments of a call start
 const FIRST = { __proto__: null, call: 2, callm: 1, new: 1 };
@@ -19,7 +20,7 @@ export const findGiven = (a, layout) => {
     seen.add(x);
     if (x.op === 'phi') return x.a.some((y, n) => c.edges[x.b.first + n] && isPart(c, y, seen));
     if (passes(x)) return isPart(c, x.a[0], seen);
-    return x.op === 'param' ? fed.has(c.args[x.x]) : x.op === 'callm' ? CUTS.test(x.x.key) : x.op === 'getelem' && c.vals[x.a[0].id].o.some(o => o.match);
+    return x.op === 'param' ? fed.has(c.args[x.x]) : x.op === 'callm' ? CUTS.test(x.x.key) : x.op === 'getelem' ? c.vals[x.a[0].id].o.some(o => o.match) : x.op === 'getprop' && !!c.vals[x.a[0].id].o?.some(o => o.names) || readsPart(a, layout, c.vals, x);
   };
   for (let n = -1; n !== fed.size;) {
     n = fed.size;

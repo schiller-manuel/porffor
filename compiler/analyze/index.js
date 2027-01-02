@@ -91,7 +91,7 @@ export class Cls {
     this.insts = []; // static objects in it
     this.met = 0; // see gather
     this.single = null; // the only object, for singletons
-    this.least = 0; // elements each of its arrays starts with
+    this.least = 0; // elements each of its arrays has
     this.elem = null;
     this.at = null; // what each element can be, for small arrays never changed
     this.still = null; // who relies on what is in a static one
@@ -112,8 +112,8 @@ export class Cls {
     this.protoSlot = null; // for prototypes only known at runtime
     this.owner = null; // the class or version it is only there for
     // all are set here so objects have one shape
-    this.linked = this.symbols = this.listed = this.named = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.shorter = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.strayed = this.going = this.calling = this.nameRead = this.rewrites = this.unleashed = false;
-    this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = this.marks = undefined;
+    this.linked = this.symbols = this.listed = this.grouped = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.shorter = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.finds = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.strayed = this.going = this.calling = this.nameRead = this.rewrites = this.unleashed = false;
+    this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.groups = this.names = this.deleted = this.marks = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = this.some = this.wraps = undefined;
     this.how = this.direct = this.callers = this.callable = this.bound = this.heir = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = this.turned = undefined;
   }
@@ -235,6 +235,8 @@ export const callsNothing = x => x.native === 'Function.prototype';
 // what tells one from the others at runtime
 const groupOf = x => isTyped(x) ? 'typed' : x.kind === 'array' ? 'array' : x.kind === 'func' || x.kind === 'native' && !callsNothing(x) ? 'function' : 'object';
 export const general = o => (o.f & O) !== 0 || o.o.some(x => !isTyped(x) && !x.realm);
+// what a match has besides its elements
+const OF_MATCH = [ 'index', 'input', 'groups', 'indices' ];
 const receiver = x => x instanceof AV ? x : objOf(x, x.single);
 // one of the language's own objects nothing was added to
 const ordinary = (realm, o) => !o.props.size && o.proto === realm[o.type + 'Prototype'];
@@ -808,6 +810,7 @@ export class Analysis {
       if (c.anyAccess) for (const s of [ c.anyAccess.getter, c.anyAccess.setter ]) this.looseSlot(s, true);
       if (c.kept) this.looseSlot(c.kept);
       if (c.gives) this.looseSlot(c.gives, true);
+      if (c.groups) this.looseSlot(c.groups, true);
       if (c.sent) { this.looseSlot(c.sent); this.looseSlot(c.ends, true); this.looseSlot(c.owner.thrown, true); }
       if (c.bound?.takes) this.write(c.bound.takes, ANY);
         else if (c.bound) for (const s of [ c.bound.f, c.bound.self, ...c.bound.args ]) this.looseSlot(s, true);
@@ -861,7 +864,7 @@ export class Analysis {
       for (const o of c.insts) for (const k of o.props.keys()) this.field(c, k);
       for (const f of c.fields.values()) { this.exposeSlot(f, f.name === 'prototype' && c.kind === 'func'); for (const s of [ f.getter, f.setter ]) if (s) this.exposeSlot(s, true); }
       for (const s of [ c.elem, c.extra ]) if (s) this.exposeSlot(s);
-      if (c.protoSlot) this.exposeSlot(c.protoSlot, true);
+      for (const s of [ c.protoSlot, c.groups ]) if (s) this.exposeSlot(s, true);
       for (const n of [ ...c.enumerated ?? [], ...c.askers ?? [], ...c.numbered ?? [] ]) this.push(n);
       if (c.proto && !c.proto.realm) this.expose(c.proto);
       const of = c.maker ?? (c.single?.protoOf ? this.clsOf(c.single.protoOf) : null);
@@ -1206,14 +1209,22 @@ export class Analysis {
     for (const x of new Set(this.clones.values())) for (const i of x.ssa.instrs) if (i.op === 'getelem' || i.op === 'callm' || i.op === 'call') this.push(this.node(x, i));
   }
   there(f) {
+    this.alters(f.cls, f.name);
     // what was written under names only known at runtime can be there already
-    if (!f.exists && this.wild(f.cls, f.name)) { f.absent = true; this.write(f, this.read(f.cls.extra)); }
+    if (!f.exists && (this.wild(f.cls, f.name) || f.cls.kind === 'array' && f.cls.anyText && V.canBe(f.cls.facts, f.name))) { f.absent = true; this.write(f, this.read(f.cls.extra)); }
     f.exists = true;
     if (this.secrets !== null && isSymbolName(f.name)) this.secrets.reveal(V.symbolOf(f.name));
     if (f.cls.realm && f.cls.kind === 'native') { this.adorned.add(f.cls); for (const n of this.overNatives) this.push(n); }
     this.indexed(f);
     this.maybeGone(f);
     if (f.cls.realm ? this.now : f.cls.leaked && !implicit(f)) this.defines(f.name);
+  }
+  // a match with a layout only has them as they were made. key: null for any that k can be
+  alters(x, key, k = null) {
+    if (!x.match || !isTyped(x) || !(key === null ? OF_MATCH.some(n => V.canBe(k ? V.keyFacts(k) : 0, n)) : OF_MATCH.includes(key))) return false;
+    this.asking(x);
+    this.expose(x);
+    return true;
   }
   removed(c, key) {
     if (!c.deleted) { c.deleted = new Set(); for (const n of c.enumerated ?? []) this.push(n); }
@@ -1261,7 +1272,7 @@ export class Analysis {
     if (this.now) for (const x of names) { const l = this.methodUsers.get(x); if (l) l.add(this.now); else this.methodUsers.set(x, new Set([ this.now ])); }
     const says = p => names.some(x => {
       const f = this.field(p, x), av = this.read(f), given = p.realm && p.single.props.get(x);
-      if (p.realm) { this.asking(p); if (p.anyName && V.canBe(p.facts, x)) return true; }
+      if (p.realm) { this.asking(p); if (p.anyName && V.canBe(p.facts, x) || p.deleted?.has(x)) return true; }
       if (given && given.v?.native !== 'RegExp.prototype.exec') return true;
       return f.exists && !(p.realm && av.o.length === 1 && !av.f && av.o[0].native === 'RegExp.prototype.exec');
     });
@@ -1435,7 +1446,7 @@ export class Analysis {
   // null when that can be anything
   protosOf(c) {
     if (c.realm) this.asking(c);
-    if (this.adrift(c)) return null;
+    if (this.adrift(c) || c.gives) return null; // an iterator has a different one for all it can go over
     if (!c.protoSlot) return c.proto ? [ c.proto ] : EMPTY;
     const v = this.read(c.protoSlot);
     return v.f & O ? null : v.o;
@@ -2708,6 +2719,7 @@ export class Analysis {
     const f = this.field(o, key);
     this.read(f);
     if ((o.kind === 'array' || o.kind === 'func') && (key === 'length' || key === 'name')) return null;
+    this.alters(o, key);
     if (o.leaked && !o.realm) return this.plainHost(o, f) && !NUMBERED_NAME.test(key) && isBot(this.strewnAs(key)) && isBot(this.read(this.strays)) ? this.contains(o.proto, key) : null;
     if (f.exists) return f.absent ? null : true;
     if (o.realm && (o.single?.unknown?.has(key) || isSymbolName(key) && o.single?.ownSymbols?.has(key))) return o.deleted ? null : true;
@@ -2911,11 +2923,14 @@ export class Analysis {
       if (f.late || f.absent) return join(own, this.find(o, o, key, c, i, recv));
     }
     if (key === '__proto__') { this.loosen(o); return ANY; }
-    if (o.match && !o.leaked && (key === 'index' || key === 'input')) { o.asked = true; if (key === 'input') o.input = true; return key === 'index' ? LENGTH : STRING; }
-    if (o.match && isTyped(o)) {
-      if (key === 'groups' && !o.named && this.now) (o.unnamed ??= new Set()).add(this.now);
-      if (key === 'indices' || key === 'groups' && !o.named) return UNDEF;
-      if (key === 'groups') this.expose(o);
+    if (o.match && !o.leaked && OF_MATCH.includes(key)) {
+      this.asking(o);
+      // what makes it says so when it is looked at again
+      if (o.loose) return this.field(o, key).exists ? this.find(o, o, key, c, i, recv) : this.read(this.field(o, key));
+      if (key === 'index' || key === 'input') { o.asked = true; if (key === 'input') o.input = true; return key === 'index' ? LENGTH : STRING; }
+      if (key === 'indices') return UNDEF;
+      o.grouped = true;
+      return this.read(o.groups);
     }
     if (o.gives && !o.sent && !o.leaked && key === 'return' && this.plainIterators() && isBot(this.strewnAs(key))) { this.asking(o); return UNDEF; }
     if (o.gives) { this.loosen(o); this.unknown(); return ANY; }
@@ -3413,7 +3428,7 @@ export class Analysis {
         if (own) r = join(r, own); else if (numeric) r = join(r, sure && !x.loose ? this.read(x.elem) : join(this.read(x.elem), this.gapOf()));
         if (named) r = join(r, join(this.read(x.extra), UNDEF));
         if (other || k.f & S && !(k.s && k.s.every(s => !/^\d/.test(s)))) { this.escape(k); r = join(r, this.anyProp(x, k)); }
-          else if (k.f & S) for (const s of k.s) r = join(r, this.lookup(x, s, c, i));
+          else if (k.f & S) for (const s of k.s) { if (k.s.length > 1) this.alters(x, s); r = join(r, this.lookup(x, s, c, i)); }
         continue;
       }
       if (x.kind === 'host' && x.type in V.ELEMENTS && !(k.f & ~(NUM | NZ | U)) && !k.o.length) { r = join(r, join(V.ELEMENTS[x.type].av, V.within(o, k) ? BOT : UNDEF)); continue; }
@@ -3492,6 +3507,7 @@ export class Analysis {
         r = this.anything();
         return;
       }
+      this.alters(p, null, k);
       if (p.kind === 'array') r = join(r, join(join(this.read(p.elem), this.read(p.extra)), V.canBe(facts, 'length') ? this.read(this.lengths) : BOT));
         else if (p.extra) r = join(r, this.read(p.extra));
       if (p.kind === 'func' && (V.canBe(facts, 'name') || V.canBe(facts, 'length'))) { this.asksName(p); r = join(r, join(STRING, LENGTH)); }
@@ -3534,6 +3550,7 @@ export class Analysis {
   shortens(x) {
     if (x.shorter || this.frozen) return;
     x.shorter = true;
+    x.least = 0;
     for (const n of x.askers ?? []) this.push(n);
   }
   long(k) { if (k.f & NUM && k.lo > V.MAX_LENGTH && k.hi < 2 ** 32) this.write(this.lengths, V.int(0, 2 ** 32 - 1)); }
@@ -3581,6 +3598,7 @@ export class Analysis {
   setAny(x, v, k, defined = false) {
     if (x.closed) this.expose(x);
     if (!defined && x.kind !== 'object' && (v.f & (O | N) || v.o.length) && V.canBe(V.keyFacts(k), '__proto__')) this.strayed = true;
+    this.alters(x, null, k);
     if (x.loose) this.throws('TypeError'); else this.asking(x);
     if (x.kind === 'array') {
       this.shortens(x);
@@ -3593,6 +3611,7 @@ export class Analysis {
       }
       if (!defined) this.setters(x, v);
       this.write(x.elem, join(v, UNDEF)); this.write(x.extra, v);
+      for (const f of x.fields.values()) if (f.exists && V.canBe(facts, f.name)) this.write(f, v);
       return;
     }
     if (defined) this.asking(x); else this.setters(x, v);
@@ -3750,7 +3769,7 @@ export class Analysis {
         if (k.f & ~(I | NZ) || k.lo < 0 || k.hi >= 2 ** 32 - 1 && (this.asking(x), x.loose)) this.write(x.extra, v);
         if (!(k.f & NUM)) continue;
         this.write(x.elem, v);
-        if (i.x !== 'sure' && (x.resized || !(k.hi < x.least))) { this.write(x.elem, UNDEF); x.grows = true; }
+        if (i.x !== 'sure' && (x.resized || !(k.hi < x.least))) { this.write(x.elem, UNDEF); x.grows = true; } else if (x.least) this.asking(x);
         x.stored = true;
         continue;
       }
@@ -3896,13 +3915,18 @@ export class Analysis {
       }
     return how === 'entries' ? pairs(this, node, key, value) : how === 'keys' ? key : value;
   }
-  // keys(), values() and entries() only the loop, pattern, spread or Array.from right after goes over: that needs no iterator
-  walks(c, i, o) {
-    const { key } = i.x, [ u ] = i.uses;
-    if (key !== 'keys' && key !== 'values' && key !== 'entries' || i.a.length > 1 || i.uses.length !== 1 || u.a.at(-1) !== i) return false;
+  // whether only one loop, pattern, spread or Array.from goes over what a call gives, soon: the one right after it
+  onlyWalked(c, i, soon = true) {
+    const [ u ] = i.uses;
+    if (i.uses.length !== 1 || u.a.at(-1) !== i) return false;
     if (u.op === 'rt' ? u.x.name !== 'getiter' && u.x.name !== 'pushall' : !isFrom(u) || this.node(c.general ?? c, u).all === false) return false;
     const { ins } = i.b, next = ins[ins.indexOf(i) + 1];
-    if (next !== u && (next.op !== 'array' || next !== u.a[0] || ins[ins.indexOf(next) + 1] !== u)) return false;
+    return !soon || next === u || next.op === 'array' && next === u.a[0] && ins[ins.indexOf(next) + 1] === u;
+  }
+  // keys(), values() and entries() like that need no iterator
+  walks(c, i, o) {
+    const { key } = i.x;
+    if (key !== 'keys' && key !== 'values' && key !== 'entries' || i.a.length > 1 || !this.onlyWalked(c, i)) return false;
     return !(o.f & ~NIL) && o.o.length > 0 && o.o.every(x => {
       if (!V.isWalked(x)) return false;
       const f = this.lookup(x, key);
@@ -4417,7 +4441,7 @@ export class Analysis {
     if (this.frozen) return;
     const by = new Map();
     for (const x of list) if (x.alloc && known(x) && !x.insts.length && !x.match && !x.protoSlot && !x.accessors && (x.kind === 'array' && (!isBot(x.elem.av) || list.length > URGENT) || x.kind === 'object' && x.keys !== undefined && !x.ctor && !x.late)) {
-      const k = (x.loose ? '~' : '') + (x.kind === 'array' ? `[${x.changed || !x.at ? '' : x.at.length} ${sortOf(x.elem.av)}` : `${x.proto?.id} ${x.keys.map(k => `${k}:${sortOf(x.fields.get(k)?.av ?? BOT)}`).join()}`), l = by.get(k);
+      const k = (x.loose ? '~' : '') + (x.kind === 'array' ? `[${x.changed || !x.at ? '' : x.at.length} ${sortOf(x.elem.av)}` : `${x.proto?.id} ${x.keys.map(k => `${k}:${x.names?.get(k) ?? ''}${sortOf(x.fields.get(k)?.av ?? BOT)}`).join()}`), l = by.get(k);
       if (l) l.push(x); else by.set(k, [ x ]);
     }
     for (const l of by.values()) {
@@ -5171,7 +5195,7 @@ const checkInit = a => {
       if (calling(c, i, name)) follow(c, i, cls, new Map());
         else if (!cls.leaked) escape(cls, new Map()); // something calls it for the program
   }
-  for (const c of a.classes) if (c.kind === 'object' && !c.leaked && c.key?.startsWith('object ') && !c.ctor && !c.keys && !c.from) escape(c, new Map());
+  for (const c of a.classes) if (c.kind === 'object' && !c.leaked && c.key?.startsWith('object ') && !c.ctor && (c.names || !c.keys && !c.from)) escape(c, c.names ?? new Map());
 
   // objects list their keys in the order they got them, all of one class have to agree on it
   const follows = n => followed.has(n) || n.c.cls?.how !== undefined && [ ...n.c.cls.callers ].every(x => x.c.dropped || follows(x));
