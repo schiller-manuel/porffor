@@ -214,6 +214,8 @@ export class Linker {
     if (d.returnType === TYPES.regexp || name === 'RegExp') { this.uses(TYPES.regexp); this.object('__RegExp_prototype'); }
     // calls of proxies go through theirs
     if (name === 'Proxy') this.include('__Porffor_proxy_call').indirect = true;
+    // hasFunc.Proxy says that there are proxies
+    if (name === '__Porffor_proxy_over') this.include('Proxy');
     if (name === '__Porffor_setFatalHook') this.include('__Porffor_fatal');
     if (/^__(Porffor_iterator_(flattenable|getSync)|Iterator_concat)$/.test(name)) this.demanded.add('Symbol_iterator');
     return f;

@@ -5,9 +5,10 @@ import { known } from './index.js';
 import { children } from '../syntax/walk.js';
 import { ANOTHER, CALLING } from '../library/names.js';
 import { canMatch } from '../emit/regex.js';
-import { O, NUM, NZ, NIL, U, S, SYM, ELEMENTS, isBot, isTyped, withFlags } from './value.js';
+import { O, NUM, NZ, NIL, U, S, SYM, UNDEF, ELEMENTS, isBot, isTyped, withFlags } from './value.js';
 import { CUSTOM } from './effects.js';
 import { regexOf, searches } from './natives.js';
+import { handles } from './proxies.js';
 
 const list = (n, name) => Array.from({ length: n }, (_, i) => name + i);
 const each = (n, body) => list(n, 'x').map(body).join(' ');
@@ -143,6 +144,8 @@ const FROM = {
   'TypedArray.from length': argc => `(x, f, t) { const n = Math.max(Math.trunc(x.length) || 0, 0), r = new this(n); for (let i = 0; i < n; i++) r[i] = ${from_(argc, 'undefined', 'i')}; return r; }`,
   'TypedArray.of': argc => `(${list(argc, 'x')}) { const r = new this(${argc}); ${each(argc, (x, i) => `r[${i}] = ${x};`)} return r; }`,
   'Object.groupBy': () => '(x, f) { const r = { __proto__: null }; let i = 0; for (const v of x) (r[f(v, i++)] ??= []).push(v); return r; }',
+  // the second one without a name
+  'Proxy.revocable': () => '(x, h) { const proxy = new Proxy(x, h); return { proxy, revoke: (0, () => { REVOKE(proxy); }) }; }',
   'Map.groupBy': () => '(x, f) { const r = new this(); let i = 0; for (const v of x) { const k = f(v, i++), l = r.get(k); if (l) l.push(v); else r.set(k, [ v ]); } return r; }'
 };
 for (const x in ELEMENTS) FROM[x + ' typed'] = () => converted;
@@ -230,6 +233,7 @@ export const covers = (a, name, thisv, args) => {
     if (f && x.f === S && !x.o.length && goesBy(a, a.clsOf(a.realm.StringPrototype), 'String.prototype.Symbol.iterator')) return 'TypedArray.from text';
     return goneOver(a, withFlags(x, ~NIL)) ? 'TypedArray.from over' : !x.f && x.o.length > 0 && x.o.every(y => justLength(a, y)) && 'TypedArray.from length';
   }
+  if (name === 'Proxy.revocable') return handles(a, args[1] ?? UNDEF) && (f => !f.f && f.o.length === 1 && f.o[0].native === 'Proxy')(a.lookup(a.global, 'Proxy'));
   if (name.startsWith(IN_CONTEXT)) return Object.hasOwn(CONTEXT, name.slice(IN_CONTEXT.length)) && !thisv.f && thisv.o.length > 0 && thisv.o.every(x => x.type === '__Porffor_AsyncLocalStorage' && !x.loose) && callable(a, args[name.endsWith('run') ? 1 : 0]);
   return false;
 };
@@ -268,7 +272,7 @@ export const caller = (takes, unit) => {
   return f;
 };
 
-const MAKING = { __proto__: null, ROOM: 'room', ADD: 'push', GAP: 'gap' };
+const MAKING = { __proto__: null, ROOM: 'room', ADD: 'push', GAP: 'gap', REVOKE: 'revoke' };
 const texts = new Map();
 export const instance = (name, argc, unit) => {
   const key = `${name} ${argc}`;
@@ -289,7 +293,8 @@ export const instance = (name, argc, unit) => {
       delete node.arguments;
       Object.assign(node, right ? { type: 'AssignmentExpression', operator: '=', left: element, right } : element);
     }
-    // ROOM(n), ADD(r, x): an array with room for n, one more for an array only this has. GAP(r, a): r lacks what a lacks
+    // ROOM(n), ADD(r, x): an array with room for n, one more for an array only this has. GAP(r, a): r lacks what a lacks.
+    // REVOKE(p): the proxy p can't be used any more
     if (node.type === 'CallExpression' && Object.hasOwn(MAKING, node.callee.name)) {
       const { callee, arguments: expressions } = node;
       delete node.callee;
@@ -302,6 +307,6 @@ export const instance = (name, argc, unit) => {
   const fn = ast.body[0].expression._f;
   fn.unit = unit;
   fn.written = name;
-  fn.goesOver = COLLECTIONS.has(name) || /^((Typed)?Array\.from (over|list)|\S+ typed|(Object|Map)\.groupBy)$/.test(name) || name.startsWith('Array.prototype.') && LOOKS.test(name.slice(16));
+  fn.goesOver = COLLECTIONS.has(name) || /^((Typed)?Array\.from (over|list)|\S+ typed|(Object|Map)\.groupBy|Proxy\.revocable)$/.test(name) || name.startsWith('Array.prototype.') && LOOKS.test(name.slice(16));
   return fn;
 };

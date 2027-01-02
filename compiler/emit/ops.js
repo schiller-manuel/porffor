@@ -651,6 +651,7 @@ export default B => {
       }
       case 'push': this.near = this.often(i); this.append(v(0), v(1)); this.near = false; return;
       case 'gap': return;
+      case 'revoke': this.builtinVoid('__Porffor_proxy_revoke', [ v(0) ]); return;
       case 'pushhole': return this.split(v(0), o => this.append(o, em.constV(undefined)), o => {
         this.append(o, em.constV(undefined));
         this.line(`*(u64*)(MEM + *(u32*)(MEM + (u32)${o.code} + 4) + (SLEN(${o.code}) - 1) * 8) = 0;`);

@@ -143,7 +143,7 @@ class Image {
       this.set(p, c.kind === 'array' ? c.cid | OLD : c.cid);
       if (c.kind === 'func' && c.env && layout.dynamic(c.env)) this.env(c.env, p + 4);
       for (const f of layout.fieldsOf(c)) {
-        const g = layout.group(f), [ kind, name ] = c.live?.includes(f) ? f.name.split(/ (.*)/s) : [], prop = f === c.more ? null : f === c.up && c.linked ? { v: o.proto } : o.props.get(name ?? f.name), q = kind ? prop && { v: prop[kind] ?? undefined } : prop;
+        const g = layout.group(f), [ kind, name ] = c.live?.includes(f) ? f.name.split(/ (.*)/s) : [], prop = f === c.more ? null : f === c.marks ? { v: this.em.marksOf(c, k => o.props.has(k)) } : f === c.up && c.linked ? { v: o.proto } : o.props.get(name ?? f.name), q = kind ? prop && { v: prop[kind] ?? undefined } : prop;
         this.put(p + g.off, q ? q.v : f.absent ? this.valueOf(f.def) : undefined, layout.repOf(g));
       }
       if (c.kind === 'array') {
@@ -420,6 +420,8 @@ export class Emitter {
     return s;
   }
 
+  marksOf(c, has) { return c.marks ? c.marks.names.reduce((s, f, n) => has(f.name) ? s | 1 << n : s, 0) : 0; }
+
   // for parameters
   looked(c, n) { return c.often && paramsOf(c, n).every(i => i.uses.every(u => !c.reach[u.b.id] || looksInto(c, u, i))); }
   returnsSum(c) {
@@ -428,6 +430,17 @@ export class Emitter {
     if (!(c.ret.av.f & NUM) || slotRep(c.ret.av, !!c.ret.nz) !== 'box') return false;
     const sums = sumsOf(c, c);
     return c.adds = c.ssa.instrs.some(i => i.op === 'ret' && c.reach[i.b.id] && sums.has(i.a[0]));
+  }
+  // the versions for symbols nobody else sees, code that doesn't know what it hands on finds them from the general one
+  forSecrets(c) {
+    const { a } = this;
+    if (a.secrets === null || !c.generic || c.secrets !== null) return [];
+    if (!this.secretly) {
+      this.secretly = new Map();
+      for (const t of new Set(a.clones.values())) if (t.generic && t.secrets !== null && t.awake && !t.dropped && t.secrets.every(([ , s ]) => a.secrets.of(s))) { const l = this.secretly.get(t.cls); if (l) l.push(t); else this.secretly.set(t.cls, [ t ]); }
+      for (const l of this.secretly.values()) l.sort((x, y) => y.secrets.length - x.secrets.length);
+    }
+    return this.secretly.get(c.cls) ?? [];
   }
   signature(c) {
     if (c.sig) return c.sig;
@@ -438,7 +451,7 @@ export class Emitter {
     const name = (fn.name || fn.label || (fn.program ? 'main' : 'anonymous')).replace(/[^\w$]/g, '_');
     if (sig.generic) {
       const add = (name, kind, type = C.jsval) => p.push({ name, rep: 'box', kind, type, jsval: type === C.jsval });
-      if (has('self') || fn.generator && c.cls?.loose) add('#callee', 'self');
+      if (has('self') || fn.generator && c.cls?.loose || this.forSecrets(c).some(t => t.ssa.instrs.some(i => i.op === 'self' && t.reach[i.b.id]))) add('#callee', 'self');
       if (dynamic) p.push({ name: '#env', rep: 'ref', kind: 'env', type: C.ptr });
       sig.constructs = fn.constructs && !fn.async && !fn.generator;
       if (sig.constructs) { add('#newtarget', 'newt'); add('#this', 'this'); }
@@ -530,6 +543,11 @@ export class Emitter {
     this.replacements();
     this.signature(a.main);
     if ([ ...a.uncaught ?? [] ].some(isTyped)) this.uncaught = this.typedStr();
+    if ([ ...a.targets ].some(isTyped)) {
+      this.link.uses(TYPES.__porffor_typed);
+      this.keysOfTargets = this.typedKeys();
+      if (this.layout.shown) this.showsTargets = this.copier();
+    }
     for (;;) {
       while (this.queue.length) this.emitClone(this.queue.pop());
       this.writeLasts();
@@ -554,6 +572,7 @@ export class Emitter {
     if (c.generic && !c.awake) {
       const b = new Body(this, c, c, null);
       b.begin(c.sig.f);
+      b.line(b.sends());
       // called without new it only throws, which needs no version of it
       b.line(b.needsNew());
       b.line(b.throwText('Error', `${c.fn.jsName || 'a function'} was called by code taken not to`));
@@ -1863,16 +1882,28 @@ export class Body {
       if (f.ro && c.realm) return { text: `ro ${c.id}`, v: { ro: c } };
       const set = f.accessor ? f : !f.exists || f.absent ? this.accessor(c, key) : null;
       if (set) return { text: `set${set.id} ${c.id}`, v: { sets: this.live(c, set.setter, o.code), of: set.cls } };
-      if (!f.stored || this.layout.isConst(this.a.lookup(c, key))) return { text: '', v: null };
+      const kept = f.stored && !this.layout.isConst(this.a.lookup(c, key)), mark = c.marks?.names.indexOf(f) ?? -1;
+      if (mark >= 0) return { text: `m${mark} ${this.layout.group(c.marks).id} ${kept && this.layout.group(f).id}`, v: { marks: c.marks, mark, f: kept ? f : null } };
+      if (!kept) return { text: '', v: null };
       return { text: 'g' + this.layout.group(f).id, v: f };
     }, (f, classes) => {
       if (!f) return;
+      if (f.marks) return this.adds(f, o.code, key, v, this.f.strict);
       if (f.ro && !f.cls) { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot assign to read only property '${keyText(key)}' of ${f.ro.kind === 'func' ? 'function' : 'object'} '${this.inWords(f.ro)}'`)); return; }
       if (f.sets) return this.callSetter(i, key, f.sets, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, v, f.of);
       if (f === 'more') return this.line(`${this.em.typedSet(this.f.strict)}(TYPED_B | ${o.code}, ${this.em.str(key)}, ${this.em.conv(v, 'box')});`);
       if (f.kind === 'array') { this.line(`arr_setlen(${o.code}, ${KIND[this.em.rep(f.elem)]}, ${this.f64(v)});`); return; }
       this.store(f, o.code, this.layout.group(f).off, v);
     }); }, o => rope ? this.ropeSet(i, o, grows) : this.genericSet(i, o, key, v));
+  }
+
+  // a proxy stands for it (see Layout.marks), then it can have been told to take no more names
+  adds({ marks, mark, f }, obj, key, v, strict) {
+    const g = this.layout.group(marks), has = `M(G${g.id}, ${obj}, ${g.off})`, bit = 1 << mark;
+    this.line(`if (LIKELY((${has} & ${bit}) || !(M(Hdr, ${obj}, 0) & PORF_SHUT))) {`);
+    this.line(`${has} |= ${bit};`);
+    if (f) this.store(f, obj, this.layout.group(f).off, v);
+    this.line(strict ? `} else ${this.throwText('TypeError', `Cannot add property ${keyText(key)}, object is not extensible`)}` : '}');
   }
 
   arrays(av) { return av.o.filter(x => x.kind === 'array' && isTyped(x)); }
@@ -2766,6 +2797,8 @@ export class Body {
         if (!isTyped(c)) return this.genericObject(i);
         const home = this.homes?.get(i), obj = home ? this.makeLocal(home, c).code : 'v' + i.id;
         if (!home) this.line(`${obj} = ${em.allocator(c)}();`);
+        const marks = em.marksOf(c, k => i.x.keys.includes(k));
+        if (marks) this.store(c.marks, obj, this.layout.group(c.marks).off, em.constV(marks));
         let n = 0;
         for (const k of i.x.keys) {
           const f = this.a.field(c, k), v = i.a[n++];
@@ -3188,7 +3221,15 @@ export class Body {
     });
     if (this.c.fn.program) this.finishProgram();
     if (this.c.fn.generator) this.points ??= [];
-    this.end(this.needsNew() + (this.c.steps ? this.stepping() : this.points ? this.coroutine() : 'goto Lb0;'));
+    this.end(this.sends() + this.needsNew() + (this.c.steps ? this.stepping() : this.points ? this.coroutine() : 'goto Lb0;'));
+  }
+  sends() {
+    const { c, em } = this;
+    return em.forSecrets(c).map(t => {
+      const { params, call } = em.signature(t), code = new Map(c.sig.params.map(p => [ p.name, p.code ]));
+      const are = t.secrets.map(([ k, s ]) => this.compare('===', { av: ANY, rep: 'box', code: `porf_pack(${code.get('a' + k)})` }, em.constV(s)));
+      return `if (UNLIKELY(${are.join(' && ')})) return ${call}(${params.map(p => code.get(p.name)).join(', ')});\n`;
+    }).join('');
   }
   needsNew() {
     const { sig, fn } = this.c;

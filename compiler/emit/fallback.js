@@ -291,7 +291,17 @@ export default (Body, Emitter) => {
   B.genericNative = function (i, name, thisv, args, isNew, done) {
     const o = this.em.nativeObject(name);
     const callee = this.em.realmNode(o);
-    if (isNew) return this.finishCall(i, { type: 'NewExpression', callee, arguments: this.operands(args) }, done);
+    if (isNew) {
+      const make = (args, to = done) => this.finishCall(i, { type: 'NewExpression', callee, arguments: this.operands(args) }, to);
+      if (name !== 'Proxy' || !args[0]?.av.o.some(isTyped)) return make(args);
+      const [ of, ...more ] = args, none = this.em.constV(undefined);
+      const made = { av: OBJECT, rep: 'box', code: this.temp('u64', '0') }, keep = v => this.line(`${made.code} = ${this.em.conv(v, 'box')};`);
+      this.split(of, o => {
+        const lists = this.arrays(o.av), list = lists.length === o.av.o.length ? '1' : lists.map(c => `CID(${o.code}) == ${c.cid}`).join(' || ') || '0';
+        keep(this.builtin('__Porffor_proxy_over', [ o, more[0] ?? none, piece(C.i32, `(${list})`) ], OBJECT));
+      }, o => make([ o, ...more ], keep));
+      return done(made);
+    }
     const asks = name === 'Object.hasOwn' ? args : name === 'Object.prototype.hasOwnProperty' && thisv ? [ thisv, ...args ] : [];
     if (asks.length > 1 && this.used.has(i) && !this.known(i)) {
       const own = this.askOwn(asks[0], asks[1]);
@@ -697,15 +707,18 @@ export default (Body, Emitter) => {
     const v = this.val(i.a[0]), k = this.val(i.a[1]), t = 'x' + this.temps++;
     this.line(`int ${t} = 1;`);
     const arrays = this.arrays(v.av);
-    // proxies were asked when the keys were listed
+    const proxies = this.link.proxies();
     this.split(v, o => {
       if (arrays.length) this.dispatch(o.av.o, o.code, c => ({ text: c.kind, v: c.kind === 'array' }), array => { if (array) this.hasIndex({ ...o, av: { ...o.av, o: arrays } }, this.val(i.a[2]), r => this.line(`${t} = ${r.code};`)); });
     }, v => {
       if (!(v.av.f & O) && !v.av.o.length) return;
       const b = this.em.conv(v, 'box'), shape = `fs${i.list.id}`, plain = this.moreVars?.has(shape);
-      this.line(`if (${plain ? `!((${b} >> 43) == (NULL_B >> 43) && ${shape} && (*(u16*)(MEM + (u32)${b} + 6) == (u16)${shape} || ${shape} == ${DICTIONARY}u && ${this.loopAt(i.list, b, k)})) && ` : ''}ISOBJECT(${b}) && (${b} >> 43) != (PROXY_B >> 43)) {`);
-      const r = this.gen({ type: 'BinaryExpression', operator: 'in', left: this.operand(k), right: this.operand({ ...v, av: withFlags(v.av, O) }) }, BOOLEAN);
-      this.line(`${t} = ${this.em.conv(r, 'b')};`);
+      this.line(`if (${plain ? `!((${b} >> 43) == (NULL_B >> 43) && ${shape} && (*(u16*)(MEM + (u32)${b} + 6) == (u16)${shape} || ${shape} == ${DICTIONARY}u && ${this.loopAt(i.list, b, k)})) && ` : ''}ISOBJECT(${b})${proxies ? '' : ` && (${b} >> 43) != (PROXY_B >> 43)`}) {`);
+      if (proxies) this.line(`${t} = ${this.link.call('__Porffor_object_visits', [ v, k ].map(x => this.arg(x))).text};`);
+      else {
+        const r = this.gen({ type: 'BinaryExpression', operator: 'in', left: this.operand(k), right: this.operand({ ...v, av: withFlags(v.av, O) }) }, BOOLEAN);
+        this.line(`${t} = ${this.em.conv(r, 'b')};`);
+      }
       this.line('}');
     });
     return { av: BOOLEAN, rep: 'b', code: t };
@@ -1035,6 +1048,30 @@ export default (Body, Emitter) => {
     b.end('');
     return f;
   };
+  // gives what stands in for the target of a proxy the same names, or as many elements
+  E.typedKeys = function () {
+    return this.helper('#typed_keys', [ { name: '#o', type: C.u64 }, { name: '#r', type: C.u64 } ], C.none, b => {
+      b.line('const u32 o = (u32)to;');
+      b.line('switch (CID(o)) {');
+      const r = { av: OBJECT, rep: 'box', code: 'tr' }, none = this.constV(undefined);
+      for (const c of this.a.targets) if (isTyped(c)) {
+        b.line(`case ${c.cid}: {`);
+        if (c.kind === 'array') {
+          b.line('for (u32 i = 0; i < LEN(o); i++) {');
+          b.genVoid(callOf(member(b.operand(r), 'push'), [ b.operand(none) ]));
+          b.line('}');
+        } else for (const f of c.fields.values()) if (f.exists && !isPrivate(f.name)) {
+          const n = c.marks?.names.indexOf(f) ?? -1, g = c.marks && this.layout.group(c.marks);
+          if (n >= 0) b.line(`if (M(G${g.id}, o, ${g.off}) & ${1 << n}) {`);
+          b.define1(r, f.name, none);
+          if (n >= 0) b.line('}');
+        }
+        b.line('break; }');
+      }
+      b.line('}');
+      b.line('return;');
+    });
+  };
   // for printing, which shows three levels and what is below only by kind. a list of arguments is one more
   E.copier = function () {
     return this.helper('#typed_copy', [ { name: '#o', type: C.u64 } ], C.u64, b => {
@@ -1354,6 +1391,8 @@ export default (Body, Emitter) => {
     for (const [ at, x ] of st.wides ?? []) st.link.line(`((struct { jsval v; }*)P(IMG + ${at}, 0))->v = ${unpacked(this.conv(x, 'box'))};`);
     let s = '';
     if (this.uncaught) s = `porf_typed_text = ${this.uncaught};\n`;
+    if (this.keysOfTargets) s += `porf_typed_keys = ${this.keysOfTargets};\n`;
+    if (this.showsTargets) s += `porf_typed_shown = ${this.showsTargets};\n`;
     for (const b of [ st.make, st.link, st.fill ]) if (b) { b.end(''); s += `\x01F${b.f.index}\x01();\n`; }
     this.entry.text = this.entry.text.replace(/goto Lb0;$/, () => `${s}goto Lb0;`);
   };
@@ -1401,9 +1440,11 @@ export default (Body, Emitter) => {
   B.define1 = function (o, key, v, made = false, field = false) {
     this.split(o, o => this.dispatch(o.av.o, o.code, c => {
       const f = this.a.field(c, key);
-      if (!f.stored || this.layout.isConst(this.a.lookup(c, key))) return { text: '', v: null };
+      const kept = f.stored && !this.layout.isConst(this.a.lookup(c, key)), mark = c.marks?.names.indexOf(f) ?? -1;
+      if (mark >= 0) return { text: `m${mark} ${this.layout.group(c.marks).id} ${kept && this.layout.group(f).id}`, v: { marks: c.marks, mark, f: kept ? f : null } };
+      if (!kept) return { text: '', v: null };
       return { text: 'g' + this.layout.group(f).id, v: f };
-    }, f => { if (f) this.store(f, o.code, this.layout.group(f).off, v, made); }), o => this.builtinVoid(isPrivate(key) ? '__Porffor_private_define' : field && /^\d/.test(key) ? '__Porffor_object_initElement' : '__Porffor_object_expr_init', [ o, isSymbolName(key) ? this.em.constV(symbolOf(key)) : this.em.constV(key), v ]));
+    }, f => { if (f?.marks) this.adds(f, o.code, key, v, true); else if (f) this.store(f, o.code, this.layout.group(f).off, v, made); }), o => this.builtinVoid(isPrivate(key) ? '__Porffor_private_define' : field && /^\d/.test(key) ? '__Porffor_object_initElement' : '__Porffor_object_expr_init', [ o, isSymbolName(key) ? this.em.constV(symbolOf(key)) : this.em.constV(key), v ]));
   };
   B.defMethod = function (o, key, f, { kind, e }) {
     if (kind !== 'get' && kind !== 'set' && key.type === 'Literal' && o.av.o.some(isTyped)) return this.define1(o, key.value, f);

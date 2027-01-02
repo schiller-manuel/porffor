@@ -6936,12 +6936,18 @@ ${sti}i32 porf_trap_known(u32 handler, u32 n, u32 epoch, jsval* out) {
   *out = porf_box(((const f64*)v)[t->at & 255u], v[t->at >> 8]);
   return out->type == ${TYPES.function} || out->type == ${TYPES.undefined};
 }
-// not for exports of modules, see __Porffor_proxy_exports
+// not for exports of modules, those have three (see __Porffor_proxy_exports). Four: see __Porffor_proxy_given
+// for targets with a layout, see __Porffor_proxy_over: gives an object their names, a copy to print
+static void (PORF_CC *porf_typed_keys)(u64, u64) = NULL;
+// in front of them, when they take no more names
+#define PORF_SHUT 0x2000000u
+static u64 (PORF_CC *porf_typed_shown)(u64) = NULL;
 ${sti}void porf_trap_of(u32 proxy, u32 n, u32 epoch, jsval* trap, jsval* handler, jsval* target) {
   const jsbits* const record = (const jsbits*)(MEM + *(const u32*)(MEM + proxy + 4u));
-  if (*(const u32*)(MEM + proxy) != 2u || !PORF_IS_OBJECT(record[1]) || !porf_trap_known((u32)record[1], n, epoch, trap)) return;
+  const u32 has = *(const u32*)(MEM + proxy);
+  if ((has & 1u) != 0u || !PORF_IS_OBJECT(record[1]) || !porf_trap_known((u32)record[1], n, epoch, trap)) return;
   *handler = porf_box((f64)(u32)record[1], ${TYPES.object});
-  *target = porf_unpack(record[0]);
+  *target = porf_unpack(record[has - 2u]);
 }
 // can the target change all it has? arrays only have a length that can't be deleted
 ${sti}i32 porf_trap_free(u32 proxy) {

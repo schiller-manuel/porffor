@@ -40,6 +40,7 @@ const emit = (program, { module }, link) => {
   } else a = understand(program, module, realm, null);
   // classes stay what they are from here on
   a.frozen = true;
+  hooks.proxies = false; // the library is analyzed on its own
   const layout = new Layout(a);
   const em = new Emitter(a, layout, link);
   em.run();
@@ -59,11 +60,12 @@ export default program => {
   const link = new Linker(understandNames(program, new Set(names())), { entryName, modular: !!units });
   if (Prefs.p) printLast(program);
   hooks.bigints = link.bigints();
+  hooks.proxies = link.proxies();
   const em = emit(program, { module: Prefs.module }, link);
   link.finish(em);
   const typed = em.header(link.own);
   // the analysis is far larger than all that is left
-  hooks.lost = hooks.room = null;
+  hooks.lost = hooks.room = hooks.mixed = null;
   release();
   forget();
   em.a.release();

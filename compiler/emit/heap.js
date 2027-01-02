@@ -10,7 +10,7 @@ export const EL = { __proto__: null, b: 1, i32: 1, ref: 2, i64: 3, f64: 3, ti: 3
 export const ELS_TAG = 0x80000000;
 export const INTS = 0x20000;
 export const GAPS = 0x10000;
-// in the first word of everything else, from when the collector made it old
+// in the first word of everything else, from when the collector made it old. The bit above it is PORF_SHUT
 export const OLD = 0x1000000;
 
 const tag = type => 0xFFF8000000000000n | BigInt(type) << 43n;
