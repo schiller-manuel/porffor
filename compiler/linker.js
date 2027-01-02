@@ -10,6 +10,7 @@ import { PROMISE_CALLS, COMBINE_CALLS, SITE, SITES } from './render.js';
 import { BIGINT_ERROR } from './bigint.js';
 import { JSON_CALLS } from './json.js';
 import { JSON_PARSE_CALLS, JSON_REVIVE_CALLS } from './json-parse.js';
+import { MATCHER_CALLS } from './matcher.js';
 import { declared } from './library/annotations.js';
 import './prefs.js';
 
@@ -431,6 +432,7 @@ export class Linker {
         this.jobs.text = `(void)${this.call('__Porffor_promise_runJobs', []).text};`;
       }
       if (this.bigints() || [ ...this.included.keys() ].some(x => x.startsWith('__Porffor_bigint_'))) this.include(BIGINT_ERROR);
+      if (this.included.has('__Porffor_regex_scan') || this.included.has('__Porffor_regex_compileBlob')) for (const x of MATCHER_CALLS) this.include(x);
       if (this.included.has('__JSON_stringify')) for (const x of JSON_CALLS) this.include(x);
       if (this.included.has('__JSON_parse')) for (const x of JSON_PARSE_CALLS) this.include(x);
       if (this.included.has('__Porffor_json_reviverUsed')) for (const x of JSON_REVIVE_CALLS) this.include(x);

@@ -3,6 +3,7 @@ import { TYPES, TYPE_NAMES, ITERATOR_TYPES, TYPED_ARRAY_TYPES } from './types.js
 import { C, REGISTERS, written } from './emit/c.js';
 import JSON_RUNTIME, { JSON_CALLS } from './json.js';
 import JSON_PARSE_RUNTIME, { JSON_PARSE_CALLS, JSON_REVIVE_CALLS } from './json-parse.js';
+import MATCHER_RUNTIME, { MATCHER_CALLS } from './matcher.js';
 import { numbersOf } from './numbers.js';
 import rareCalls from './rare.js';
 import BIGINT_RUNTIME, { BIGINT_WORDS, BIGINT_FORMS, BIGINT_ERROR, BLOCK } from './bigint.js';
@@ -771,7 +772,8 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
   // runtime prelude: porf.h + porf_runtime.c in split mode
   const jsonCalls = funcByName.has(JSON_CALLS[1]) ? JSON_CALLS : funcByName.has(JSON_CALLS[0]) ? JSON_CALLS.slice(0, 1) : [];
   const parses = funcByName.has('__JSON_parse'), revive = funcByName.has('__Porffor_json_reviverUsed');
-  const runtimeRefs = [ ...promiseResolveFunc ? PROMISE_CALLS : [], ...combining ? COMBINE_CALLS : [], ...jsonCalls, ...parses ? JSON_PARSE_CALLS : [], ...revive ? JSON_REVIVE_CALLS : [] ].map(x => funcByName.get(x));
+  const searches = funcByName.has('__Porffor_regex_scan') || funcByName.has('__Porffor_regex_compileBlob');
+  const runtimeRefs = [ ...searches ? MATCHER_CALLS : [], ...promiseResolveFunc ? PROMISE_CALLS : [], ...combining ? COMBINE_CALLS : [], ...jsonCalls, ...parses ? JSON_PARSE_CALLS : [], ...revive ? JSON_REVIVE_CALLS : [] ].map(x => funcByName.get(x));
   const runtimeSyms = { parses };
   for (const [ key, name ] of Object.entries(RUNTIME_BUILTINS)) {
     const f = funcByName.get(name);
@@ -790,6 +792,7 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
     if (runtimeSyms.promises) prelude.push(PROMISE_RUNTIME(combining));
     if (usesCoro) prelude.push(CORO_RUNTIME(runtimeSyms.promises));
     if (runtimeSyms.dates) prelude.push(DATE_RUNTIME);
+    if (searches) prelude.push(MATCHER_RUNTIME(x => fnSym(funcByName.get(x))));
     if (jsonCalls.length) prelude.push(JSON_RUNTIME(x => fnSym(funcByName.get(x)), jsonCalls.length > 1));
     if (parses) prelude.push(JSON_PARSE_RUNTIME(x => fnSym(funcByName.get(x)), { gc: prefs.gc !== false, split, revive, sources: funcByName.has('__Porffor_json_sourcesUsed') }));
     return prelude;
@@ -5554,158 +5557,6 @@ ${st}int porf_iter_step(u32 rec, jsbits* out) {
   }
   r[1] = porf_pack(porf_box_num((f64)(i + 1)));
   *out = kind == 3 || kind == 0 && map ? porf_pack(porf_box(porf_arr_of(2, both), ${TYPES.array})) : porf_arr_pack(both[kind != 1]);
-  return 0;
-}
-// patterns a finite automaton can do: no lookaround, backreferences or counted groups
-// next holds the row to go to per char and for the end
-#define PORF_DFA_ROW 257u
-#define PORF_DFA_ROWS 64u
-#define PORF_DFA_ITEMS 24u
-typedef struct {
-  u32 bc, count;
-  int anchored, word, line;
-  u16* next;
-  u32 size[PORF_DFA_ROWS], items[PORF_DFA_ROWS][PORF_DFA_ITEMS];
-  u8 before[PORF_DFA_ROWS];
-} porf_dfa;
-// in blobs' byte 40: how often one was tried, or 255 for the ones without
-static porf_dfa* porf_dfas[240];
-static u32 porf_dfa_count = 0;
-static inline int porf_dfa_is_word(u32 c) { return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || c == 95 || (c >= 97 && c <= 122); }
-// 1 start of the input, 2 word, 4 line terminator
-static u32 porf_dfa_state(porf_dfa* d, const u32* items, u32 n, u8 before) {
-  for (u32 i = 0; i < d->count; i++) if (d->size[i] == n && d->before[i] == before && memcmp(d->items[i], items, n * 4) == 0) return i;
-  if (d->count == PORF_DFA_ROWS) return ~0u;
-  const u32 i = d->count;
-  if ((i & 3u) == 0) {
-    u16* const to = (u16*)realloc(d->next, (i + 4) * PORF_DFA_ROW * 2);
-    if (!to) return ~0u;
-    d->next = to;
-  }
-  memset(d->next + i * PORF_DFA_ROW, 0xff, PORF_DFA_ROW * 2);
-  d->size[i] = n;
-  d->before[i] = before;
-  memcpy(d->items[i], items, n * 4);
-  d->count = i + 1;
-  return i;
-}
-// 0xfffe: matched, 0xfffd: never will, 0xfffc: not for an automaton, 0xfffb: starts over, else a row
-PORF_NOINLINE static u32 porf_dfa_step(porf_dfa* d, u32 row, u32 c) {
-  const u32 from = row / PORF_DFA_ROW;
-  const u8* const bc = MEM + d->bc;
-  const u8 before = d->before[from];
-  u32 stack[PORF_DFA_ITEMS * 8], seen[PORF_DFA_ITEMS * 8], out[PORF_DFA_ITEMS + 1], top = 0, saw = 0, n = 0;
-  #define PORF_DFA_BAIL() { d->next[row + c] = 0xfffc; return 0xfffc; }
-  #define PORF_DFA_ADD(item) { const u32 _x = (item); u32 _i = 0; while (_i < saw && seen[_i] != _x) _i++; if (_i == saw) { if (saw == PORF_DFA_ITEMS * 8) PORF_DFA_BAIL(); seen[saw++] = _x; stack[top++] = _x; } }
-  #define PORF_DFA_EAT(item) { const u32 _x = (item); u32 _i = 0; while (_i < n && out[_i] < _x) _i++; if (_i == n || out[_i] != _x) { if (n == PORF_DFA_ITEMS) PORF_DFA_BAIL(); memmove(out + _i + 1, out + _i, (n - _i) * 4); out[_i] = _x; n++; } }
-  #define PORF_DFA_U16(at) ((u32)bc[at] | (u32)bc[(at) + 1] << 8)
-  #define PORF_DFA_U32(at) (PORF_DFA_U16(at) | PORF_DFA_U16((at) + 2) << 16)
-  #define PORF_DFA_BIT(at) (c < 256 && (bc[(at) + (c >> 3)] >> (c & 7) & 1))
-  for (u32 i = 0; i < d->size[from]; i++) PORF_DFA_ADD(d->items[from][i]);
-  while (top != 0) {
-    const u32 item = stack[--top], pc = item >> 8, k = item & 255u;
-    if (pc >= 1u << 23) PORF_DFA_BAIL();
-    switch (bc[pc]) {
-      case 0x00: d->next[row + c] = 0xfffe; return 0xfffe;
-      case 0x01: if (c == bc[pc + 1]) PORF_DFA_EAT((pc + 2) << 8); break;
-      case 0x02: if (c < 256 && c == PORF_DFA_U16(pc + 1)) PORF_DFA_EAT((pc + 3) << 8); break;
-      case 0x03: if (c < 256 && (c == PORF_DFA_U16(pc + 1) || c == PORF_DFA_U16(pc + 3))) PORF_DFA_EAT((pc + 5) << 8); break;
-      case 0x04: if (PORF_DFA_BIT(pc + 1)) PORF_DFA_EAT((pc + 33) << 8); break;
-      case 0x05: if (PORF_DFA_BIT(pc + 3)) PORF_DFA_EAT((pc + 35 + PORF_DFA_U16(pc + 1) * 8) << 8); break;
-      case 0x06: if (c < 256) PORF_DFA_EAT((pc + 1) << 8); break;
-      case 0x07: case 0x08: case 0x09: case 0x0a: case 0x20: {
-        const u8 op = bc[pc];
-        const u32 min = PORF_DFA_U16(pc + 2), max = PORF_DFA_U16(pc + 4);
-        if (bc[pc + 1] != 0 || min > 255 || (max != 0xffff && max > 255)) PORF_DFA_BAIL();
-        u32 after = pc + 6;
-        int ok = c < 256;
-        if (op == 0x07) { ok = c < 256 && c == PORF_DFA_U16(pc + 6); after += 2; }
-          else if (op == 0x08) { ok = PORF_DFA_BIT(pc + 6); after += 32; }
-          else if (op == 0x09) { ok = PORF_DFA_BIT(pc + 8); after += 34 + PORF_DFA_U16(pc + 6) * 8; }
-          else if (op == 0x20) { ok = c < 256 && c != PORF_DFA_U16(pc + 6); after += 2; }
-        if (k >= min) PORF_DFA_ADD(after << 8);
-        if (ok && (max == 0xffff || k < max)) PORF_DFA_EAT(pc << 8 | (max == 0xffff && k >= min ? k : k + 1));
-        break;
-      }
-      case 0x0b: PORF_DFA_ADD(PORF_DFA_U32(pc + 1) << 8); PORF_DFA_ADD(PORF_DFA_U32(pc + 5) << 8); break;
-      case 0x0c: PORF_DFA_ADD(PORF_DFA_U32(pc + 1) << 8); break;
-      case 0x0d: PORF_DFA_ADD(PORF_DFA_U32(pc + 3) << 8); PORF_DFA_ADD(PORF_DFA_U32(pc + 7) << 8); break;
-      case 0x0e: PORF_DFA_ADD(PORF_DFA_U32(pc + 3) << 8); break;
-      case 0x1f: PORF_DFA_ADD((pc + 7) << 8); PORF_DFA_ADD(PORF_DFA_U32(pc + 3) << 8); break;
-      case 0x12: PORF_DFA_ADD((pc + 4) << 8); break;
-      case 0x21: PORF_DFA_ADD((pc + 1) << 8); break;
-      case 0x13: PORF_DFA_ADD((pc + 5) << 8); break;
-      case 0x16: if (before == 1) PORF_DFA_ADD((pc + 1) << 8); break;
-      case 0x17: if (c == 256) PORF_DFA_ADD((pc + 1) << 8); break;
-      case 0x18: case 0x19: case 0x24: case 0x25: {
-        if (!d->word) { d->word = 1; return 0xfffb; }
-        const int edge = (before == 2) != (c < 256 && porf_dfa_is_word(c));
-        if (edge == !(bc[pc] & 1)) PORF_DFA_ADD((pc + 1) << 8);
-        break;
-      }
-      case 0x22: if (!d->line) { d->line = 1; return 0xfffb; } if (before == 1 || before == 4) PORF_DFA_ADD((pc + 1) << 8); break;
-      case 0x23: if (c == 256 || c == 10 || c == 13) PORF_DFA_ADD((pc + 1) << 8); break;
-      case 0x1c: break;
-      case 0x28: {
-        const u32 cases = PORF_DFA_U16(pc + 1);
-        for (u32 i = 0; i < cases; i++) if (bc[pc + 3 + i * 5] == c) { PORF_DFA_EAT(PORF_DFA_U32(pc + 4 + i * 5) << 8); break; }
-        break;
-      }
-      case 0x29: if (c == bc[pc + 2 + k]) PORF_DFA_EAT(k + 1 == bc[pc + 1] ? (pc + 2 + bc[pc + 1]) << 8 : item + 1); break;
-      default: PORF_DFA_BAIL();
-    }
-  }
-  if (c == 256) return d->next[row + c] = 0xfffd;
-  // the rest of the input is another chance
-  if (!d->anchored) PORF_DFA_EAT(0);
-  if (n == 0) return d->next[row + c] = 0xfffd;
-  const u32 to = porf_dfa_state(d, out, n, d->word && porf_dfa_is_word(c) ? 2 : d->line && (c == 10 || c == 13) ? 4 : 0);
-  if (to == ~0u) PORF_DFA_BAIL();
-  return d->next[row + c] = (u16)(to * PORF_DFA_ROW);
-}
-// 1 or 0, -1 when there is no telling
-${st}i32 porf_regex_has(u32 blob, u32 input, i32 anchored) {
-  u8* const tried = MEM + blob + 40;
-  if (*tried == 255) return -1;
-  if (*tried < 3) { *tried += 1; return -1; }
-  if (*tried < 15) {
-    if (porf_dfa_count == 240) { *tried = 255; return -1; }
-    porf_dfa* const d = (porf_dfa*)calloc(1, sizeof(porf_dfa));
-    if (!d) return -1;
-    d->bc = blob + 44;
-    d->anchored = anchored;
-    const u32 start = 0;
-    if (porf_dfa_state(d, &start, 1, 1) != 0) { free(d); return -1; }
-    *tried = (u8)(15 + porf_dfa_count);
-    porf_dfas[porf_dfa_count++] = d;
-  }
-  porf_dfa* const d = porf_dfas[*tried - 15];
-  const u8* const s = MEM + input + 4;
-  const u32 n = *(const u32*)(MEM + input);
-  u32 row = 0, i = 0;
-  const u16* next = d->next;
-  for (; i <= n; i++) {
-    // most chars change nothing, four can be looked up at once
-    for (const u16* at = next + row; i + 4 <= n && at[s[i]] == row && at[s[i + 1]] == row && at[s[i + 2]] == row && at[s[i + 3]] == row;) i += 4;
-    const u32 c = i == n ? 256u : s[i];
-    u32 to = next[row + c];
-    if (to >= 0xfffb) {
-      if (to == 0xffff) { to = porf_dfa_step(d, row, c); next = d->next; }
-      if (to == 0xfffe) return 1;
-      if (to == 0xfffb) {
-        const u32 start = 0;
-        d->count = 0;
-        (void)porf_dfa_state(d, &start, 1, 1);
-        next = d->next;
-        row = 0;
-        i = ~0u;
-        continue;
-      }
-      if (to == 0xfffd) return 0;
-      if (to == 0xfffc) { free(d->next); free(d); porf_dfas[*tried - 15] = NULL; *tried = 255; return -1; }
-    }
-    row = to;
-  }
   return 0;
 }
 ${sti}i32 porf_arr_plain(u32 a) { return PORF_ARR_UNDERLYING(a) == 0 && !porf_index_keys && PORF_ARR_LEN(a) >= 0 && PORF_ARR_LEN(a) < 2147483392; }
