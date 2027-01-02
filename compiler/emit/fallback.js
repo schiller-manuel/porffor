@@ -8,6 +8,7 @@ import { single } from '../library/annotations.js';
 import { cnum, KIND, FUNC_B, ARRAY_B, unpacked, packer } from './index.js';
 import { libraryName, WAITING, kindOf } from '../library/names.js';
 import { PRINTS } from '../analyze/natives.js';
+import { told } from './told.js';
 import ops, { ident, literal, memberAt } from './ops.js';
 import general, { hashOf } from './general.js';
 
@@ -375,6 +376,16 @@ export default (Body, Emitter) => {
   B.methodOf = function (o, key, av) { return this.gen(member(this.operand(o), key), av); };
   B.genericMethod = function (i, o, key, args, done, av) {
     const read = this.readBefore(i)?.rest ? { ...this.val(i.x.first), av: ANY } : null;
+    const row = key === 'apply' && args.length === 2 && !read && !this.replaced('__Function_prototype_apply') ? this.rowOf(args[1]) : null;
+    if (row) {
+      const f = this.hold(o), plain = this.link.definesKey(key) ? ` && ${this.link.call('__Porffor_object_hasUnderlying', [ this.arg(f) ]).text} == 0` : '';
+      this.line(`if (LIKELY(porf_jv_type(${f.code}) == ${TYPES.function}${plain})) {`);
+      const r = this.callValueAny(f, args[0], { list: { row } }, av);
+      if (this.used.has(i) && !this.known(i)) done(r);
+      this.line('} else {');
+      this.finishCall(i, callOf(member(this.operand(f), key), this.operands(args)), done, av);
+      return this.line('}');
+    }
     if (key !== 'hasOwnProperty' || args.length !== 1 || !this.used.has(i) || this.known(i)) return this.finishCall(i, read ? callOf(this.operand(read), this.operands(args), this.operand(o)) : callOf(member(this.operand(o), key), this.operands(args)), done, av);
     // reading the method can run a getter
     const f = { av: ANY, rep: 'box', code: this.temp('u64', this.em.conv(read ?? this.methodOf(o, key, ANY), 'box')) }, loop = this.loopList(o.i, args[0].i) && this.loopKey(o.i, args[0].i);
@@ -476,36 +487,63 @@ export default (Body, Emitter) => {
       this.finishCall(i, callOf(this.operand(f), opts?.list ? this.spreadOf(opts.list) : this.operands(args), this.operand(thisv)), done);
     });
   };
-  // what the call i spreads. lead: the arguments before the list, over: it still has to be iterated, e: what it can hold
-  B.listOf = function (i, at) { return { ...this.val(i.a[at]), lead: this.args(i, at + 1), over: i.x.over, id: i.id, e: this.a.passed(this.v, i)?.e }; };
+  // what the call i spreads. lead: the arguments before the list, over: it still has to be iterated, made: for this call, e: what it can hold
+  // copy: something of the program can run before the call reads it, a trap for the prototype
+  B.listOf = function (i, at) { return { ...this.val(i.a[at]), lead: this.args(i, at + 1), over: i.x.over, made: i.x.made, copy: i.op === 'newspread', id: i.id, e: this.a.passed(this.v, i)?.e }; };
   // gives all arguments when their number is known, else the list, one of typed arrays or a plain one
   B.withList = function (i, list, fn) {
-    const { lead, over, id, e } = list, all = this.a.valuesIn(this.v, i, list.av, over);
+    const { lead, over, made, copy, id, e } = list, all = this.a.valuesIn(this.v, i, list.av, over);
     if (list.av.f === ARGS) return all ? fn([ ...lead, ...all.map((_, k) => this.argAt(k)) ]) : fn([], list);
     if (list.plain) return fn([], list);
     this.split(list, l => {
       l.code = this.temp('u32', l.code);
-      if (!all) return fn([], { ...l, lead, over, id, e });
+      if (!all) return fn([], { ...l, lead, over, made, copy, id, e });
       const { em } = this, { elem } = this.arrays(l.av)[0], g = this.layout.group(elem), rep = this.layout.repOf(g);
       fn([ ...lead, ...all.map((av, k) => {
         const to = valueRep(av, g.nz);
         return { av, rep: to, code: this.layout.isConst(av) ? em.literal(av, to) : this.temp(CTYPE[to], em.conv({ av: elem.av, rep, code: `M(G${g.id}, ELS(${l.code}), ${8 + k * SIZE[rep]})` }, to, av)) };
       }) ]);
-    }, l => fn([], this.plainList({ ...l, lead, over, id, e })));
+    }, l => fn([], this.plainList({ ...l, lead, over, made, copy, id, e })));
   };
-  // all arguments in one general array
+  // all arguments in one general array. fresh: only the call has it, kept: the program has it too
   B.plainList = function (list) {
     if (list.plain) return list;
     const { lead, over, e } = list, to = this.temp('u64', '0'), out = { av: OBJECT, rep: 'box', code: to }, set = code => this.line(`${to} = ${code};`);
-    if (list.av.f === ARGS) set(this.listFrom(null, list, 0));
+    let fresh = over || list.made || lead.length > 0, kept = false;
+    if (list.av.f === ARGS) { set(this.listFrom(null, list, 0)); fresh = true; }
       else this.split(list, l => set(this.listFrom(null, { ...l, lead }, 0)), l => {
         if (!over) return set(this.listFrom(null, { ...l, code: this.em.conv(l, 'box'), plain: true, lead }, 0));
+        // an array is read before the call does anything else
+        kept = !list.copy && !lead.length && (!!(l.av.f & O) || l.av.o.some(x => x.kind === 'array')) && !this.link.ownArrayIterator();
+        if (kept) {
+          const x = this.temp('u64', this.em.conv(l, 'box'));
+          l = { ...l, rep: 'box', code: x };
+          this.line(`if (LIKELY(${this.isPlainArray(x)})) ${to} = ${x};`);
+          this.line('else {');
+        }
         set(this.boxArray(lead));
         this.appendAll(list.id, out, l, null);
+        if (kept) this.line('}');
       });
-    return { ...out, plain: true, lead: [], given: lead, e };
+    return { ...out, plain: true, fresh: fresh && !kept, kept, lead: [], given: lead, e };
   };
-  B.spreadOf = function (list) { return [ { type: 'SpreadElement', argument: this.operand(this.plainList(list)) } ]; };
+  B.isPlainArray = x => `(${x} >> 43) == (${ARRAY_B} >> 43) && porf_arr_plain((u32)${x})`;
+  // how many arguments a list is and where, when they stand together and stay as they are
+  B.rowOf = function (list) {
+    if (list.lead?.length) return null;
+    const { any, fn } = this.c, from = +(fn.rest ?? 0), l = list.code;
+    if (list.av.f === ARGS) return any ? { n: this.argCount(), at: from ? `(targv + ${from})` : 'targv' } : null;
+    if (list.plain) return list.fresh ? { n: `PORF_ARR_LEN((u32)${l})`, at: `(const jsbits*)(MEM + PORF_ARR_ENT((u32)${l}))` } : null;
+    return list.made && !list.av.f && list.av.o.every(x => isTyped(x) && this.layout.repOf(this.layout.group(x.elem)) === 'box') ? { n: `(i32)LEN(${l})`, at: `(const jsbits*)(MEM + ELS(${l}) + 8)` } : null;
+  };
+  // the list as calls of any value take it
+  B.handOver = function (list) {
+    const { lead } = list, row = this.rowOf({ ...list, lead: null });
+    if (row) return { av: OBJECT, rep: 'box', code: '0', plain: true, row: { ...row, lead } };
+    const all = this.plainList(list);
+    return { ...all, row: this.rowOf(all) };
+  };
+  B.spreadOf = function (list) { return [ { type: 'SpreadElement', argument: this.operand(this.handOver(list)) } ]; };
   // the list given to apply
   B.applied = function (list) {
     const as = { lead: [], over: false, e: this.a.elementsOf(this.v, list.av) };
@@ -517,10 +555,11 @@ export default (Body, Emitter) => {
       this.line(`${a} = ${this.listFrom(null, { av: withFlags(list.av, 0, typed), rep: 'ref', code: `(u32)${x}` }, 0)};`);
       this.line('} else');
     }
-    this.line('{');
+    this.line(`if (LIKELY(${this.isPlainArray(x)})) ${a} = ${x};`);
+    this.line('else {');
     this.line(`${a} = ${this.em.conv(this.builtin('__ecma262_CreateListFromArrayLike', [ { av: withFlags(list.av, ~NIL, list.av.o.filter(y => !isTyped(y))), rep: 'box', code: x } ], OBJECT), 'box')};`);
     this.line('}');
-    return { av: OBJECT, rep: 'box', code: a, plain: true, ...as };
+    return { av: OBJECT, rep: 'box', code: a, plain: true, kept: true, ...as };
   };
   B.callList = function (i, f, thisv, list, done) {
     // copies for printing are made when the list was iterated
@@ -531,7 +570,16 @@ export default (Body, Emitter) => {
     const push = name === 'Array.prototype.push', to = thisv.av;
     const own = !isNew && (push ? !(to.f & ~NIL) && to.o.length && to.o.every(x => x.kind === 'array' && isTyped(x)) : /^(Math\.(max|min)|String\.fromCharCode)$/.test(name));
     // turning an object into a number can change the list
-    if (own && !push && [ list.e, ...list.lead.map(x => x.av) ].some(x => x.f & O || x.o.length)) list = this.plainList(list);
+    if (own && !push && list.av.f !== ARGS && !list.fresh && [ list.e, ...list.lead.map(x => x.av) ].some(x => x.f & O || x.o.length)) {
+      if (!list.plain) list = this.plainList(list);
+      else {
+        const x = this.temp('u64', list.code);
+        this.line(`if (!porf_arr_simple((u32)${x})) {`);
+        this.line(`${x} = ${this.listFrom(null, { ...list, kept: true }, 0)};`);
+        this.line('}');
+        list = { ...list, fresh: true, code: x };
+      }
+    }
     if (!own) {
       if (PRINTS.test(name)) {
         const all = { av: OBJECT, rep: 'box', code: this.temp('u64', this.boxArray([])) };
@@ -651,6 +699,11 @@ export default (Body, Emitter) => {
     const k = 'x' + this.temps++, end = () => this.line('}');
     if (list.av.f === ARGS) {
       first.forEach(f);
+      if (this.c.any) {
+        this.line(`for (int ${k} = ${from + +(this.c.fn.rest ?? 0)}; ${k} < targc; ${k}++) {`);
+        f({ av: this.c.list[0].av, rep: 'box', code: `targv[${k}]` });
+        return end();
+      }
       // only the version for any number has to ask
       return this.c.list.forEach((s, n) => {
         if (n < from) return;
@@ -671,9 +724,11 @@ export default (Body, Emitter) => {
     const { lead = [] } = list, typed = cls && isTyped(cls), first = lead.slice(from), given = first.length;
     if (list.plain && !list.kept && !from && !lead.length && !typed) return list.code;
     from = Math.max(from - lead.length, 0);
-    if (list.av.f === ARGS) first.push(...this.c.list.slice(from).map(s => this.param('arg', s)));
+    const own = list.av.f === ARGS, { any } = this.c;
+    if (own && any && !given) return this.listMade(typed ? cls : null, null, from + +(this.c.fn.rest ?? 0)).code;
+    if (own && !any) first.push(...this.c.list.slice(from).map(s => this.param('arg', s)));
     const to = typed ? { av: objOf(cls), rep: 'ref', code: this.temp('u32', this.typedArray(cls, first)) } : { av: OBJECT, rep: 'box', code: this.temp('u64', this.boxArray(first)) };
-    if (list.av.f === ARGS) {
+    if (own && !any) {
       if (this.c.argcs) this.line(`${typed ? `LEN(${to.code})` : `*(i32*)(MEM + (u32)${to.code})`} = ${given ? given + ' + ' : ''}(targc > ${from} ? targc - ${from} : 0);`);
       return to.code;
     }
@@ -685,12 +740,29 @@ export default (Body, Emitter) => {
   // the array the function got with all arguments or those past the parameters
   B.listGiven = function (kind, av) {
     const [ cls ] = av.o, p = this.c.sig.params.find(p => p.kind === kind);
+    if (!p) return this.listMade(cls, av, kind === 'rest' ? +this.c.fn.rest : 0);
     if (!isTyped(cls)) return { av, rep: 'box', code: p.jsval ? `porf_pack(${p.code})` : p.code };
     if (!p.jsval) return { av, rep: 'ref', code: p.code };
     const from = this.temp('u32', `porf_jv_ptr(${p.code})`), a = this.typedArray(cls, []), k = 'x' + this.temps++;
     this.line(`for (u32 ${k} = 0; ${k} < *(u32*)(MEM + ${from}); ${k}++) {`);
     this.putelem(a, [ cls ], `LEN(${a})`, { av: cls.elem.av, rep: 'box', code: `arr_bits(${from}, ${k})` }, true);
     this.line('}');
+    return { av, rep: 'ref', code: a };
+  };
+  // of what the caller has, without the first ones
+  B.listMade = function (cls, av, from) {
+    const n = this.temp('u32', from ? `targc > ${from} ? (u32)targc - ${from} : 0` : '(u32)targc'), at = from ? `targv + ${from}` : 'targv';
+    if (!cls || !isTyped(cls)) return { av, rep: 'box', code: `(${ARRAY_B} | ${this.temp('u32', `porf_arr_of(${n}, (const jsval*)(${at}))`)})` };
+    const a = this.typedArray(cls, [], n), k = 'x' + this.temps++, g = this.layout.group(cls.elem), rep = this.layout.repOf(g), from_ = from ? `${k} + ${from}` : k;
+    if (rep !== 'box') {
+      this.line(`for (u32 ${k} = 0; ${k} < ${n}; ${k}++) {`);
+      this.putelem(a, [ cls ], k, { av: cls.elem.av, rep: 'box', code: `targv[${from_}]` }, true);
+      this.line('}');
+      return { av, rep: 'ref', code: a };
+    }
+    const e = this.temp('u32', `ELS(${a})`);
+    this.line(`for (u32 ${k} = 0; ${k} < ${n}; ${k}++) M(G${g.id}, ${e}, 8 + ${k} * 8) = ${this.em.conv({ av: cls.elem.av, rep: 'box', code: `targv[${from_}]` }, 'box', told(g))};`);
+    this.line(`LEN(${a}) = ${n};`);
     return { av, rep: 'ref', code: a };
   };
 

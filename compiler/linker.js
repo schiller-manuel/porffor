@@ -1,5 +1,5 @@
 // what a program is put together from: functions, static data and variables
-import { C, piece, convert, packedList, undef } from './emit/c.js';
+import { C, piece, num32, convert, packedList, undef } from './emit/c.js';
 import { addFunction, definition, names } from './library/index.js';
 import describeObjects, { TYPED_ARRAY_NAMES, WRITABLE } from './library/objects.js';
 import { kindOf } from './library/names.js';
@@ -228,7 +228,7 @@ export class Linker {
       const list = values => piece(C.jsval, `porf_box((f64)${values.length ? `porf_arr_of(${values.length}, (jsval[]){ ${values.map(x => convert(C.jsval, x)).join(', ')} })` : 'porf_arr_new(0, 2)'}, ${TYPES.array})`);
       let n = 0;
       args = [];
-      for (const p of f.params) args.push(p.name === '#env' ? piece(C.ptr, '0u') : p.name === '#callee' ? this.functionValue(f) : p.name === '#allargs' ? list(given) : p.name === '#rest' ? list(given.slice(n)) : p.name[0] === '#' ? hidden[p.name] ?? undef : given[n++] ?? undef);
+      for (const p of f.params) args.push(p.name === '#env' ? piece(C.ptr, '0u') : p.name === '#callee' ? this.functionValue(f) : p.name === '#argc' ? num32(given.length) : p.name === '#argv' ? piece(C.argv, packedList(given)) : p.name === '#allargs' ? list(given) : p.name === '#rest' ? list(given.slice(n)) : p.name[0] === '#' ? hidden[p.name] ?? undef : given[n++] ?? undef);
     }
     const texts = args.map((x, i) => convert(f.params[i].type, x));
     if (f.async) { const at = n => { const i = f.params.findIndex(p => p.name === n); return i === -1 ? null : args[i]; }; return this.start(f, { self: at('#this'), args: args.filter((x, i) => f.params[i].name[0] !== '#') }); }

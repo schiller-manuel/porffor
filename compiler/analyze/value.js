@@ -373,6 +373,16 @@ export const arith = (op, a, b) => {
   throw new Error(op);
 };
 
+// a / b where nothing is left, see exactly in build.js. When there is a from, that's only sure for whole numbers from there on that aren't divided by 0
+export const quotient = (a, b, from) => {
+  if (!(a.f & (I | D)) || b.f & ~(I | NZ) || constOf(a) && constOf(b)) return null;
+  if (from !== null && (a.f & ~(I | NZ) || a.lo < from || a.hi > MAX_INT || b.lo <= 0 && b.hi >= 0)) return null;
+  const most = Math.max(-a.lo, a.hi), least = b.lo || 1, top = b.hi || -1;
+  const c = least > 0 || top < 0 ? [ a.lo / least, a.lo / top, a.hi / least, a.hi / top ] : [ -most, most ];
+  const lo = Math.ceil(Math.min(...c)) + 0, hi = Math.floor(Math.max(...c)) + 0;
+  return lo > hi ? null : range(lo, hi, I | (a.f & NZ || b.lo < 0 && a.lo <= 0 && a.hi >= 0 ? NZ : 0));
+};
+
 export const fold = (op, a, b) => {
   switch (op) {
     case '+': return a + b;

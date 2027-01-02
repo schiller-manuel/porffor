@@ -41,14 +41,14 @@ const SPLIT_BYTES = 128 * 1024;
 // programs with this many functions compile while they render
 export const STREAM_FUNCS = 2000;
 const INLINE_BYTES = 2048;
-const CALLS = [ 'porf_call_dynamic', 'porf_call_dynamic_arr', 'porf_invoke', 'porf_async_call_sync', 'porf_coro_start', 'porf_coro_dispatch', 'porf_coro_frame_bytes', 'porf_promise_resolve', 'porf_promise_of', 'porf_promise_of_error', 'porf_promise_run', 'porf_promise_element', 'porf_promise_combine', 'porf_thk_rel', 'porf_thk_ptr', 'porf_thk_count', 'porf_thk_slow',
+const CALLS = [ 'porf_call_dynamic', 'porf_call_dynamic_arr', 'porf_call_args', 'porf_call_lead', 'porf_invoke', 'porf_async_call_sync', 'porf_coro_start', 'porf_coro_dispatch', 'porf_coro_frame_bytes', 'porf_promise_resolve', 'porf_promise_of', 'porf_promise_of_error', 'porf_promise_run', 'porf_promise_element', 'porf_promise_combine', 'porf_thk_rel', 'porf_thk_ptr', 'porf_thk_count', 'porf_thk_slow',
   '__Porffor_coroutine_resume', '__Porffor_coroutine_value', '__Porffor_coroutine_raw', '__Porffor_coroutine_awaiting', '__Porffor_coroutine_setRaw', '__Porffor_coroutine_callee',
   ...Array.from({ length: REGISTERS + 1 }, (_, n) => [ `porf_call${n}`, `porf_call_nonfn${n}` ]).flat() ];
 // matchers of regular expressions take four times as long to compile as other C
 const MATCHER_BYTES = 48 * 1024;
 
 // what C calls without anything being thrown
-const CALM = /^(if|for|while|switch|return|sizeof|[MP]|(UN)?LIKELY|J?IS[A-Z]+|[BUT]D|JUD|DB|B[ILN]|BNU|LOCAL|CID|S?LEN|CAP(_ALONE)?|ELS|ELKIND|WB[AES]?|PORF_IN_MEMORY|porf_try_(save|ensure)|[pu][kp]_\w+|new\d+_\w+|ALLOC|arr_few|str_new|put_int|int_len|STR_B|js_pow|porf_(box|box_num|pack|unpack)|__builtin_\w+|fabs|floor|ceil|trunc|sqrt)$/;
+const CALM = /^(if|for|while|switch|return|sizeof|[MP]|(UN)?LIKELY|J?IS[A-Z]+|[BUT]D|JUD|DB|B[ILN]|BNU|LOCAL|CID|S?LEN|CAP(_ALONE)?|ELS|ELKIND|WB[AES]?|PORF_IN_MEMORY|porf_try_(save|ensure)|[pu][kp]_\w+|new\d+_\w+|ALLOC(_NEXT)?|NEXT_AT|KEEP|arr_few|arr_next|str_new|put_int|int_len|STR_B|js_pow|porf_(box|box_num|pack|unpack)|__builtin_\w+|fabs|floor|ceil|trunc|sqrt)$/;
 
 const UNIT_HEAD = '#define PORF_SET_ONCE const\n#include "porf.h"\n';
 
@@ -301,6 +301,15 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `${st}PORF_NOINLINE PORF_CC jsv
     }
     return out;
   };
+
+  // as the functions above, for a number of arguments only known when it runs
+  const fewArgs = (argc, arg, when = '') => `  if (${when}${argc} <= ${DYN_REGS} && porf_jv_type(fn) == ${TYPES.function}) {
+    const u32 rec = porf_jv_ptr(fn), idx = *(u32*)(MEM + rec);
+    if (__builtin_expect(idx >= porf_thk_count, 0)) porf_unreachable("bad function index");
+${Array.from({ length: DYN_REGS }, (_, j) => `    const jsval a${j} = ${argc} > ${j} ? ${arg(j)} : JV_UNDEFINED;\n`).join('')}\
+    return porf_thk_of(idx)(${dynHead('rec', argc, 'thisv')}, ${Array.from({ length: DYN_REGS }, (_, j) => 'a' + j).join(', ')});
+  }
+`;
 
   // values that are no objects
   const simpleValue = v => `porf_jv_type(${v}) <= ${TYPES.symbol} || (porf_jv_type(${v}) & 127) == ${TYPES.string}`;
@@ -621,17 +630,20 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
       if (p.name === '#newtarget') { args.push(v.newtv); continue; }
       if (p.name === '#callee') { args.push(v.callee); continue; }
       if (p.name === '#argc') { args.push(v.argc); continue; }
+      if (p.name === '#argv') {
+        if (!v.argv) pre.push(`const jsbits _av[${DYN_REGS}] = { ${dynRegs().map((_, j) => `porf_pack(${v.arg(j)})`).join(', ')} };`);
+        args.push(v.argv ?? '_av');
+        continue;
+      }
       if (p.name === '#allargs') {
-        pre.push(`u32 _aa = porf_arr_new(${v.argc}, ${v.argc} > 4 ? ${v.argc} : 4);`);
-        pre.push(`for (i32 _k = 0; _k < ${v.argc}; _k++) porf_arr_set(_aa, (u32)_k, porf_unpack(${v.argv}[_k]));`);
-        args.push(`porf_box((f64)_aa, ${TYPES.array})`);
+        pre.push(`const u32 _aa = porf_arr_of((u32)${v.argc}, (const jsval*)${v.argv});`);
+        args.push(`porf_box_ptr(_aa, ${TYPES.array})`);
         continue;
       }
       if (p.name === '#rest') {
         // pack remaining argv into an array
-        pre.push(`u32 _rest = porf_arr_new(0, ${v.argc} > ${j} ? ${v.argc} - ${j} : 4);`);
-        pre.push(`for (i32 _k = ${j}; _k < ${v.argc}; _k++) (void)porf_arr_push(_rest, porf_unpack(${v.argv}[_k]));`);
-        args.push(`porf_box((f64)_rest, ${TYPES.array})`);
+        pre.push(`const u32 _rest = porf_arr_of(${j ? `${v.argc} > ${j} ? (u32)${v.argc} - ${j} : 0` : `(u32)${v.argc}`}, (const jsval*)(${v.argv}${j ? ` + ${j}` : ''}));`);
+        args.push(`porf_box_ptr(_rest, ${TYPES.array})`);
         continue;
       }
       const src = v.arg(j);
@@ -799,7 +811,9 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
   const linkProtosOf = () => {
     const linkProtos = [
       `${st}jsval porf_call_dynamic(jsval fn, jsval thisv, jsval newtv, i32 argc, jsbits* argv);\n`,
-      `${st}jsval porf_call_dynamic_arr(jsval fn, jsval thisv, jsval newtv, jsval arr);\n`
+      `${st}jsval porf_call_dynamic_arr(jsval fn, jsval thisv, jsval newtv, jsval arr);\n`,
+      `${st}jsval porf_call_args(jsval fn, jsval thisv, i32 argc, const jsbits* argv);\n`,
+      `${st}jsval porf_call_lead(jsval fn, jsval thisv, jsval newtv, i32 k, const jsbits* lead, i32 n, const jsbits* more);\n`
     ];
     linkProtos.push(`typedef PORF_CC jsval (*porf_thk_t)(${dynThunkParams});\n`, dynTableDecls());
     for (let n = 0; n <= DYN_REGS; n++) linkProtos.push(`${split ? '' : 'static inline '}PORF_CC jsval porf_call${n}(${dynCallParams(n)});\n`);
@@ -1331,7 +1345,7 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `    ${n < DYN_REGS ? `case ${n
   if (usesSyncAsync) link.push(`${st}const u8 porf_fnneeds_coro[] = { ${linkFuncs.map(f => needsCoro(f) ? 1 : 0).join(', ') || '0'} };\n`);
   link.push(`${st}const u16 porf_fnlen[] = { ${linkFuncs.map(f => f.jsLength ?? 0).join(', ') || '0'} };\n`);
   // how many arguments a function can look at
-  if (funcByName.has('__Porffor_funcLut_takes')) link.push(`${st}const u8 porf_fntakes[] = { ${linkFuncs.map(f => dynRegThunk(f) ? Math.min(f.params.filter(p => p.name[0] !== '#').length, 255) : 255).join(', ')} };\n`);
+  if (funcByName.has('__Porffor_funcLut_takes')) link.push(`${st}const u8 porf_fntakes[] = { ${linkFuncs.map(f => dynRegThunk(f) && !hasParam(f, '#argv') ? Math.min(f.params.filter(p => p.name[0] !== '#').length, 255) : 255).join(', ')} };\n`);
   // constructors that make their object themselves
   if (funcByName.has('__Porffor_funcLut_makes')) link.push(`${st}const u8 porf_fnmakes[] = { ${linkFuncs.map(f => f?.constr && (f.internal || f.bound) ? 1 : 0).join(', ')} };\n`);
   link.push(`${st}const u32 porf_fnname[] = { ${fnNameOff.join(', ') || '0'} };\n`);
@@ -1388,7 +1402,7 @@ const u32 porf_thk_count = ${linkFuncs.length}u;
     const f = linkFuncs[i];
     invokeSlot.push(0);
     if (needsCoro(f) || (!f.indirect && !isSyncAsync(f))) continue;
-    if (dynRegThunk(f) && !hasParam(f, '#newtarget') && f.params.filter(p => p.name[0] !== '#').length <= DYN_REGS) continue;
+    if (dynRegThunk(f) && !hasParam(f, '#newtarget') && !hasParam(f, '#argv') && f.params.filter(p => p.name[0] !== '#').length <= DYN_REGS) continue;
     const call = dynInvokeCall(f, {
       env: 'env', thisv: 'thisv', callee: 'callee', newtv: 'newtv', argc: 'argc', argv: 'argv',
       arg: j => `porf_unpack(argc > ${j} ? argv[${j}] : JV_UNDEFINED_BITS)`
@@ -1587,23 +1601,56 @@ ${movesContext ? '' : `    PORF_SP(sp);
   return porf_invoke(idx, fn, env, thisv, newtv, argc, argv);
 }
 // spread calls use array iteration semantics: holes become present undefined values.
+// what is called can change the array and then look at its arguments, so they are copied
+static inline void porf_args_from(jsbits* to, u32 a, i32 argc) {
+  for (i32 i = 0; i < argc; i++) to[i] = porf_pack(porf_arr_get(a, (u32)i));
+}
+static PORF_NOINLINE jsval porf_call_dynamic_many(jsval fn, jsval thisv, jsval newtv, u32 a, i32 argc) {
+  volatile u32 keep = porf_arr_room(argc, argc);
+  jsbits* const argv = (jsbits*)(MEM + keep + 16);
+  for (i32 i = 0; i < argc; i++) porf_arr_set(keep, (u32)i, porf_arr_get(a, (u32)i));
+  const jsval out = porf_call_dynamic(fn, thisv, newtv, argc, argv);
+  (void)keep;
+  return out;
+}
+static PORF_NOINLINE jsval porf_call_dynamic_some(jsval fn, jsval thisv, jsval newtv, u32 a, i32 argc) {
+  jsbits argv[argc > 0 ? argc : 1];
+  porf_args_from(argv, a, argc);
+  return porf_call_dynamic(fn, thisv, newtv, argc, argv);
+}
 ${st}jsval porf_call_dynamic_arr(jsval fn, jsval thisv, jsval newtv, jsval arr) {
   const u32 a = porf_jv_ptr(arr);
   const i32 argc = PORF_ARR_LEN(a);
-  // its length can be set to more than it has room for
-  if ((u32)argc > (u32)PORF_ARR_CAP(a)) porf_arr_grow(a, (u32)argc);
-  jsbits* argv = (jsbits*)(MEM + PORF_ARR_ENT(a));
-  for (i32 i = 0; i < argc; i++) if ((argv[i] & PORF_ROPE_BITS) == PORF_ROPE_BITS) (void)porf_arr_get(a, (u32)i);
-  for (i32 i = 0; i < argc; i++) {
-    if (argv[i] == 0) {
-      jsbits* dense = argc > 0 ? (jsbits*)malloc((size_t)argc * sizeof(jsbits)) : NULL;
-      for (i32 j = 0; j < argc; j++) dense[j] = argv[j] == 0 ? JV_UNDEFINED_BITS : argv[j];
-      const jsval out = porf_call_dynamic(fn, thisv, newtv, argc, dense);
-      free(dense);
-      return out;
-    }
-  }
-  return porf_call_dynamic(fn, thisv, newtv, argc, argv);
+${fewArgs('argc', j => `porf_arr_get(a, ${j}u)`, 'porf_jv_eq(newtv, JV_UNDEFINED) && ')}\
+  return argc > 32 ? porf_call_dynamic_many(fn, thisv, newtv, a, argc) : porf_call_dynamic_some(fn, thisv, newtv, a, argc);
+}
+// nothing changes argv during the call
+${st}jsval porf_call_args(jsval fn, jsval thisv, i32 argc, const jsbits* argv) {
+${fewArgs('argc', j => `porf_unpack(argv[${j}])`)}\
+  return porf_call_dynamic(fn, thisv, JV_UNDEFINED, argc, (jsbits*)argv);
+}
+// the same with k others before them
+static inline void porf_args_join(jsbits* to, i32 k, const jsbits* lead, i32 n, const jsbits* more) {
+  for (i32 i = 0; i < k; i++) to[i] = lead[i];
+  for (i32 i = 0; i < n; i++) to[k + i] = more[i];
+}
+static PORF_NOINLINE jsval porf_call_lead_many(jsval fn, jsval thisv, jsval newtv, i32 k, const jsbits* lead, i32 n, const jsbits* more) {
+  volatile u32 keep = porf_arr_room(k + n, k + n);
+  jsbits* const argv = (jsbits*)(MEM + keep + 16);
+  porf_args_join(argv, k, lead, n, more);
+  const jsval out = porf_call_dynamic(fn, thisv, newtv, k + n, argv);
+  (void)keep;
+  return out;
+}
+static PORF_NOINLINE jsval porf_call_lead_some(jsval fn, jsval thisv, jsval newtv, i32 k, const jsbits* lead, i32 n, const jsbits* more) {
+  jsbits argv[k + n > 0 ? k + n : 1];
+  porf_args_join(argv, k, lead, n, more);
+  return porf_call_dynamic(fn, thisv, newtv, k + n, argv);
+}
+${st}jsval porf_call_lead(jsval fn, jsval thisv, jsval newtv, i32 k, const jsbits* lead, i32 n, const jsbits* more) {
+  const i32 argc = k + n;
+${fewArgs('argc', j => `porf_unpack(*(k > ${j} ? lead + ${j} : more + (${j} - k)))`, 'porf_jv_eq(newtv, JV_UNDEFINED) && ')}\
+  return argc > 32 ? porf_call_lead_many(fn, thisv, newtv, k, lead, n, more) : porf_call_lead_some(fn, thisv, newtv, k, lead, n, more);
 }\n`);
 
   if (split) cur = partsOf('main');
@@ -5642,6 +5689,15 @@ ${st}i32 porf_regex_has(u32 blob, u32 input, i32 anchored) {
   return 0;
 }
 ${sti}i32 porf_arr_plain(u32 a) { return PORF_ARR_UNDERLYING(a) == 0 && !porf_index_keys && PORF_ARR_LEN(a) >= 0 && PORF_ARR_LEN(a) < 2147483392; }
+// whether making numbers of what it holds runs nothing of the program
+${sti}i32 porf_arr_simple(u32 a) {
+  const i32 n = PORF_ARR_LEN(a) < PORF_ARR_CAP(a) ? PORF_ARR_LEN(a) : PORF_ARR_CAP(a);
+  for (i32 i = 0; i < n; i++) {
+    const i32 t = porf_jv_type(porf_unpack(((const jsbits*)(MEM + PORF_ARR_ENT(a)))[i]));
+    if (t > ${TYPES.symbol} && (t | 128) != ${TYPES.bytestring}) return 0;
+  }
+  return 1;
+}
 // whether all elements are where porf_arr_find looks, unless there are holes
 ${sti}i32 porf_arr_listed(u32 a) { return PORF_ARR_LEN(a) >= 0 && (PORF_ARR_LEN(a) <= PORF_ARR_CAP(a) || porf_arr_plain(a)); }
 // -1 when absent, -3 at holes that can have a value. === or SameValueZero

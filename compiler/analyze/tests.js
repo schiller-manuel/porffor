@@ -169,7 +169,7 @@ export const answers = (f, args, v) => {
 };
 
 const LONG = 64;
-const SIMPLE = new Set([ 'const', 'env', 'phi', 'getvar', 'tdz', 'un', 'typeof', 'bin', 'refine', 'instanceof', 'global' ]);
+const SIMPLE = new Set([ 'const', 'env', 'envof', 'phi', 'getvar', 'tdz', 'un', 'typeof', 'bin', 'refine', 'instanceof', 'global' ]);
 
 // a version that only shows what the function gives, null when that takes more than going through it once
 const trial = (a, fn) => {

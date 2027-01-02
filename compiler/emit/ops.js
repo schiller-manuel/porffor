@@ -18,6 +18,7 @@ const callOf = (callee, args) => ({ type: 'CallExpression', callee, arguments: a
 const any = (code, av = ANY) => ({ av, rep: 'box', code });
 const strict = new AV(S | SYM);
 
+export const isIter = i => i.op === 'rt' && /^(getiter$|iter)/.test(i.x.name);
 // patterns and defaults can throw before the first next
 export const bindsFirst = fn => fn.generator && fn.node.params.some(p => p.type !== 'Identifier' && !(p.type === 'RestElement' && p.argument.type === 'Identifier'));
 
@@ -70,7 +71,7 @@ export default B => {
         this.callTarget(i, x, f, self, args, r => this.constructed(r, self, done), { isSuper: true, newt: target, list });
       };
       this.split(parent, f => this.dispatch(f.av.o, f.code, c => ({ text: String(c.id), v: c }), c => known(c, { ...f, av: objOf(c, c.single) })), f => {
-        const own = f.av.o.filter(x => x.kind === 'func'), sure = own.length === 1 && !this.a.callsAny(f.av);
+        const own = f.av.o.filter(x => x.kind === 'func'), sure = own.length === 1 && !this.a.callsAny(f.av, 1);
         if (sure && !f.av.f && f.av.o.length === 1) return known(own[0], f);
         const b = any(this.temp('u64', this.em.conv(f, 'box')), f.av);
         // as in callValue
@@ -80,9 +81,9 @@ export default B => {
         }
         const ok = this.builtin('__ecma262_IsConstructor', [ b ], BOOLEAN);
         this.line(`if (!${this.em.conv(ok, 'b')}) ${this.throwText('TypeError', 'Super constructor is not a constructor')}`);
-        const given = args.map(x => this.arg(x)), all = list ? this.arg(this.plainList(list)) : null;
+        const given = args.map(x => this.arg(x)), all = list ? this.spreads(this.handOver(list)) : {};
         const s = any(this.temp('u64', this.em.conv(self, 'box')), self.av), nt = this.arg(target);
-        const r = this.result(callValue(this.arg(b), this.arg(s), given, { target: nt, list: all }));
+        const r = this.result(callValue(this.arg(b), this.arg(s), given, { target: nt, ...all }));
         const made = this.temp('u64', this.em.conv(r, 'box'));
         done({ av: OBJECT, rep: 'box', code: `(ISOBJECT(${made}) ? ${made} : ${s.code})` });
       });
@@ -359,7 +360,7 @@ export default B => {
   // at most how many there are to go over, 0 when only that tells
   const count = (b, kind, type) => kind === 0 ? `LEN((u32)${b})` : kind < 3 ? `SLEN(${b})` : type in ELEMENTS ? `(BUFLEN((u32)${b}) > 0 ? BUFLEN((u32)${b}) : 0)` : `(PORF_ARR_LEN(*(u32*)(MEM + (u32)${b})) - *(i32*)(MEM + (u32)${b} + 16))`;
   B.countOf = function (v, how) {
-    if (v.av.f === ARGS) return this.c.argcs ? 'targc' : String(this.c.list.length);
+    if (v.av.f === ARGS) return this.argCount();
     if (v.i && this.placed(v.i) || v.av.o.some(x => isTyped(x) && x.kind !== 'array')) return '0';
     const k = this.kindsOf(v.av, how), only = sole(k), b = only ? this.em.conv(v, 'box') : this.temp('u64', this.em.conv(v, 'box')), list = tests(this.em, b, k).map(([ t, n ]) => [ t, count(b, n, k.own[n - 4]) ]);
     return only ? list[0][1] : `(${list.map(([ t, n ]) => `${t} ? ${n} : `).join('')}0)`;
@@ -389,7 +390,7 @@ export default B => {
       this.link.uses(TYPES.array);
       return { av, rep: 'box', code: `(${ARRAY_B} | ${this.temp('u32', `porf_arr_new(0, ${room()})`)})` };
     }
-    const code = this.temp('u32', `ALLOC(${c.size})`);
+    const code = this.temp('u32', this.newBlock(c.size));
     this.line(`SETCID(${code}, ${c.cid}); LEN(${code}) = 0; CAP(${code}) = 0; ELS(${code}) = IMG + ${this.em.image.nothing(this.em.rep(c.elem))};`);
     this.initMore(c, code);
     return { av, rep: 'ref', code };
@@ -485,8 +486,8 @@ export default B => {
       if (dense) each('; k < SLEN(ts); k++', () => b.line(`u64 x = arr_bits(p, k); if (x == JV_UNDEFINED_BITS) x = ${em.iterHole()}(ts, (i32)k);`));
     });
   };
-  B.append = function (arr, v) {
-    this.split(arr, o => this.putelem(o.code, this.arrays(o.av), `LEN(${o.code})`, v, true), o => {
+  B.append = function (arr, v, i = null) {
+    this.split(arr, o => i ? this.pushelem(o.code, this.arrays(o.av), v, i) : this.putelem(o.code, this.arrays(o.av), `LEN(${o.code})`, v, true), o => {
       this.line(this.near ? `arr_append((u32)${o.code}, ${this.em.conv(v, 'box')});` : `(void)porf_arr_push((u32)${o.code}, ${this.jv(v)});`);
     });
   };
@@ -642,7 +643,7 @@ export default B => {
         const av = this.av(i), n = this.temp('u32', `porf_room(${this.f64(v(0))})`);
         return done(isTyped(av.o[0]) ? { av, rep: 'ref', code: this.typedArray(av.o[0], [], n) } : any(`(${ARRAY_B} | (u64)porf_arr_new(0, ${n}))`, av));
       }
-      case 'push': this.near = this.often(i); this.append(v(0), v(1)); this.near = false; return;
+      case 'push': this.near = this.often(i); this.append(v(0), v(1), i); this.near = false; return;
       case 'gap': return;
       case 'revoke': this.builtinVoid('__Porffor_proxy_revoke', [ v(0) ]); return;
       case 'pushhole': return this.split(v(0), o => this.append(o, em.constV(undefined)), o => {
@@ -654,7 +655,7 @@ export default B => {
         // the first makes room for all
         return this.appendAll(i.id, v(0), walked ? this.receiver(x) : this.open(i, v(1)), walked ? x.x.key : null, a.a.length || i.b.ins[i.b.ins.indexOf(a) + 1] !== i ? 0 : this.roomOf(a, i));
       }
-      case 'restargs': return skip || this.c.argc !== null ? undefined : done(this.listGiven('rest', this.av(i)));
+      case 'restargs': return skip || this.c.argc !== null || this.c.any ? undefined : done(this.listGiven('rest', this.av(i)));
       case 'coercible': {
         if (this.early.has(i)) return this.readEarly(i);
         if (this.asksNil(i)) this.throwNil(v(0), i);

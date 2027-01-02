@@ -21,6 +21,9 @@ const inner = l => `for (let j = 0; j < ${l}.length; j++) { const z = AT(${l}, j
 const set = body => loop(`${gap} continue; ${body}`);
 const back = body => `for (let i = this.length - 1; i >= 0; i--) { const x = i < this.length ? AT(this, i) : undefined; ${body} }`;
 const setBack = body => back(`${gap} continue; ${body}`);
+// for arrays that never get shorter: they are at least as long as at the start
+const lasting = text => text.replaceAll(' && i < this.length', '').replaceAll('i < this.length ? AT(this, i) : undefined', 'AT(this, i)').replace(' if (r.length < n) r.length = n;', '');
+export const lasts = name => /^Array\.prototype\.(map|filter|forEach|some|every|find\w*|flat(Map)?|reduce\w*)$/.test(name);
 const from = 'let i = s === undefined ? 0 : Math.trunc(s) || 0; if (i < 0) i = Math.max(n + i, 0);';
 
 const callback = make => argc => `(f, t) { ${make(calls(argc))} }`;
@@ -281,17 +284,19 @@ export const caller = (takes, unit) => {
 const MAKING = { __proto__: null, ROOM: 'room', ADD: 'push', GAP: 'gap', REVOKE: 'revoke' };
 const texts = new Map();
 export const instance = (name, argc, unit) => {
-  const key = `${name} ${argc}`;
+  const key = `${name} ${argc}`, [ own, how, ...rest ] = name.split(' ');
   let ast = texts.get(key);
   if (ast === undefined) {
-    const [ own, how, ...rest ] = name.split(' '), short = own.slice(own.lastIndexOf('.') + 1);
+    const short = own.slice(own.lastIndexOf('.') + 1);
     const make = Object.hasOwn(FROM, name) ? FROM[name](argc) : name.startsWith('String.') ? REPLACE[how](...rest) : (name.startsWith('Array.') ? ARRAY : COLLECTIONS.has(name) ? NEW : CONTEXT)[short](argc);
-    texts.set(key, ast = make === null ? null : parse(`(function ${own.includes('.') ? short : ''}${make});`));
+    texts.set(key, ast = make === null ? null : parse(`(function ${own.includes('.') ? short : ''}${how === 'lasting' ? lasting(make) : make});`));
   }
   if (!ast) return null;
   ast = structuredClone(ast);
+  let asks = 0;
   const mark = node => {
     children(node, mark);
+    if (node.type === 'CallExpression' && (node.callee.object ?? node.callee).name === 'f') asks++;
     // AT(a, i), PUT(a, i, x): an element that is there
     if (node.type === 'CallExpression' && (node.callee.name === 'AT' || node.callee.name === 'PUT')) {
       const [ object, property, right ] = node.arguments, element = { type: 'MemberExpression', computed: true, optional: false, object, property, _sure: true };
@@ -313,6 +318,7 @@ export const instance = (name, argc, unit) => {
   const fn = ast.body[0].expression._f;
   fn.unit = unit;
   fn.written = name;
-  fn.goesOver = COLLECTIONS.has(name) || /^((Typed)?Array\.from (over|list)|\S+ typed|(Object|Map)\.groupBy|Proxy\.revocable)$/.test(name) || name.startsWith('Array.prototype.') && forAny(name.slice(16));
+  if (asks === 1 && !fn.hasTry) fn.asks = fn.params.findIndex(b => b.name === 'f');
+  fn.goesOver = COLLECTIONS.has(name) || /^((Typed)?Array\.from (over|list)|\S+ typed|(Object|Map)\.groupBy|Proxy\.revocable)$/.test(name) || own.startsWith('Array.prototype.') && forAny(own.slice(16));
   return fn;
 };

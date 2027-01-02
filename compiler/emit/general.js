@@ -507,9 +507,10 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
     return this.lib(f, [ r, ...vals ], av);
   };
   B.callValueAny = function (f, self, args, av = ANY) {
-    if (args.list) return this.result(callValue(this.raw(f), this.raw(self), [], { list: this.raw(args.list) }), av);
+    if (args.list) return this.result(callValue(this.raw(f), this.raw(self), [], this.spreads(args.list)), av);
     return this.result(callValue(this.raw(f), this.raw(self), args.map(x => this.raw(x))), av);
   };
+  B.spreads = function ({ row, ...list }) { return row ? { row: { ...row, lead: row.lead?.map(x => this.raw(x)) } } : { list: this.raw(list) }; };
   B.newAny = function (callee, args, av = ANY) {
     const { link } = this, name = callee.type === 'Identifier' ? callee.name : callee.type === 'MemberExpression' ? this.builtinName(callee) : null;
     if (name && link.isFunction(name) && !args.list) {
@@ -527,7 +528,7 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
       this.line(`${self.code} = ${this.jv(made())};`);
       this.line('}');
     } else self = made();
-    return this.result(callValue(this.raw(f), this.raw(self), args.list ? [] : args.map(x => this.raw(x)), { target: this.raw(f), list: args.list ? this.raw(args.list) : null }), av);
+    return this.result(callValue(this.raw(f), this.raw(self), args.list ? [] : args.map(x => this.raw(x)), { target: this.raw(f), ...(args.list ? this.spreads(args.list) : {}) }), av);
   };
 
   B.arrayOf = function (nodes, seen = true) {

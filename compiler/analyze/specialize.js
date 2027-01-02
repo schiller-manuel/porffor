@@ -83,8 +83,8 @@ const COUNT = new AV(I, 0, MAX32);
 const counts = (c, i, av) => i.op === 'getprop' && i.x === 'length' && general(av) && nearLoop(c.ssa, i) && (computed(c, i) || ordered(c, i));
 
 const assume = a => (c, i, av) => {
-  // each assumption is a way out that keeps values alive
-  if (c.large && !nearLoop(c.ssa, i)) return av;
+  // each assumption is a way out that keeps values alive, and a call that nobody asks for a result needs none
+  if (c.large && !nearLoop(c.ssa, i) || (i.op === 'call' || i.op === 'callm') && !i.uses.length) return av;
   if (loads(i)) {
     if (wantsString(c, i, av)) return STRING;
     if (c.general && counts(c.general, i, av)) return COUNT;
@@ -151,7 +151,7 @@ const copyOf = c => {
   const f = new Clone(c.id, c.cls, c.fn, c.ssa);
   f.thisv = c.thisv; f.args = c.args; f.argc = c.argc; f.ret = c.ret; f.env = c.env; f.custom = c.custom;
   f.mem = c.mem; f.thrown = c.thrown; f.caught = c.caught; f.sloppy = c.sloppy; f.wraps = c.wraps; f.nz = c.nz; f.told = c.told; f.self = c.self; f.newt = c.newt;
-  f.rest = c.rest; f.all = c.all; f.argcs = c.argcs; f.generic = c.generic; f.merged = c.merged; f.within = c.within;
+  f.rest = c.rest; f.all = c.all; f.argcs = c.argcs; f.any = c.any; f.generic = c.generic; f.merged = c.merged; f.within = c.within;
   return f;
 };
 // finds the values of a copy, with nothing else changed. false if it isn't one of c's kind then

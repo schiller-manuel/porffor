@@ -27,6 +27,7 @@ export default B => {
     this.safe = new Set(); // their checks are left out in the clean copy
     this.small = new Set(); // and in all
     this.tests = new Map(); // loop header to what has to hold there
+    this.tested = new Map(); // and to the values in it
     this.keeps = []; // which need to be known later
     const { loops, views } = this, { edges, reach } = this.v, { blocks } = this.c.ssa;
     // calls that may change lengths
@@ -61,6 +62,7 @@ export default B => {
     // not only for no rounds at all
     const likely = s => [ ...s ].some(([ k, c ]) => k && c > 0) || [ ...s.values() ].reduce((r, c) => r + c, 0) >= 0;
     const every = (s, f) => [ ...s.keys() ].every(k => split(k).every(id => f(names.get(id))));
+    const values = s => [ ...s.keys() ].flatMap(split).flatMap(id => { const x = names.get(id); return x.i ? [ x.i ] : (x.of ?? []).flatMap(values); });
     // whether it's made in loop h. Lengths are there before
     const inside = (x, h) => loops.get(h).has(x.b) && (x.i !== null || x.b !== h);
     const ready = (x, h) => x.start ? x.b === h : !inside(x, h);
@@ -92,7 +94,7 @@ export default B => {
       if (!whole(this.av(i))) return null;
       if (i.op === 'phi') { const x = origin(i); return x && sum(x); }
       if (bare(i) !== i || i.op === 'un' && i.x === '+') return sum(i.a[0]);
-      if (i.op === 'getprop' && i.x === 'length') { const v = clean && this.viewOf(i); return v && !v.bytes ? length(v, i.b) : null; }
+      if (i.op === 'getprop' && i.x === 'length') { const v = clean && this.viewOf(i); return v && !v.bytes && !v.grows ? length(v, i.b) : null; }
       if (i.op !== 'bin') return null;
       const x = sum(i.a[0]), y = sum(i.a[1]), by = constant(i.a[1]);
       if (!x || !y) return null;
@@ -110,8 +112,10 @@ export default B => {
     const length = (v, b, w = false) => {
       let r = views.get(b);
       while (!r.own.has(v.base)) r = r.around;
-      return name(w ? v.w : v.n, { b: r.header, lo: v.hope || this.av(v.base).f ? 0 : this.av(v.base).least, hi: 2 ** 32 });
+      return name(w ? v.w : v.n, { b: r.header, lo: v.hope || this.av(v.base).f ? 0 : this.av(v.base).least, hi: 2 ** 32, grows: v.grows });
     };
+    // what holds before the loop does so later too, when lengths get larger
+    const stays = s => [ ...s ].every(([ k, c ]) => { const all = split(k).map(id => names.get(id)); return !all.some(x => x.grows) || c > 0 && all.every(x => x.lo >= 0); });
 
     // from each side of branches
     const facts = b => {
@@ -128,8 +132,8 @@ export default B => {
       while (c.op === 'un' && c.x === '!') { c = c.a[0]; yes = !yes; }
       const less = (a, b, n) => list.push({ s: plus(plus(b, a, -1), only(-n)) });
       if (c.op === 'rt') { // whether a loop is done
-        const v = this.countedOver(c) && this.viewOf(c), n = v && sum(c.a[1]);
-        if (n && yes) less(length(v, c.b), n, 0); else if (n) less(n, length(v, c.b), 1);
+        const v = this.countedOver(c) && this.viewOf(c), n = v && !v.shrinks && sum(c.a[1]);
+        if (n && !yes) less(n, length(v, c.b), 1); else if (n && !v.grows) less(length(v, c.b), n, 0);
         return;
       }
       const two = c.op === 'bin' && /^([<>]=?|[!=]==?)$/.test(c.x), a = sum(two ? c.a[0] : c), b = two ? sum(c.a[1]) : only(0);
@@ -225,6 +229,9 @@ export default B => {
           }
         }
       }
+      // it can only have become longer since it was asked
+      const grown = i?.op === 'getprop' && clean && this.viewOf(i);
+      if (grown?.grows && !grown.shrinks) list.push({ s: plus(length(grown, i.b), me, -1) });
       // a mask or remainder is never above what it's made with, best what stays the same in the loop
       if (isMask(i) && constant(i.a[1]) === null && (i.x === '%' || constant(i.a[0]) === null)) {
         const h = views.get(i.b)?.header, moves = s => h && every(s, x => !inside(x, h)) ? 0 : 1;
@@ -251,7 +258,7 @@ export default B => {
     const proof = (s, h, b, far, depth) => {
       let key = null, x = null;
       for (const k of s.keys()) for (const id of split(k)) { const y = names.get(id); if (inside(y, h) && (!x || (y.i?.id ?? 0) > (x.i?.id ?? 0))) { key = k; x = y; } }
-      if (!x) return every(s, x => ready(x, h)) && small(s) && likely(s) ? [ s ] : null;
+      if (!x) return every(s, x => ready(x, h)) && stays(s) && small(s) && likely(s) ? [ s ] : null;
       let best = null;
       const c = s.get(key);
       for (const f of [ ...facts(b), ...factsOf(x) ]) for (const [ k, q ] of f.far && far ? [] : f.s) {
@@ -271,9 +278,9 @@ export default B => {
       const by = x.i?.op === 'phi' && loops.has(x.b) && adds(x.i), first = by && start(x.i), up = f.get(x.id) < 0;
       if (!first) return null;
       const size = up ? by : plus([], by, -1), hi = range(size)[1], end = plus(f, [ [ x.id, f.get(x.id) ] ], -1), way = up ? plus(end, first, -1) : plus(first, end);
-      if (hi < 2 || ![ way, size ].every(s => every(s, x => ready(x, h)) && small(s))) return null;
+      if (hi < 2 || ![ way, size ].every(s => every(s, x => ready(x, h) && !x.grows) && small(s))) return null;
       const id = `r${x.id}_${h.id}_${[ ...way ].join('_').replace(/[^\w]/g, '_')}`, code = this.sumCode(size, names);
-      return plus(f, name(id, { b: h, start: true, code: `((${this.sumCode(way, names)}) % (${code} > 0 ? ${code} : 1))`, lo: 0, hi: hi - 1 }), -1);
+      return plus(f, name(id, { b: h, start: true, code: `((${this.sumCode(way, names)}) % (${code} > 0 ? ${code} : 1))`, lo: 0, hi: hi - 1, of: [ way, size ] }), -1);
     };
 
     // whether every round gets there
@@ -320,7 +327,7 @@ export default B => {
       if (this.countedOver(i)) { const v = this.viewOf(i); if (v?.kind) v.some = true; }
       if (i.op === 'getelem' || i.op === 'setelem' || i.op === 'callm' && this.bytesOf(i)) {
         const v = this.viewOf(i), at = v && sum(i.a[1]);
-        if (!at || i.op === 'getelem' && !this.used.has(i) || this.inRange(i)) continue;
+        if (!at || v.shrinks || i.op === 'getelem' && !this.used.has(i) || this.inRange(i)) continue;
         const n = length(v, b, v.bytes && i.x.key[0] === 's'), size = v.bytes ? parseInt(i.x.key.match(/\d+/)[0]) / 8 : 1;
         work.push([ i, [ plus(plus(n, at, -1), only(-size)), at ], b, true ]);
       } else if (checked.has(i) && !this.small.has(i)) { const goals = limits(i); if (goals) work.push([ i, goals, b, false ]); }
@@ -331,6 +338,7 @@ export default B => {
       const all = [ ...list.values() ];
       for (const s of list.values()) if (all.some(x => x !== s && range(plus(s, x, -1))[0] >= 0)) all.splice(all.indexOf(s), 1);
       this.tests.set(h, all.map(s => `${this.sumCode(s, names)} >= 0`));
+      this.tested.set(h, all.flatMap(values));
     }
     for (const r of regions) {
       const list = [ ...r.own.values() ].flatMap(x => [ ...x.m ? [ `${x.m} == ${x.n}` ] : [], ...x.some ? [ `${x.n} > 0` ] : [] ]);

@@ -1,11 +1,11 @@
 // whole-program type analysis: runs all reachable code on abstract values until nothing changes
 // loose: any code may do anything with it, so it keeps the general format
 import { HObj, HOLE, FLAGS, Moment } from './interp.js';
-import build, { TDZ as UNSET, reaching, tries } from './build.js';
+import build, { TDZ as UNSET, fits, reaching, tries } from './build.js';
 import * as V from './value.js';
 import { AV, BOT, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, NIL, ANY, OBJECT, PRIMITIVE, UNDEF, NULL, STRING, BOOLEAN, LENGTH, TIME, join, objOf, constAV, constOf, isBot, isPrivate, isSymbolName, symbolName } from './value.js';
 import { nativeCall, generalCall, takesPart, SPREADS, PRINTS } from './natives.js';
-import { constructs, covers, looks, instance, binds, binder } from './inline.js';
+import { constructs, covers, lasts, looks, instance, binds, binder } from './inline.js';
 import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, given, taken } from './effects.js';
 import { gives, resultOf } from './returns.js';
 import { settled, later, startOf, checkPairs } from './proxies.js';
@@ -112,7 +112,7 @@ export class Cls {
     this.protoSlot = null; // for prototypes only known at runtime
     this.owner = null; // the class or version it is only there for
     // all are set here so objects have one shape
-    this.linked = this.symbols = this.listed = this.named = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.strayed = this.going = this.calling = this.nameRead = this.rewrites = this.unleashed = false;
+    this.linked = this.symbols = this.listed = this.named = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.shorter = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.strayed = this.going = this.calling = this.nameRead = this.rewrites = this.unleashed = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = this.marks = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = this.some = this.wraps = undefined;
     this.how = this.direct = this.callers = this.callable = this.bound = this.heir = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = this.turned = undefined;
@@ -209,13 +209,14 @@ export class Clone {
     this.narrowed = this.kinds = this.suffix = undefined; // see emit/narrow.js
     this.unread = this.mute = undefined; // see emit/unread.js
     this.open = this.awake = this.argcs = this.large = this.often = this.adopts = this.eager = false;
+    this.any = false; // whether it reads any number of arguments where its caller has them
     this.all = null; // what is in its arguments object
     this.secrets = null; // arguments that are symbols nobody else sees, by index
     this.sloppy = !fn.strict && fn.usesThis && !fn.arrow; // see givenThis
     this.wraps = this.sloppy && fn.wholeThis;
   }
-  // what the arguments object or the rest array has, when it isn't made
-  get list() { return this.args.slice(+(this.fn.rest ?? 0), this.argc); }
+  // what the arguments object or the rest array has, when it isn't made. any number of them are one
+  get list() { return this.any ? [ this.rest ?? this.all ] : this.args.slice(+(this.fn.rest ?? 0), this.argc); }
 }
 
 const LIBRARY = new Set([ 'cast', 'rawbin', 'rawlen', 'setrawlen', 'rawelem', 'anyelem', 'setrawelem', 'rawdyn', 'libget', 'libset', 'libcall', 'intrinsic', 'flag' ]);
@@ -377,7 +378,7 @@ const unsets = (ssa, fn) => {
 const SMALL_CALLER = 150, CALLBACKS = 60;
 // functions with a rest parameter up to COUNTED instructions get a version for each of COUNTS numbers of arguments
 const COUNTED = 200, COUNTS = 4;
-const MAX_VERSIONS = 64, MOST = 20000, CONTEXTS = 32, MANY = 24, URGENT = 34;
+const MAX_VERSIONS = 64, MOST = 20000, CONTEXTS = 32, MANY = 24, URGENT = 34, MAX_TOLD = 8;
 const superArgs = (c, i) => ({ args: i.a.slice(2).map(x => c.vals[x.id]), lits: i.a.slice(2).map(litOf) });
 export class NoClone extends Error {}
 // what numbers and strings ending in one can name
@@ -1500,11 +1501,13 @@ export class Analysis {
     let s = this.ssas.get(fn);
     if (!s) {
       s = CODE.get(fn);
-      if (!s) CODE.set(fn, s = build(fn, body, this.root.scope));
+      if (!s) CODE.set(fn, s = build(fn, body, this.root.scope, fn.part && this.ssaOf(fn.part)));
       this.ssas.set(fn, s);
       this.programSize += s.instrs.length;
       fn.argsObject ??= fn.usesArguments ? s.ops.has('arguments') && (fn.rest !== null || fn.async || fn.generator || !s.instrs.every(i => i.op !== 'arguments' || onlyRead(i))) :
         fn.rest !== null && (fn.async || fn.generator || s.instrs.length > COUNTED || !s.instrs.some(i => i.op === 'rt' && i.x.name === 'restargs' && i.uses.length && onlyRead(i)));
+      const lists = fn.async || fn.generator || fn.usesArguments && fn.rest !== null ? [] : s.instrs.filter(i => i.uses.length && (i.op === 'arguments' || i.op === 'rt' && i.x.name === 'restargs'));
+      fn.readsList = lists.length > 0 && lists.every(i => onlyRead(i));
     }
     return s;
   }
@@ -1531,8 +1534,8 @@ export class Analysis {
   // small functions get a version for each function they are given to call
   callbacks(cls, args) {
     const { fn } = cls;
-    if (!args || !args.length || !fn.params.length || fn.usesArguments || cls.how !== undefined) return '';
-    const ssa = this.ssaOf(fn), takes = ssa.calls ??= callsOf(ssa);
+    if (!args || !args.length || !fn.params.length || fn.usesArguments || cls.how !== undefined && !fn.part) return '';
+    const ssa = this.ssaOf(fn), takes = ssa.calls ??= fn.part ? [ fn.asks ] : callsOf(ssa);
     if (!takes.length) return '';
     let key = `f${cls.id}`;
     for (const n of takes) {
@@ -1590,7 +1593,7 @@ export class Analysis {
     let key = String(cls.id), custom = null;
     if (generic) {
       key += 'g';
-      if (counted) { this.argsObject(fn); return this.cloneFor(cls, thisv, argc, lits, true); }
+      if (counted && !fn.readsList) { this.argsObject(fn); return this.cloneFor(cls, thisv, argc, lits, true); }
     } else {
       if ((fn.usesThis || fn.kind === 'derived') && !fn.arrow && thisv.o.length === 1 && thisv.f === 0) { custom = thisv.o[0]; key += 't' + custom.id; }
       if (counted) key += 'a' + argc;
@@ -1626,7 +1629,7 @@ export class Analysis {
         const g = per.generic;
         if (g) { this.secrets?.giveUp(fn); this.join(g, cls, 0); this.clones.set(key, g); return g; }
       }
-      c = this.make(key, cls, ssa, custom, counted ? argc : null, generic, given !== '');
+      c = this.make(key, cls, ssa, custom, counted && !generic ? argc : null, generic, given !== '' && !fn.part);
       per.list.push(c);
       if (secrets !== null) {
         c.secrets = secrets;
@@ -1650,8 +1653,16 @@ export class Analysis {
     return l.find(c => this.rootEnv(c.home) === home) ?? null;
   }
   argsObject(fn) {
+    if (fn.argsObject) return;
     fn.argsObject = true;
     for (const c of this.perFn.get(fn)?.list ?? []) for (const r of c.ret.readers) this.push(r);
+  }
+  // what is done with the list needs an object
+  needsList(c) {
+    if (!c.any) { this.argsObject(c.fn); return BOT; }
+    c.any = c.argcs = false;
+    for (const i of c.ssa.instrs) if (c.vals[i.id] instanceof AV && c.vals[i.id].f & ARGS) { c.vals[i.id] = BOT; this.push(this.node(c, i)); }
+    return BOT;
   }
   make(key, cls, ssa, custom, argc, generic, given = false) {
     const { fn } = cls, c = this.newClone(key, cls, fn, ssa);
@@ -1666,11 +1677,12 @@ export class Analysis {
     c.generic = generic;
     c.self.av = objOf(cls, cls.single);
     c.argc = argc;
+    c.any = c.argcs = generic && fn.readsList;
     const n = argc !== null && fn.rest !== null ? Math.max(+fn.rest, argc) : Math.max(fn.params.length, fn.node.params.length, argc);
     c.ret.place = !fn.async && !fn.generator;
     for (let i = 0; i < n; i++) { const s = new Slot('arg' + i); s.given = true; s.place = !fn.usesArguments && i < Math.min(fn.params.length, fn.rest ?? Infinity); c.args.push(s); }
     if (fn.rest !== null && argc === null) c.rest = c.args[+fn.rest];
-    if (fn.usesArguments && fn.argsObject) c.all = new Slot('arguments');
+    if (fn.usesArguments && (fn.argsObject || c.any)) c.all = new Slot('arguments');
     if (fn.generator && fn.async) { this.looseSlot(c.ret, true); this.looseSlot(c.thrown, true); }
     if (!generic || fn.generator || fn.async) this.awake(c);
     return c;
@@ -2049,7 +2061,7 @@ export class Analysis {
       // null is given to functions made by bind to learn whether the first argument is an instance
       case 'asks': return isBot(val(0)) ? BOT : !(val(0).f & N) || isBot(this.read(this.instances)) ? V.FALSE : BOOLEAN;
       case 'arguments': {
-        if (c.argc !== null) return V.ARGUMENTS;
+        if (c.argc !== null || c.any) return V.ARGUMENTS;
         const cls = this.arrayAt(c.fn.node, 'arguments');
         this.write(cls.elem, this.read(c.all));
         return objOf(cls);
@@ -2060,7 +2072,9 @@ export class Analysis {
         return V.without(v, TDZ);
       }
       case 'env': return i.x ? this.envOf(i.x) : c.env;
+      case 'envof': return val(0).o.reduce((e, o) => o.fn === i.x ? this.unify(e ?? o.env, o.env) : e, null);
       case 'newenv': {
+        if (val(0) === BOT && i.a[0].op !== 'env') return;
         const p = this.rootEnv(val(0)), key = `${i.x.id} ${p?.id} ${c.id}`;
         const own = c.general?.vals[i.id] ?? c.vals[i.id];
         if (own instanceof EnvD) {
@@ -2164,12 +2178,13 @@ export class Analysis {
         const v = val(0);
         if (v.f & O) this.unknown();
         if (v.o.length === 0) return v.f & O ? PRIMITIVE : v;
+        for (const u of c.ssa.wakes?.get(i) ?? EMPTY) this.push(this.node(c, u));
         let r = v.f & O ? PRIMITIVE : V.withFlags(v, -1, []);
         if (this.assume && v.f) return r;
         for (const o of v.o) r = join(r, this.toPrim(c, i, o, i.x));
         return r;
       }
-      case 'bin': return i.steps && val(0).f & BIG ? join(V.bigArith(i.x, val(0), constAV(val(1).lo < 0 ? -1n : 1n)), this.binary(i.x, V.without(val(0), BIG), val(1))) : this.binary(i.x, val(0), val(1));
+      case 'bin': return i.x === '/' && c.ssa.exact?.has(i) && this.quotient(c, i, val(0), val(1)) || (i.steps && val(0).f & BIG ? join(V.bigArith(i.x, val(0), constAV(val(1).lo < 0 ? -1n : 1n)), this.binary(i.x, V.without(val(0), BIG), val(1))) : this.binary(i.x, val(0), val(1)));
       case 'instanceof': {
         const v = val(0), f = val(1);
         if (isBot(v) || isBot(f)) return BOT;
@@ -2482,10 +2497,7 @@ export class Analysis {
         }
         // only the native apply takes arguments without an object. what others do to an array has to be seen
         if (args[1]?.f === ARGS && (list.some(([ , f ]) => f.o.some(x => x.native !== 'Function.prototype.apply')) || c.fn.rest !== null && general(o) && !this.onlyLanguage('apply', /\.apply$/)) ||
-          args[0]?.f === ARGS && (o.f & ~NIL || o.o.some(x => x.native !== SLICE) || list.some(([ , f ]) => f.f || f.o.some(x => x.native !== 'Function.prototype.call')))) {
-          this.argsObject(c.fn);
-          return BOT;
-        }
+          args[0]?.f === ARGS && (o.f & ~NIL || o.o.some(x => x.native !== SLICE) || list.some(([ , f ]) => f.f || f.o.some(x => x.native !== 'Function.prototype.call')))) return this.needsList(c);
         for (const [ recv, f ] of list) r = join(r, this.invoke(c, i, f, recv, args, i.a.slice(1).map(litOf)));
         return o.f & O || o.o.some(x => x.leaked && x.kind === 'array') ? join(r, this.overSome(c, i, i.x.key, o, args)) : r;
       }
@@ -2507,7 +2519,7 @@ export class Analysis {
         if (isBot(parent) || !l || l.args.some(isBot)) return BOT;
         const { args } = l, made = V.withFlags(this.read(c.thisv), O), leak = () => { for (const x of made.o) this.loosen(x); };
         let r = BOT;
-        if (this.callsAny(parent)) { this.escape(parent); this.callUnknown(args); leak(); r = made; }
+        if (this.callsAny(parent, 1)) { this.escape(parent); this.callUnknown(args); leak(); r = made; }
         if (parent.f & ~O) this.throws('TypeError');
         for (const x of parent.o) {
           if (ERRORS.includes(x.native) && made.o.length && !(made.f & O) && made.o.every(known)) {
@@ -3119,7 +3131,7 @@ export class Analysis {
       if (x.kind === 'array' && key === 'length' && (v.f & ~(NUM | NZ) || v.o.length)) this.loosen(x);
       if (x.kind === 'array' && key === 'length') {
         this.stretch(x, v);
-        x.resized = true; this.write(x.elem, UNDEF); this.escape(v); continue; }
+        x.resized = true; this.shortens(x); this.write(x.elem, UNDEF); this.escape(v); continue; }
       if (key === '__proto__') { this.loosen(x); this.moved(x); }
       if (this.now && x.enumerated && !this.field(x, key).exists) for (const n of x.enumerated) this.push(n);
       if (x.loose && !x.realm && !known(x)) {
@@ -3384,9 +3396,9 @@ export class Analysis {
     if (o.f & ARGS) {
       const { list } = c;
       // other names and what arrays inherit are looked up in an object
-      if (k.f & ~(NUM | NZ | U) || k.o.length || this.above.length) { this.argsObject(c.fn); return BOT; }
-      list.forEach((s, n) => { if (n >= k.lo && n <= k.hi) r = join(r, this.read(s)); });
-      if (k.f & (D | NAN | U) || k.lo < 0 || k.hi >= list.length) r = join(r, UNDEF);
+      if (k.f & ~(NUM | NZ | U) || k.o.length || this.above.length) return this.needsList(c);
+      list.forEach((s, n) => { if (c.any || n >= k.lo && n <= k.hi) r = join(r, this.read(s)); });
+      if (c.any || k.f & (D | NAN | U) || k.lo < 0 || k.hi >= list.length) r = join(r, UNDEF);
     }
     if (o.f & S) {
       r = join(r, numeric || k.f & S || other ? V.CHARACTER : BOT);
@@ -3518,6 +3530,12 @@ export class Analysis {
     this.loosen(x);
     this.long(k);
   }
+  // one of these arrays can lose elements at its end
+  shortens(x) {
+    if (x.shorter || this.frozen) return;
+    x.shorter = true;
+    for (const n of x.askers ?? []) this.push(n);
+  }
   long(k) { if (k.f & NUM && k.lo > V.MAX_LENGTH && k.hi < 2 ** 32) this.write(this.lengths, V.int(0, 2 ** 32 - 1)); }
   inExtra(x, key) {
     return x.kind === 'array' && known(x) && !this.field(x, key).exists && !isBot(this.read(x.extra)) && (x.anyText || /^(true|false|null|undefined|NaN|-|Infinity)/.test(key)) &&
@@ -3565,6 +3583,7 @@ export class Analysis {
     if (!defined && x.kind !== 'object' && (v.f & (O | N) || v.o.length) && V.canBe(V.keyFacts(k), '__proto__')) this.strayed = true;
     if (x.loose) this.throws('TypeError'); else this.asking(x);
     if (x.kind === 'array') {
+      this.shortens(x);
       const facts = x.facts & V.keyFacts(k);
       if (!x.anyText || facts !== x.facts) {
         x.anyText = true;
@@ -3838,8 +3857,8 @@ export class Analysis {
     let r = BOT;
     if (v.f & ARGS) {
       // arguments have an iterator of their own
-      if (c.fn.rest !== null && this.goneOver()) { this.argsObject(c.fn); return BOT; }
-      if (at !== undefined) return at < c.list.length ? this.read(c.list[at]) : UNDEF;
+      if (c.fn.rest !== null && this.goneOver()) return this.needsList(c);
+      if (at !== undefined) return c.any ? join(this.read(c.list[0]), UNDEF) : at < c.list.length ? this.read(c.list[at]) : UNDEF;
       return c.list.reduce((r, s) => join(r, this.read(s)), BOT);
     }
     if (at !== undefined && !(v.f & ~NIL) && v.o.length && v.o.every(x => x.at && !this.goneOver(x))) {
@@ -4046,7 +4065,7 @@ export class Analysis {
       case 'pushhole': for (const x of v[0].o) this.loosen(x); return; // elements written as missing stay missing
       case 'pushall': { const e = this.iterated(this.opens(c, i, v[1])?.av ?? v[1], undefined, c); for (const x of v[0].o) this.write(x.elem, e); return; }
       case 'restargs': {
-        if (c.argc !== null) return V.ARGUMENTS;
+        if (c.argc !== null || c.any) return V.ARGUMENTS;
         const cls = this.arrayAt(i.x.node);
         this.write(cls.elem, this.read(c.rest));
         return objOf(cls);
@@ -4215,6 +4234,11 @@ export class Analysis {
     if (all.length > 1) for (const x of all) this.built.add(x);
     return V.strings(all);
   }
+  quotient(c, i, a, b) {
+    const { from, made } = c.ssa.exact.get(i);
+    if (isBot(a) || isBot(b) || (a.f | b.f) & (BIG | SYM) || made.some(x => c.vals[x.a[0].id].o.length)) return null;
+    return V.quotient(V.toNumber(a), V.toNumber(b), from);
+  }
   binary(op, a, b) {
     if (isBot(a) || isBot(b)) return BOT;
     if ((a.f | b.f) & (BIG | SYM | O) && !(op.length > 1 && op[1] === '=') && op !== '<' && op !== '>') {
@@ -4247,12 +4271,13 @@ export class Analysis {
   }
 
   // calls
-  callsAny(f) {
+  // functions without a layout are told apart by their code, up to this many
+  callsAny(f, most = MAX_TOLD) {
     if (f.f & O) return true;
     for (const x of f.o) this.asking(x);
     // objects that are no functions are only refused
     const rest = f.o.filter(x => !isTyped(x) && !(known(x) && x.kind !== 'func'));
-    return rest.length > 1 || rest.some(x => x.kind !== 'func' && x.kind !== 'native' || x.some);
+    return rest.length > (rest.every(x => x.kind === 'func') ? most : 1) || rest.some(x => x.kind !== 'func' && x.kind !== 'native' || x.some);
   }
   // argc: null when nobody knows how many there are
   invoke(c, i, f, thisv, args, lits, newt = UNDEF, argc = args.length) {
@@ -4433,6 +4458,7 @@ export class Analysis {
       if (x.leaked) this.loosen(y); else if (x.loose) this.expose(y);
       if (x.opened) this.open(y);
       if (x.resized) y.resized = true;
+      if (x.shorter) this.shortens(y); else x.shorter = true;
       if (x.rewritten) y.rewritten = true;
       if (x.grows) y.grows = true;
       if (x.stored) y.stored = true;
@@ -4594,7 +4620,7 @@ export class Analysis {
     const from = slicesArgs(name, thisv, args);
     if (from !== null) {
       const cls = this.arrayAt(i.x.node, 'slice');
-      for (const s of c.list.slice(from)) this.write(cls.elem, this.read(s));
+      for (const s of c.any ? c.list : c.list.slice(from)) this.write(cls.elem, this.read(s));
       return objOf(cls);
     }
     if (name === 'Function.prototype.apply') {
@@ -4613,20 +4639,36 @@ export class Analysis {
   // a builtin written out for one call, null when left to the runtime
   library(c, i, name, thisv, args, isNew = false) {
     if (!c.fn || !i || isNew !== constructs(name)) return null;
-    const ctx = this.context(c), key = `library ${name} ${args.length} ${c.fn.id} ${i.id}${ctx ? ' in ' + ctx.id : ''}`;
-    if (this.frozen) return c.nodes[i.id]?.general ? null : this.byKey.get(key) ?? null;
+    const ctx = this.context(c);
+    let key = `library ${name} ${args.length} ${c.fn.id} ${i.id}${ctx ? ' in ' + ctx.id : ''}`;
+    // for arrays that never get shorter it is another one
+    const own = key + ' lasting', lasting = x => isTyped(x) && !x.shorter;
+    if (this.frozen) {
+      const of = (c.general ?? c).nodes[i.id]?.lasting?.get(key);
+      return c.nodes[i.id]?.general ? null : this.byKey.get(of && thisv.o.every(x => of.has(x)) ? own : key) ?? null;
+    }
     const n = this.node(c, i);
     if (n.general) return null;
+    const how = covers(this, name, thisv, args), of = n.lasting?.get(key);
+    if (how === true && lasts(name) && thisv.o.every(lasting)) {
+      if (of) for (const x of thisv.o) of.add(x); else (n.lasting ??= new Map()).set(key, new Set(thisv.o));
+      key = own;
+    } else if (of) {
+      for (const x of thisv.o) of.delete(x);
+      const f = this.byKey.get(own);
+      if (![ ...of ].some(lasting) && f?.callers.delete(n) && !f.callers.size) f.retired = true;
+    }
     let f = this.byKey.get(key);
-    const how = covers(this, name, thisv, args);
     // what one leaves to the runtime isn't written out in it again
-    if (!how || how === c.fn.written || f && f.how !== how) {
+    if (!how || how === (i.b.left?.fn ?? c.fn).written || f && f.how !== how) {
       if (/^\w*Array\.from$/.test(name) && f?.callers?.has(n)) { n.general = true; f.callers.delete(n); if (!f.callers.size) f.retired = true; }
       return null;
     }
     if (!f) {
-      const fn = instance(how === true ? name : how, args.length, c.fn.unit);
+      const fn = instance(key === own ? name + ' lasting' : how === true ? name : how, args.length, c.fn.unit);
       if (!fn) return null;
+      const g = fn.asks >= 0 && i.op === 'callm' && name.endsWith('.' + i.x.key) ? bare(i.a[fn.asks + 1]) : null;
+      if (g?.op === 'closure' && fits(g.x, this.ssaOf(g.x))) fn.part = g.x;
       f = this.keyed(key, () => this.newCls('func', this.clsOf(this.realm.FunctionPrototype), 'func_' + fn.name));
       f.fn = fn;
       f.how = how;
@@ -4733,7 +4775,7 @@ export class Analysis {
     if (isBot(list) || lead.some(isBot)) return null;
     const e = i.x.over ? this.iterated(list, undefined, c) : BOT;
     // going over it can need the object
-    if (list.f === ARGS && c.fn.argsObject) return null;
+    if (list.f === ARGS && (c.argc === null ? !c.any : c.fn.argsObject)) return null;
     const all = this.valuesIn(c, i, list, i.x.over);
     if (all) return { args: [ ...lead, ...all ], lits: [ ...lits, ...all.map(() => null) ] };
     return this.many(i.x.over ? e : this.elementsOf(c, list), lead, lits);
@@ -4909,7 +4951,7 @@ const checkInit = a => {
       n = out.size;
       for (const x of c.ssa.instrs) {
         const v = c.vals[x.id];
-        if (!out.has(x) && v instanceof AV && (x.op === 'closure' ? any || x.x.arrow && x.x.usesThis : any && (x.op === 'getvar' || x.op === 'getmem') && x.x.scope.func === c.fn || x.a.some(y => out.has(y))) && leads(v, cls)) out.add(x);
+        if (!out.has(x) && v instanceof AV && (x.op === 'closure' ? any || x.x.arrow && x.x.usesThis : any && (x.op === 'getvar' || x.op === 'getmem') && x.x.scope.func === (x.b.left?.fn ?? c.fn) || x.a.some(y => out.has(y))) && leads(v, cls)) out.add(x);
       }
     }
     return out;

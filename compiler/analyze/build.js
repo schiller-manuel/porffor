@@ -1,10 +1,10 @@
 // functions as SSA graphs (Braun et al.)
 import { HOLE, keyOf } from './interp.js';
-import { nameOf } from './value.js';
+import { nameOf, MAX_INT } from './value.js';
 import { tests } from './tests.js';
 import { makesFunctions, isIntrinsic, isRaw, TRANSPARENT } from '../syntax/scope.js';
 // run nothing of the program
-const QUIET = new Set([ 'const', 'object', 'array', 'closure', 'env', 'param', 'this', 'phi', 'refine', 'typeof', 'getvar', 'setvar', 'getmem', 'setmem', 'makeenv' ]);
+const QUIET = new Set([ 'const', 'object', 'array', 'closure', 'env', 'envof', 'param', 'this', 'phi', 'refine', 'typeof', 'getvar', 'setvar', 'getmem', 'setmem', 'makeenv' ]);
 // statements with a value even when nothing in them has one
 const VALUED = new Set([ 'IfStatement', 'WhileStatement', 'DoWhileStatement', 'ForStatement', 'ForInStatement', 'ForOfStatement', 'SwitchStatement', 'TryStatement', 'WithStatement' ]);
 import { TYPES, TYPE_NAMES, TYPE_FLAGS } from '../types.js';
@@ -56,10 +56,35 @@ const primitive = node => node.type === 'Literal' && !node.regex || NUMERIC_AST.
 const isNum = t => t?.type === TYPES.number, isText = t => !!t && (t.text || t.type === TYPES.string || t.type === TYPES.bytestring);
 // conversions that give values of these types back unchanged
 const SAME = { __proto__: null, __ecma262_ToNumber: isNum, __ecma262_ToNumeric: t => isNum(t) || t?.type === TYPES.bigint, __ecma262_ToString: isText, __ecma262_ToPropertyKey: t => isText(t) || t?.type === TYPES.symbol, __ecma262_ToObject: t => t?.ir === 'jsval' && t.type === TYPES.array };
+// what only works in a function of its own
+const ALONE = new Set([ 'this', 'arguments', 'newtarget', 'await', 'yield', 'yieldstar', 'genstart', 'trypush', 'trypop', 'catch', 'getmem', 'setmem', 'super', 'superspread', 'asks', 'rawc' ]);
+// whether a function can be part of the library function it is given to
+export const fits = (fn, ssa) => !fn.library && !fn.async && !fn.generator && !fn.kind && !fn.hasTry && fn.rest === null && !fn.usesArguments && !fn.usesNewTarget && ssa.instrs.length <= 600 &&
+  !ssa.instrs.some(i => ALONE.has(i.op) || i.op === 'rt' && /^(restargs|ctorret|thisonce)$/.test(i.x.name) || i.op === 'env' && i.x);
 // captured, but only changed in the function it belongs to: known there as well as if it weren't
 export const isSteady = (b, fn) => !fn.library && b.captured && !b.kept && !b.inTry && !b.early && !b.before && !b.far && b.scope.func === fn && !fn.async && !fn.generator;
 
-export default (fn, body, rootScope) => {
+const under = v => { while (v.op === 'refine' || v.op === 'tdz') v = v.a[0]; return v; };
+// the value itself, also where branches that leave it alone meet
+const itself = v => {
+  v = under(v);
+  if (v.op !== 'phi') return v;
+  const seen = new Set([ v ]);
+  let same = null;
+  for (const phi of seen) {
+    if (!phi.a.length || seen.size > 16) return v;
+    for (let x of phi.a) {
+      x = under(x);
+      if (x.op === 'phi') seen.add(x);
+        else if (same && x !== same) return v;
+        else same = x;
+    }
+  }
+  return same ?? v;
+};
+
+// g: the ssa of the function that becomes part of this one
+export default (fn, body, rootScope, g = null) => {
   let blocks = [], cur, passed; // all its arguments
   const node = fn.node;
   const lib = fn.library, top = scope => scope === rootScope || !!lib && scope.func.program;
@@ -162,14 +187,15 @@ export default (fn, body, rootScope) => {
     const e = emit('newenv', [ scope.lazy ? env() : closed() ], scope);
     envs.push(scope);
     write(scope, e);
-    if (scope.lazy) {
-      if (!unset) entry.ins.unshift(unset = new Instr('const', NONE, undefined, entry));
-      for (const b of scope.env) write(b, unset);
-    }
+    if (scope.lazy) for (const b of scope.env) write(b, nothing());
     return true;
   };
   // a lazy environment is nothing until a function is made, then it gets what its variables have by then
   let unset = null;
+  const nothing = () => {
+    if (!unset) entry.ins.unshift(unset = new Instr('const', NONE, undefined, entry));
+    return unset;
+  };
   const closed = () => {
     envs.forEach((s, n) => { if (s.lazy && read(s).op !== 'makeenv') write(s, emit('makeenv', [ read(s), n ? read(envs[n - 1]) : read('env'), ...s.env.map(b => read(b)) ], s)); });
     return env();
@@ -489,7 +515,7 @@ export default (fn, body, rootScope) => {
   // the list a call spreads and the arguments before it. over: when the call has to iterate it
   const spreadOf = (list, node, own = false) => {
     const n = list.findIndex(x => x.type === 'SpreadElement');
-    if (lib || n !== list.length - 1) return { over: false, args: [ arrayOf(list, node) ] };
+    if (lib || n !== list.length - 1) return { over: false, made: true, args: [ arrayOf(list, node) ] };
     const lead = exprs(list.slice(0, n));
     return { over: !own, args: [ expr(list[n].argument), ...lead ] };
   };
@@ -583,7 +609,7 @@ export default (fn, body, rootScope) => {
     const target = nt ? readBinding(nt) : emit('newtarget');
     const list = !makes && spreads(node.arguments) ? spreadOf(node.arguments, node, node._whole) : null;
     const self = makes ? emit('callm', [ emit('global', [], 'Reflect'), parent, arrayOf(node.arguments, node), target ], { key: 'construct', node }) :
-      list ? emit('superspread', [ parent, target, ...list.args ], { node, over: list.over }) : emit('super', [ parent, target, ...exprs(node.arguments) ], node);
+      list ? emit('superspread', [ parent, target, ...list.args ], { node, over: list.over, made: list.made }) : emit('super', [ parent, target, ...exprs(node.arguments) ], node);
     write(filled, self);
     supers = true;
     tried ||= targets.some(t => t.kind === 'try');
@@ -600,7 +626,7 @@ export default (fn, body, rootScope) => {
     if (spreads(args)) {
       if (path !== 'callThis') return null;
       const f = expr(args[0]), self = expr(args[1]), list = spreadOf(args.slice(2), node, true);
-      return emit('callspread', [ f, self, ...list.args ], { node, over: list.over });
+      return emit('callspread', [ f, self, ...list.args ], { node, over: list.over, made: list.made });
     }
     if (c.type !== 'MemberExpression' && !isBuiltin(path)) return null;
     if (path === 'callThis' || path === 'invoke') return emit('call', exprs(args), { node });
@@ -906,7 +932,7 @@ export default (fn, body, rootScope) => {
           const own = libCall(node, c);
           if (own) return own;
         }
-        const own = internal(node, c);
+        const own = internal(node, c) ?? (g && part(node, c));
         if (own) return own;
         if (isIntrinsic(c) && !spread) return rt('intrinsic', exprs(node.arguments), { callee: c });
         if (c.type === 'MemberExpression' && !c.computed && !c._priv && c.object.type !== 'Super' && !node.optional && !spread) {
@@ -928,12 +954,12 @@ export default (fn, body, rootScope) => {
         }
         const [ f, thisv ] = callee(c);
         optional(node, f);
-        if (spread) { const list = spreadOf(node.arguments, node); return emit('callspread', [ f, thisv, ...list.args ], { node, over: list.over }); }
+        if (spread) { const list = spreadOf(node.arguments, node); return emit('callspread', [ f, thisv, ...list.args ], { node, over: list.over, made: list.made }); }
         return comes(emit('call', [ f, thisv, ...exprs(node.arguments) ], { node }), node);
       }
       case 'NewExpression': {
         const f = expr(node.callee);
-        if (spreads(node.arguments)) { const list = spreadOf(node.arguments, node); return emit('newspread', [ f, ...list.args ], { node, over: list.over }); }
+        if (spreads(node.arguments)) { const list = spreadOf(node.arguments, node); return emit('newspread', [ f, ...list.args ], { node, over: list.over, made: list.made }); }
         return emit('new', [ f, ...exprs(node.arguments) ], { node });
       }
       case 'MetaProperty':
@@ -1022,23 +1048,7 @@ export default (fn, body, rootScope) => {
     branch(v, t, f);
     for (const side of [ t, f ]) { start(side); learn(node, v, side === t); jump(side === t ? T : F); }
   };
-  // the value itself, also where branches that leave it alone meet
-  const bare = v => {
-    while (v.op === 'refine' || v.op === 'tdz') v = v.a[0];
-    if (v.op !== 'phi' || lib) return v;
-    const seen = new Set([ v ]);
-    let same = null;
-    for (const phi of seen) {
-      if (!phi.a.length || seen.size > 16) return v;
-      for (let x of phi.a) {
-        while (x.op === 'refine' || x.op === 'tdz') x = x.a[0];
-        if (x.op === 'phi') seen.add(x);
-          else if (same && x !== same) return v;
-          else same = x;
-      }
-    }
-    return same ?? v;
-  };
+  const bare = v => lib ? under(v) : itself(v);
   const read1 = (node, v) => {
     const b = node._b;
     return b && (!inEnv(b) || steady(b)) && (read(b) === v || !lib && bare(read(b)) === bare(v));
@@ -1076,6 +1086,7 @@ export default (fn, body, rootScope) => {
   };
   const learn = (node, v, yes) => {
     const x = operandVar(node), from = made.get(bare(v));
+    if (called?.at === node) asked(called.node, called.call, yes);
     if (x && read1(x, v)) refineVar(x, yes ? 'truthy' : 'falsy');
     owner(node, v, yes ? 'truthy' : 'falsy');
     if (yes) stepped(node, v, '!==', { op: 'const', x: 0 });
@@ -1112,6 +1123,50 @@ export default (fn, body, rootScope) => {
       const x = node.arguments[n];
       if (x.type === 'Identifier' && read1(x, v.a[(v.op === 'call' ? 2 : 1) + n])) refineVar(x, { at: n, yes, is, key: v.op === 'callm' ? v.x.key : null }, v.a[0]);
     }
+  };
+
+  // the code of the function that is part of this one, where it is called
+  let around = null, called = null;
+  const part = (node, c) => {
+    const direct = c.type !== 'MemberExpression', by = direct ? c : c.object;
+    if (by._b !== fn.params[fn.asks] || !direct && c.property.name !== 'call') return null;
+    const f = expr(by), args = exprs(node.arguments), self = direct ? undef() : args.shift(), none = undef(), t = {}, end = block(), blocks = new Map(), values = new Map();
+    called = { at: node, node: direct ? node : { arguments: node.arguments.slice(1) }, call: { op: 'call', a: [ f, self, ...args ] } };
+    for (const b of g.blocks) {
+      const to = block();
+      to.sealed = true;
+      to.left = { fn: fn.part };
+      blocks.set(b, to);
+      for (const i of b.phis.concat(b.ins)) {
+        const v = i.op === 'param' ? args[i.x] ?? none : i.op === 'self' ? f : i.op === 'env' ? around : i === g.unset ? nothing() : new Instr(i.op, NONE, i.x, to);
+        values.set(i, v);
+        if (v.b !== to) continue;
+        v.t = i.t; v.steps = i.steps; v.numeric = i.numeric;
+        (i.op === 'phi' ? to.phis : to.ins).push(v);
+      }
+    }
+    for (const [ b, to ] of blocks) {
+      to.preds = b.preds.map(p => blocks.get(p));
+      to.succs = b.succs.map(s => blocks.get(s));
+      for (const i of b.phis.concat(b.ins)) {
+        const v = values.get(i);
+        if (v.b !== to) continue;
+        v.a = i.a.map(x => values.get(x));
+        // these know each other
+        if (i.list) v.list = values.get(i.list);
+        if (i.op === 'rt' || i.op === 'callm') for (const k of [ 'of', 'first', 'call' ]) if (values.has(i.x[k])) v.x = { ...v.x, [k]: values.get(i.x[k]) };
+      }
+      const last = to.last();
+      if (last.op !== 'ret') continue;
+      write(t, last.a[0], to);
+      to.ins[to.ins.length - 1] = new Instr('jmp', NONE, null, to);
+      link(to, end);
+    }
+    jump(blocks.get(g.blocks[0]));
+    seal(end);
+    if (!end.preds.length) { dead(); return undef(); }
+    start(end);
+    return read(t);
   };
 
   // dropped unless it leaves
@@ -1495,6 +1550,7 @@ export default (fn, body, rootScope) => {
       const id = rest ? p.argument : p.type === 'AssignmentPattern' ? p.left : p;
       if (id.type === 'Identifier') writeBinding(b, v);
         else destructure(id, v, true);
+      if (g && i === fn.asks) around = emit('envof', [ v ], fn.part);
     });
     if (fn.inner) {
       enterScope(fn.inner);
@@ -1512,6 +1568,7 @@ export default (fn, body, rootScope) => {
   if (!cur.last() || !isTerm(cur.last().op)) ret(undef());
 
   const ssa = finish(blocks, guards, read, unset);
+  if (!lib && ssa.ops.has('bin')) exactly(ssa);
   // inline c looks at what its variables are given
   if (!lib && !ssa.ops.has('rawc')) {
     tests(fn);
@@ -1689,7 +1746,70 @@ const finish = (blocks, guards, read, unset) => {
     const { a } = x;
     for (let n = 0; n < a.length; n++) if (n === 0 || a.indexOf(a[n]) === n) { const y = a[n]; if (y.uses === NONE) y.uses = [ x ]; else y.uses.push(x); }
   }
-  return { blocks: order, instrs, ops, edges, none, maybe, unset, makes: undefined, scopes: undefined, looped: undefined, checked: undefined, sees: undefined, calls: undefined, tries: undefined, own: undefined, unsets: undefined };
+  return { blocks: order, instrs, ops, edges, none, maybe, unset, makes: undefined, scopes: undefined, looped: undefined, checked: undefined, sees: undefined, calls: undefined, tries: undefined, own: undefined, unsets: undefined, exact: null, wakes: null };
+};
+
+const number = v => v.op === 'const' && typeof v.x === 'number' ? v.x : null;
+// v being true, or false, says that dividing x by that leaves nothing, for whole numbers from there on or, without from, for any x
+const divides = (v, yes) => {
+  v = under(v);
+  if (v.op === 'un' && v.x === '!') return divides(v.a[0], !yes);
+  if (v.op !== 'bin') return null;
+  // NaN is no 0, but it's false as well
+  let left = v, zero = !yes, to = 0, from = -MAX_INT;
+  if (/^[=!]==?$/.test(v.x)) {
+    const k = v.a.findIndex(x => number(x) !== null), same = (v.x[0] === '=') === yes;
+    if (k < 0) return null;
+    left = itself(v.a[1 - k]);
+    to = number(v.a[k]);
+    if (to === 0) { zero = same; from = null; } else zero = to === 1 && !same;
+  }
+  if (!zero || left.op !== 'bin') return null;
+  if (left.x === '%') {
+    const [ x, by ] = left.a;
+    return to === 0 ? { x, by, from } : Math.abs(number(by)) === 2 ? { x, by, from: 0 } : null;
+  }
+  const n = left.x === '&' ? left.a.findIndex(x => number(x) !== null) : -1, mask = n < 0 ? 0 : number(left.a[n]);
+  let by = 1;
+  while (mask & by && by < 2 ** 30) by *= 2;
+  return by > 1 && (to === 0 || mask === 1) ? { x: left.a[1 - n], by, from: -MAX_INT } : null;
+};
+// whether all ways to b go through s
+const through = (s, b) => {
+  const seen = new Set([ s ]), work = [ b ];
+  while (work.length) {
+    const x = work.pop();
+    if (seen.has(x)) continue;
+    if (!x.preds.length) return false;
+    seen.add(x);
+    work.push(...x.preds);
+  }
+  return true;
+};
+// divisions that leave nothing, because that was asked before, as in n % 2 === 0 ? n / 2 : 3 * n + 1
+const exactly = ssa => {
+  const all = ssa.instrs.filter(i => i.op === 'bin' && i.x === '/'), told = [];
+  if (!all.length) return;
+  for (const b of ssa.blocks) {
+    const last = b.last();
+    if (last.op === 'br') b.succs.forEach((s, n) => { const x = s.preds.length === 1 && divides(last.a[0], n === 0); if (x) told.push({ s, ...x }); });
+  }
+  for (const i of all) {
+    let made; // conversions on the way: those of objects can give something else each time
+    const plain = v => { for (;;) { v = itself(v); if (v.op !== 'toprim') return v; made.push(v); v = v.a[0]; } };
+    const same = (x, y, by) => {
+      made = [];
+      const d = number(i.a[1]), n = typeof by === 'number' ? by : number(by);
+      return plain(x) === plain(y) && (d === null ? typeof by !== 'number' && plain(i.a[1]) === plain(by) : d !== 0 && !!n && n % d === 0);
+    };
+    made = [];
+    // (n - n % d) / d
+    const less = plain(i.a[0]), rest = less.op === 'bin' && less.x === '-' ? plain(less.a[1]) : less;
+    const from = rest !== less && rest.op === 'bin' && rest.x === '%' && same(less.a[0], ...rest.a) ? -MAX_INT : told.find(t => same(i.a[0], t.x, t.by) && through(t.s, i.b))?.from;
+    if (from === undefined) continue;
+    (ssa.exact ??= new Map()).set(i, { from, made });
+    for (const x of made) { const l = (ssa.wakes ??= new Map()).get(x); if (l) l.push(i); else ssa.wakes.set(x, [ i ]); }
+  }
 };
 
 // enclosing try blocks per instruction, outermost first

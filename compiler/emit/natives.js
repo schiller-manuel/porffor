@@ -572,14 +572,16 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
   },
   'Array.prototype.push': (b, i, t, args) => {
     const a = arr(b, t);
-    for (const x of args) b.putelem(a.code, a.classes, `LEN(${a.code})`, x, true);
-    return i32(`(int)LEN(${a.code})`);
+    let n = `LEN(${a.code})`;
+    for (const x of args) n = b.pushelem(a.code, a.classes, x, i);
+    return i32(`(int)${n}`);
   },
   'Array.prototype.pop': (b, i, t) => {
-    const a = arr(b, t), av = join(a.elem, UNDEF), rep = valueRep(av);
-    const n = b.temp('u32', `LEN(${a.code})`), G = b.em.struct(a.slot);
-    const at = b.temp('u32', `ELS(${a.code}) + (${n} - 1) * ${SIZE[a.rep]}`), last = { av: a.elem, rep: a.rep, code: `M(${G}, ${at}, 8)` };
-    const less = `LEN(${a.code}) = ${n} - 1;${a.rep === 'ref' || a.rep === 'box' ? ` M(${G}, ${at}, 8) = ${b.em.conv(b.em.constV(undefined), a.rep)};` : ''}`;
+    const a = arr(b, t), av = join(a.elem, UNDEF), rep = valueRep(av), view = b.resizing(i), again = b.resize(i);
+    const n = b.temp('u32', view ? view.n : `LEN(${a.code})`), G = b.em.struct(a.slot), size = SIZE[a.rep];
+    const at = view ? `(${view.p} + (i64)((i32)${n} - 1) * ${size})` : b.temp('u32', `ELS(${a.code}) + (${n} - 1) * ${size}`);
+    const last = { av: a.elem, rep: a.rep, code: view ? `((struct ${G}*)${at})->v` : `M(${G}, ${at}, 8)` };
+    const less = `LEN(${a.code}) = ${view ? `${view.n} = ` : ''}${n} - 1;${a.rep === 'ref' || a.rep === 'box' ? ` ${last.code} = ${b.em.conv(b.em.constV(undefined), a.rep)};` : ''}${again}`;
     if (wanted(b, i, a)) {
       b.line(`if (UNLIKELY(!${n})) ${b.exit(i)}`);
       const v = b.temp(CTYPE[a.rep], last.code);
@@ -591,17 +593,17 @@ static inline __attribute__((always_inline)) int chr_num(double x) { const int c
     return { av, rep, code: v };
   },
   'Array.prototype.shift': (b, i, t) => {
-    const a = arr(b, t), av = join(a.elem, UNDEF), rep = valueRep(av), n = b.temp('u32', `LEN(${a.code})`);
+    const a = arr(b, t), av = join(a.elem, UNDEF), rep = valueRep(av), view = b.resizing(i), again = b.resize(i, true), n = b.temp('u32', view ? view.n : `LEN(${a.code})`);
     (b.em.main ?? b.em).shifts = true;
     const first = { av: a.elem, rep: a.rep, code: `M(${b.em.struct(a.slot)}, ELS(${a.code}), 8)` };
     if (wanted(b, i, a)) {
       b.line(`if (UNLIKELY(!${n})) ${b.exit(i)}`);
       const v = b.temp(CTYPE[a.rep], first.code);
-      b.line(`arr_shift(${a.code}, ${a.kind});`);
+      b.line(`arr_shift(${a.code}, ${a.kind});${again}`);
       return { ...first, code: v };
     }
     const v = b.temp(CTYPE[rep], `${n} ? ${b.em.conv(first, rep, b.told(i))} : ${b.em.conv(b.em.constV(undefined), rep, av)}`);
-    b.line(`if (${n}) arr_shift(${a.code}, ${a.kind});`);
+    b.line(`if (${n}) ${again ? '{ ' : ''}arr_shift(${a.code}, ${a.kind});${again && `${again} }`}`);
     return { av, rep, code: v };
   },
   'Array.prototype.slice': (b, i, t, args) => {
