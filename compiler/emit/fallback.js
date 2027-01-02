@@ -188,16 +188,31 @@ export default (Body, Emitter) => {
   // instead of a shape, for objects that are one
   const DICTIONARY = 2; // no object has this shape
   const nameOf = k => { const x = constOf(k.av); return x && typeof x.v === 'string' && String(Number(x.v)) !== x.v ? x.v : null; };
-  B.genericElem = function (i, o, k) {
+  // text: when o could be one, what a key has to be then and what writes the result, whole: as a text
+  B.genericElem = function (i, o, k, text = null) {
     const name = nameOf(k);
     if (name !== null) return this.genericGet(i, o, name);
-    if (!(k.av.f & NUM) || !this.used.has(i) || this.known(i) || !this.repeats(i) || isPlain(o.av)) return this.otherElem(i, o, k, isPlain(o.av));
-    const b = this.temp('u64', this.em.conv(o, 'box')), box = k.av.f & ~(NUM | NZ) || k.av.o.length ? this.temp('u64', this.em.conv(k, 'box')) : null;
-    const at = box ? `ISNUM(${box}) ? d2idx(UD(${box})) : -1` : this.index(k);
-    const array = !o.av.f && o.av.o.every(x => x.kind === 'array'), stored = `${this.held(i) ? 'arr_object' : 'arr_stored'}((u32)${b}, (u64)(${at}))`;
+    if (!(k.av.f & NUM) || !this.used.has(i) || this.known(i) || !this.repeats(i) || isPlain(o.av)) {
+      if (!text || text.whole && !(k.av.f & ~(NUM | NZ)) && k.rep !== 'box' && !isPlain(o.av)) return this.otherElem(i, o, k, isPlain(o.av));
+      this.line(`if (ISSTR(${this.em.conv(o, 'box')}) && ${text.key}) {`);
+      text.gives(o);
+      this.line('} else {');
+      this.otherElem(i, o, k, isPlain(o.av));
+      this.line('}');
+      return;
+    }
+    // what isn't packed yet only is for the seldom cases
+    const from = this.em.conv(o, 'box'), b = /^(?:porf_pack|pk_obj)\(\w+\)$/.test(from) ? from : this.temp('u64', from);
+    const box = k.av.f & ~(NUM | NZ) || k.av.o.length ? this.temp('u64', this.em.conv(k, 'box')) : null;
+    const at = box ? `ISNUM(${box}) ? d2idx(UD(${box})) : -1` : this.index(k), number = this.fast && this.v.checks.has(i) && !(this.av(i).f & ~(NUM | NZ)) && !this.av(i).o.length;
+    const array = !o.av.f && o.av.o.every(x => x.kind === 'array'), stored = `arr_${number ? 'number' : this.held(i) ? 'object' : 'stored'}((u32)${b}, (u64)(${at}))`;
     const x = this.temp('u64', array ? stored : `(${b} >> 43) == (${ARRAY_B} >> 43) ? ${stored} : 0`);
     this.line(`if (LIKELY(${x} != 0)) {`);
     this.assign(i, { av: this.full(i), rep: 'box', code: x });
+    if (text) {
+      this.line(`} else if (ISSTR(${b}) && ${text.key}) {`);
+      text.gives({ ...o, rep: 'box', code: b });
+    }
     if (this.full(i).f & NUM && !array) {
       const d = `d${this.temps++}`;
       this.line(`} else { double ${d}; if (ISBUFFER(${b}) && typed_elem(${b}, (u64)(${at}), &${d})) {`);
@@ -210,16 +225,27 @@ export default (Body, Emitter) => {
     this.f.loops = loops;
     this.line('} }');
   };
-  E.elemAt = function (int) {
-    return this.helper('#elem_at' + (int ? '_int' : ''), [ { name: '#o', type: C.u64 }, { name: '#k', type: int ? C.i64 : C.f64 } ], C.u64, b => {
-      b.line(`const i64 i = ${int ? 'tk' : 'd2idx(tk)'}; const u64 x = (to >> 43) == (${ARRAY_B} >> 43) ? arr_stored((u32)to, (u64)i) : 0; if (LIKELY(x != 0)) return x;`);
+  // jv: from what isn't packed, which only the seldom cases need
+  E.elemAt = function (int, jv = false) {
+    return this.helper('#elem_at' + (int ? '_int' : '') + (jv ? '_jv' : ''), [ { name: '#o', type: jv ? C.jsval : C.u64 }, { name: '#k', type: int ? C.i64 : C.f64 } ], C.u64, b => {
+      const at = int ? 'tk' : 'd2idx(tk)';
+      if (jv) {
+        b.line(`const u64 x = to.type == ${TYPES.array} ? arr_stored((u32)to.val, (u64)${at}) : 0; if (LIKELY(x != 0)) return x;`);
+        b.line(`return ${this.elemAt(int)}(porf_pack(to), tk);`);
+        return;
+      }
+      b.line(`const i64 i = ${at}; const u64 x = (to >> 43) == (${ARRAY_B} >> 43) ? arr_stored((u32)to, (u64)i) : 0; if (LIKELY(x != 0)) return x;`);
+      if (!this.a.inheritNumbers()) b.line('if (ISSTR(to)) return str_at(to, i);');
       b.line('double d; if (ISBUFFER(to) && typed_elem(to, (u64)i, &d)) return BDC(d);');
       b.line(`return ${b.em.conv(b.getAny({ av: ANY, rep: 'box', code: 'to' }, { av: NUMBER, rep: int ? 'i64' : 'f64', code: 'tk' }), 'box')};`);
     });
   };
   // looked: it isn't an element of an array or a buffer
   B.otherElem = function (i, o, k, looked = false) {
-    const int = k.rep === 'i32' || k.rep === 'i64', number = !(k.av.f & ~(NUM | NZ)) && !k.av.o.length && k.rep !== 'box' && !looked, node = number ? { type: 'Value', v: { av: this.full(i), rep: 'box', code: `${this.em.elemAt(int)}(${this.em.conv(o, 'box')}, ${int ? this.em.conv(k, 'i64') : this.f64(k)})`, effect: true } } : memberAt(this.operand(o), this.operand(k)), hidden = number && buffers(o.av) ? [] : this.a.unasked().filter(c => !this.full(i).o.includes(c));
+    const int = k.rep === 'i32' || k.rep === 'i64', numbers = !(k.av.f & ~(NUM | NZ)) && !k.av.o.length, number = numbers && k.rep !== 'box' && !looked;
+    const from = this.em.conv(o, 'box'), jv = /^(?:porf_pack|pk_obj)\((\w+)\)$/.exec(from)?.[1];
+    const node = number ? { type: 'Value', v: { av: this.full(i), rep: 'box', code: `${this.em.elemAt(int, !!jv)}(${jv ?? from}, ${int ? this.em.conv(k, 'i64') : this.f64(k)})`, effect: true } } : memberAt(this.operand(o), this.operand(k));
+    const hidden = number && buffers(o.av) ? [] : this.a.unasked(numbers).filter(c => !this.full(i).o.includes(c));
     if (!hidden.length || !this.used.has(i) || this.known(i)) return number && (!this.used.has(i) || this.known(i)) ? this.line(`(void)${node.v.code};`) : this.give(i, node);
     // nothing says the program makes such a name, calling the result says so
     const r = this.gen(node, this.full(i)), b = this.temp('u64', this.em.conv(r, 'box')), text = 'Function on a builtin object was looked up by a name made at runtime';
@@ -430,12 +456,19 @@ export default (Body, Emitter) => {
     return o.code;
   };
   B.genericPrimitive = function (i, v, hint, done) {
-    const t = this.temp('jsval', unpacked(this.em.conv(v, 'box'))), x = `porf_pack(${t})`;
+    const t = this.temp('jsval', unpacked(this.em.conv(v, 'box'))), x = `porf_pack(${t})`, number = hint !== 'string' && (v.av.f & (NUM | O)) !== 0;
+    // most often it is one, and arithmetic asks for that anyway
+    if (number) this.line(`if (${i.numeric ? `UNLIKELY(!JISNUM(${t}))` : `!JISNUM(${t})`}) {`);
     this.line(`if (JMAYOBJECT(${t})) {`);
     this.line(`${t} = porf_unpack(${this.builtin(`__ecma262_ToPrimitive${hint === 'string' ? '_String' : hint === 'number' ? '_Number' : ''}`, hint === 'string' || hint === 'number' ? [ { ...v, rep: 'box', code: x } ] : [ { ...v, rep: 'box', code: x }, this.em.constV(undefined) ], PRIMITIVE).code});`);
     this.refresh(i);
     this.line('}');
-    done({ av: PRIMITIVE, rep: 'box', code: x, done: true });
+    const r = { av: PRIMITIVE, rep: 'box', code: x, done: true };
+    if (number) {
+      if (i.numeric) this.refuseSymbol(r);
+      this.line('}');
+    }
+    done(number && i.numeric ? { ...r, av: withFlags(PRIMITIVE, ~SYM, []) } : r);
   };
   E.callable = function () {
     return this.helper('#callable', [ { name: '#v', type: C.u64 } ], C.i32, b => {

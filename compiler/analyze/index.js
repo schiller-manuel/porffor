@@ -1011,8 +1011,9 @@ export class Analysis {
     if (c.ssa.ops.has('forinkeys')) for (const [ k, l ] of [ ...this.given ]) if (l.some(x => x.o.props.get(k)?.e)) r = join(r, this.givenAs(k, from));
     return r;
   }
-  unasked() {
-    return this.hidden ??= [ ...new Set([ ...this.given.values() ].flat().map(x => this.clsOf(x.v))) ].filter(isTyped);
+  // numbers: only what stands under one
+  unasked(numbers = false) {
+    return (this.hidden ??= [])[+numbers] ??= [ ...new Set([ ...this.given ].filter(([ k ]) => !numbers || String(Number(k)) === k).flatMap(([ , l ]) => l.map(x => this.clsOf(x.v)))) ].filter(isTyped);
   }
   // key: null for any, from: the object it comes from, but: one it does not
   giveOut(key = null, from = null, but = null) {
@@ -2029,8 +2030,8 @@ export class Analysis {
           return t && f ? BOOLEAN : t ? V.FALSE : V.TRUE;
         }
         const n = V.toNumber(v);
-        if (i.x === '+') return i.steps && v.f & BIG && this.root.bigints ? join(n, V.withFlags(v, BIG, [])) : n;
-        const big = !(v.f & BIG) ? BOT : i.x === '-' ? V.bigArith('-', constAV(0n), v) : V.bigArith('^', v, constAV(-1n));
+        if (i.x === '+') return i.steps && v.f & BIG && this.root.bigints && this.bigs(v) ? join(n, V.withFlags(v, BIG, [])) : n;
+        const big = !(v.f & BIG) || !this.bigs(v) ? BOT : i.x === '-' ? V.bigArith('-', constAV(0n), v) : V.bigArith('^', v, constAV(-1n));
         if (big !== BOT) return isBot(n) ? big : join(big, V.NUMBER);
         if (i.x === '~') return V.arith('^', n, constAV(-1));
         const k = constOf(n);
@@ -2045,8 +2046,7 @@ export class Analysis {
         if (v.f & BOOL) out.push('boolean');
         if (v.f & NUM) out.push('number');
         if (v.f & S) out.push('string');
-        // the runtime has nothing for them when the program names none, what is certainly one comes from a name made at run time
-        if (v.f & BIG && (this.realm.bigints !== false || v.f === BIG)) out.push('bigint');
+        if (v.f & BIG && this.bigs(v)) out.push('bigint');
         if (v.f & SYM) out.push('symbol');
         if (v.f & O) out.push('object', 'function');
         for (const o of v.o) out.push(o.kind === 'func' || o.kind === 'native' || o.callable ? 'function' : 'object');
@@ -4032,6 +4032,8 @@ export class Analysis {
     return text ? join(o.wraps ?? BOT, STRING) : PRIMITIVE;
   }
 
+  // the runtime has nothing for them when the program names none, what is certainly one comes from a name made at run time
+  bigs(...values) { return this.realm.bigints !== false || values.some(v => v.f === BIG); }
   // a + b, null when not all of them are known
   glued(a, b) {
     const as = (a.f === S || b.f === S) && this.keyStrings(a), bs = as && this.keyStrings(b);
@@ -4044,7 +4046,7 @@ export class Analysis {
     if (isBot(a) || isBot(b)) return BOT;
     if ((a.f | b.f) & (BIG | SYM | O) && !(op.length > 1 && op[1] === '=') && op !== '<' && op !== '>') {
       if ((a.f | b.f) & (SYM | O) || a.f & BIG || b.f & BIG) this.throws('TypeError');
-      let r = a.f & (BIG | O) && b.f & (BIG | O) ? (a.f | b.f) & O ? V.BIGINT : V.bigArith(op, a, b) : BOT;
+      let r = a.f & (BIG | O) && b.f & (BIG | O) && this.bigs(a, b) ? (a.f | b.f) & O ? V.BIGINT : V.bigArith(op, a, b) : BOT;
       // usual for something that can be a string, the result is no name
       if (op === '+' && (a.f | b.f) & (S | O | ARGS)) r = join(r, this.glued(a, b) ?? V.concat(a, b));
       const p = V.withFlags(a, ~(BIG | SYM | S), []), q = V.withFlags(b, ~(BIG | SYM | S), []);

@@ -190,7 +190,7 @@ export default (Body, Emitter, typeOfAV) => {
       this.line('else {');
       this.line(`${out} = ${this.jv(this.getNamed(r, k, t))};`);
       this.line('}');
-      return jv(out, av);
+      return { ...jv(out, av), done: true };
     }
     if (GOTTEN.has(k)) {
       const gets = this.link.prototypeGetters(k);
@@ -205,7 +205,7 @@ export default (Body, Emitter, typeOfAV) => {
         if (n) this.line(`if (${n} >= 0) ${out} = porf_box_num((double)${n}); else {`);
         this.line(`${out} = ${this.jv(this.lib(this.getter(k, gets), [ r ]))};`);
         this.line(n ? '} }' : '}');
-        return jv(out, av);
+        return { ...jv(out, av), done: true };
       }
     }
     return this.getNamed(o, k, t, av);
@@ -240,13 +240,14 @@ export default (Body, Emitter, typeOfAV) => {
     if (t === TYPES.array) return dbl(`(double)*(u32*)(MEM + (u32)${this.em.conv(o, 'box')})`);
     if (isText(t) || o.av.f === S && !o.av.o.length) return dbl(`(double)*(i32*)(MEM + (u32)${this.em.conv(o, 'box')})`);
     if (t != null && !(t & TYPE_FLAGS.length)) return this.getNamed(o, 'length', t, av);
+    if (o.unlisted) { this.asked('length', o, t); return this.lib('__Porffor_get_length', [ o ], av); }
     const r = this.hold(o), out = this.temp('jsval', 'JV_UNDEFINED');
     this.line(`if (porf_jv_type(${r.code}) == ${TYPES.array}) ${out} = porf_box_num((double)*(u32*)(MEM + (u32)${r.code}.val));`);
     this.line('else {');
     this.asked('length', o, t);
     this.line(`${out} = ${this.jv(this.lib('__Porffor_get_length', [ r ]))};`);
     this.line('}');
-    return jv(out, av);
+    return { ...jv(out, av), done: true };
   };
   B.setAny = function (o, k, v) {
     k = named(k);

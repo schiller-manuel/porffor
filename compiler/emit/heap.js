@@ -132,6 +132,7 @@ static inline __attribute__((always_inline)) int JISNIL(jsval x) { return x.type
 static inline __attribute__((always_inline)) int JISOBJECT(jsval x) { return x.type > ${TYPES.symbol} && (x.type | 0x80) != ${TYPES.bytestring} && !(x.type == ${TYPES.object} && x.val == 0); }
 #define JSLEN(x) (*(u32*)(MEM + (u32)(x).val))
 #define JUD(x) ((x).val)
+#define JUDU(x) ((x).type == ${TYPES.undefined} ? UNDEF_D : (x).val)
 // everything but texts has its answer in the value, NaN is no number above 0
 static inline __attribute__((always_inline)) int Jbox_true(jsval x) { return ${used.has(TYPES.bigint) ? `x.type == ${TYPES.bigint} ? porf_big_of(x) != 0 : ` : ''}(x.type & 0x7f) != ${TYPES.string} ? fabs(x.val) > 0 : porf_truthy_call(x); }
 static inline __attribute__((always_inline)) double UDU(u64 x) { return x == JV_UNDEFINED_BITS ? UNDEF_D : UD(x); }
@@ -588,6 +589,12 @@ static inline __attribute__((always_inline)) u64 arr_object(u32 a, u64 i) {
   if (i >= (u32)PORF_ARR_CAP(a)) return 0;
   const u64 b = *(const u64*)(MEM + PORF_ARR_ENT(a) + (i << 3));
   return LIKELY((b >> 43) == (NULL_B >> 43)) || (b & (JV_PATTERN | 1ull << 42)) != (JV_PATTERN | 1ull << 42) ? b : 0;
+}
+// and numbers first
+static inline __attribute__((always_inline)) u64 arr_number(u32 a, u64 i) {
+  if (i >= (u32)PORF_ARR_CAP(a)) return 0;
+  const u64 b = *(const u64*)(MEM + PORF_ARR_ENT(a) + (i << 3));
+  return LIKELY(b - 1 < JV_PATTERN - 1) || (b & (JV_PATTERN | 1ull << 42)) != (JV_PATTERN | 1ull << 42) ? b : 0;
 }
 ${Object.keys(KEPT).some(x => used.has(TYPES[x])) ? `// one of a typed array, when it is there
 #define ISBUFFER(b) (((b) >> 43) - ${hex(tag(TYPES.uint8clampedarray) >> 43n)} < ${TYPES.float64array - TYPES.uint8clampedarray + 1}u)
