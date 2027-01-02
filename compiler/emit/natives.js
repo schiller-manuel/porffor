@@ -1,5 +1,5 @@
 import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, BOOL, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, BIGINT, LENGTH, TIME, ELEMENTS, join, constOf, onlyBig, isBot, isTyped, int, withFlags, objOf } from '../analyze/value.js';
-import { hintOf, turns, regexOf, isDate } from '../analyze/natives.js';
+import { hintOf, turns, regexOf, isDate, asked, ASKS } from '../analyze/natives.js';
 import { valueRep, SIZE, CTYPE } from './layout.js';
 import { hex } from './heap.js';
 import { KIND } from './index.js';
@@ -584,7 +584,7 @@ const table = {
     b.line(`if (${k}) ${s} = str_append(${s}, ${sep});`);
     if (codes) b.line(`if (${k} >= LEN(${a.code})) continue;`);
     const x = b.temp('u64', b.em.conv({ av: a.elem, rep: a.rep, code: `M(${b.em.struct(a.slot)}, ELS(${a.code}), 8 + ${k} * ${SIZE[a.rep]})` }, 'box'));
-    b.line(`if (!ISNIL(${x})) ${s} = str_append(${s}, ${a.elem.o.length || a.elem.f & O ? `${b.em.typedStr()}(${x})` : `box_str(${x})`});`);
+    b.line(`if (!ISNIL(${x})) ${s} = str_append(${s}, ${a.elem.o.length || a.elem.f & (O | BIG | SYM) ? `${b.em.typedStr()}(${x})` : `box_str(${x})`});`);
     b.line('}');
     if (nested) b.line('porf_join_leave(); }');
     if (a.rep === 'box') b.line(`${s} = str_seal(${s}); }`);
@@ -910,24 +910,29 @@ export const rejoin = (b, i) => {
   return string(`rx_rejoin(${re.fn}, ${text}, ${to})`);
 };
 
+// arguments that have to be a text or a number, for typed code and for the library
+const primitives = (b, i, args, hint) => args.map((x, k) => { const h = hint(x, k); return h ? b.primitive(i, x, h) : x; });
+const forTyped = (b, i, name, args) => primitives(b, i, args, (x, k) => (x.av.o.length || x.av.f & O) && hintOf(name, k));
+const forLibrary = (b, i, name, thisv, args) => { const avs = args.map(x => x.av); return primitives(b, i, args, (x, k) => x.av.o.some(isTyped) && turns(name, k, thisv.av, avs)); };
+const apart = (b, i, name, f, thisv, args) => {
+  const own = /hasOwn/.test(name), out = b.temp(own ? 'int' : 'u64', '0'), give = v => b.line(`${out} = ${b.em.conv(v, own ? 'b' : 'box')};`);
+  const of = v => asked(name, thisv, args, () => v), { x } = asked(name, thisv, args, x => keep(b, x));
+  const go = (args, call) => args.some(x => isBot(x.av)) ? b.line('__builtin_unreachable();') : call(args);
+  b.split(x,
+    o => { const v = of(o); go(forTyped(b, i, name, v.args), args => give(f(b, i, v.thisv, args, false, name))); },
+    o => { const v = of(o); go(forLibrary(b, i, name, v.thisv, v.args), args => b.genericNative(i, name, v.thisv, args, false, give)); });
+  return own ? bool(out) : box(b.full(i), out);
+};
 export const emitNative = (b, i, name, thisv, args, isNew) => {
-  const f = b.isGeneral(i) && !b.converting || name.startsWith('String.prototype.') && b.odd(thisv) || isNew && !/^(Array|Object|Date)$/.test(name) && !(name in ELEMENTS) ? null : table[name];
-  const mapped = f ? args.map((x, k) => (x.av.o.length || x.av.f & O) && hintOf(name, k) ? b.primitive(i, x, hintOf(name, k)) : x) : args;
+  const how = b.howCalled(i), f = how.general || name.startsWith('String.prototype.') && b.odd(thisv) || isNew && !/^(Array|Object|Date)$/.test(name) && !(name in ELEMENTS) ? null : table[name];
+  if (f && how.apart && name in ASKS && !isNew) return apart(b, i, name, f, thisv, args);
+  const mapped = f ? forTyped(b, i, name, args) : args;
   if (mapped.some(x => isBot(x.av))) { b.line('__builtin_unreachable();'); return b.em.constV(undefined); }
   if (f) {
     try { return f(b, i, thisv, mapped, isNew, name); } catch (e) { if (e !== NONE) throw e; }
     args = mapped;
   }
   let out = b.em.constV(undefined);
-  const avs = args.map(x => x.av);
-  if (!isNew) args = args.map((x, k) => {
-    const hint = x.av.o.some(isTyped) && turns(name, k, thisv.av, avs);
-    if (!hint) return x;
-    b.converting = true;
-    x = b.primitive(i, x, hint);
-    b.converting = false;
-    return x;
-  });
-  b.genericNative(i, name, thisv, args, isNew, r => { out = r; });
+  b.genericNative(i, name, thisv, isNew ? args : forLibrary(b, i, name, thisv, args), isNew, r => { out = r; });
   return out;
 };

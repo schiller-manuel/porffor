@@ -473,6 +473,7 @@ export class Analysis {
     this.reached = false; // see checkTouched
     this.walkers = new Set(); // instructions that count on untouched
     this.instances = new Slot('instances'); // unknown functions are asked for theirs
+    this.bland = false; // objects with a layout are in arrays the library makes text of, see bland in effects.js
     this.fnNames = new Slot('fn[name]'); // some function nothing is known of got another name or length
     this.methodUsers = new Map();
     for (const keys of it.touched.values()) for (const k of keys) this.defined.add(k);
@@ -3925,11 +3926,15 @@ export class Analysis {
       if (!f.f && f.o.length === 1 && f.o[0].native === 'Object.prototype.valueOf' || !(f.f & O) && !f.o.length) continue;
       if (!f.f) {
         let object = false;
+        // the node itself and each class have their own states
+        const n = this.now, { general, apart } = n ?? {};
+        if (n) Object.assign(n, (n.turns ??= new Map()).get(o) ?? { general: false, apart: false });
         for (const x of f.o) {
           const v = this.invoke(c, i, objOf(x, x.single), objOf(o), []);
           if (v.o.length || v.f & O) object = true;
           r = join(r, v);
         }
+        if (n) { n.turns.set(o, { general: n.general, apart: n.apart }); Object.assign(n, { general, apart }); }
         if (!object) return r;
       }
       return this.primOf(o);
@@ -4120,7 +4125,7 @@ export class Analysis {
     if (this.frozen) return;
     const by = new Map();
     for (const x of list) if (x.alloc && known(x) && !x.insts.length && !x.match && !x.protoSlot && !x.accessors && (x.kind === 'array' && (!isBot(x.elem.av) || list.length > URGENT) || x.kind === 'object' && x.keys !== undefined && !x.ctor && !x.late)) {
-      const k = (x.loose ? '~' : '') + (x.kind === 'array' ? `${x.changed || !x.at ? '' : x.at.length} ${sortOf(x.elem.av)}` : `${x.proto?.id} ${x.keys.map(k => `${k}:${sortOf(x.fields.get(k)?.av ?? BOT)}`).join()}`), l = by.get(k);
+      const k = (x.loose ? '~' : '') + (x.kind === 'array' ? `[${x.changed || !x.at ? '' : x.at.length} ${sortOf(x.elem.av)}` : `${x.proto?.id} ${x.keys.map(k => `${k}:${sortOf(x.fields.get(k)?.av ?? BOT)}`).join()}`), l = by.get(k);
       if (l) l.push(x); else by.set(k, [ x ]);
     }
     for (const l of by.values()) {

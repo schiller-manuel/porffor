@@ -62,8 +62,8 @@ const pure = {
   'console.log': () => UNDEF,
   'Array.prototype.join': (a, c, i, t) => {
     const e = elems(a, t);
-    if (e.f & (BIG | SYM)) bail();
-    if (e.f & O || e.o.some(x => !V.isTyped(x))) a.unknown();
+    if (e.f & SYM) a.unknown();
+    converts(a, V.withFlags(e, O, e.o.filter(x => !V.isTyped(x))), undefined, undefined, true);
     const outer = a.joining, seen = a.joining ??= new Set();
     try {
       for (const x of e.o) if (V.isTyped(x) && !seen.has(x)) {
@@ -445,6 +445,7 @@ export const turns = (name, k, thisv, args) => !early(name, k, thisv, args) ? nu
 // not when something converted earlier can throw
 const early = (name, k, thisv, args) => {
   if (args.slice(0, k).some(x => x.f & (O | SYM | BIG)) || name.startsWith('Date.prototype.')) return false; // the time is read first
+  if (name === 'Object.hasOwn' && k > 0 && args[0].f & V.NIL) return false; // refused before that
   if (name.startsWith('String.prototype.')) return !thisv.o.length && !(thisv.f & ~S);
   if (name.startsWith('Array.prototype.')) return !thisv.f && thisv.o.every(x => x.kind === 'array') && !(k > 0 && /(indexOf|lastIndexOf|includes)$/.test(name));
   return true;
@@ -453,10 +454,7 @@ const turned = (a, c, i, name, thisv, args) => args.map((x, k) => {
   const typed = x.o.filter(V.isTyped), hint = typed.length && turns(name, k, thisv, args);
   if (!hint || refuses(a, name, k, x)) return x;
   if (a.now && !a.frozen) for (const o of typed) (o.askers ??= new Set()).add(a.now);
-  const node = a.now, was = node?.general;
-  if (node) node.general = false;
-  try { return typed.reduce((r, o) => join(r, a.toPrim(c, i, o, hint)), V.withFlags(x, -1, x.o.filter(o => !V.isTyped(o)))); }
-  finally { if (node) node.general = was || node.general; }
+  return typed.reduce((r, o) => join(r, a.toPrim(c, i, o, hint)), V.withFlags(x, -1, x.o.filter(o => !V.isTyped(o))));
 });
 // what a value inherits from
 export const above = (a, v) => {
@@ -480,16 +478,40 @@ export const nativeCall = (a, c, i, name, thisv, args, isNew) => {
   const node = a.now, general = () => generalCall(a, c, i, name, thisv, isNew ? args : turned(a, c, i, name, thisv, args), isNew);
   if (node && !a.frozen) if (PRINTS.test(name)) node.prints = args; else if (SIGNS.has(name)) node.signs = true;
   if (node?.general) return general();
+  const parts = !!node && !isNew && name in ASKS && args.length > ASKS[name], apart = () => {
+    const can = y => V.isTyped(y) && (name === 'Object.prototype.toString' || y.kind === 'object' || y.kind === 'array' && KEYS.test(name));
+    const [ typed, rest ] = [ true, false ].map(t => asked(name, thisv, args, x => V.withFlags(x, t ? 0 : -1, x.o.filter(y => can(y) === t))));
+    const r = V.isBot(typed.x) ? BOT : modelled(a, c, i, name, typed.thisv, typed.args, false);
+    if (V.isBot(rest.x)) return r;
+    // one sort of list for both
+    for (const x of r.o) { a.expose(x); if (name === 'Object.entries') for (const y of a.read(x.elem).o) a.expose(y); }
+    return join(r, generalCall(a, c, i, name, rest.thisv, turned(a, c, i, name, rest.thisv, rest.args), false));
+  };
   try {
-    const r = modelled(a, c, i, name, thisv, args, isNew);
-    if (!MAKES.test(name) || !node) return r;
-    node.makes = r.o;
-    return r.o.some(x => x.loose && !x.realm) ? bail() : r;
+    if (!node?.apart || !parts) {
+      const r = modelled(a, c, i, name, thisv, args, isNew);
+      if (!MAKES.test(name) || !node) return r;
+      node.makes = r.o;
+      return r.o.some(x => x.loose && !x.realm) ? bail() : r;
+    }
   } catch (e) {
     if (e !== GENERAL) throw e;
-    if (node && !node.general) { node.general = true; a.push(node); }
-    return general();
+    if (parts) { node.apart = true; a.push(node); }
   }
+  // each time one of them can have lost its layout
+  if (parts) for (let left = -1, now; ; left = now) try { return apart(); } catch (e) {
+    if (e !== GENERAL) throw e;
+    now = asked(name, thisv, args, x => x).x.o.filter(V.isTyped).length;
+    if (now === left) break;
+  }
+  if (node && !node.general) { node.general = true; a.push(node); }
+  return general();
+};
+// these ask one object something, an argument or this (-1): those with a layout and others are asked apart from each other
+export const ASKS = { __proto__: null, 'Object.keys': 0, 'Object.values': 0, 'Object.entries': 0, 'Object.getOwnPropertyNames': 0, 'Object.hasOwn': 0, 'Object.prototype.hasOwnProperty': -1, 'Object.prototype.toString': -1 };
+export const asked = (name, thisv, args, of) => {
+  const k = ASKS[name], x = of(k < 0 ? thisv : args[k]);
+  return k < 0 ? { x, thisv: x, args } : { x, thisv, args: [ ...args.slice(0, k), x, ...args.slice(k + 1) ] };
 };
 const UNTYPED = new Set([ 'unshift', 'reverse', 'concat', 'sort', 'indexOf' ].map(x => 'Array.prototype.' + x));
 const loose = x => (x.f & (O | BIG | SYM)) !== 0 || x.o.some(c => c.loose && !c.realm);

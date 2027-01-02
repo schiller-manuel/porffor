@@ -105,6 +105,8 @@ export default (Body, Emitter) => {
     if (this.used.has(i) && !this.known(i)) this.assign(i, this.gen(node, this.full(i))); else this.genVoid(node);
   };
   B.isGeneral = function (i) { return !!i && !!this.c.nodes[i.id]?.general; };
+  // how a native is called there, or while a class becomes a primitive there
+  B.howCalled = function (i) { const n = i && this.c.nodes[i.id]; return (this.converting ? n?.turns?.get(this.converting) : n) ?? {}; };
 
   E.ownName = function (name) { const own = libraryName(name); return this.link.isName(own) ? own : null; };
   E.realmNode = function (o) {
@@ -385,11 +387,8 @@ export default (Body, Emitter) => {
       return done({ av: new AV(I, 0, 2 ** 30), rep: 'i32', code: `(int)LEN(${o})` });
     }
     const number = v => {
-      const { converting } = this, av = any || v.av, rep = valueRep(av);
-      this.converting = true;
-      v = this.primitive(i, v.rep === 'box' ? { av, rep, code: this.em.conv(v, rep, av) } : v, 'number');
-      this.converting = converting;
-      return v;
+      const av = any || v.av, rep = valueRep(av);
+      return this.primitive(i, v.rep === 'box' ? { av, rep, code: this.em.conv(v, rep, av) } : v, 'number');
     };
     if (name === 'String.fromCharCode') {
       const s = this.temp('u64', 'EMPTY_B');

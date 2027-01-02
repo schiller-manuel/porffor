@@ -379,6 +379,7 @@ export class Linker {
     const [ kind, name ] = flag;
     if (kind === 'hasType') return this.types.has(/^\d/.test(name) ? +name : TYPES[name]);
     if (kind === 'plainDates') return this.emitter.a.plainDates();
+    if (kind === 'blandTexts') return this.emitter.a.bland;
     return kind === 'hasObject' ? this.hasObject(name) : this.has(name);
   }
   whenFlag(text, write) { this.waiting.push([ text, write ]); }

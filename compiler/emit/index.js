@@ -2431,7 +2431,12 @@ export class Body {
       for (const m of order) {
         const f = a.lookup(c, m), x = f.o[0];
         if (!x || x.native === 'Object.prototype.valueOf' && f.o.length === 1) continue;
-        this.found(i, this.source(c, m, o.code).v, [ c ], o, f => this.callValue(i, f, { av: objOf(c, c.single), rep: 'ref', code: o.code }, [], done));
+        this.found(i, this.source(c, m, o.code).v, [ c ], o, f => {
+          const { converting } = this;
+          this.converting = c;
+          this.callValue(i, f, { av: objOf(c, c.single), rep: 'ref', code: o.code }, [], v => { this.converting = converting; done(v); this.converting = c; });
+          this.converting = converting;
+        });
         this.refresh(i);
         return;
       }
