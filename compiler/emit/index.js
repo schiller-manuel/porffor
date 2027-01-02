@@ -864,7 +864,7 @@ export class Body {
     if (i.op === 'instanceof') { const f = this.av(i.a[1]); if (f.f || f.o.some(x => x.kind !== 'func' && x.kind !== 'native')) return true; }
     if (i.op === 'instanceof' || i.op === 'in' || i.op === 'forinkeys') return i.a.some(loose);
     if (i.op === 'tdz') return !passed && i.x !== null && (this.av(i.a[0]).f & TDZ) !== 0;
-    if (i.op === 'global') return !i.x.typeof && !this.a.realm.globals.has(i.x.name ?? i.x) && !this.a.lasting(i.x.name ?? i.x);
+    if (i.op === 'global') return !i.x.typeof && !this.a.keepsGlobal(i.x.name ?? i.x) && !this.a.lasting(i.x.name ?? i.x);
     if (i.op === 'br') return !this.isConst(i.a[0]) && !isBot(this.av(i.a[0]));
     return false;
   }
@@ -1183,7 +1183,7 @@ export class Body {
         }
         case 'tdz': case 'const': case 'phi': case 'env': case 'param': case 'this': case 'jmp': case 'br': case 'refine': case 'getvar': case 'setvar': case 'getmem': case 'setmem': case 'ret': case 'throw': return true;
         case 'toprim': return true;
-        case 'global': return this.isConst(i) && this.a.realm.globals.has(i.x.name ?? i.x);
+        case 'global': return this.isConst(i) && this.a.keepsGlobal(i.x.name ?? i.x);
         case 'un': return i.x === '!' || primitive(this.av(i.a[0]));
         case 'bin': return /^[!=]==$/.test(i.x) || i.a.every(x => primitive(this.av(x)));
         case 'getprop': if (i.x === 'length' && buffers(this.av(i.a[0]))) return true; return typed(this.av(i.a[0])) && !this.accessible(this.av(i.a[0]), i.x);
@@ -2522,7 +2522,15 @@ export class Body {
     }
     this.toPrimitive(i, v, i.x, v => { if (i.numeric) this.refuseSymbol(v); this.assign(i, v); });
   }
-  refuseSymbol(v) { if (v.av.f & SYM) this.line(`if (UNLIKELY(${this.hasType(v, 'symbol')})) ${this.throwText('TypeError', 'Cannot convert a Symbol value to a number')}`); }
+  refuseSymbol(v, to = 'number') { if (v.av.f & SYM) this.line(`if (UNLIKELY(${this.hasType(v, 'symbol')})) ${this.throwText('TypeError', `Cannot convert a Symbol value to a ${to}`)}`); }
+  // a part of a sum fails before anything after it happens
+  refuseText(i) {
+    const parts = i.a.filter(x => this.av(x).f & SYM && !this.folded.has(x));
+    if (!parts.length) return;
+    let [ sum ] = i.uses;
+    while (this.folded.has(sum)) [ sum ] = sum.uses;
+    if (this.c.ssa.instrs.slice(i.id + 1, sum.id).some(x => !this.folded.has(x) && this.effect(x))) for (const x of parts) this.refuseSymbol(this.val(x), 'string');
+  }
   primitive(i, v, hint) {
     if (!v.av.o.length && !(v.av.f & O)) return v;
     let av = withFlags(v.av, ~O, []);
@@ -2776,7 +2784,7 @@ export class Body {
       case 'typeof': return this.typeOf(i);
       case 'toprim': return this.ropeCopy(i) ? this.ropePrimitive(i) : this.toprim(i);
       case 'bin': {
-        if (this.folded.has(i)) return;
+        if (this.folded.has(i)) return this.refuseText(i);
         const rope = this.appendOf(i);
         if (rope?.general) return this.ropeAdd(i, rope);
         if (this.extended.has(i) && this.isMaybe(i)) return this.maybeAdd(i, () => this.binary(i));

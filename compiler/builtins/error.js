@@ -9,9 +9,10 @@ export default ({ ERROR_NAMES }) => {
 
     out += `
 export const ${name} = function (${args}): ${name} {
+  // made first: a collection in between could promote obj, and the raw store has no barrier
+  if (message !== undefined) message = ecma262.ToString(message);
   const obj: ${name} = Porffor.malloc(8);
-  if (message === undefined) Porffor.IR.storeJv(obj, 0, undefined);
-    else Porffor.IR.storeJv(obj, 0, ecma262.ToString(message));
+  Porffor.IR.storeJv(obj, 0, message);
 
   ${name === 'SuppressedError' ? `
   __Porffor_object_fastAdd(__Porffor_object_underlying(obj), 'error', error, 0b1010);

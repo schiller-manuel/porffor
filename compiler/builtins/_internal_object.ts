@@ -915,6 +915,11 @@ export const __Porffor_object_fastAdd = (obj: any, key: any, value: any, flags: 
   const i: i32 = __Porffor_object_add(obj, key, __Porffor_object_hash(key), flags);
   __Porffor_object_slotWrite(obj, i, value);
 };
+// one nothing below can be given
+export const __Porffor_object_fixedAdd = (obj: any, key: any, value: any, flags: i32): void => {
+  __Porffor_object_fastAdd(obj, key, value, flags);
+  __Porffor_object_markSetKey(__Porffor_object_hash(key));
+};
 
 export const __Porffor_object_readValue = (entryPtr: i32): any => {
   const value: any = Porffor.as(Porffor.IR.loadUnF64(entryPtr, 8), Porffor.IR.loadU8(entryPtr, 17));
@@ -1434,6 +1439,7 @@ export const __Porffor_object_setPrototype = (obj: any, proto: any): void => {
       return;
     }
   }
+  const callable: boolean = Porffor.type(obj) == Porffor.TYPES.function;
   if (Porffor.type(obj) != Porffor.TYPES.object) {
     // elements it doesn't have yet can be another matter then
     if (Porffor.type(obj) == Porffor.TYPES.array) if (__Porffor_object_isObject(proto)) if (__Porffor_object_mayHaveIndex(proto)) __Porffor_array_mark(obj, 0b0100);
@@ -1460,6 +1466,15 @@ export const __Porffor_object_setPrototype = (obj: any, proto: any): void => {
     }
     if (Porffor.type(proto) == Porffor.TYPES.stringobject) __Porffor_string_toPrototype(proto);
       else if (__Porffor_object_hasElements(Porffor.type(proto)) != 0) __Porffor_object_elementsAbove(proto);
+      else if (!callable) {
+        // functions have their own
+        let above: i32 = Porffor.type(proto) == Porffor.TYPES.function ? 1 : 0;
+        Porffor.c`if (${proto}.val == porf_function_prototype) ${above} = 1;`;
+        if (above != 0) {
+          __Porffor_object_markSetKey(__Porffor_object_hash('name'));
+          __Porffor_object_markSetKey(__Porffor_object_hash('length'));
+        }
+      }
     __Porffor_object_icInvalidate(obj);
     const old: i32 = Porffor.IR.loadU16(obj, 6);
     if (old != 0) {

@@ -62,7 +62,7 @@ export const __Porffor_add = (a: any, b: any): any => {
   a = __ecma262_ToPrimitive(a, 'default');
   b = __ecma262_ToPrimitive(b, 'default');
   if (Porffor.comptime.flag`hasType.symbol`) {
-    if (Porffor.fastOr(Porffor.type(a) == Porffor.TYPES.symbol, Porffor.type(b) == Porffor.TYPES.symbol)) throw new TypeError('Cannot convert a Symbol value to a string or number');
+    if (Porffor.fastOr(Porffor.type(a) == Porffor.TYPES.symbol, Porffor.type(b) == Porffor.TYPES.symbol)) throw new TypeError((Porffor.type(a) | 0b10000000) == Porffor.TYPES.bytestring || (Porffor.type(b) | 0b10000000) == Porffor.TYPES.bytestring ? 'Cannot convert a Symbol value to a string' : 'Cannot convert a Symbol value to a number');
   }
   if (Porffor.comptime.flag`hasType.bigint`) {
     if (Porffor.fastOr(Porffor.type(a) == Porffor.TYPES.bigint, Porffor.type(b) == Porffor.TYPES.bigint)) return __Porffor_bigint_binop(0, a, b);
@@ -105,9 +105,8 @@ export const __ecma262_ToNumber = (argument: unknown): number => {
     return __ecma262_StringToNumber(argument);
 
   // 2. If argument is either a Symbol or a BigInt, throw a TypeError exception.
-  if (Porffor.fastOr(
-    Porffor.type(argument) == Porffor.TYPES.symbol,
-    Porffor.type(argument) == Porffor.TYPES.bigint)) throw new TypeError('Cannot convert Symbol or BigInt to a number');
+  if (Porffor.type(argument) == Porffor.TYPES.symbol) throw new TypeError('Cannot convert a Symbol value to a number');
+  if (Porffor.type(argument) == Porffor.TYPES.bigint) throw new TypeError('Cannot convert a BigInt value to a number');
 
   // 3. If argument is undefined, return NaN.
   if (Porffor.type(argument) == Porffor.TYPES.undefined) return NaN;

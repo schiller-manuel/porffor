@@ -491,6 +491,7 @@ const early = (name, k, thisv, args) => {
   if (args.slice(0, k).some(x => x.f & (O | SYM | BIG)) || name.startsWith('Date.prototype.')) return false; // the time is read first
   if (name === 'Object.hasOwn' && k > 0 && args[0].f & V.NIL) return false; // refused before that
   if (name.startsWith('String.prototype.')) return !thisv.o.length && !(thisv.f & ~S);
+  if (name.startsWith('Number.prototype.')) return !thisv.o.length && !(thisv.f & ~(NUM | NZ));
   if (name.startsWith('Array.prototype.')) return !thisv.f && thisv.o.every(x => x.kind === 'array') && !(k > 0 && /(indexOf|lastIndexOf|includes)$/.test(name));
   return true;
 };
@@ -509,7 +510,7 @@ export const above = (a, v) => {
   for (const x of v.o) {
     a.asking(x);
     // iterators don't say what they inherit from
-    const l = !x.proto && x.kind !== 'object' || x.fn?.async || x.fn?.generator || x.single?.under || a.mayMove(x) ? null : a.protosOf(x);
+    const l = !x.proto && x.kind !== 'object' || x.fn?.async || x.fn?.generator || x.single?.under || a.mayMove(x) || a.mayStray(x) ? null : a.protosOf(x);
     if (!l) { if (V.isTyped(x)) a.expose(x); r = join(r, V.withFlags(ANY, O | N, [])); continue; }
     for (const p of l) r = join(r, objOf(p, p.single));
     if (x.protoSlot ? a.read(x.protoSlot).f & N : !l.length) r = join(r, NULL);

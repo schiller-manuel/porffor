@@ -1,6 +1,6 @@
 // builtins at compile time, ones without an implementation here only run at runtime
 import { MEMBERS, LENGTHS, GLOBALS, ERRORS, WAITING, libraryName } from '../library/names.js';
-import { HObj, HOLE, prop, ofBytes, Stop } from './interp.js';
+import { HObj, HOLE, prop, ofBytes, seenThrough, Stop } from './interp.js';
 import { symbolName, symbolOf, isSymbolName, isPrivate, ELEMENTS } from './value.js';
 import { binder, caller } from './inline.js';
 
@@ -17,8 +17,7 @@ const str = (it, v) => {
 const arr = v => {
   if (!(v instanceof HObj) || v.kind !== 'array') throw new Stop('array method on a non-array');
   if (v.props.has('constructor')) throw new Stop('constructor of an array');
-  // seen through holes
-  if (v.elems.includes(HOLE)) for (let p = v.proto; p; p = p.proto) for (const k of p.props.keys()) if (/^\d+$/.test(k)) throw new Stop('numbers on the prototype of an array');
+  seenThrough(v);
   return v;
 };
 const undef = (it, v) => v === undefined ? undefined : it.toNum(v);

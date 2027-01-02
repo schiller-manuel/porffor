@@ -1,7 +1,7 @@
 // what a program is put together from: functions, static data and variables
 import { C, piece, convert, packedList, undef } from './emit/c.js';
 import { addFunction, definition, names } from './library/index.js';
-import describeObjects, { TYPED_ARRAY_NAMES } from './library/objects.js';
+import describeObjects, { TYPED_ARRAY_NAMES, WRITABLE } from './library/objects.js';
 import { kindOf } from './library/names.js';
 import { library } from './compile.js';
 import { TYPES, TYPE_NAMES, TYPED_ARRAY_TYPES, ITERATOR_TYPES } from './types.js';
@@ -310,11 +310,13 @@ export class Linker {
     // names like 0 on these show through holes of arrays
     if (/^__(Object|Array)_prototype$/.test(o.name)) lines.push(`  *(u8*)(MEM + ${made} + 4) = 2;`);
     if (o.proto !== undefined) line(this.call('__Porffor_object_setPrototype', [ obj, this.constant(o.proto === null ? { value: null } : { object: o.proto }) ]));
-    const add = own ? '__Porffor_object_define' : '__Porffor_object_fastAdd';
+    // what inherits from a function can't be given these: see setPrototype
+    const ofFunctions = o.name === '__Function_prototype';
+    if (ofFunctions) lines.push(`  porf_function_prototype = ${made};`);
     for (const p of o.props) {
       if (!this.needs(o, p)) continue;
       const key = p.symbol ? this.wellKnown(p.key) : this.text(p.key, self), value = p.object === o.name ? obj : this.constant(p, self), flags = piece(C.i32, String(p.flags));
-      line(p.accessor ? this.call('__Porffor_object_defineAccessor', [ obj, key, value, p.set ? this.functionValue(p.set) : undef, flags ]) : this.call(add, [ obj, key, value, flags ]));
+      line(p.accessor ? this.call('__Porffor_object_defineAccessor', [ obj, key, value, p.set ? this.functionValue(p.set) : undef, flags ]) : this.call(own ? '__Porffor_object_define' : p.flags & WRITABLE || ofFunctions && !p.symbol ? '__Porffor_object_fastAdd' : '__Porffor_object_fixedAdd', [ obj, key, value, flags ]));
     }
     lines.push(`  return ${own ? convert(C.ptr, own) : made};`);
     return lines.join('\n');
@@ -452,6 +454,7 @@ export class Linker {
   definesKey(key) { return this.mentions.keys.has(key); }
   replaced(name) { return this.mentions.replaced.has(name); }
   replace(name) { this.mentions.replace(name); }
+  replaceGlobal(name) { if (this.objects.get('globalThis').props.some(p => p.key === name)) { this.replace(name); this.demandedGlobals.add(name); } }
   cTypeOf(binding) { return binding?.type ? declared(binding.type)?.ir ?? C.jsval : C.jsval; }
   // alone: without any of its values
   rawC(f, kind, text, alone) {

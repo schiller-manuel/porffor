@@ -136,7 +136,7 @@ const converted = '(x) { const n = x.length; if (n === 0) return new this(x); co
 const FROM = {
   __proto__: null,
   'Array.from over': argc => argc < 1 ? null : `(x, f, t) { const r = []; let i = 0; for (const v of x) { ADD(r, ${from_(argc, 'v', 'i')}); i++; } return r; }`,
-  'Array.from length': argc => argc < 1 ? null : `(x, f, t) { const n = Math.trunc(x.length), r = ROOM(n); for (let i = 0; i < n; i++) ADD(r, ${from_(argc, 'undefined', 'i')}); return r; }`,
+  'Array.from length': argc => argc < 1 ? null : `(x, f, t) { const n = Math.trunc(x.length); if (n > 4294967295) throw new RangeError('Invalid array length'); const r = ROOM(n); for (let i = 0; i < n; i++) ADD(r, ${from_(argc, 'undefined', 'i')}); return r; }`,
   // all values are there before the first call
   'TypedArray.from list': () => '(x) { return new this(x); }',
   'TypedArray.from over': argc => `(x, f, t) { if (x === undefined || x === null) throw new TypeError('Argument cannot be nullish'); const v = [ ...x ], n = v.length, r = new this(n); for (let i = 0; i < n; i++) r[i] = ${from_(argc, 'AT(v, i)', 'i')}; return r; }`,

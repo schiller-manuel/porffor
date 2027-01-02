@@ -71,7 +71,7 @@ export const __Number_prototype_toFixed = function (this: number, fractionDigits
   let n: number = this;
   fractionDigits = ecma262.ToIntegerOrInfinity(fractionDigits);
   if (fractionDigits < 0 || fractionDigits > 100) {
-    throw new RangeError('toFixed() fractionDigits argument must be between 0 and 100');
+    throw new RangeError('toFixed() digits argument must be between 0 and 100');
   }
 
   let out: bytestring = '';
@@ -85,7 +85,7 @@ export const __Number_prototype_toExponential = function (this: number, fraction
   let n: number = this;
   const digits: number = ecma262.ToIntegerOrInfinity(fractionDigits);
   if (Number.isFinite(n) && (digits < 0 || digits > 100)) {
-    throw new RangeError('toExponential() fractionDigits argument must be between 0 and 100');
+    throw new RangeError('toExponential() argument must be between 0 and 100');
   }
 
   // undefined means as many digits as needed
