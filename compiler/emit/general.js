@@ -1,5 +1,5 @@
 // values nothing is known about: quick checks inline, the rest in library functions
-import { ANY, U, O, S, NUM, NZ, NIL, BOOL, OBJECT, STRING, NUMBER, BOOLEAN, LENGTH, constOf, constAV, isPlain } from '../analyze/value.js';
+import { ANY, U, O, S, NUM, NZ, SYM, NIL, BOOL, OBJECT, STRING, NUMBER, BOOLEAN, LENGTH, constOf, constAV, isPlain } from '../analyze/value.js';
 import { takes } from '../analyze/realm.js';
 import { TYPES, TYPE_NAMES, TYPE_FLAGS } from '../types.js';
 import { C, piece, num32, undef, convert, callValue } from './c.js';
@@ -158,7 +158,7 @@ export default (Body, Emitter, typeOfAV) => {
   };
   // the runtime's functions for keys like this, and the key as they take it
   B.anyKey = function (k) {
-    if (!isNumber(k)) return [ 'key', this.boxed(k) ];
+    if (!isNumber(k)) return [ 'key', this.boxed(this.keyOnce(k)) ];
     const rep = k.rep === 'i32' || k.rep === 'i64' ? k.rep : 'f64', code = this.em.conv(k, rep);
     return [ rep === 'f64' ? 'num' : 'int', k.effect ? this.temp(CTYPE[rep], code) : code ];
   };
@@ -176,7 +176,7 @@ export default (Body, Emitter, typeOfAV) => {
       if (k.av.f & S || k.av.o.length) this.link.demandAny(t == null && o.maybeGlobal);
       this.link.include('__Porffor_get_at');
       const from = this.boxed(o), [ kind, key ] = this.anyKey(k);
-      return this.result(piece(C.jsval, `porf_${kind}_get(${from}, ${key})`), av);
+      return this.result(piece(C.jsval, `porf_${kind}_get${kind === 'key' ? this.paired('get') : ''}(${from}, ${key})`), av);
     }
     if (k === 'length') return this.lengthAny(o, t, av);
     if (k === 'size' && (t === TYPES.map || t === TYPES.set)) {
@@ -245,14 +245,20 @@ export default (Body, Emitter, typeOfAV) => {
     if (!of.asked) this.line(`${name} = porf_ic_see(${isObject} ? ${ptr} : 0u, ${from});`);
     of.asked = true;
     const at = this.temp('u32', `*(const u32*)(${name}.sites + (i32)(${site} - ${from}))`), known = this.temp('u32', `${at} ^ ${name}.word`);
-    return this.result(piece(C.jsval, `LIKELY(${known} >= PORF_IC_OWN) ? (jsval){ ${name}.values[porf_ic_index(${at})] } : ${known} >= PORF_IC_ABSENT ? JV_UNDEFINED : (${stale ? stale + ', ' : ''}${miss}, ${key}, (i32)${site}))`), av);
+    return this.lookedUp(`LIKELY(${known} >= PORF_IC_OWN)`, `${name}.values[porf_ic_index(${at})]`, known, `(${stale ? stale + ', ' : ''}${miss}, ${key}, (i32)${site}))`, av);
+  };
+  // what a read gives: the value that is there, undefined, or what the runtime finds. as a double where only numbers go on
+  B.lookedUp = function (own, bits, known, miss, av) {
+    if (!this.real) return this.result(piece(C.jsval, `${own} ? (jsval){ ${bits} } : ${known} >= PORF_IC_ABSENT ? JV_UNDEFINED : ${miss}`), av);
+    const real = this.temp('double', `${own} ? DB(${bits}) : ${known} >= PORF_IC_ABSENT ? DB(JV_UNDEFINED_BITS) : JUD(${miss})`);
+    return { av, rep: 'box', code: `BD(${real})`, real, done: true };
   };
   // before what could change it
   B.unsee = function () { if (this.sight?.stale) this.line(this.sight.stale + ';'); };
   // the site asked in place
   B.getNear = function (o, key, site, av) {
     const [ miss, of, isObject ] = this.inPlace(o), at = this.temp('u32', '0u'), known = this.temp('u32', '0u');
-    return this.result(piece(C.jsval, `LIKELY(${isObject} && (${known} = porf_ic_ask(${of}, ${site}, &${at})) >= PORF_IC_OWN) ? porf_ic_own(${of}, ${at}) : ${known} >= PORF_IC_ABSENT ? JV_UNDEFINED : ${miss}, ${key}, (i32)${site})`), av);
+    return this.lookedUp(`LIKELY(${isObject} && (${known} = porf_ic_ask(${of}, ${site}, &${at})) >= PORF_IC_OWN)`, `porf_ic_own(${of}, ${at}).b`, known, `${miss}, ${key}, (i32)${site})`, av);
   };
   B.setNear = function (o, key, v, site, strict) {
     this.link.include('__Porffor_object_set_ic');
@@ -293,7 +299,7 @@ export default (Body, Emitter, typeOfAV) => {
         if (this.em.main) return void this.lib(name, [ o, k, v ]);
         this.link.include(name);
         const to = this.boxed(o), [ kind, key ] = this.anyKey(k);
-        this.line(`porf_${kind}_set${strict ? '_strict' : ''}(${to}, ${key}, ${convert(C.jsval, this.arg(v))});`);
+        this.line(`porf_${kind}_set${strict ? '_strict' : ''}${kind === 'key' ? this.paired('set') : ''}(${to}, ${key}, ${convert(C.jsval, this.arg(v))});`);
       };
       if (k.av.f & (NUM | O) && this.f.loops && (t == null || t === TYPES.array) && !isPlain(o.av)) {
         if (!this.em.main) o = o.rep === 'jv' ? this.hold(o) : { ...o, rep: 'box', code: this.temp('u64', this.em.conv(o, 'box')) };
@@ -330,7 +336,8 @@ export default (Body, Emitter, typeOfAV) => {
     if (header) this.line('}');
   };
   B.deleteAny = function (o, k) {
-    const key = typeof k === 'string' ? this.em.constV(k) : isNumber(k) ? k : this.lib('__ecma262_ToPropertyKey', [ k ]);
+    const asKey = k => !k.av.o.length && !(k.av.f & ~(NUM | NZ | S | SYM)) ? k : this.lib('__ecma262_ToPropertyKey', [ k ]);
+    const key = typeof k === 'string' ? this.em.constV(k) : asKey(this.keyOnce(k));
     return this.lib(this.f.strict ? '__Porffor_object_deleteStrict' : '__Porffor_object_delete', [ o, key ], BOOLEAN);
   };
 
@@ -601,7 +608,7 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
   B.numberOf = function (v) {
     if (typeOf(v) === TYPES.number) return this.temp('double', this.em.conv(v, 'f64'));
     const x = this.hold(v);
-    return this.temp('double', `JISNUM(${x.code}) ? porf_jv_val(${x.code}) : ${this.numeric(x)}`);
+    return this.temp('double', `porf_is_num(JUD(${x.code})) ? JUD(${x.code}) : ${this.numeric(x)}`);
   };
   B.numeric = function (x) { return `porf_jv_val((${this.link.call(this.link.bigints() ? '__ecma262_ToNumber' : '__ecma262_ToNumeric', [ this.raw(x) ]).text}))`; };
   B.arithmetic = function (op, a, b) {
@@ -625,7 +632,7 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
       if (site) return this.lib('__Porffor_object_in_ic', [ b, piece(C.i32, this.siteKey(a.av.sym ? a : this.em.constV(k.v))), site ], BOOLEAN);
       if (this.em.main) return this.lib('__Porffor_object_in', [ b, a ], BOOLEAN);
       this.link.include('__Porffor_object_in');
-      return bool(this.temp('i32', `porf_key_in(${this.boxed(b)}, ${this.boxed(a)})`));
+      return bool(this.temp('i32', `porf_key_in${this.paired('in')}(${this.boxed(b)}, ${this.boxed(this.keyOnce(a))})`));
     }
     const nil = v => { const c = !v.av.sym && constOf(v.av); return !!c && c.v == null; };
     if (/^[!=]==?$/.test(op)) {
@@ -656,11 +663,11 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
         return this.lib(text ? '__Porffor_strcat' : '__Porffor_concatStrings', [ l, r ], STRING);
       }
       const l = this.hold(a), r = this.hold(b);
-      return jv(this.temp('jsval', `JISNUM(${l.code}) && JISNUM(${r.code}) ? porf_box_num(porf_jv_val(${l.code}) + porf_jv_val(${r.code})) : ${link.call('__Porffor_add', [ this.raw(l), this.raw(r) ]).text}`));
+      return jv(this.temp('jsval', `porf_jv_are_num(${l.code}, ${r.code}) ? porf_box_num(JUD(${l.code}) + JUD(${r.code})) : ${link.call('__Porffor_add', [ this.raw(l), this.raw(r) ]).text}`));
     }
     if (!link.bigints()) return dbl(this.temp('double', this.arithmetic(op, this.numberOf(a), this.numberOf(b))));
     const l = this.hold(a), r = this.hold(b);
-    return jv(this.temp('jsval', `JISNUM(${l.code}) && JISNUM(${r.code}) ? porf_box_num(${this.arithmetic(op, `porf_jv_val(${l.code})`, `porf_jv_val(${r.code})`)}) : ${link.call('__Porffor_arithmetic', [ num32(OPS[op]), this.raw(l), this.raw(r) ]).text}`));
+    return jv(this.temp('jsval', `porf_jv_are_num(${l.code}, ${r.code}) ? porf_box_num(${this.arithmetic(op, `JUD(${l.code})`, `JUD(${r.code})`)}) : ${link.call('__Porffor_arithmetic', [ num32(OPS[op]), this.raw(l), this.raw(r) ]).text}`));
   };
   B.instanceAny = function (a, b, right) {
     const { link } = this, name = right?.type === 'Identifier' ? right.name : null;
@@ -693,7 +700,7 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
         if (number) return dbl(of(this.temp('double', this.em.conv(v, 'f64'))));
         if (!link.bigints()) return dbl(of(this.numberOf(v)));
         const x = this.hold(v);
-        return jv(this.temp('jsval', `JISNUM(${x.code}) ? porf_box_num(${of(`porf_jv_val(${x.code})`)}) : ${link.call(op === '-' ? '__Porffor_negate' : '__Porffor_not', [ this.raw(x) ]).text}`));
+        return jv(this.temp('jsval', `porf_is_num(JUD(${x.code})) ? porf_box_num(${of(`JUD(${x.code})`)}) : ${link.call(op === '-' ? '__Porffor_negate' : '__Porffor_not', [ this.raw(x) ]).text}`));
       }
       case '!': return bool(`(!(${this.truth(v)}))`);
       case 'typeof': return this.lib('__Porffor_typeof', [ v ], STRING);

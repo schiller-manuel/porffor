@@ -20,10 +20,10 @@ export default B => {
     const [ l, r ] = sides.map(v => {
       if (isNumber(v.av)) return this.f64(v);
       const t = this.temp('jsval', this.em.conv(v, 'jv'));
-      tests.push(`JISNUM(${t})`);
-      return `porf_jv_val(${t})`;
+      tests.push(`JUD(${t})`);
+      return `JUD(${t})`;
     });
-    this.line(`if (LIKELY(${tests.join(' && ')})) {`);
+    this.line(`if (LIKELY(${tests.length === 2 ? `porf_are_num(${tests.join(', ')})` : `porf_is_num(${tests[0]})`})) {`);
     this.assign(to, TESTS.has(to.x) ? { av: BOOLEAN, rep: 'b', code: `(${l} ${to.x} ${r})` } : { av: NUMBER, rep: 'f64', code: this.arithmetic(to.x, l, r) });
     this.line(`goto ${end};`);
     this.line('}');

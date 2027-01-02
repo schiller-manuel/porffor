@@ -30,6 +30,7 @@ import eaten from './eaten.js';
 import matches from './matches.js';
 import bounds from './bounds.js';
 import spots from './spots.js';
+import pairs from './pairs.js';
 import callees from './callees.js';
 import changes from './changes.js';
 import carry from './carry.js';
@@ -699,7 +700,7 @@ export class Body {
     this.fast = slow !== null;
     // all are set here so objects have one shape
     this.f = this.first = this.used = this.at = this.out = this.liveIn = this.catches = this.tracked = this.folded = this.loops = this.depths = this.views = this.fresh = this.extended = this.growing = this.heldIn = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
-    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.spots = this.unsure = this.passed = this.small = this.tests = this.places = this.laters = this.part = this.handlers = this.tested = this.entering = undefined;
+    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.spots = this.pairs = this.keyed = this.unsure = this.passed = this.small = this.tests = this.places = this.laters = this.part = this.handlers = this.tested = this.entering = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
     this.carries = new Map(); // see carry.js
@@ -1046,6 +1047,13 @@ export class Body {
     return `goto Lx${n};`;
   }
 
+  // whether it only goes on here when it is a number
+  asksNumber(i) {
+    if (!this.fast || !this.v.checks.has(i) || this.early.has(i) || !this.used.has(i) || this.homes?.has(i) || this.rep(i) === 'x') return false;
+    const av = this.av(i);
+    return !(av.f & ~(NUM | NZ)) && !av.o.length;
+  }
+
   assign(i, raw) {
     if (this.homes?.has(i)) { if (raw.effect) this.line(raw.code + ';'); return; }
     const checks = this.fast && this.v.checks.has(i) && !this.early.has(i);
@@ -1060,8 +1068,8 @@ export class Body {
       const none = av.f & U && av.f & NUM, after = (this.after(i) || !!raw.done) && !this.again(i);
       const char = raw.rep === 'box' && this.char(i), n = char && this.temp('int', this.charOf(raw.code));
       // what isn't packed yet is tested without
-      const own = raw.rep === 'box' && !char ? bare(raw.code) : null, pair = own && (/^\w+$/.test(own) ? own : this.temp('jsval', own)), pack = av => `${packer(av)}(${pair})`;
-      const t = char ? this.textOf(i, n) : pair ? pack(raw.av) : this.temp(CTYPE[raw.rep], raw.code);
+      const { real } = raw, own = raw.rep === 'box' && !char ? bare(raw.code) : null, pair = own && (/^\w+$/.test(own) ? own : this.temp('jsval', own)), pack = av => `${packer(av)}(${pair})`;
+      const t = char ? this.textOf(i, n) : real ? raw.code : pair ? pack(raw.av) : this.temp(CTYPE[raw.rep], raw.code);
       const to = this.slow.rep(i), toAv = this.slow.av(i);
       const out = after ? this.exit(i, { av: toAv, rep: to, code: 'r' + i.id }) : this.exit(i);
       if (after && to !== 'x') (this.results ??= new Map()).set(i, to);
@@ -1084,7 +1092,7 @@ export class Body {
         };
         if (raw.rep === 'ti') this.line(`if (UNLIKELY(!${/^(M\((?!\w+, LOCAL)|\(\(struct)/.test(raw.code) ? 'ISIM' : 'ISI'}(${t})${below(`(int)${t}`)})) ${leave}`);
           else if (raw.rep === 'f64' || raw.rep === 'box') {
-            const d = raw.rep === 'box' ? this.temp('double', `UD(${t})`) : t, n = whole(d);
+            const d = real ?? (raw.rep === 'box' ? this.temp('double', `UD(${t})`) : t), n = whole(d);
             set(rep === 'f64' ? d : this.em.conv(n, rep, av));
             return;
           }
@@ -1101,6 +1109,11 @@ export class Body {
       }
       if (!(av.f & ~(none ? NUM | NZ | U : NUM | NZ)) && (pair || raw.av.f & ~(NUM | NZ | U) || raw.av.o.length)) {
         if (raw.rep !== 'box') { this.line(leave); return; }
+        if (real) {
+          this.line(`if (UNLIKELY(!porf_is_num(${real}))) ${leave}`);
+          set(this.em.conv({ av: NUMBER, rep: 'f64', code: real }, rep, av));
+          return;
+        }
         this.line(`if (UNLIKELY(!ISNUM(${t})${none ? ` && ${t} != JV_UNDEFINED_BITS` : ''})) ${leave}`);
         set(this.em.conv({ av: none ? av : NUMBER, rep: 'f64', code: `${none ? 'UDU' : 'UD'}(${t})` }, rep, av));
         return;
@@ -1740,7 +1753,14 @@ export class Body {
     this.named();
     // out of line, there are many of these
     const isNull = !(f & U) ? 1 : !(f & N) ? 0 : v.rep === 'ref' ? `${v.code} == 0` : this.wideCode(v.code) ? `porf_jv_type(${this.wideCode(v.code)})` : `${v.code} == NULL_B`;
-    this.line(`if (UNLIKELY(${test})) throw_nil(${isNull}, ${this.propertyOf(i)}, ${+/^set/.test(i.op)});`);
+    this.line(`if (UNLIKELY(${test})) {`);
+    const from = this.count, thrown = `throw_nil(${isNull}, ${this.propertyOf(i)}, ${+/^set/.test(i.op)});`;
+    if (from === this.count) {
+      this.lines.pop();
+      return this.line(`if (UNLIKELY(${test})) ${thrown}`);
+    }
+    this.line(thrown);
+    this.line('}');
   }
   // how errors call the property that i reads or writes
   propertyOf(i) {
@@ -2856,6 +2876,7 @@ export class Body {
     this.at = i;
     if (this.isConst(i) && !this.effect(i)) return;
     if (this.av(i) instanceof AV && i.a.length && i.op !== 'phi' && i.a.some(x => this.av(x) instanceof AV && isBot(this.av(x)))) { if (this.effect(i)) this.line('__builtin_unreachable();'); return; }
+    this.startKey(i);
     switch (i.op) {
       case 'phi': case 'env': return;
       case 'cast': case 'rawbin': case 'rawlen': case 'setrawlen': case 'rawelem': case 'anyelem': case 'setrawelem': case 'rawdyn': return this.rawOp(i);
@@ -3302,6 +3323,7 @@ export class Body {
     this.findEntering();
     if (this.c.fn.program || isWrapper(this.c)) { this.range = [ 0, Infinity ]; this.findCuts(); }
     this.findSpots();
+    this.findPairs();
     if (this.tries && !this.c.fn.generator && !this.c.fn.async && !this.cuts?.size) { this.part = { within: undefined, behind: undefined }; this.handlers = this.handling(); }
     for (const b of this.c.ssa.blocks) if (this.v.reach[b.id]) {
       const region = this.views.get(b);
@@ -3544,6 +3566,7 @@ eaten(Body.prototype, Emitter.prototype);
 matches(Body.prototype);
 bounds(Body.prototype);
 spots(Body.prototype);
+pairs(Body.prototype);
 callees(Body.prototype);
 changes(Body.prototype);
 carry(Body.prototype);

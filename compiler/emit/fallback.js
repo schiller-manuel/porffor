@@ -141,14 +141,15 @@ export default (Body, Emitter) => {
     const side = v => {
       if (!(v.av.f & ~(NUM | NZ)) && !v.av.o.length) return { test: null, num: this.f64(v), jv: () => this.em.conv(v, 'jv') };
       const t = this.temp('jsval', this.em.conv(v, 'jv'));
-      return { test: `JISNUM(${t})`, num: `porf_jv_val(${t})`, jv: () => t };
+      return { test: `JUD(${t})`, num: `JUD(${t})`, jv: () => t };
     };
     const x = side(a), y = side(b);
     const slow = this.em.helper(`#order${op}`, [ { name: '#a', type: C.jsval }, { name: '#b', type: C.jsval } ], C.i32, h => {
       const r = h.gen({ type: 'BinaryExpression', operator: op, left: h.operand({ av: ANY, rep: 'jv', code: 'ta' }), right: h.operand({ av: ANY, rep: 'jv', code: 'tb' }) }, BOOLEAN);
       h.line(`return ${this.em.conv(r, 'b')};`);
     });
-    return `(${[ x.test, y.test ].filter(Boolean).join(' && ')} ? ${x.num} ${op} ${y.num} : ${slow}(${x.jv()}, ${y.jv()}))`;
+    const tests = [ x.test, y.test ].filter(Boolean);
+    return `(${tests.length === 2 ? 'porf_are_num' : 'porf_is_num'}(${tests.join(', ')}) ? ${x.num} ${op} ${y.num} : ${slow}(${x.jv()}, ${y.jv()}))`;
   };
   B.genericBinary = function (i, a, b) { this.genericBinaryOp(i, i.x, a, b); return null; };
   B.genericStep = function (i, a, b) {
@@ -187,8 +188,9 @@ export default (Body, Emitter) => {
     }, o => this.give(i, member(this.operand(o), key)));
     this.near = this.often(i);
     this.sight = this.sights?.get(i) ?? null;
+    this.real = this.asksNumber(i);
     this.give(i, member(this.operand(o), key));
-    this.near = false;
+    this.near = this.real = false;
     this.sight = null;
   };
   // instead of a shape, for objects that are one
@@ -398,7 +400,7 @@ export default (Body, Emitter) => {
   };
   // see porf_key_own: 1 when an object nobody knows has k itself, -1 when only the built-in can say it
   B.askOwn = function (o, k, when = null, sure = null) {
-    const own = `porf_key_own(${this.em.conv(o, 'box')}, ${this.em.conv(k, 'box')})`, known = sure ? `(${sure}) ? 1 : ${own}` : own;
+    const own = `porf_key_own${this.paired('in')}(${this.em.conv(o, 'box')}, ${this.em.conv(this.keyOnce(k), 'box')})`, known = sure ? `(${sure}) ? 1 : ${own}` : own;
     return this.temp('i32', when ? `${when} ? ${sure ? `(${known})` : known} : -1` : known);
   };
   B.finishCall = function (i, node, done, av = this.full(i)) {
