@@ -8,6 +8,7 @@ import * as V from './value.js';
 import { effects, iterator, pairs, converts, arr, CUSTOM, refuses } from './effects.js';
 import { gives, resultOf, isHost } from './returns.js';
 import { proxied } from './proxies.js';
+import { copies } from './inline.js';
 import { ANOTHER, MUTATING } from '../library/names.js';
 import { AV, ARGS, BOT, U, N, S, I, D, NAN, NZ, O, BIG, SYM, NUM, ANY, OBJECT, UNDEF, NULL, STRING, NUMBER, BOOLEAN, BIGINT, LENGTH, TIME, join, objOf, constAV, constOf, int } from './value.js';
 
@@ -346,8 +347,11 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
   };
   const all = [
     [ type, (a, c, i, t, args, isNew) => {
-      if (!isNew || args.length && args[0].f !== U || args[0]?.o.length) bail('from something');
-      return objOf(a.collection(i.x.node, type));
+      const from = args[0] ?? UNDEF, copy = isNew && copies(a, type, from);
+      if (!isNew || !copy && (from.f !== U || from.o.length)) bail('from something');
+      const made = a.collection(i.x.node, type);
+      for (const x of copy ? from.o : []) { a.asking(x); a.write(made.held, a.read(x.held)); a.write(made.kept, a.read(x.kept)); }
+      return objOf(made);
     } ],
     [ type + '.prototype.has', (a, c, i, t) => { held(t); return BOOLEAN; } ],
     [ type + '.prototype.delete', (a, c, i, t) => { held(t); return BOOLEAN; } ],

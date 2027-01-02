@@ -4,7 +4,7 @@
 // slots: a byte each, 0 = free, else the upper bits of the hash. then the key index of each, then the hash of each entry
 // those in use of a group of eight come first. an entry goes to the next group only when its own is full
 // deleted dense entries: all bits set, their slot is free again unless its group was full
-// the last entry of a replaced keys array is the new array, for live iterators. bit 32 of it: the entry before was live
+// a replaced keys array is for live iterators: its deleted entries, and the new array as its capacity
 
 // an index into replaced keys as one into the current ones
 export const __Porffor_hashtableForward = (container: any, keys: any[], index: i32): i32 => {
@@ -46,8 +46,24 @@ export const __Porffor_hashtableClear = (container: any): void => {
   Porffor.c`porf_table_clear(${table});`;
 };
 
-export const __Porffor_hashtableNew = (type: i32): i32 => {
+// from: what it is made from, for its room
+export const __Porffor_hashtableNew = (type: i32, from: any = undefined): i32 => {
   let table: i32 = 0;
-  Porffor.c`${table} = porf_table_new(${type});`;
+  Porffor.c`${table} = porf_table_new_from(${type}, porf_pack(${from}));`;
   return table;
+};
+
+// all entries of another one of the same type
+export const __Porffor_hashtableCopy = (container: any, from: any): void => {
+  const table: i32 = Porffor.IR.ptr(container);
+  const other: i32 = Porffor.IR.ptr(from);
+  Porffor.c`porf_table_copy(${table}, ${other});`;
+};
+
+// adds what an array holds from an index on, gives where it stopped: the end or an element that isn't simply there
+export const __Porffor_hashtableFill = (container: any, from: any[], index: i32): i32 => {
+  const table: i32 = Porffor.IR.ptr(container);
+  const array: i32 = Porffor.IR.ptr(from);
+  Porffor.c`${index} = porf_table_fill(${table}, ${array}, ${index});`;
+  return index;
 };

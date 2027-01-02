@@ -1588,7 +1588,7 @@ ${st}jsval porf_call_dynamic_arr(jsval fn, jsval thisv, jsval newtv, jsval arr) 
     // units read the arena base as a constant: nothing using it shares a function with its init
     refer(cur, entry);
     emit(`PORF_NOINLINE static void porf_start(void) {\n  porf_data_init();\n  ${fnSym(entry)}();\n}\n` +
-      `int main(int argc, char** argv) {\n  porf_init(argc, argv);\n  ${gcEnabled ? 'volatile int porf_stack_anchor = 0;\n  porf_c_stack_top = (void*)&porf_stack_anchor;\n  ' : ''}porf_stack_find();\n  porf_start();\n  return 0;\n}\n`);
+      `int main(int argc, char** argv) {\n  porf_init(argc, argv);\n  ${gcEnabled ? 'volatile int porf_stack_anchor = 0;\n  porf_c_stack_top = (void*)&porf_stack_anchor;\n  porf_scrub(65536); // the loader was here\n  ' : ''}porf_stack_find();\n  porf_start();\n  return 0;\n}\n`);
   }
 
   if (!split) return text.join('');
@@ -1809,6 +1809,7 @@ ${sti}void porf_gc_barrier_slot(u32 owner, u32 block, u32 slot) { (void)owner; (
 ${sti}void porf_gc_entries_moved(u32 from, u32 to) { (void)from; (void)to; }
 ${sti}void porf_gc_values_moved(u32 owner, u32 from) { (void)owner; (void)from; }
 ${sti}void porf_gc_free_large(u32 body) { (void)body; }
+${sti}void porf_gc_free_last(u32 body, u32 bytes) { (void)body; (void)bytes; }
 ${sti}int porf_gc_type_can_reference(i32 type) { (void)type; return 0; }
 ${st}i64 porf_gc_idle_due(void) { return -1; }
 ${st}void porf_gc_usage(f64* used, f64* total) { *used = *total = porf_heap_cur - porf_heap_base; }
@@ -1836,7 +1837,7 @@ static u32 porf_gc_count = 0;
 `;
 };
 
-const PORF_GC_ALLOC = (shifts, frames, promises, parses) => {
+const PORF_GC_ALLOC = (shifts, frames, promises, parses, tables) => {
   const st = 'static ';
   const sti = 'static inline ';
 
@@ -1878,6 +1879,10 @@ const PORF_GC_ALLOC = (shifts, frames, promises, parses) => {
   }
 
   return `static u32 porf_heap_top = 0;
+// where it starts: behind the numbers programs count with, and before what texts and doubles look like by halves.
+// what looks like an address on the stack counts as one, and a stray one keeps all that was ever linked behind it
+#define PORF_HEAP_LOW 0x21000000u
+static u32 porf_heap_low = 0;
 static u64 porf_heap_committed = 0;
 
 #define PORF_GC_SPAGE 8192u
@@ -1969,7 +1974,7 @@ struct porf_gc_list {
 };
 // dead registries can still have callbacks to run
 static struct porf_gc_list porf_gc_touched = {0}, porf_gc_weakmaps = {0}, porf_gc_weakrefs = {0}, porf_gc_registries = {0}, porf_gc_dead_registries = {0};
-static void porf_gc_push(struct porf_gc_list* list, u32 item) {
+${tables ? 'static struct porf_gc_list porf_gc_replaced = {0};\n' : ''}static void porf_gc_push(struct porf_gc_list* list, u32 item) {
   if (list->len == list->cap) {
     list->cap = list->cap == 0 ? 64 : list->cap * 2;
     list->items = realloc(list->items, (size_t)list->cap * sizeof(u32));
@@ -2038,7 +2043,7 @@ static void porf_commit(u64 end) {
 }
 
 // the heap skips offsets that look like halves of addresses or doubles, false conservative roots
-static u32 porf_gc_alias[4][2];
+static u32 porf_gc_alias[6][2];
 static u64 porf_gc_skipped = 0;
 static __attribute__((minsize)) void porf_gc_alias_init(void) {
 #if defined(__APPLE__) && !defined(__TINYC__)
@@ -2059,10 +2064,12 @@ static __attribute__((minsize)) void porf_gc_alias_init(void) {
 #else
   const u64 lo = 0, hi = 0;
 #endif
-  // libraries are next to each other
-  const u64 sp = (u64)(uintptr_t)__builtin_frame_address(0), lib = (u64)(uintptr_t)&mmap;
-  const u64 at[4][2] = { { lo, hi }, { sp - 8388608u, sp + 65536u }, { lib - 4194304u, lib + 8388608u }, { 0x3FE00000u, 0x41F00000u } };
-  for (u32 i = 0; i < 4u; i++) {
+  // libraries are next to each other, so is their data, and so are the small blocks of malloc
+  void* const block = malloc(32);
+  const u64 sp = (u64)(uintptr_t)__builtin_frame_address(0), lib = (u64)(uintptr_t)&mmap, data = (u64)(uintptr_t)stdout, small = (u64)(uintptr_t)block;
+  free(block);
+  const u64 at[6][2] = { { lo, hi }, { sp - 8388608u, sp + 65536u }, { lib - 4194304u, lib + 8388608u }, { data - 4194304u, data + 29360128u }, { small - 1048576u, small + 4194304u }, { 0x3FE00000u, 0x41F00000u } };
+  for (u32 i = 0; i < 6u; i++) {
     if (at[i][1] <= at[i][0] || (at[i][0] >> 32) != ((at[i][1] - 1u) >> 32)) continue;
     porf_gc_alias[i][0] = (u32)at[i][0] & ~PORF_GC_SPAGE_MASK;
     porf_gc_alias[i][1] = ((u32)(at[i][1] - 1u) | PORF_GC_SPAGE_MASK) + 1u;
@@ -2070,10 +2077,15 @@ static __attribute__((minsize)) void porf_gc_alias_init(void) {
 }
 
 ${ARENA_MAP}static __attribute__((noinline, minsize)) void porf_arena_init(void) {
-  porf_heap_top = porf_heap_base;
+  porf_heap_low = porf_heap_base;
   porf_gc_alias_init();
   porf_heap_committed = PORF_CAN_DECOMMIT ? 0ull : (u64)PORF_ARENA_RESERVE;
   porf_commit(porf_heap_base + 65536u);
+  if (PORF_CAN_DECOMMIT && porf_heap_committed < PORF_HEAP_LOW) {
+    porf_heap_committed = porf_heap_low = PORF_HEAP_LOW;
+    porf_commit(porf_heap_low + 65536u);
+  }
+  porf_heap_top = porf_heap_low;
 
   const size_t kinds_bytes = (size_t)(PORF_ARENA_RESERVE >> 4);
   const size_t bits_bytes = (size_t)(PORF_ARENA_RESERVE >> 4 >> 3);
@@ -2187,7 +2199,7 @@ static u64 porf_gc_used_history[8];
 static i64 porf_gc_used_history_slot[8];
 static i64 porf_gc_now_ms(void);
 static u64 porf_gc_used_bytes(void) {
-  return (u64)(porf_heap_top - porf_heap_base) - (u64)porf_gc_free_page_count * PORF_GC_SPAGE - porf_gc_skipped;
+  return (u64)(porf_heap_top - porf_heap_low) - (u64)porf_gc_free_page_count * PORF_GC_SPAGE - porf_gc_skipped;
 }
 static void porf_gc_record_used(void) {
   const i64 slot = porf_gc_now_ms() / 125;
@@ -2203,9 +2215,14 @@ static u64 porf_gc_soon_used(void) {
   return most > used ? most - used : 0ull;
 }
 static i64 porf_gc_survival;
+// bytes of pages that can still be claimed
+static u64 porf_gc_headroom(void) {
+  return (PORF_HEAP_LIMIT > (u64)porf_heap_top ? PORF_HEAP_LIMIT - (u64)porf_heap_top : 0ull) + (porf_heap_low - porf_heap_base) +
+    (u64)porf_gc_free_page_count * PORF_GC_SPAGE;
+}
 // past 1GB a full gc is due once a quarter of the headroom is claimed
 static inline i64 porf_gc_near_limit_claim(void) {
-  const u64 headroom = PORF_HEAP_LIMIT > (u64)porf_heap_top ? PORF_HEAP_LIMIT - (u64)porf_heap_top : 0ull;
+  const u64 headroom = porf_gc_headroom();
   return (headroom >> 2) > 67108864ull ? (i64)(headroom >> 2) : 67108864ll;
 }
 // the last full gc found most of what was promoted alive
@@ -2229,6 +2246,9 @@ static __attribute__((noinline)) void porf_gc_note(void) {
   __asm__ volatile("stp x19, x20, [%0]\\n\\tstp x21, x22, [%0, #16]\\n\\tstp x23, x24, [%0, #32]\\n\\tstp x25, x26, [%0, #48]\\n\\tstp x27, x28, [%0, #64]\\n\\tstr x29, [%0, #80]\\n\\t"
     "stp d8, d9, [%0, #96]\\n\\tstp d10, d11, [%0, #112]\\n\\tstp d12, d13, [%0, #128]\\n\\tstp d14, d15, [%0, #144]" : : "r"(to) : "memory");
   porf_gc_stack_from = (const u64*)__builtin_frame_address(0);
+#elif defined(__TINYC__)
+  // keeps no values in registers over calls
+  porf_gc_stack_from = (const u64*)__builtin_frame_address(1);
 #endif
 }
 static __attribute__((noinline)) void porf_gc_enter(void (*run)(i64), i64 with) {
@@ -2236,6 +2256,7 @@ static __attribute__((noinline)) void porf_gc_enter(void (*run)(i64), i64 with) 
   const int noted = porf_gc_stack_from != NULL;
   if (!noted) porf_gc_note();
   run(with);
+  porf_scrub(16384); // and what calls before this one left there, frames to come have gaps it would show in
   if (!noted) porf_gc_stack_from = NULL;
 }
 static int porf_gc_full_due(i64 additional_claimed) {
@@ -2250,7 +2271,7 @@ static int porf_gc_full_due(i64 additional_claimed) {
   // not all that was claimed, minor gcs free most of it again
   const i64 grown = (i64)(porf_gc_used_bytes() - porf_gc_used_then) + additional_claimed;
   return grown > (i64)live_limit || porf_gc_promoted_since_full > (i64)promoted_limit ||
-    (porf_heap_top > 1073741824u && grown > porf_gc_near_limit_claim());
+    (porf_heap_top - porf_heap_low > 1073741824u && grown > porf_gc_near_limit_claim());
 }
 
 static u32 porf_gc_run_cursor = 0;
@@ -2284,7 +2305,7 @@ static u32 porf_gc_pool_run(u32 npg) {
     return porf_gc_run_cache[npg][--porf_gc_run_cache_len[npg]];
   if (porf_gc_free_page_count < npg || npg >= porf_gc_no_run) return 0;
   u32 lo = 0;
-  const u32 base = porf_heap_base >> PORF_GC_SPAGE_SHIFT;
+  const u32 base = porf_heap_low >> PORF_GC_SPAGE_SHIFT;
   const u32 top = porf_heap_top >> PORF_GC_SPAGE_SHIFT;
   u32 resume = porf_gc_run_cursor;
   if (resume < base || resume >= top) resume = base;
@@ -2314,6 +2335,14 @@ static u32 porf_gc_pool_run(u32 npg) {
   return lo;
 }
 
+// what is below, once there is no more room above
+static int porf_gc_open_low(void) {
+  if (!PORF_CAN_DECOMMIT || porf_heap_low == porf_heap_base || mprotect(MEM, porf_heap_low, PROT_READ | PROT_WRITE) != 0) return 0;
+  for (u32 pg = porf_heap_base >> PORF_GC_SPAGE_SHIFT; pg < porf_heap_low >> PORF_GC_SPAGE_SHIFT; pg++) porf_gc_free_page_release(pg);
+  porf_heap_low = porf_heap_base;
+  return 1;
+}
+
 static u32 porf_gc_claim_pages(u32 npg) {
   u32 lo = porf_gc_pool_run(npg);
   if (lo == 0 && npg > 1u) {
@@ -2326,13 +2355,14 @@ static u32 porf_gc_claim_pages(u32 npg) {
       lo = porf_gc_pool_run(npg);
     }
     if (lo == 0) {
-      if ((u64)porf_heap_top + (u64)npg * PORF_GC_SPAGE > PORF_HEAP_LIMIT) {
+      if ((u64)porf_heap_top + (u64)npg * PORF_GC_SPAGE > PORF_HEAP_LIMIT && porf_gc_open_low()) lo = porf_gc_pool_run(npg);
+      if (lo == 0 && (u64)porf_heap_top + (u64)npg * PORF_GC_SPAGE > PORF_HEAP_LIMIT) {
         porf_gc_collect(0);
         lo = porf_gc_pool_run(npg);
         if (lo == 0 && (u64)porf_heap_top + (u64)npg * PORF_GC_SPAGE > PORF_HEAP_LIMIT) return 0;
       }
       if (lo == 0) {
-        for (u32 i = 0; i < 4u; i++) {
+        for (u32 i = 0; i < 6u; i++) {
           if (porf_heap_top >= porf_gc_alias[i][1] || (u64)porf_heap_top + (u64)npg * PORF_GC_SPAGE <= porf_gc_alias[i][0]) continue;
           porf_gc_skipped += porf_gc_alias[i][1] - porf_heap_top;
           porf_heap_top = porf_gc_alias[i][1];
@@ -2482,8 +2512,8 @@ static int porf_gc_refill_window(i32 ci) {
 ${st}u32 porf_alloc_slow(u32 bytes, u32 typeId);
 ${sti}u32 porf_alloc_window(u32 ci, u32 size, u32 typeId) {
   struct porf_gc_window* w = &porf_gc_active[ci];
-  const u32 cur = w->cur;
-  if (cur < w->end) {
+  if (w->cur < w->end) {
+    const u32 cur = w->cur;
     w->cur = cur + size;
     porf_gc_kinds[cur >> 4] = porf_gc_kind_for_type(typeId);
     if (typeId == 0u) porf_zero(MEM + cur, size);
@@ -2581,6 +2611,14 @@ ${st}void porf_gc_free_large(u32 body) {
   const i64 counted = (i64)npg * (i64)PORF_GC_SPAGE;
   porf_gc_span_bytes -= counted < porf_gc_span_bytes ? counted : porf_gc_span_bytes;
   porf_gc_release_run(pg, npg);
+}
+// shorter ones only when nothing of their size was allocated since, others stay as what holds nothing
+${sti}void porf_gc_free_last(u32 body, u32 bytes) {
+  if (bytes > PORF_GC_MAX_SMALL) { porf_gc_free_large(body); return; }
+  const u32 ci = porf_gc_cls_lut[(bytes + 7u) >> 3];
+  struct porf_gc_window* const w = &porf_gc_active[ci];
+  if (body >= w->lo && body + porf_gc_cls_size[ci] == w->cur) w->cur = body;
+    else porf_gc_kinds[body >> 4] = PORF_GC_KIND_LEAF;
 }
 ${st}void porf_gc_barrier_reclassify(u32 p, i32 type) {
   const u32 pg = p >> PORF_GC_SPAGE_SHIFT;
@@ -2910,7 +2948,13 @@ static void porf_gc_mark_array_like(i32 body) {
   const u32 capacity = *(u32*)(MEM + body + 8);
   // those of static arrays are in the store, see __Porffor_object_underlying
   const u32 own = *(u32*)(MEM + body + 12);
-  if (own >= porf_heap_base && porf_gc_is_block_start((i32)own)) porf_gc_mark_js((f64)own, ${TYPES.object});
+${tables ? `  // what follows it is not for its sake
+  if (own == 1u) {
+    if (entries != body + 16) porf_gc_mark_body(entries);
+    porf_gc_push(&porf_gc_replaced, (u32)body);
+    return;
+  }
+` : ''}  if (own >= porf_heap_base && porf_gc_is_block_start((i32)own)) porf_gc_mark_js((f64)own, ${TYPES.object});
   if (len > capacity) len = capacity;
   if (entries == body + 16) {
     if (porf_gc_is_block_start(body)) {
@@ -3714,7 +3758,35 @@ static void porf_gc_process_weakmaps(void) {
   porf_gc_compact_underlying_stores();
 }
 
-static void porf_gc_cons_candidate(u32 c);
+${tables ? `// replaced keys (see porf_table_replaced) lead to the next that are alive, without the entries deleted until then.
+// else a stray reference to old ones would keep all since, of a map that is used as a queue without end
+static void porf_gc_follow_replaced(void) {
+  for (i32 r = 0; r < porf_gc_replaced.len; r++) {
+    const u32 keys = porf_gc_replaced.items[r];
+    jsbits* const list = (jsbits*)(MEM + *(u32*)(MEM + keys + 4));
+    u32 next = *(u32*)(MEM + keys + 8);
+    while (next != 0 && !porf_gc_is_marked_js((f64)next, ${TYPES.array})) {
+      // the map is gone
+      if (*(u32*)(MEM + next + 12) != 1u) { next = 0; break; }
+      const jsbits* const then = (const jsbits*)(MEM + *(u32*)(MEM + next + 4));
+      const u32 len = *(u32*)(MEM + keys), left = *(u32*)(MEM + next);
+      u32 end = 0;
+      for (u32 i = 0, k = 0; i < len; i++) {
+        if (list[i] == ~0ull) continue;
+        if (k < left && then[k] != ~0ull) end = i + 1;
+          else list[i] = ~0ull;
+        k++;
+      }
+      *(u32*)(MEM + keys) = end;
+      next = *(u32*)(MEM + next + 8);
+    }
+    *(u32*)(MEM + keys + 8) = next;
+    // the next ones can be young still
+    if (porf_gc_minor_mode && !porf_gc_promote) porf_gc_cards[keys >> 9] = 1;
+  }
+}
+
+` : ''}static void porf_gc_cons_candidate(u32 c);
 static void porf_gc_cons_f64(f64 d) {
   if (d > 0.0 && d < 4294967296.0) {
     const i64 iv = (i64)d;
@@ -3732,7 +3804,7 @@ static void porf_gc_cons_mark_block(i32 body) {
   for (u32 off = 0; off + 8u <= size; off += 8u) porf_gc_cons_f64(*(f64*)(MEM + body + off));
 }
 static void porf_gc_cons_candidate(u32 c) {
-  if (c < porf_heap_base || c >= porf_heap_top) return;
+  if (c < porf_heap_low || c >= porf_heap_top) return;
   const u32 pg = c >> PORF_GC_SPAGE_SHIFT;
   const u8 k = porf_gc_page_kind[pg];
   u32 base;
@@ -3747,10 +3819,26 @@ static void porf_gc_cons_candidate(u32 c) {
   } else return;
   porf_gc_cons_mark_block((i32)base);
 }
+// a random number functions of the libraries leave on the stack
+#ifdef __APPLE__
+extern long __stack_chk_guard[8];
+#endif
+static u64 porf_gc_canary(void) {
+#ifdef __APPLE__
+  return (u64)__stack_chk_guard[0];
+#elif defined(__linux__) && defined(__x86_64__) && !defined(__TINYC__)
+  u64 x;
+  __asm__("movq %%fs:40, %0" : "=r"(x));
+  return x;
+#else
+  return 0;
+#endif
+}
 static void porf_gc_cons_scan_range(const u64* lo, const u64* hi) {
+  const u64 canary = porf_gc_canary();
   for (const u64* w = lo; w < hi; w++) {
     const u64 v = *w;
-    if (v == 0) continue;
+    if (v == 0 || v == canary) continue;
     porf_gc_cons_candidate((u32)v);
     porf_gc_cons_candidate((u32)(v >> 32));
     // absolute pointers, for MEM off a 4GB boundary
@@ -3836,7 +3924,7 @@ static void porf_gc_scan_card(u32 card) {
 }
 
 static void porf_gc_scan_cards(void) {
-  const u32 c_lo = porf_heap_base >> 9;
+  const u32 c_lo = porf_heap_low >> 9;
   const u32 c_hi = porf_heap_top >> 9;
   for (u32 cw = c_lo & ~7u; cw < c_hi; cw += 8u) {
     u64 w8;
@@ -3935,7 +4023,7 @@ static void porf_gc_discard_range(u32 start, u32 end) {
 }
 
 static void porf_gc_retreat_heap_top(void) {
-  while (porf_heap_top > porf_heap_base) {
+  while (porf_heap_top > porf_heap_low) {
     const u32 pg = (porf_heap_top >> PORF_GC_SPAGE_SHIFT) - 1u;
     if ((porf_gc_free_pages[pg >> 6] & (1ull << (pg & 63u))) == 0u) break;
     porf_gc_free_pages[pg >> 6] &= ~(1ull << (pg & 63u));
@@ -3947,7 +4035,7 @@ static void porf_gc_retreat_heap_top(void) {
 static void porf_gc_discard_free_runs(u32 min_run) {
   const u32 top = porf_heap_top >> PORF_GC_SPAGE_SHIFT;
   u32 run_start = 0, run_len = 0;
-  for (u32 pg = porf_heap_base >> PORF_GC_SPAGE_SHIFT; pg < top; pg++) {
+  for (u32 pg = porf_heap_low >> PORF_GC_SPAGE_SHIFT; pg < top; pg++) {
     if ((porf_gc_free_pages[pg >> 6] & (1ull << (pg & 63u))) != 0u) {
       if (run_len == 0) run_start = pg;
       run_len++;
@@ -3964,7 +4052,7 @@ static void porf_gc_maybe_trim_memory(void) {
   const u64 keep_slack = 16u * 1024u * 1024u + porf_gc_soon_used();
 
   u64 wanted64 = ((u64)porf_heap_top + keep_slack + trim_granule - 1ull) & ~((u64)trim_granule - 1ull);
-  const u64 min_committed = ((u64)porf_heap_base + 65536ull + trim_granule - 1ull) & ~((u64)trim_granule - 1ull);
+  const u64 min_committed = ((u64)porf_heap_low + 65536ull + trim_granule - 1ull) & ~((u64)trim_granule - 1ull);
   if (wanted64 < min_committed) wanted64 = min_committed;
   if (wanted64 >= porf_heap_committed) return;
 
@@ -4021,8 +4109,7 @@ static i64 porf_gc_budget(void) {
     if (grown > 134217728ll) grown = 134217728ll;
     if (grown > budget) budget = grown;
   }
-  const u64 headroom = PORF_HEAP_LIMIT > (u64)porf_heap_top ? PORF_HEAP_LIMIT - (u64)porf_heap_top : 0ull;
-  const i64 max_budget = (i64)(headroom >> 2);
+  const i64 max_budget = (i64)(porf_gc_headroom() >> 2);
   if (max_budget < budget) budget = max_budget > 1048576ll ? max_budget : 1048576ll;
   return budget;
 }
@@ -4089,7 +4176,7 @@ ${st}void porf_gc_usage(f64* used, f64* total) {
   for (i32 ci = 0; ci < PORF_GC_NCLASSES; ci++) porf_gc_publish_window(ci);
   *used = *total = 0;
   const u32 top = porf_heap_top >> PORF_GC_SPAGE_SHIFT;
-  for (u32 pg = porf_heap_base >> PORF_GC_SPAGE_SHIFT; pg < top; pg++) {
+  for (u32 pg = porf_heap_low >> PORF_GC_SPAGE_SHIFT; pg < top; pg++) {
     if (porf_gc_page_kind[pg] == 0) continue;
     *total += PORF_GC_SPAGE;
     if (porf_gc_page_kind[pg] != PORF_GC_PK_SMALL) {
@@ -4147,11 +4234,11 @@ static void porf_gc_collect_now(i64 minor) {
   porf_gc_minor_mode = minor;
   porf_gc_record_used();
   // edges that wait are too late for porf_gc_scan_young_seen, which only matters when young ones stay young
-  porf_gc_prefetching = porf_gc_promote && porf_heap_top - porf_heap_base - porf_gc_skipped > 33554432u;
+  porf_gc_prefetching = porf_gc_promote && porf_heap_top - porf_heap_low - porf_gc_skipped > 33554432u;
   const i64 before = (i64)porf_gc_last_live_bytes, gained = porf_gc_promoted_since_full;
   if (!minor) {
     porf_gc_promoted_since_full = 0;
-    porf_gc_clear_marks(porf_heap_base, porf_heap_top);
+    porf_gc_clear_marks(porf_heap_low, porf_heap_top);
   }
   porf_gc_static_marks_len = 0;
   if (porf_gc_static_marks != NULL) memset(porf_gc_static_marks, 0, (size_t)porf_gc_static_marks_cap * sizeof(*porf_gc_static_marks));
@@ -4159,7 +4246,7 @@ static void porf_gc_collect_now(i64 minor) {
   porf_gc_weakmaps.len = 0;
   porf_gc_weakrefs.len = 0;
   porf_gc_registries.len = 0;
-  porf_gc_mark_native_roots();
+${tables ? '  porf_gc_replaced.len = 0;\n' : ''}  porf_gc_mark_native_roots();
   porf_gc_mark_weak_kept();
   porf_gc_mark_dead_registries();
   porf_gc_mark_cons_roots();
@@ -4173,7 +4260,7 @@ static void porf_gc_collect_now(i64 minor) {
   porf_gc_drain_mark_queue();
   porf_gc_process_weakmaps();
   porf_gc_drain_mark_queue();
-
+${tables ? '  porf_gc_follow_replaced();\n' : ''}
   u64 promoted = 0, live_bytes = 0;
   if (minor) {
     i32 left = 0;
@@ -4195,7 +4282,7 @@ static void porf_gc_collect_now(i64 minor) {
       porf_gc_pages[porf_gc_touched.items[i]].flags &= (u8)~PORF_GC_PF_TOUCHED;
     porf_gc_touched.len = 0;
     const u32 top = porf_heap_top >> PORF_GC_SPAGE_SHIFT;
-    for (u32 pg = porf_heap_base >> PORF_GC_SPAGE_SHIFT; pg < top; pg++) {
+    for (u32 pg = porf_heap_low >> PORF_GC_SPAGE_SHIFT; pg < top; pg++) {
       const u8 k = porf_gc_page_kind[pg];
       if (k == PORF_GC_PK_SMALL) {
         if ((porf_gc_pages[pg].flags & PORF_GC_PF_TAIL) != 0u) continue;
@@ -4206,7 +4293,7 @@ static void porf_gc_collect_now(i64 minor) {
     porf_gc_last_live_bytes = live_bytes;
     porf_gc_record_live(live_bytes);
     porf_gc_live_bytes = live_bytes;
-    memset(porf_gc_cards + (porf_heap_base >> 9), 0, (size_t)((porf_heap_top - porf_heap_base) >> 9) + 1);
+    memset(porf_gc_cards + (porf_heap_low >> 9), 0, (size_t)((porf_heap_top - porf_heap_low) >> 9) + 1);
     porf_gc_run_cache_drain();
     porf_gc_retreat_heap_top();
     porf_gc_used_then = porf_gc_used_bytes();
@@ -5059,18 +5146,22 @@ static u32 porf_str_builder_last = 0;
 static uintptr_t porf_gc_stack_lo = UINTPTR_MAX;
 
 // @file gc
-${prefs.gc === false ? PORF_BUMP_ALLOC() : PORF_GC_ALLOC(shifts, frames, promises, parses)}
+// zero the stack below, so stale words don't become false roots
+${st}__attribute__((noinline)) void porf_scrub(size_t depth) {
+  u8* pad = __builtin_alloca(depth);
+  memset(pad, 0, depth);
+  __asm__ volatile("" : : "r"(pad) : "memory");
+}
+${prefs.gc === false ? PORF_BUMP_ALLOC() : PORF_GC_ALLOC(shifts, frames, promises, parses, tables)}
 // @file
 
-// zero the stack below before blocking, as deep as a gc has scanned, so stale words don't become false roots
-${st}__attribute__((noinline)) void porf_scrub_stack(void) {
+// before blocking, as deep as a gc has scanned
+${st}void porf_scrub_stack(void) {
   const uintptr_t here = (uintptr_t)__builtin_frame_address(0);
   size_t depth = here > porf_gc_stack_lo ? here - porf_gc_stack_lo + 1024 : 0;
   if (depth < 16384) depth = 16384;
   if (depth > 262144) depth = 262144;
-  u8* pad = __builtin_alloca(depth);
-  memset(pad, 0, depth);
-  __asm__ volatile("" : : "r"(pad) : "memory");
+  porf_scrub(depth);
 }
 
 // event loop waits: an idle collection that comes due meanwhile runs then
@@ -6442,7 +6533,7 @@ static inline u32 porf_hash_mix(u64 x) {
   x *= PORF_HASH;
   return (u32)((x ^ x >> 32) * PORF_HASH >> 32) | 0x80000000u;
 }
-${st}PORF_NOINLINE u32 porf_hash_long(const u8* p, u32 n) {
+${sti}PORF_ALWAYS_INLINE u32 porf_hash_eights(const u8* p, u32 n) {
   u64 h = n;
   for (; n > 8; n -= 8, p += 8) {
     h = (h ^ porf_load8(p)) * PORF_HASH;
@@ -6450,12 +6541,13 @@ ${st}PORF_NOINLINE u32 porf_hash_long(const u8* p, u32 n) {
   }
   return porf_hash_mix(h ^ porf_load8(p + n - 8));
 }
+${st}PORF_NOINLINE u32 porf_hash_long(const u8* p, u32 n) { return porf_hash_eights(p, n); }
 // n bytes behind the length. turned by half a byte, digits in one part can't undo those in the other
-${sti}u32 porf_hash_bytes(const u8* p, u32 n) {
-  if (n > 12) return porf_hash_long(p + 4, n);
+${sti}u32 porf_hash_short(const u8* p, u32 n) {
   const u64 end = porf_load8(p + PORF_TEXT_LAST(n)) << PORF_TEXT_SHIFT(n);
   return porf_hash_mix(porf_load8(p) << PORF_TEXT_SHIFT(n) ^ (end << 28 | end >> 36));
 }
+${sti}u32 porf_hash_bytes(const u8* p, u32 n) { return n > 12 ? porf_hash_long(p + 4, n) : porf_hash_short(p, n); }
 // as the same string with a byte per character when that is enough
 ${st}PORF_NOINLINE u32 porf_hash_wide(u32 text) {
   const u32 n = *(u32*)(MEM + text);
@@ -6477,7 +6569,7 @@ ${sti}i32 porf_short_eq(const u8* p, const u8* q, u32 n) {
 }
 // the same for longer ones
 ${sti}i32 porf_long_eq(const u8* p, const u8* q, u32 n) {
-  if (*(const u32*)p != n) return 0;
+  if (*(const u32*)p != *(const u32*)q) return 0;
   for (u32 i = 4; i < n - 4u; i += 8) if (porf_load8(p + i) != porf_load8(q + i)) return 0;
   return porf_load8(p + n - 4u) == porf_load8(q + n - 4u);
 }
@@ -6490,11 +6582,11 @@ static __attribute__((noinline, cold, pure)) u32 porf_table_forward(u32 table, u
   const u32 now = PORF_TABLE(table)->keys;
   while (keys != now) {
     const jsbits* const list = (const jsbits*)(MEM + PORF_ARR_ENT(keys));
-    const u32 last = (u32)PORF_ARR_LEN(keys) - 1;
-    u32 live = at > last ? (u32)(list[last] >> 32) & 1 : 0;
-    for (u32 i = 0; i < at && i < last; i++) live += list[i] != ~0ull;
+    const u32 n = (u32)PORF_ARR_LEN(keys);
+    u32 live = 0;
+    for (u32 i = 0; i < at && i < n; i++) live += list[i] != ~0ull;
     at = live;
-    keys = (u32)list[last];
+    keys = (u32)PORF_ARR_CAP(keys);
   }
   return at;
 }
@@ -6516,6 +6608,13 @@ ${st}u32 porf_hash_text(jsbits key) {
   const u8* const p = MEM + (u32)key;
   return key >> 50 & 1 ? porf_hash_bytes(p, *(u32*)p) : porf_hash_wide((u32)key);
 }
+// key is a string
+${sti}i32 porf_key_eq(jsbits had, jsbits key) {
+  if ((had ^ key) >> 32 != 0) return (had >> 43 | 128) == (JV_PATTERN >> 43 | ${TYPES.bytestring}) && porf_str_eq(porf_unpack(had), porf_unpack(key));
+  const u8 *const p = MEM + (u32)had, *const q = MEM + (u32)key;
+  const u32 n = *(u32*)q;
+  return *(u32*)p == n && memcmp(p + 4, q + 4, key >> 50 & 1 ? n : (size_t)n * 2) == 0;
+}
 // the entry or -1, eight slots at a time. those in use come first, so the subtraction never borrows for a lower free one
 // deep: 1 for strings${bigints ? ', 2 for BigInts, 3 for those with one digit, 4 below 0' : ''}
 ${sti}PORF_ALWAYS_INLINE i32 porf_table_look(u32 table, jsbits key, u32 hash, const int deep) {
@@ -6530,7 +6629,7 @@ ${sti}PORF_ALWAYS_INLINE i32 porf_table_look(u32 table, jsbits key, u32 hash, co
       const u32 i = *(const u32*)(slots + mask + 8 + ((at + ((u32)__builtin_ctzll(m) >> 3)) << 2));
       const jsbits had = keys[i];
       if (${bigints ? 'deep < 3 && ' : ''}had == key) return (i32)i;
-      if (deep == 1 && (had >> 43 | 128) == (JV_PATTERN >> 43 | ${TYPES.bytestring}) && porf_str_eq(porf_unpack(had), porf_unpack(key))) return (i32)i;
+      if (deep == 1 && porf_key_eq(had, key)) return (i32)i;
 ${bigints ? `      if (deep > 1 && PORF_BIG_BOXED(had)) {
         const porf_bigint* const b = (porf_bigint*)(MEM + (u32)had);
         if (deep == 2 ? porf_big_eq(PORF_BIG_AT((u32)had), PORF_BIG_AT((u32)key)) : b->d[0] == key && b->len == 1 && (b->neg != 0) == (deep == 4)) return (i32)i;
@@ -6540,37 +6639,83 @@ ${bigints ? `      if (deep > 1 && PORF_BIG_BOXED(had)) {
   }
 }
 ${sti}i32 porf_table_find(u32 table, jsbits key, u32 hash) { return porf_table_look(table, key, hash, 0); }
-// i: an entry that may be it
-${st}PORF_NOINLINE i32 porf_table_find_long(u32 table, jsbits key, u32 hash, u32 i) {
-  const jsbits had = *(jsbits*)(MEM + PORF_TABLE(table)->key + (i << 3));
-  if ((had ^ key) >> 32 == 0) {
-    const u8 *p = MEM + (u32)had, *q = MEM + (u32)key;
-    const u32 n = *(u32*)q;
-    if (*(u32*)p == n && memcmp(p + 4, q + 4, key >> 50 & 1 ? n : (size_t)n * 2) == 0) return (i32)i;
-  }
-  return porf_table_look(table, key, hash, 1);
+${sti}void porf_table_put(u32 table, u32 entry, jsbits value) {
+  const u32 at = PORF_TABLE(table)->val + (entry << 3);
+  *(jsbits*)(MEM + at) = value;
+  PORF_TABLE_CARD(at);
 }
-// nearly always the first with the same byte is it, so this has no loop and only calls to end with
-// q is where the string is when it has n <= 12 characters of a byte
-${sti}PORF_ALWAYS_INLINE i32 porf_table_find_short(u32 table, jsbits key, u32 hash, const u8* q, u32 n) {
-  const porf_table* const t = PORF_TABLE(table);
-  const u8* const slots = MEM + t->slots;
-  const u32 mask = t->mask, at = hash & mask;
-  const u64 w = porf_load8(slots + at), x = w ^ (u64)(hash >> 24) * 0x0101010101010101ull;
-  const u64 m = (0x8080808080808080ull - x) & ~x & 0x8080808080808080ull;
-  u32 i = 0;
-  if (m != 0) {
-    i = *(const u32*)(slots + mask + 8 + ((at + ((u32)__builtin_ctzll(m) >> 3)) << 2));
-    const jsbits had = ((const jsbits*)(MEM + t->key))[i];
-    if (had == key) return (i32)i;
-    const u8* const p = MEM + (u32)had;
-    if (n <= 12 && had >> 32 == key >> 32 && porf_short_eq(p, q, n)) return (i32)i;
-  } else if ((~w & 0x8080808080808080ull) != 0) return -1;
-  return porf_table_find_long(table, key, hash, i);
+// w: the slots at at. eight are written as eight are read, one alone would keep the next lookup waiting
+${sti}void porf_table_take(u8* slots, u32 mask, u32 at, u64 w, u32 hash, u32 entry) {
+  const u32 k = (u32)__builtin_ctzll(~w & 0x8080808080808080ull);
+  *(u64*)(slots + at) = w | (u64)(hash >> 24) << (k - 7);
+  ((u32*)(slots + mask + 8))[at + (k >> 3)] = entry;
+}
+// all of a new entry but its slot
+${sti}void porf_table_add(porf_table* t, u32 i, jsbits key, u32 hash, jsbits value) {
+  const u32 at = i << 3;
+  PORF_ARR_LEN(t->keys) = (i32)i + 1;
+  *(jsbits*)(MEM + t->key + at) = key;
+  PORF_TABLE_CARD(t->key + at);
+  *(u32*)(MEM + t->slots + 5 * (t->mask + 8) + (i << 2)) = hash;
+  if (t->vals == 0) return;
+  PORF_ARR_LEN(t->vals) = (i32)i + 1;
+  *(jsbits*)(MEM + t->val + at) = value;
+  PORF_TABLE_CARD(t->val + at);
+}
+// the first with the same byte is nearly always it: -2 when that isn't so and when there is no room for a new one
+// n: the bytes of a string, ~0 for other keys. value: what set puts there
+${sti}PORF_ALWAYS_INLINE i32 porf_table_seek(u32 table, jsbits key, u32 hash, u32 n, const int set, jsbits value) {
+  porf_table* const t = PORF_TABLE(table);
+  u8* const slots = MEM + t->slots;
+  const u32 mask = t->mask;
+  const u64 like = (u64)(hash >> 24) * 0x0101010101010101ull;
+  for (u32 at = hash & mask;; at = (at + 8) & mask) {
+    const u64 w = porf_load8(slots + at), x = w ^ like, m = (0x8080808080808080ull - x) & ~x & 0x8080808080808080ull;
+    if (m != 0) {
+      const u32 i = *(const u32*)(slots + mask + 8 + ((at + ((u32)__builtin_ctzll(m) >> 3)) << 2));
+      const jsbits had = ((const jsbits*)(MEM + t->key))[i];
+      if (had != key) {
+        const u8 *const p = MEM + (u32)had, *const q = MEM + (u32)key;
+        if (n == ~0u || had >> 32 != key >> 32 || !(n > 12 ? porf_long_eq(p, q, n) : porf_short_eq(p, q, n))) return -2;
+      }
+      if (set && t->vals != 0) porf_table_put(table, i, value);
+      if (i >> 31) __builtin_unreachable();
+      return (i32)i;
+    }
+    if ((~w & 0x8080808080808080ull) == 0) continue;
+    if (!set) return -1;
+    const u32 i = (u32)PORF_ARR_LEN(t->keys);
+    if (i == PORF_TABLE_ROOM(mask)) return -2;
+    porf_table_take(slots, mask, at, w, hash, i);
+    porf_table_add(t, i, key, hash, value);
+    return 0;
+  }
+}
+// hash: 0 when it isn't known yet
+${st}PORF_NOINLINE i32 porf_table_look_text(u32 table, jsbits key, u32 hash) { return porf_table_look(table, key, hash != 0 ? hash : porf_hash_text(key), 1); }
+${sti}u32 porf_text_bytes(jsbits key) { return *(u32*)(MEM + (u32)key) << (~key >> 50 & 1); }
+// of a string with n bytes, 0 for one of two bytes a character that can have the hash of one with a byte
+${sti}PORF_ALWAYS_INLINE u32 porf_hash_near(jsbits key, u32 n) {
+  const u8* const p = MEM + (u32)key;
+  return !(key >> 50 & 1) && (n == 0 || p[5] == 0) ? 0 : n > 12 ? porf_hash_eights(p + 4, n) : porf_hash_short(p, n);
 }
 ${st}i32 porf_table_find_text(u32 table, jsbits key, u32 hash) {
+  const i32 i = porf_table_seek(table, key, hash, porf_text_bytes(key), 0, 0);
+  return i != -2 ? i : porf_table_look_text(table, key, hash);
+}
+// only calls to end with
+${st}PORF_NOINLINE i32 porf_table_find_long(u32 table, jsbits key) {
+  const u32 n = porf_text_bytes(key), hash = porf_hash_near(key, n);
+  const i32 i = hash != 0 ? porf_table_seek(table, key, hash, n, 0, 0) : -2;
+  return i != -2 ? i : porf_table_look_text(table, key, hash);
+}
+${st}i32 porf_table_find_string(u32 table, jsbits key) {
   const u8* const q = MEM + (u32)key;
-  return porf_table_find_short(table, key, hash, q, key >> 50 & 1 ? *(u32*)q : 13u);
+  const u32 n = *(u32*)q;
+  if (!(key >> 50 & 1) || n > 12) return porf_table_find_long(table, key);
+  const u32 hash = porf_hash_short(q, n);
+  const i32 i = porf_table_seek(table, key, hash, n, 0, 0);
+  return i != -2 ? i : porf_table_look_text(table, key, hash);
 }
 ${bigints ? `// BigInts by their lowest 64 bits and the digits above
 ${sti}u32 porf_hash_low(u64 h) {
@@ -6613,8 +6758,7 @@ ${sti}i32 porf_table_find_hashed(u32 table, jsbits key, u32 hash) {
 }
 ${st}PORF_NOINLINE i32 porf_table_find_rest(u32 table, jsbits key) { return porf_table_find_hashed(table, key, porf_hash_any(key)); }
 ${st}i32 porf_table_find_any(u32 table, jsbits key) {
-  const u8* const q = MEM + (u32)key;
-  if (key >> 43 == (JV_PATTERN >> 43 | ${TYPES.bytestring}) && *(u32*)q <= 12) return porf_table_find_short(table, key, porf_hash_bytes(q, *(u32*)q), q, *(u32*)q);
+  if (PORF_KEY_TEXT(key)) return porf_table_find_string(table, key);
   if (!PORF_KEY_NUM(key)) return porf_table_find_rest(table, key);
   const f64 x = porf_bits_to_f64(key);
   return porf_table_find(table, porf_key_num(x), porf_hash_num(x));
@@ -6623,10 +6767,15 @@ ${st}i32 porf_table_find_any(u32 table, jsbits key) {
 ${sti}void porf_table_slot(u8* slots, u32 mask, u32 hash, u32 entry) {
   u32 at = hash & mask;
   u64 w;
-  while ((w = ~porf_load8(slots + at) & 0x8080808080808080ull) == 0) at = (at + 8) & mask;
-  at += (u32)__builtin_ctzll(w) >> 3;
-  slots[at] = (u8)(hash >> 24);
-  ((u32*)(slots + mask + 8))[at] = entry;
+  while ((~(w = porf_load8(slots + at)) & 0x8080808080808080ull) == 0) at = (at + 8) & mask;
+  porf_table_take(slots, mask, at, w, hash, entry);
+}
+// for those who are still going over them: which were deleted, and the new ones as capacity
+static void porf_table_replaced(u32 old, u32 keys) {
+  porf_gc_values_moved(old, PORF_ARR_ENT(old));
+  PORF_ARR_CAP(old) = (i32)keys;
+  PORF_ARR_UNDERLYING(old) = 1;
+  porf_gc_card_fast(old);
 }
 // just as many as the slots take
 static void porf_table_room(u32 a, u32 cap) {
@@ -6638,10 +6787,50 @@ static void porf_table_room(u32 a, u32 cap) {
   porf_gc_card_fast(a);
   if (old != a + 16u) porf_gc_free_large(old);
 }
+// twice as many
+static u32 porf_table_widen(u32 a, u32 cap) {
+  const u32 ent = porf_alloc(cap << 3, 250u), old = PORF_ARR_ENT(a), n = cap << 2;
+  if (n > 192) {
+    memcpy(MEM + ent, MEM + old, n);
+    memset(MEM + ent + n, 0, porf_gc_alloc_size(ent, cap << 3) - n);
+  } else for (u32 i = 0; i < n; i += 48) {
+    porf_copy(MEM + ent + i, MEM + old + i, 32);
+    porf_copy(MEM + ent + i + 32, MEM + old + i + 32, 16);
+    porf_zero(MEM + ent + n + i, 48);
+  }
+  PORF_ARR_ENT(a) = ent; PORF_ARR_CAP(a) = (i32)cap;
+  porf_gc_card_fast(a);
+  return ent;
+}
 // twice the slots, or only without the deleted entries when those are half of them
 ${st}PORF_NOINLINE void porf_table_grow(u32 table) {
   porf_table* const t = PORF_TABLE(table);
   const u32 old = t->keys, before = t->slots, was = t->mask, n = (u32)PORF_ARR_LEN(old);
+  if (t->gone == 0) {
+    const u32 cap = n * 2, mask = was * 2 + 8, keys = t->key, vals = t->val;
+    const int both = t->vals != 0 && (u32)PORF_ARR_CAP(t->vals) < cap;
+    // those of weak ones are only found through the table
+    t->key = porf_table_widen(old, cap);
+    porf_gc_card_fast(table);
+    if (both) {
+      t->val = porf_table_widen(t->vals, cap);
+      porf_gc_card_fast(table);
+    }
+    const u32 slots = porf_alloc(8 * (mask + 8), ${TYPES.bytestring});
+    if (both && vals != t->vals + 16) porf_gc_free_last(vals, n << 3);
+    if (keys != old + 16) porf_gc_free_last(keys, n << 3);
+    // weak entries can be gone since the start
+    if (t->gone == 0) {
+      const u32* const had = (const u32*)(MEM + before + 5 * (was + 8));
+      u32* const hashes = (u32*)(MEM + slots + 5 * (mask + 8));
+      porf_zero(MEM + slots, mask + 8);
+      for (u32 k = 0; k < n; k++) porf_table_slot(MEM + slots, mask, hashes[k] = had[k], k);
+      t->slots = slots; t->mask = mask; t->first = 0;
+      porf_gc_card_fast(table);
+      if (before != table + 32u) porf_gc_free_last(before, 8 * (was + 8));
+      return;
+    }
+  }
   const u32 mask = (n - t->gone) * 2 > n ? was * 2 + 8 : was, room = PORF_TABLE_ROOM(mask);
   const u32 keys = t->gone != 0 ? porf_arr_new(0, 4) : old;
   porf_table_room(keys, room);
@@ -6658,10 +6847,12 @@ ${st}PORF_NOINLINE void porf_table_grow(u32 table) {
   jsbits *const to = (jsbits*)(MEM + PORF_ARR_ENT(keys)), *const vals = (jsbits*)(MEM + t->val);
   const u32* const had = (const u32*)(MEM + before + 5 * (was + 8));
   u32* const hashes = (u32*)(MEM + slots + 5 * (mask + 8));
-  const u64 last = from[n - 1] != ~0ull;
   memset(MEM + slots, 0, mask + 8);
   u32 k = 0;
-  for (u32 i = 0; i < n; i++) {
+  if (t->gone == 0) {
+    memcpy(hashes, had, (size_t)n * 4);
+    for (; k < n; k++) porf_table_slot(MEM + slots, mask, had[k], k);
+  } else for (u32 i = 0; i < n; i++) {
     if (from[i] == ~0ull) continue;
     const u32 hash = had[i];
     to[k] = from[i];
@@ -6670,9 +6861,7 @@ ${st}PORF_NOINLINE void porf_table_grow(u32 table) {
     porf_table_slot(MEM + slots, mask, hash, k++);
   }
   if (keys != old) {
-    const u32 link = PORF_ARR_ENT(old) + ((n - 1) << 3);
-    *(jsbits*)(MEM + link) = JV_PATTERN | ${TYPES.array}ull << 43 | last << 32 | keys;
-    PORF_TABLE_CARD(link);
+    porf_table_replaced(old, keys);
     PORF_ARR_LEN(keys) = (i32)k;
     t->keys = keys; t->key = PORF_ARR_ENT(keys);
   } else porf_arr_set_len(keys, k);
@@ -6692,33 +6881,42 @@ ${st}PORF_NOINLINE u32 porf_table_append_grown(u32 table, jsbits key, u32 hash, 
 }
 ${sti}u32 porf_table_append(u32 table, jsbits key, u32 hash, jsbits value) {
   porf_table* const t = PORF_TABLE(table);
-  const u32 i = (u32)PORF_ARR_LEN(t->keys), at = i << 3;
+  const u32 i = (u32)PORF_ARR_LEN(t->keys);
   if (i == PORF_TABLE_ROOM(t->mask)) return porf_table_append_grown(table, key, hash, value);
-  PORF_ARR_LEN(t->keys) = (i32)i + 1;
-  *(jsbits*)(MEM + t->key + at) = key;
-  PORF_TABLE_CARD(t->key + at);
-  *(u32*)(MEM + t->slots + 5 * (t->mask + 8) + (i << 2)) = hash;
   porf_table_slot(MEM + t->slots, t->mask, hash, i);
-  if (t->vals == 0) return i;
-  PORF_ARR_LEN(t->vals) = (i32)i + 1;
-  *(jsbits*)(MEM + t->val + at) = value;
-  PORF_TABLE_CARD(t->val + at);
+  porf_table_add(t, i, key, hash, value);
   return i;
-}
-${sti}void porf_table_put(u32 table, u32 entry, jsbits value) {
-  const u32 at = PORF_TABLE(table)->val + (entry << 3);
-  *(jsbits*)(MEM + at) = value;
-  PORF_TABLE_CARD(at);
 }
 // the entry found, or a new one when that is -1
 ${sti}void porf_table_set(u32 table, i32 entry, jsbits key, u32 hash, jsbits value) {
   if (entry < 0) (void)porf_table_append(table, key, hash, value);
     else if (PORF_TABLE(table)->vals != 0) porf_table_put(table, (u32)entry, value);
 }
+${st}PORF_NOINLINE void porf_table_set_text(u32 table, jsbits key, u32 hash, jsbits value) {
+  if (hash == 0) hash = porf_hash_text(key);
+  porf_table_set(table, porf_table_look(table, key, hash, 1), key, hash, value);
+}
+${st}PORF_NOINLINE void porf_table_set_long(u32 table, jsbits key, jsbits value) {
+  const u32 n = porf_text_bytes(key), hash = porf_hash_near(key, n);
+  if (hash == 0 || porf_table_seek(table, key, hash, n, 1, value) == -2) porf_table_set_text(table, key, hash, value);
+}
+${st}void porf_table_set_string(u32 table, jsbits key, jsbits value) {
+  const u8* const q = MEM + (u32)key;
+  const u32 n = *(u32*)q;
+  if (!(key >> 50 & 1) || n > 12) { porf_table_set_long(table, key, value); return; }
+  const u32 hash = porf_hash_short(q, n);
+  if (porf_table_seek(table, key, hash, n, 1, value) == -2) porf_table_set_text(table, key, hash, value);
+}
+${st}PORF_NOINLINE void porf_table_set_again(u32 table, jsbits key, u32 hash, jsbits value) { porf_table_set(table, porf_table_find(table, key, hash), key, hash, value); }
+${st}void porf_table_set_same(u32 table, jsbits key, u32 hash, jsbits value) {
+  if (porf_table_seek(table, key, hash, ~0u, 1, value) == -2) porf_table_set_again(table, key, hash, value);
+}
 ${st}void porf_table_set_any(u32 table, jsbits key, jsbits value) {
+  if (PORF_KEY_TEXT(key)) { porf_table_set_string(table, key, value); return; }
   key = porf_key_any(key);
   const u32 hash = porf_hash_any(key);
-  porf_table_set(table, porf_table_find_hashed(table, key, hash), key, hash, value);
+${bigints ? `  if (PORF_BIG_BOXED(key)) { porf_table_set(table, porf_table_find_block(table, key, hash), key, hash, value); return; }
+` : ''}  porf_table_set_same(table, key, hash, value);
 }
 // the gc finds what weak ones hold only through them, from the first entry that may be young
 ${st}void porf_table_set_weak(u32 table, jsbits key, jsbits value) {
@@ -6761,10 +6959,9 @@ ${st}void porf_table_clear(u32 table) {
   porf_table* const t = PORF_TABLE(table);
   const u32 old = t->keys, before = t->slots;
   if (PORF_ARR_LEN(old) == 0) return;
-  const u32 keys = porf_arr_new(0, 6), link = PORF_ARR_ENT(old);
-  *(jsbits*)(MEM + link) = JV_PATTERN | ${TYPES.array}ull << 43 | keys;
-  PORF_TABLE_CARD(link);
-  porf_arr_set_len(old, 1);
+  const u32 keys = porf_arr_new(0, 6);
+  PORF_ARR_LEN(old) = 0;
+  porf_table_replaced(old, keys);
   if (t->vals != 0) porf_arr_set_len(t->vals, 0);
   t->keys = keys; t->key = keys + 16;
   t->slots = table + 32; t->mask = t->gone = t->first = 0;
@@ -6778,6 +6975,81 @@ ${st}u32 porf_table_new(u32 type) {
   *PORF_TABLE(table) = (porf_table){ keys, vals, table + 32, 0, 0, 0, keys + 16, vals + 16 };
   memset(MEM + table + 32, 0, 8);
   return table;
+}
+// with room for n entries, up to 48 of them in its own blocks
+${st}PORF_NOINLINE u32 porf_table_new_for(u32 type, u32 n) {
+  if (n <= 6) return porf_table_new(type);
+  u32 mask = 8;
+  while (PORF_TABLE_ROOM(mask) < n) mask = mask * 2 + 8;
+  const u32 room = PORF_TABLE_ROOM(mask), near = mask <= 56 ? mask : 0, own = PORF_TABLE_ROOM(near);
+  const u32 keys = porf_arr_new(0, own), vals = type == ${TYPES.map} || type == ${TYPES.weakmap} ? porf_arr_new(0, own) : 0u;
+  const u32 table = porf_alloc(32 + 8 * (near + 8), type);
+  porf_table* const t = PORF_TABLE(table);
+  *t = (porf_table){ keys, vals, table + 32, near, 0, 0, keys + 16, vals + 16 };
+  porf_zero(MEM + table + 32, near + 8);
+  if (near == mask) return table;
+  porf_table_room(keys, room);
+  t->key = PORF_ARR_ENT(keys);
+  if (vals != 0) { porf_table_room(vals, room); t->val = PORF_ARR_ENT(vals); }
+  const u32 slots = porf_alloc(8 * (mask + 8), ${TYPES.bytestring});
+  porf_zero(MEM + slots, mask + 8);
+  t->slots = slots; t->mask = mask;
+  porf_gc_card_fast(table);
+  return table;
+}
+// n entries stored at once
+static void porf_table_filled(u32 a, u32 n) {
+  PORF_ARR_LEN(a) = (i32)n;
+${prefs.gc === false ? '' : `  const u32 ent = PORF_ARR_ENT(a);
+  if (ent == a + 16u) porf_gc_card_fast(a);
+    else if (porf_gc_old_block(ent)) for (u32 c = ent >> 9; c << 9 < ent + (n << 3); c++) porf_gc_cards[c] = 1;
+`}}
+// all that another one holds, together with its slots when it has as many
+${st}PORF_NOINLINE void porf_table_copy(u32 table, u32 from) {
+  porf_table *const t = PORF_TABLE(table), *const f = PORF_TABLE(from);
+  const u32 n = (u32)PORF_ARR_LEN(f->keys), mask = f->mask, empty = PORF_ARR_LEN(t->keys) == 0;
+  if (empty && f->gone == 0 && t->mask == mask) {
+    memcpy(MEM + t->key, MEM + f->key, n << 3);
+    if (t->vals != 0) { memcpy(MEM + t->val, MEM + f->val, n << 3); porf_table_filled(t->vals, n); }
+    memcpy(MEM + t->slots, MEM + f->slots, 5 * (mask + 8) + (n << 2));
+    porf_table_filled(t->keys, n);
+    return;
+  }
+  for (u32 i = f->first; i < n; i++) {
+    const jsbits key = ((const jsbits*)(MEM + f->key))[i];
+    if (key == ~0ull) continue;
+    const u32 hash = ((const u32*)(MEM + f->slots + 5 * (mask + 8)))[i];
+    const jsbits value = t->vals != 0 ? ((const jsbits*)(MEM + f->val))[i] : JV_UNDEFINED_BITS;
+    porf_table_set(table, empty ? -1 : porf_table_find_hashed(table, key, hash), key, hash, value);
+  }
+}
+// room for a list, but many of its elements can be equal
+#define PORF_TABLE_FEW(n) ((u32)(n) < 48u ? (u32)(n) : 48u)
+// with room for what it will be made from
+${st}u32 porf_table_new_from(u32 type, jsbits from) {
+  const u32 at = (u32)from, of = (u32)(from >> 43 ^ JV_PATTERN >> 43);
+  if (of == ${TYPES.array}) return porf_table_new_for(type, PORF_TABLE_FEW(PORF_ARR_LEN(at)));
+  return porf_table_new_for(type, of == ${TYPES.set} || of == ${TYPES.map} ? (u32)PORF_ARR_LEN(PORF_TABLE(at)->keys) - PORF_TABLE(at)->gone : 0);
+}
+${st}u32 porf_table_copied(u32 type, u32 from) {
+  const u32 table = porf_table_new_for(type, (u32)PORF_ARR_LEN(PORF_TABLE(from)->keys) - PORF_TABLE(from)->gone);
+  porf_table_copy(table, from);
+  return table;
+}
+// adds the elements of an array, for maps its pairs, up to one that has to be looked at: gives which
+${st}PORF_NOINLINE u32 porf_table_fill(u32 table, u32 a, u32 i) {
+  const int pairs = PORF_TABLE(table)->vals != 0;
+  for (; porf_arr_has_own(a, i); i++) {
+    jsbits key = *(const jsbits*)(MEM + PORF_ARR_ENT(a) + ((u64)i << 3)), value = JV_UNDEFINED_BITS;
+    if (pairs) {
+      const u32 pair = (u32)key;
+      if (key >> 43 != (JV_PATTERN >> 43 | ${TYPES.array}) || !porf_arr_has_own(pair, 0) || !porf_arr_has_own(pair, 1)) break;
+      key = porf_pack(porf_arr_get(pair, 0));
+      value = porf_arr_pack(porf_arr_get(pair, 1));
+    } else if ((key & PORF_ROPE_BITS) == PORF_ROPE_BITS) key = porf_pack(porf_arr_get(a, i));
+    porf_table_set_any(table, key, value);
+  }
+  return i;
 }
 
 ` : ''}${getIc ? `// what a site keeps of own data at shape & 7: shape >> 2 inverted, so an empty word fits no object, then where the type and the value are.

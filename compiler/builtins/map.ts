@@ -49,13 +49,29 @@ export const __Map_prototype_forEach = function (this: Map, callbackFn: any, thi
 export const Map = function (iterable: any): Map {
   if (!new.target) throw new TypeError("Constructor Map requires 'new'");
 
-  const out: Map = __Porffor_hashtableNew(Porffor.TYPES.map);
+  const out: Map = __Porffor_hashtableNew(Porffor.TYPES.map, iterable);
 
   if (iterable != null) {
     // a subclass's adder is looked up on its prototype
     if (new.target !== Map) __Porffor_object_setPrototypeFromConstructor(out, new.target);
     const adder: any = __Porffor_object_get(out, 'set');
     if (typeof adder != 'function') throw new TypeError('Map.prototype.set is not a function');
+
+    if (adder === __Map_prototype_set) if (__Porffor_iterator_inPlace(Porffor.type(iterable))) {
+      if (Porffor.type(iterable) == Porffor.TYPES.map) {
+        __Porffor_hashtableCopy(out, iterable);
+        return out;
+      }
+
+      if (Porffor.type(iterable) == Porffor.TYPES.array) {
+        for (let i: i32 = 0; (i = __Porffor_hashtableFill(out, iterable, i)) < (iterable as any[]).length; i++) {
+          const x: any = iterable[i];
+          if (!Porffor.object.isObject(x)) throw new TypeError('Iterator contains non-object');
+          __Porffor_hashtableSet(out, x[0], x[1]);
+        }
+        return out;
+      }
+    }
 
     for (const x of iterable) {
       if (!Porffor.object.isObject(x)) throw new TypeError('Iterator contains non-object');
