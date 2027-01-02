@@ -1787,6 +1787,10 @@ const PORF_BUMP_ALLOC = () => {
   return `// fixed-address reserve; commit-on-demand; NEVER moves. 32-bit offsets.
 static u32 porf_heap_cur = 0;
 static u32 porf_heap_committed = 0;
+// only says which texts can grow
+static u8* porf_gc_kinds = NULL;
+#define PORF_GC_KIND_LEAF 254u
+#define PORF_GC_KIND_GROWS 196u
 
 static void porf_commit(u32 end) {
   if (end <= porf_heap_committed) return;
@@ -1804,6 +1808,11 @@ ${ARENA_MAP}static __attribute__((noinline, minsize)) void porf_arena_init(void)
   porf_heap_cur = porf_heap_base + 8;
   porf_heap_committed = PORF_CAN_DECOMMIT ? 0u : (u32)PORF_ARENA_RESERVE;
   porf_commit(porf_heap_base + 65536u);
+  porf_gc_kinds = (u8*)mmap(NULL, PORF_ARENA_RESERVE >> 4, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  if (porf_gc_kinds == MAP_FAILED) {
+    fprintf(stderr, "porffor: failed to reserve arena\\n");
+    exit(1);
+  }
 }
 
 ${st}u32 porf_alloc_slow(u32 bytes);
@@ -1927,7 +1936,7 @@ static const u8 porf_gc_cls_lut[1025] = { ${lut.join(',')} };
 static const u64 porf_gc_word_masks[] = { ${wordMasks.join(', ')} };
 static const u16 porf_gc_word_mask_at[PORF_GC_NCLASSES] = { ${wordMaskAt.join(', ')} };
 
-// kind bytes: 0 conservative, 1..195 type IDs, 245+ internal
+// kind bytes: 0 conservative, 1..195 type IDs, 196..227 texts that grow, 245+ internal
 #define PORF_GC_KIND_WEAK 246u
 #define PORF_GC_KIND_CORO 247u
 #define PORF_GC_KIND_OBJECT_VALUES 245u
@@ -1937,6 +1946,7 @@ ${frames ? '#define PORF_GC_KIND_FRAME 248u\n' : ''}#define PORF_GC_KIND_OBJECT_
 #define PORF_GC_KIND_UNDERLYING_STORE 252u
 #define PORF_GC_KIND_REGEX_CACHE 253u
 #define PORF_GC_KIND_LEAF 254u
+#define PORF_GC_KIND_GROWS 196u
 
 #define PORF_GC_PK_SMALL 1u
 #define PORF_GC_PK_SPAN 2u
@@ -3267,6 +3277,8 @@ static void porf_gc_mark_js_now(f64 value, i32 type) {
       if (type == ${TYPES.object} && !porf_gc_object_shape_valid(body)) return;
       porf_gc_scan_young_seen |= porf_gc_minor_mode;
       mw[PORF_GC_B_MARK] |= bit;
+      // one that grows goes on with that
+      if ((type == ${TYPES.bytestring} || type == ${TYPES.string}) && PORF_STR_ROOM((u32)body) < 32u) return;
       porf_gc_set_marked_type(body, type);
       // leaf types hold no references to scan
       if (type == ${TYPES.bytestring} || type == ${TYPES.string} || type == ${TYPES.bigint} ||
@@ -4236,8 +4248,6 @@ ${st}void porf_gc_collect(int minor) { porf_gc_enter(porf_gc_collect_now, minor)
 static void porf_gc_collect_now(i64 minor) {
   porf_iter_spare = 0;
   porf_gc_count++;
-  memset(porf_str_builder_caps, 0, sizeof(porf_str_builder_caps));
-  memset(porf_str_builder_pins, 0, sizeof(porf_str_builder_pins));
   for (i32 ci = 0; ci < PORF_GC_NCLASSES; ci++) porf_gc_publish_window(ci);
   porf_gc_minor_mode = minor;
   porf_gc_record_used();
@@ -5153,12 +5163,11 @@ PORF_NORETURN ${st}void porf_unreachable(const char* msg) {
   abort();
 }
 
-// strings porf_str_append may extend in place until a read seals them, cap 0 is a free slot, every gc clears them
-#define PORF_STR_BUILDERS 8
-static u32 porf_str_builders[PORF_STR_BUILDERS];
-static u32 porf_str_builder_caps[PORF_STR_BUILDERS];
-static u32 porf_str_builder_pins[PORF_STR_BUILDERS];
-static u32 porf_str_builder_last = 0;
+// a text that only one place holds can have room: more is added behind it until a read of that place seals it.
+// the kind of its block says so, with the size of that as 2 to the power of this. 32 and more are for all others
+#define PORF_STR_ROOM(p) ((u32)(u8)(porf_gc_kinds[(p) >> 4] - PORF_GC_KIND_GROWS))
+// how many texts were read to add to them while something else runs first, which must not free them
+static u32 porf_str_held = 0;
 
 // deepest stack a collection has scanned
 static uintptr_t porf_gc_stack_lo = UINTPTR_MAX;
@@ -5705,68 +5714,88 @@ ${st}u32 porf_bstr_new(u32 len) {
   return s;
 }
 
-${st}jsval porf_str_append(jsval a, jsval b) {
-  volatile u32 keep_a = porf_jv_ptr(a), keep_b = porf_jv_ptr(b);
-  const u32 pa = keep_a, pb = keep_b;
-  const u32 la = *(u32*)(MEM + pa), lb = *(u32*)(MEM + pb);
-  if (lb == 0) return a;
-  const u32 wide = porf_jv_is(a, ${TYPES.string}) || porf_jv_is(b, ${TYPES.string});
-  u32 slot = 0, free = PORF_STR_BUILDERS;
-  for (; slot < PORF_STR_BUILDERS; slot++) {
-    if (porf_str_builder_caps[slot] == 0) { if (free == PORF_STR_BUILDERS) free = slot; }
-      else if (porf_str_builders[slot] == pa) break;
-  }
-  if (slot != PORF_STR_BUILDERS && porf_str_builder_pins[slot] != 0) slot = PORF_STR_BUILDERS;
+${sti}PORF_ALWAYS_INLINE void porf_str_seal_at(u32 p) {
+  u8* const kind = porf_gc_kinds + (p >> 4);
+  if (__builtin_expect((u8)(*kind - PORF_GC_KIND_GROWS) < 32u, 0)) *kind = (u8)PORF_GC_KIND_LEAF;
+}
+${sti}PORF_ALWAYS_INLINE jsval porf_str_seal(jsval v) {
+  if (porf_jv_is_str(v)) porf_str_seal_at(porf_jv_ptr(v));
+  return v;
+}
 
-  u32 s = pa;
-  if (slot == PORF_STR_BUILDERS || la + lb > porf_str_builder_caps[slot] || (wide && porf_jv_is(a, ${TYPES.bytestring}))) {
-    const u32 cap = (la + lb) * 2 + 16;
-    s = porf_alloc(4 + (cap << wide), wide ? ${TYPES.string} : ${TYPES.bytestring});
-    if (wide && porf_jv_is(a, ${TYPES.bytestring})) {
-      u16* out = (u16*)(MEM + s + 4);
-      for (u32 i = 0; i < la; i++) out[i] = MEM[pa + 4 + i];
-    } else {
-      memcpy(MEM + s + 4, MEM + pa + 4, (size_t)la << wide);
-    }
-    // only this variable had the old one, reads would have sealed it
-    if (slot != PORF_STR_BUILDERS) porf_gc_free_large(pa);
-    // full: evict the newest builder, nested ones are short lived
-    if (slot == PORF_STR_BUILDERS) slot = porf_str_builder_last = free == PORF_STR_BUILDERS ? porf_str_builder_last : free;
-    porf_str_builders[slot] = s;
-    porf_str_builder_caps[slot] = cap;
-    porf_str_builder_pins[slot] = 0;
-  }
-
-  if (!wide) {
-    porf_copy(MEM + s + 4 + la, MEM + pb + 4, lb);
-  } else if (porf_jv_is(b, ${TYPES.string})) {
-    memcpy(MEM + s + 4 + la * 2, MEM + pb + 4, (size_t)lb * 2);
-  } else {
-    u16* out = (u16*)(MEM + s + 4) + la;
-    for (u32 i = 0; i < lb; i++) out[i] = MEM[pb + 4 + i];
-  }
-  *(u32*)(MEM + s) = la + lb;
+// log2 of the block for a growing text with that many bytes of characters. 16 bytes behind them stay free,
+// and while it is short there is room for as much again
+${sti}PORF_ALWAYS_INLINE u32 porf_str_bits(u64 bytes) {
+  const u64 twice = bytes * 2u + 20u, least = bytes > 236u ? bytes + 20u : 256u;
+  return 64u - (u32)__builtin_clzll((twice < least ? twice : least) - 1u);
+}
+// a short text again with room for n characters more. 0 when its size has no free block left in the window
+${sti}PORF_ALWAYS_INLINE u32 porf_str_again(u32 a, u64 n) {
+#if PORF_GC_ENABLED
+  const u32 la = *(u32*)(MEM + a);
+  if (la + n > 236u) return 0;
+  const u32 bits = porf_str_bits(la + n);
+  struct porf_gc_window* const w = &porf_gc_active[(1u << bits >> 4) - 1u];
+  const u32 s = w->cur;
+  if (__builtin_expect(s >= w->end, 0)) return 0;
+  w->cur = s + (1u << bits);
+  porf_gc_kinds[s >> 4] = (u8)(PORF_GC_KIND_GROWS + bits);
+  for (u32 i = 0; i < la; i += 16u) memcpy(MEM + s + 4 + i, MEM + a + 4 + i, 16);
+  return s;
+#else
+  return 0;
+#endif
+}
+// a, or what takes its place, with room for n characters more
+${st}PORF_NOINLINE jsval porf_str_widen(jsval a, u64 n, u32 wide) {
+  volatile u32 keep_a = porf_jv_ptr(a);
+  const u32 pa = keep_a, la = *(u32*)(MEM + pa), room = PORF_STR_ROOM(pa), was = porf_jv_is(a, ${TYPES.string});
+  const u64 bytes = ((la + n) << wide) + 20u;
+  if (room < 32u && wide == was && bytes <= 1ull << room) return a;
+  const u32 bits = porf_str_bits(bytes - 20u);
+  const u32 s = porf_alloc(bits < 31u ? 1u << bits : bytes < 0xffffe000u ? (u32)bytes : 0xffffe000u, wide ? ${TYPES.string} : ${TYPES.bytestring});
+  if (bits < 31u) porf_gc_kinds[s >> 4] = (u8)(PORF_GC_KIND_GROWS + bits);
+  if (wide == was) memcpy(MEM + s + 4, MEM + pa + 4, (size_t)la << wide);
+    else for (u32 i = 0; i < la; i++) ((u16*)(MEM + s + 4))[i] = MEM[pa + 4 + i];
+  *(u32*)(MEM + s) = la;
+  // only the place it grows in had the old one
+  if (room < 32u && porf_str_held == 0) porf_gc_free_large(pa);
   return porf_box((f64)s, wide ? ${TYPES.string} : ${TYPES.bytestring});
 }
-
-${st}PORF_NOINLINE i32 porf_str_pin(jsval v) {
-  if (!porf_jv_is_str(v)) return 0;
-  for (u32 i = 0; i < PORF_STR_BUILDERS; i++) if (porf_str_builder_caps[i] != 0 && porf_str_builders[i] == porf_jv_ptr(v)) {
-    porf_str_builder_pins[i]++;
-    return (i32)i + 1;
+${st}PORF_NOINLINE jsval porf_str_append_far(jsval a, jsval b) {
+  volatile u32 keep_b = porf_jv_ptr(b);
+  const u32 pb = keep_b, la = *(u32*)(MEM + porf_jv_ptr(a)), lb = *(u32*)(MEM + pb), from = porf_jv_is(b, ${TYPES.string});
+  const u32 wide = porf_jv_is(a, ${TYPES.string}) || from;
+  a = porf_str_widen(a, lb, wide);
+  const u32 pa = porf_jv_ptr(a);
+  if (wide == from) memcpy(MEM + pa + 4 + ((size_t)la << wide), MEM + pb + 4, (size_t)lb << wide);
+    else for (u32 i = 0; i < lb; i++) ((u16*)(MEM + pa + 4))[la + i] = MEM[pb + 4 + i];
+  *(u32*)(MEM + pa) = la + lb;
+  return a;
+}
+${st}PORF_NOINLINE jsval porf_str_append_slow(jsval a, jsval b) {
+  const u32 pa = porf_jv_ptr(a), pb = porf_jv_ptr(b), la = *(u32*)(MEM + pa), lb = *(u32*)(MEM + pb), narrow = (a.b & b.b) >> 50 & 1u;
+  if (lb == 0) return a;
+  if (la == 0 && (narrow || porf_jv_is(b, ${TYPES.string}))) return porf_str_seal(b);
+  const u32 s = narrow ? porf_str_again(pa, lb) : 0;
+  if (__builtin_expect(s == 0, 0)) return porf_str_append_far(a, b);
+  for (u32 i = 0; i < lb; i += 16u) memcpy(MEM + s + 4 + la + i, MEM + pb + 4 + i, 16);
+  *(u32*)(MEM + s) = la + lb;
+  return porf_box_ptr(s, ${TYPES.bytestring});
+}
+// a + b, where a can grow from then on: porf_str_seal before anything else can see it
+${st}PORF_NOINLINE jsval porf_str_append(jsval a, jsval b) {
+  const u32 pa = porf_jv_ptr(a), pb = porf_jv_ptr(b), la = *(u32*)(MEM + pa), lb = *(u32*)(MEM + pb), room = PORF_STR_ROOM(pa);
+  if (__builtin_expect(room < 32u && (a.b & b.b) >> 50 & 1u && (u64)la + lb + 20u <= 1ull << room, 1)) {
+    u8* const to = MEM + pa + 4 + la;
+    const u8* const from = MEM + pb + 4;
+    u32 i = 0;
+    if (lb > 128u) memcpy(to, from, lb);
+      else do { memcpy(to + i, from + i, 16); i += 16u; } while (i < lb);
+    *(u32*)(MEM + pa) = la + lb;
+    return a;
   }
-  return 0;
-}
-${st}PORF_NOINLINE void porf_str_unpin(jsval v, i32 pin) {
-  if (pin != 0 && porf_str_builders[pin - 1] == porf_jv_ptr(v) && porf_str_builder_pins[pin - 1] != 0) porf_str_builder_pins[pin - 1]--;
-}
-${st}PORF_NOINLINE void porf_str_seal_call(u32 p) {
-  for (u32 i = 0; i < PORF_STR_BUILDERS; i++) if (porf_str_builders[i] == p) porf_str_builder_caps[i] = 0;
-}
-
-${sti}jsval porf_str_seal(jsval v) {
-  if (porf_jv_is(v, ${TYPES.string}) || porf_jv_is(v, ${TYPES.bytestring})) porf_str_seal_call(porf_jv_ptr(v));
-  return v;
+  return porf_str_append_slow(a, b);
 }
 
 ${sti}__attribute__((always_inline)) jsval porf_str_concat(jsval a, jsval b) {

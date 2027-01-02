@@ -7,6 +7,7 @@ import { tries, isSteady } from '../analyze/build.js';
 import { regexOf } from '../analyze/natives.js';
 import { C, num32, piece } from './c.js';
 import { hashOf } from './general.js';
+import { dropped, unreadBy, handOn } from './unread.js';
 import { valueRep } from './layout.js';
 import { TYPES } from '../types.js';
 
@@ -21,10 +22,11 @@ const maybeSum = (vals, i) => i.op === 'bin' && i.x === '+' && !isSum(vals, i) &
 // this, or a variable that is only given a value once
 const sameAs = (x, y) => x === y || x.op === y.op && (x.op === 'this' || x.op === 'getvar' && x.x === y.x && x.x.kind === 'const' && x.a[0] === y.a[0] || x.op === 'tdz' && sameAs(x.a[0], y.a[0]));
 const folds = (vals, x, i) => x.op === 'bin' && isSum(vals, x) && x.uses.length === 1 && x.b === i.b && vals[x.id].s?.length !== 1;
+// templates start with an empty text, which adds nothing to one
+const opens = (vals, i) => constOf(vals[i.a[0].id])?.v === '' && strOnly(vals[i.a[1].id]);
 const leftmost = (vals, i) => {
-  let l = i;
-  while (folds(vals, l.a[0], l)) l = l.a[0];
-  return l.a[0];
+  const x = i.a[+opens(vals, i)];
+  return folds(vals, x, i) ? leftmost(vals, x) : x;
 };
 const namesOf = x => {
   const all = [ x ];
@@ -72,15 +74,16 @@ static NOINLINE u8 *put_num(u8 *o, double d) {
 // or how many fit in all if they are two bytes wide. 16 more bytes are free after them.
 // without room it is copied before anything is added, as what others have too must not change
 const START = 128; // bytes of a text more is added to
-const ROOM = `
-static u64 str_room;
-static inline __attribute__((always_inline)) u64 str_shared(u64 s, u64 *room) { *room = 0; return s; }
+const SHORT = `
 static inline __attribute__((always_inline)) u8 *put_short(u8 *o, u64 s) {
   const u32 n = SLEN(s);
   memcpy(o, SCHARS(s), 16);
   if (UNLIKELY(n > 16)) memcpy(o + 16, SCHARS(s) + 16, n - 16);
   return o + n;
-}
+}`;
+const ROOM = `
+static u64 str_room;
+static inline __attribute__((always_inline)) u64 str_shared(u64 s, u64 *room) { *room = 0; return s; }
 static NOINLINE u64 str_more(u64 s, u64 room, u32 n, u64 *parts, int last) {
   const u32 had = SLEN(s);
   u32 fits = (u32)room + (u32)(room >> 32);
@@ -108,6 +111,51 @@ static NOINLINE u64 str_more(u64 s, u64 room, u32 n, u64 *parts, int last) {
   SLEN(s) = (u32)len;
   str_room = wide ? fits : (u64)(fits - (u32)len) << 32 | len;
   return s;
+}`;
+// one that grows in a property or in memory has its room in the kind of its block, see PORF_STR_ROOM
+const ADDS = `
+static NOINLINE u64 str_adds(u64 s, u32 n, u64 *parts) {
+  int wide = SWIDE(s);
+  u64 len = 0;
+  for (u32 i = 0; i < n; i++) {
+    if (!ISSTR(parts[i])) {
+      if (ISCOUNT(parts[i])) { len += porf_digits((u32)UD(parts[i])); continue; }
+      parts[i] = num_str(UD(parts[i]));
+    }
+    len += SLEN(parts[i]); wide |= SWIDE(parts[i]);
+  }
+  if (!len) return s;
+  s = porf_pack(porf_str_widen(porf_unpack(s), len, wide));
+  u8 *o = (u8*)SCHARS(s) + ((size_t)SLEN(s) << wide);
+  for (u32 i = 0; i < n; i++) o = put_text(o, parts[i], wide);
+  SLEN(s) += (u32)len;
+  return s;
+}
+static NOINLINE u64 str_wider_far(u64 s, u64 n) { return porf_pack(porf_str_widen(porf_unpack(s), n, 0)); }
+static NOINLINE u64 str_wider(u64 s, u64 n) {
+  const u32 p = porf_str_again((u32)s, n);
+  return LIKELY(p) ? (SLEN(p) = SLEN(s), STR_B(p, 0)) : str_wider_far(s, n);
+}`;
+// a part of a text where there is no room for it. as the only thing it is a text of its own when it is all of that
+const ADDS_PART = `
+static NOINLINE u64 str_adds_far(u64 s, slice v) {
+  const u32 from = SWIDE(v.s), wide = SWIDE(s) | from, n = SLEN(s);
+  if (v.n == SLEN(v.s) || !v.n) return str_grow(s, slice_text(v));
+  s = porf_pack(porf_str_widen(porf_unpack(s), v.n, wide));
+  u8 *const o = (u8*)SCHARS(s) + ((size_t)n << wide);
+  if (wide == from) memcpy(o, SCHARS(v.s) + ((size_t)v.at << wide), (size_t)v.n << wide);
+    else for (u32 k = 0; k < v.n; k++) ((u16*)o)[k] = slice_chars(v)[k];
+  SLEN(s) = n + v.n;
+  return s;
+}
+static NOINLINE u64 str_adds_part(u64 s, slice v) {
+  const u32 n = SLEN(s), narrow = (s & v.s) >> 50 & 1;
+  if (narrow && !n && v.n == 1) return STR_B(porf_char_str(*slice_chars(v)), 0);
+  const u32 p = narrow && (n || (v.n && v.n != SLEN(v.s))) ? porf_str_again((u32)s, v.n) : 0;
+  if (UNLIKELY(!p)) return str_adds_far(s, v);
+  for (u32 k = 0; k < v.n; k += 16) memcpy(MEM + p + 4 + n + k, slice_chars(v) + k, 16);
+  SLEN(p) = n + v.n;
+  return STR_B(p, 0);
 }`;
 // a text added to nothing is taken as it is
 const FIRST = `
@@ -157,10 +205,24 @@ const comesBack = sum => {
   return false;
 };
 
+// whether an accessor is read or stored to
+const hasAccessor = (o, key) => {
+  for (; o && isTyped(o); o = o.proto) {
+    const f = o.fields.get(key);
+    if (f?.accessor || f?.exists) return f.accessor;
+  }
+  return false;
+};
+
 // s += x, found for the whole program first as every other read has to know
 export const findAppends = em => {
-  const { a, layout } = em;
+  const { a, layout } = em, giving = new Set(); // what gives the text as well, see unread.js
+  let unread;
   for (const c of new Set(a.clones.values())) {
+    const add = info => {
+      if (info.given && !giving.has(c)) { giving.add(c); c.unread = { appends: [], c: null }; }
+      for (const i of [ info.get, info.sum, info.set ]) if (info.given) c.unread.appends.push([ i, info ]); else (c.appends ??= new Map()).set(i, info);
+    };
     if (c.ssa.ops.has('bin')) for (const i of c.ssa.instrs) {
       if (!c.reach[i.b.id] || i.op !== 'bin' || i.x !== '+') continue;
       const kept = c.vals[i.id].f & S ? keptIn(c, i) : null;
@@ -168,41 +230,42 @@ export const findAppends = em => {
         const slot = a.varSlot(c.vals[kept.a[0].id], kept.x);
         if (!layout.isConst(slot.av) && slot.off !== undefined && /^(box|jv)$/.test(layout.repOf(layout.group(slot))) && comesBack(i)) layout.group(slot).grows = true;
       }
-      const uses = usesOf(i), to = uses[0];
-      if (uses.length !== 1) continue;
+      const [ to, ...more ] = usesOf(i), given = more.length > 0;
+      if (!to || given && !(dropped(c, more, true) && (unread ??= unreadBy(a)).has(c))) continue;
       if (!/^set(var|prop|elem)$/.test(to.op) || to.a.at(-1) !== i || !storedNext(i, to)) continue;
       const from = uncopied(leftmost(c.vals, i));
       if (from.uses.length !== 1 || from.op !== to.op.replace('set', 'get') || !sameAs(from.a[0], to.a[0])) continue;
       if (to.op === 'setelem') {
         const o = c.vals[to.a[0].id], k = c.vals[to.a[1].id];
         if (from.a[1] !== to.a[1] || !addsTo(to) || !(k.f & (S | O | NUM)) || k.o.length || o.o.some(isTyped) || !(o.f & O) && !o.o.some(x => x.loose && !x.realm) || !(c.vals[from.id].f & S) || uncopied(i.a[0]) !== from) continue;
-        const info = { get: from, sum: i, set: to, general: true, key: to.a[1] };
-        (c.appends ??= new Map()).set(from, info).set(i, info).set(to, info);
+        add({ get: from, sum: i, set: to, general: true, key: to.a[1], given });
         continue;
       }
       if (from.x !== to.x) continue;
-      const info = { get: from, sum: i, set: to, general: false };
+      const info = { get: from, sum: i, set: to, general: false, given };
       if (to.op === 'setvar') {
         if (!isSum(c.vals, i) && !maybeSum(c.vals, i)) continue;
         const slot = a.varSlot(c.vals[to.a[0].id], to.x);
         if (layout.isConst(slot.av) || slot.off === undefined || layout.repOf(layout.group(slot)) !== 'box') continue;
         layout.group(slot).grows = true;
       } else {
-        const o = c.vals[to.a[0].id];
-        if (o.o.some(x => isTyped(x) && x.kind !== 'object')) continue;
-        if (!o.f && o.o.every(isTyped)) {
-          if (!isSum(c.vals, i) && !maybeSum(c.vals, i)) continue;
-          const groups = new Set(o.o.map(x => a.field(x, to.x)).filter(f => f.stored && !layout.isConst(f.av)).map(f => layout.group(f)));
-          if (groups.size !== 1 || layout.repOf([ ...groups ][0]) !== 'box' || layout.isConst(c.vals[from.id])) continue;
-          for (const g of groups) g.grows = true;
+        const o = c.vals[to.a[0].id], typed = o.o.filter(isTyped);
+        if (typed.some(x => x.kind !== 'object')) continue;
+        // where objects with a layout have it: as it is, as long as nothing else can be asked for it
+        const groups = new Set(typed.map(x => a.field(x, to.x)).filter(f => f.stored && !layout.isConst(f.av)).map(f => layout.group(f)));
+        info.own = groups.size > 0 && [ ...groups ].every(g => layout.repOf(g) === 'box') && !layout.isConst(c.vals[from.id]) && !typed.some(x => hasAccessor(x, to.x));
+        if (!(o.f & ~NIL) && typed.length === o.o.length) {
+          if (!info.own || !isSum(c.vals, i) && !maybeSum(c.vals, i)) continue;
         } else {
           if (!(o.f & O) && !o.o.some(x => x.loose && !x.realm) || !(c.vals[from.id].f & S) || !/^[\w$]+$/.test(to.x) || /^(__proto__|Infinity|NaN)$/.test(to.x) || uncopied(i.a[0]) !== from) continue;
           info.general = true;
         }
+        if (info.own) for (const g of groups) g.grows = true;
       }
-      (c.appends ??= new Map()).set(from, info).set(i, info).set(to, info);
+      add(info);
     }
   }
+  if (giving.size) handOn(giving, unread);
 };
 
 export default (B, E) => {
@@ -258,9 +321,9 @@ export default (B, E) => {
     const out = this.liveOut(), chain = new Map();
     for (const i of sums) {
       if (this.folded.has(i) || this.checked(i)) continue;
-      let l = i;
-      while (this.folded.has(l.a[0])) l = l.a[0];
-      const a = l.a[0], info = this.c.appends?.get(i);
+      let l = i, at = +opens(vals, l);
+      for (; this.folded.has(l.a[at]); at = +opens(vals, l)) l = l.a[at];
+      const a = l.a[at], info = this.c.appends?.get(i);
       if (info && !info.general) { this.extended.add(i); continue; }
       if (this.isConst(a) || !(vals[a.id] instanceof AV) || !(vals[a.id].f & (S | O))) continue;
       let base = a;
@@ -271,7 +334,7 @@ export default (B, E) => {
       const read = u => this.folded.has(u) && (u.op === 'bin' || u.op === 'callm') ? read(u.uses[0]) : u;
       const held = this.caught(i), later = x => out[i.b.id].has(x) || held.has(x) || x.uses.some(u => this.used.has(u) && u.b === i.b && read(u) !== i && read(u).id > i.id);
       // parts are read as they are added
-      const others = [], parts = x => x.a.forEach((y, n) => { if (this.folded.has(y)) parts(y); else if (x !== l || n) others.push(y); });
+      const others = [], parts = x => x.a.forEach((y, n) => { if (this.folded.has(y)) parts(y); else if (x !== l || n !== at) others.push(y); });
       parts(i);
       if (others.some(x => names.includes(x))) continue;
       if (names.some(later)) continue;
@@ -468,6 +531,7 @@ export default (B, E) => {
   B.sumOf = function (i) {
     const list = [], from = [], visit = x => { for (const y of x.a) if (this.folded.has(y)) visit(y); else { from.push(y); list.push(this.val(y)); } };
     visit(i);
+    if (list.length > 1 && constOf(list[0].av)?.v === '' && strOnly(list[1].av)) { list.shift(); from.shift(); }
     const info = this.c.appends?.get(i), extra = text => { if (!this.em.extra.some(x => x.text === text)) this.em.extra.push({ text }); };
     // what nothing is added to later is as long as it has to be, otherwise it's made with room for that
     const grows = this.spares.has(i), added = this.extended.has(i) && (info || this.tabled.has(i) || this.isMaybe(i) || this.spareOf(from[0]) !== null);
@@ -509,16 +573,40 @@ export default (B, E) => {
     const first = added && this.str(list[0]), holder = this.heldIn.get(this.ropeOf(from[0]));
     const s = this.temp('u64', !added ? this.em.str('') : holder && holder !== this.heldIn.get(i) ? this.seal(first) : first);
     if (added && (info || this.tabled.has(i))) {
-      const g = info && `g${info.get.id}`;
+      const g = info && `g${info.get.id}`, runs = info && this.stirs(info.get, i);
+      // a fast version counts it up for what it only checks as well
+      if (g && (!runs || runs.length || this.entries)) this.line(`if (${g} >> 32) porf_str_held--;`);
       // it can have grown since it was read
-      if (g) this.line(`if (${g} >> 32) porf_str_unpin(up_obj(${s}), (i32)(${g} >> 32));`);
-      if (g) this.line(`if (UNLIKELY(SLEN(${s}) != (u32)${g} && (u32)${g} != 0xffffffffu)) ${s} = str_sub(${s}, 0, (u32)${g});`);
-      // nothing is added when one of them can't be a text
-      const texts = some.map(p => some.length > 1 && (p.av.f & (SYM | O) || p.av.o.length) ? this.temp('const u64', this.str(p)) : p);
-      for (const p of texts) this.line(`${s} = str_append(${s}, ${typeof p === 'string' ? p : this.str(p)});`);
-      return { av: this.av(i), rep: 'box', code: s };
+      if (g && (!runs || runs.some(x => this.acts(x)))) this.cutBack(s, g);
+      const parts = this.partsOf(some), own = { av: this.av(i), rep: 'box', code: s };
+      if (!parts.length) return own;
+      if (parts.length === 1 && parts[0].str && !parts[0].part) {
+        // one without characters takes it over, which then can't go on growing where it comes from
+        const rooms = new Set(from.slice(1).flatMap(x => this.roomsOf(x)));
+        if (rooms.size) this.line(`if (!SLEN(${s})) ${[ ...rooms, 0 ].join(' = ')};`);
+        this.line(`${s} = str_append(${s}, ${parts[0].str});`);
+        return own;
+      }
+      const [ one ] = parts, single = parts.length === 1 && !!(one.part || one.chr || one.text);
+      extra(PARTS);
+      extra(SHORT);
+      extra(single && one.part ? ADDS_PART : ADDS);
+      if (!parts.some(p => LONG.test(p.text))) {
+        const size = this.temp('const u64', this.sizeOf(parts, true)), room = this.temp('const u32', `PORF_STR_ROOM((u32)${s})`), n = this.temp('const u32', `SLEN(${s})`);
+        const fits = [ ...narrow(parts), `(${[ s, ...parts.filter(p => p.str).map(p => p.str) ].join(' & ')}) >> 50 & 1` ], has = `${n} + ${size} + 20 <= 1ull << ${room}`;
+        // the first thing can stay the text it is, several are put behind each other as soon as there is room
+        this.line(`if (LIKELY(${[ ...single ? [ `${room} < 32`, has ] : [], ...fits ].join(' && ')})) {`);
+        if (!single) this.line(`if (UNLIKELY(${room} >= 32 || !(${has}))) ${s} = str_wider(${s}, ${size});`);
+        this.line(`u8 *o = (u8*)SCHARS(${s}) + ${n};`);
+        this.putParts(parts, true);
+        this.line(`SLEN(${s}) = ${parts.every(p => !p.most) ? `${n} + (u32)${size}` : `(u32)(o - SCHARS(${s}))`};`);
+        this.line('} else');
+      }
+      this.line(`${s} = ${single ? one.part ? `str_adds_part(${s}, ${one.part})` : `str_grow(${s}, ${one.chr ? one.box : this.em.str(one.text)})` : `str_adds(${s}, ${parts.length}, ${this.boxesOf(parts)})`};`);
+      return own;
     }
     extra(PARTS);
+    extra(SHORT);
     extra(ROOM);
     const parts = this.partsOf(some), room = this.temp('u64', added && this.spareOf(from[0]) || '0');
     if (parts.length) {
@@ -585,9 +673,16 @@ export default (B, E) => {
     this.line('}');
   };
   B.ropeAdd = function (i, info) {
-    const b = this.folded.has(i.a[1]) ? this.sumOf(i.a[1]) : this.val(i.a[1]), r = 'v' + i.id, a = 'v' + info.get.id;
+    const b = this.folded.has(i.a[1]) ? this.sumOf(i.a[1]) : this.val(i.a[1]), r = 'v' + i.id, a = 'v' + info.get.id, g = info.own && 'g' + info.get.id;
+    if (g) this.line(`if (${g} >> 32 & 1) porf_str_held--;`);
     this.line(`if (ISSTR(${a}) || ISROPE(${a})) {`);
-    this.line(`${r} = rope_add(${a}, ${this.str(b)});`);
+    if (g) {
+      const s = this.temp('const u64', this.str(b));
+      this.line(`if (${g} >> 33) {`);
+      this.cutBack(a, g);
+      this.line(`${r} = str_append(${a}, ${s});`);
+      this.line(`} else ${r} = rope_add(${a}, ${s});`);
+    } else this.line(`${r} = rope_add(${a}, ${this.str(b)});`);
     this.line('} else {');
     const p = this.gen({ type: 'BinaryExpression', operator: '+', left: this.operand({ av: this.av(info.get), rep: 'box', code: a }), right: this.operand(b) });
     this.line(`${r} = ${this.em.conv(p, 'box')};`);
@@ -595,8 +690,12 @@ export default (B, E) => {
   };
   B.ropeFlat = function (x) {
     const code = 'v' + x.id;
-    this.line(`if (ISROPE(${code})) ${code} = ${this.em.conv(this.builtin('__Porffor_rope_flat', [ { av: this.av(x), rep: 'box', code } ], STRING), 'box')};`);
+    this.line(`if (ISROPE(${code})) {`);
+    this.line(`${code} = ${this.em.conv(this.builtin('__Porffor_rope_flat', [ { av: this.av(x), rep: 'box', code } ], STRING), 'box')};`);
+    this.line('}');
   };
+  // without what was added since it was read, which is what g<id> tells
+  B.cutBack = function (s, g) { this.line(`if (UNLIKELY(SLEN(${s}) != (u32)${g} && (u32)${g} != 0xffffffffu)) ${s} = str_sub(${s}, 0, (u32)${g});`); };
   B.ropeSet = function (i, o, info, k = null) {
     const v = { av: this.av(info.sum), rep: 'box', code: 'v' + info.sum.id };
     this.line(`if (ISROPE(${v.code})) {`);
