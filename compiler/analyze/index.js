@@ -89,6 +89,7 @@ export class Cls {
     this.least = 0; // elements each of its arrays starts with
     this.elem = null;
     this.at = null; // what each element can be, for small arrays never changed
+    this.still = null; // who relies on what is in a static one
     this.changed = false;
     this.holed = false; // from a literal with holes
     this.anyName = false; // not only names that end in a number
@@ -106,7 +107,7 @@ export class Cls {
     this.protoSlot = null; // for prototypes only known at runtime
     this.owner = null; // the class or version it is only there for
     // all are set here so objects have one shape
-    this.linked = this.symbols = this.listed = this.named = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.going = this.calling = this.nameRead = false;
+    this.linked = this.symbols = this.listed = this.named = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.going = this.calling = this.nameRead = this.rewrites = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = this.some = this.wraps = undefined;
     this.how = this.callers = this.callable = this.bound = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = undefined;
@@ -549,7 +550,7 @@ export class Analysis {
     } else if (kind === 'native') c.native = o.native;
       // only general arrays tell holes from undefined
       else if (kind === 'array' && o.elems.includes(HOLE) && (o.holed || o.elems.includes(undefined))) { c.holed = true; this.expose(c); for (const x of o.elems) this.write(c.elem, x === HOLE ? UNDEF : this.avOf(x)); }
-      else if (kind === 'array') for (const x of o.elems) this.start(c.elem, x === HOLE ? UNDEF : this.avOf(x));
+      else if (kind === 'array') { c.elem.of = c; for (const x of o.elems) this.start(c.elem, x === HOLE ? UNDEF : this.avOf(x)); }
     if (this.ownLibrary && !c.realm && kind !== 'func') this.loosen(c);
     // the general form knows what can't be written, what nothing writes keeps its layout
     if (o.closed) if (kind === 'object') c.closed = true; else { this.expose(c); this.throws('TypeError'); }
@@ -596,6 +597,8 @@ export class Analysis {
   mix(c) {
     if (c.changed || this.frozen) return;
     c.changed = true;
+    if (c.still) for (const r of c.still.readers) this.push(r);
+    c.still = null;
     if (!c.at) return;
     for (const s of c.at) for (const r of s.readers) this.push(r);
     c.at = null;
@@ -607,8 +610,15 @@ export class Analysis {
     return r;
   }
   nth(x, k) {
-    const n = x.at && constOf(k)?.v;
+    const n = constOf(k)?.v;
     if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) return null;
+    if (!x.at) {
+      const elems = x.realm || x.changed || !x.elem.of ? null : x.single?.elems;
+      if (!elems || n >= elems.length || elems[n] === HOLE) return null;
+      if (!x.still) { x.still = new Slot(`${x.name} as it was`); x.still.part = x.elem; }
+      this.read(x.still);
+      return this.avOf(elems[n]);
+    }
     if (n >= x.at.length) { this.read(x.at[0]); return this.gapOf(); }
     const v = this.read(x.at[n]);
     return v.f & U ? join(v, this.gapOf()) : v;
@@ -1220,6 +1230,7 @@ export class Analysis {
   }
   // null when that can be anything
   protosOf(c) {
+    if (c.moved) return null;
     if (!c.protoSlot) return c.proto ? [ c.proto ] : EMPTY;
     const v = this.read(c.protoSlot);
     return v.f & O ? null : v.o;
@@ -2592,7 +2603,6 @@ export class Analysis {
   // recv: what getters are called on, a class or any value
   lookup(o, key, c = null, i = null, recv = o) {
     if (key === 'length' && o.kind === 'host' && o.type in V.ELEMENTS) return LENGTH;
-    if (o.moved) { this.unknown(); return ANY; }
     if (key === 'length') {
       if (o.kind === 'array') return o.leaked ? this.read(this.lengths) : LENGTH;
     }
@@ -2612,7 +2622,7 @@ export class Analysis {
       if (key === 'groups') this.expose(o);
     }
     if (o.gives) { this.loosen(o); this.unknown(); return ANY; }
-    if (key === this.SPECIES && this.givesSelf(o)) return objOf(o, o.single);
+    if (key === this.SPECIES && !o.moved && this.givesSelf(o)) return objOf(o, o.single);
     if (o.kind === 'regexp') this.asking(o);
     if (o.kind === 'regexp' && !o.leaked && (key === 'source' || key === 'flags' || FLAGS[key])) {
       const e = o.single ?? o;
@@ -2629,7 +2639,7 @@ export class Analysis {
       if (o.maker) return join(this.find(o, o.proto, key, c, i, recv), this.lookup(this.clsOf(o.maker), key, c, i));
       if (STATICS.has(key) && !this.isMethod(o)) { this.unknown(); return ANY; }
     }
-    if (key === 'size' && p === o && p.kind === 'host' && (p.type === 'Map' || p.type === 'Set')) return LENGTH;
+    if (key === 'size' && p === o && !p.moved && p.kind === 'host' && (p.type === 'Map' || p.type === 'Set')) return LENGTH;
     const f = this.field(p, key);
     let r = this.read(f);
     if (p === o && this.inExtra(p, key)) {
@@ -2638,15 +2648,15 @@ export class Analysis {
     }
     if (p.loose && p !== o && !p.realm && !o.realm) this.expose(o);
     if (p.realm) this.asking(p);
-    if (p.loose && (p.realm || p.leaked)) {
+    if (p.realm ? p.loose || p.anyName : p.loose && p.leaked) {
       // a name only known at runtime can have been this one
-      const any = p.anyName && (!f.exists || f.redefined);
+      const over = p.rewrites && V.canBe(p.facts, key), any = p.anyName && (!f.exists || f.redefined || over);
       if (p.realm && p !== this.global && !p.leaked) {
         // logging is often wrapped method by method
         if (p.single === this.realm.globals.get('console') && !isBot(this.wildAt(key, p))) return ANY;
-        if (any || !f.exists && p === o && p.kind !== 'object') { const v = this.wildAt(key, p); if (any || !isBot(v)) r = join(join(r, v), UNDEF); }
+        if (any || !f.exists && p === o && p.kind !== 'object') { const v = this.wildAt(key, p); if (any || !isBot(v)) r = join(join(r, v), f.exists && !f.redefined ? BOT : UNDEF); }
       } else if (p.realm) {
-        // the language's methods are taken not to be replaced without naming them
+        // the methods of its prototypes are taken not to be replaced without naming them
         const n = any || !f.exists && p === o ? join(this.read(this.nameSlot(key)), this.wildAt(key, p)) : this.read(this.nameSlot(key));
         if (!f.exists && !isBot(n)) r = join(n, UNDEF);
           else r = join(r, n);
@@ -2679,7 +2689,7 @@ export class Analysis {
         if (!c && !all) r = ANY;
           else r = join(r, isBot(g) ? UNDEF : all ? this.callBack(g, receiver(recv), []) : this.invoke(c, i, g, receiver(recv), []));
       }
-    } else r = p.loose && p.realm ? r : this.wild(p, key) ? this.read(p.extra) : BOT;
+    } else r = p.realm && (p.loose || p.anyName) ? r : this.wild(p, key) ? this.read(p.extra) : BOT;
     if (p.anyAccess && this.wild(p, key)) { const g = this.read(p.anyAccess.getter); if (!isBot(g)) r = join(r, this.callBack(g, receiver(recv), [])); }
     if (f.exists && !f.absent) return r;
     const list = this.protosOf(p);
@@ -3352,9 +3362,15 @@ export class Analysis {
     }
   }
 
+  // methods of the language are taken not to be replaced this way, unless it is clear on which object
   nameAny(x, v, k = STRING) {
-    const facts = x.facts & V.keyFacts(k);
-    if (!x.anyName || facts !== x.facts) { x.anyName = true; x.facts = facts; for (const n of [ ...x.askers ?? [], ...x.enumerated ?? [] ]) this.push(n); }
+    const facts = x.facts & V.keyFacts(k), rewrites = !x.some;
+    if (!x.anyName || facts !== x.facts || rewrites !== x.rewrites) {
+      x.anyName = true;
+      x.facts = facts;
+      x.rewrites = rewrites;
+      for (const n of [ ...x.askers ?? [], ...x.enumerated ?? [] ]) this.push(n);
+    }
     this.giveWild(k, v, x);
     this.seeWild(x);
   }

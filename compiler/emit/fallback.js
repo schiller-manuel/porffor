@@ -1,6 +1,6 @@
 // operations the analysis knows too little about, as syntax over values that exist
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
-import { LENGTH, AV, ARGS, U, S, I, NZ, O, BIG, SYM, BOOL, NUM, NIL, ANY, OBJECT, STRING, NUMBER, BOOLEAN, PRIMITIVE, BIGINT, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolOf, symbolName, withFlags, objOf, isStatic, TDZ } from '../analyze/value.js';
+import { LENGTH, AV, ARGS, U, S, I, NZ, O, BIG, SYM, BOOL, NUM, NIL, ANY, OBJECT, STRING, NUMBER, BOOLEAN, PRIMITIVE, BIGINT, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolOf, symbolName, withFlags, objOf, isStatic, TDZ, canBe } from '../analyze/value.js';
 import { valueRep, SIZE, CTYPE } from './layout.js';
 import { TYPES } from '../types.js';
 import { C, piece, num32 } from './c.js';
@@ -256,7 +256,9 @@ export default (Body, Emitter) => {
   E.replacements = function () {
     const { realm } = this.a;
     const look = (o, path) => {
-      for (const f of this.a.byObj.get(o)?.fields.values() ?? []) {
+      const c = this.a.byObj.get(o);
+      if (c?.rewrites) for (const k of o.props.keys()) if (/^\w+$/.test(k) && canBe(c.facts, k)) this.link.replace(`${path}_${k}`);
+      for (const f of c?.fields.values() ?? []) {
         const x = o.props.get(f.name), k = constOf(f.av);
         if (!f.exists || !/^\w+$/.test(f.name) || x && !x.get && !x.set && (x.v instanceof HObj ? f.av.o.length === 1 && !f.av.f && this.a.avOf(x.v).o[0] === f.av.o[0] : typeof x.v === 'symbol' ? f.av.sym === x.v : k && Object.is(k.v, x.v))) continue;
         this.link.replace(`${path}_${f.name}`);

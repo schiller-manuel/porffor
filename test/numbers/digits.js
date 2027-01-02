@@ -46,6 +46,20 @@ for (const [ x, want ] of [
 ]) for (const sign of [ 1, -1 ]) same([ 3, 16, 32, 36 ].map(r => (x * sign).toString(r)).join(' '), sign === 1 || x === 0 ? want : '-' + want.replaceAll(' ', ' -'), `toString(3, 16, 32, 36) of ${x * sign}`);
 same((-255.75).toString(16) + ' ' + (1 / 3).toString(3) + ' ' + (2 ** 52 - 0.5).toString(2).slice(-4), '-ff.c 0.1 11.1', 'fractions');
 
+// the number itself decides and not its text, what is in the middle goes up
+const later = process.argv.length > 5 ? 1 : 0;
+for (const [ x, f, text ] of [
+  [ 0.5, 0, '1' ], [ 2.5, 0, '3' ], [ -2.5, 0, '-3' ], [ 1.005, 2, '1.00' ], [ 1.45, 1, '1.4' ], [ 8.345, 2, '8.35' ], [ 0.125, 2, '0.13' ], [ 9.995, 2, '9.99' ],
+  [ 99.99, 1, '100.0' ], [ 0.05, 1, '0.1' ], [ -0.0001, 2, '-0.00' ], [ 0, 2, '0.00' ], [ 5e-324, 3, '0.000' ], [ 2 ** -64, 15, '0.000000000000000' ], [ 1e-9, 9, '0.000000001' ],
+  [ 123.456, 9, '123.456000000' ], [ 3.999999999999999, 14, '4.00000000000000' ], [ 0.1, 15, '0.100000000000000' ], [ 0.1, 16, '0.1000000000000000' ], [ 0.1, 20, '0.10000000000000000555' ],
+  [ 39999999.99999999, 8, '39999999.99999999' ], [ 40000000.00000001, 8, '40000000.00000001' ], [ 3999999999999999.5, 0, '4000000000000000' ], [ 4000000000000000.5, 0, '4000000000000001' ],
+  [ 2 ** 53, 2, '9007199254740992.00' ], [ 123456789012345680000, 1, '123456789012345683968.0' ], [ 1e21, 2, '1e+21' ], [ -39999999999999.96, 1, '-40000000000000.0' ]
+]) same((x + later).toFixed(f + later), text, `${x} with ${f} places`);
+const whole = x => x.toFixed(), cents = x => x.toFixed(2), most = x => x.toFixed(100);
+same(whole(later + 1e3 + 0.5) + ' ' + whole(later - 0.4) + ' ' + whole(later / later), '1001 -0 NaN', 'toFixed()');
+same(cents(later - 1234.565) + ' ' + cents(later + 7) + ' ' + cents(1 / later), '-1234.57 7.00 Infinity', 'toFixed(2)');
+same(most(later + 0.5), '0.5' + '0'.repeat(99), 'toFixed(100)');
+
 for (const f of [ 'toFixed', 'toExponential', 'toPrecision', 'toString' ]) {
   fails(TypeError, () => n[f](1n), f + ' of a BigInt');
   fails(TypeError, () => n[f](Symbol('2')), f + ' of a symbol');

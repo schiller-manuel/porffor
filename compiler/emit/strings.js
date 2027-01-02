@@ -103,9 +103,15 @@ static NOINLINE u64 str_more(u64 s, u64 room, u32 n, u64 *parts) {
 // one character more
 const MORE = `
 static NOINLINE u64 chr_more(u64 s, u64 room, int c) {
-  const u32 n = SLEN(s);
-  if (SWIDE(s) && c >= 0 && n < room) { ((u16*)SCHARS(s))[n] = (u16)c; SLEN(s) = n + 1; str_room = room; return s; }
-  return str_more(s, room, 1, (u64[]){ box_str(chr_box(c)) });
+  const u32 n = SLEN(s), two = c > 0xffff;
+  if (SWIDE(s) && c >= 0 && n + two < room) {
+    u16 *o = (u16*)SCHARS(s) + n;
+    if (two) *o++ = (u16)chr_unit(c);
+    *o = (u16)(two ? 0xdc00 | (c & 0x3ff) : c);
+    SLEN(s) = n + 1 + two; str_room = room;
+    return s;
+  }
+  return str_more(s, room, 1, (u64[]){ box_str(chr_text(c)) });
 }`;
 
 // nothing else is written to a variable between reading it and adding to that
@@ -273,10 +279,12 @@ export default (B, E) => {
     });
   };
   const LOOKS = new Set([ 'un', 'typeof', 'br', 'refine', 'toprim', 'tdz' ]);
+  const GIVES = /^(at|char(Code)?At|codePointAt|endsWith|includes|(lastI|i)ndexOf|slice|startsWith|substr(ing)?|to(Low|Upp)erCase|trim(Start|End)?)$/;
   const METHODS = new Set([ 'charCodeAt', 'codePointAt', 'charAt', 'at', 'indexOf', 'lastIndexOf', 'includes', 'startsWith', 'endsWith', 'localeCompare' ]);
   B.looks = function (i) {
     switch (i.op) {
-      case 'bin': return i.x !== '+' || this.extended.has(i) || isSum(this.v.vals, i) && !i.a.some(x => this.av(x).o.length || this.av(x).f & (O | ARGS));
+      // a rope gives what is added to an empty text itself
+      case 'bin': return i.x !== '+' || this.extended.has(i) || !this.c.appends?.has(i) && isSum(this.v.vals, i) && !i.a.some(x => this.av(x).o.length || this.av(x).f & (O | ARGS));
       case 'getprop': return i.x === 'length';
       case 'rt': return i.x.name === 'coercible';
       case 'setmem': return this.tried.has(i.a[0]);
@@ -290,6 +298,14 @@ export default (B, E) => {
     if (o.f !== S || i.a.some(x => this.av(x).o.length || this.av(x).f & (O | ARGS)) || (this.c.general ?? this.c).nodes[i.id]?.outside) return false;
     const f = this.a.methods(this.v, o, i.x.key)[0][1];
     return !f.f && f.o.length === 1 && f.o[0].native === `String.prototype.${i.x.key}`;
+  };
+  // a call that does nothing but give a value: left out when that is known or nothing uses it
+  B.onlyGives = function (i) {
+    if (i.op !== 'callm' && i.op !== 'call') return false;
+    if (i.a.some((x, n) => (n || i.op === 'callm') && (this.av(x).o.length || this.av(x).f & (O | ARGS | BIG | SYM)))) return false;
+    if (i.op === 'callm') return GIVES.test(i.x.key) && this.ofText(i, this.av(i.a[0]));
+    const f = this.av(i.a[0]);
+    return !f.f && f.o.length === 1 && /^(Number|String|parseInt|parseFloat)$/.test(f.o[0].native);
   };
   B.sealed = function (x, code) {
     const spare = this.at && this.spareOf(x);
@@ -321,23 +337,24 @@ export default (B, E) => {
       if (k && typeof k.v !== 'symbol') {
         if (last?.text) last.text += String(k.v); else if (String(k.v)) out.push({ text: String(k.v) });
       } else if (p.char) out.push({ chr: p.char, box: this.str(p) });
+        else if (p.slice) out.push({ str: p.slice + '.s', part: p.slice, box: this.str(p) });
         else if (p.av.f & ~(NUM | NZ) || p.av.o.length) out.push({ str: this.temp('const u64', this.str(p)) });
         else if (valueRep(p.av, false) === 'f64') out.push({ num: this.temp('const double', this.f64(p)), most: 25 });
         else out.push({ int: this.temp('const i64', p.rep === 'i64' ? p.code : p.rep === 'i32' ? this.int32(p) : `(i64)${this.f64(p)}`), most: Math.max(String(p.av.lo).length, String(p.av.hi).length) });
     }
     return out;
   };
-  const LONG = /[^\0-\xff]/;
+  const LONG = /[^\0-\xff]/, lengthOf = p => p.part ? p.part + '.n' : `SLEN(${p.str})`;
   // whether characters fit into one byte, and there are any
   const narrow = parts => { const l = parts.filter(p => p.chr).map(p => p.chr); return l.length ? [ `(u32)${l.length > 1 ? `(${l.join(' | ')})` : l[0]} < 256` ] : []; };
-  B.boxesOf = function (parts) { return `(u64[]){ ${parts.map(p => p.text ? this.em.str(p.text) : p.str ?? p.box ?? `BD(${p.num ?? `(double)${p.int}`})`).join(', ')} }`; };
+  B.boxesOf = function (parts) { return `(u64[]){ ${parts.map(p => p.text ? this.em.str(p.text) : p.box ?? p.str ?? `BD(${p.num ?? `(double)${p.int}`})`).join(', ')} }`; };
   // with 16 bytes to spare short texts are copied without looking at their length
   B.putParts = function (parts, spare) {
     parts.forEach((p, k) => {
       const n = p.text?.length, end = k === parts.length - 1 && !spare ? '' : ' o +=';
       if (n === 1 || p.chr) this.line(`*o${end && '++'} = ${p.chr ? `(u8)${p.chr}` : p.text.charCodeAt(0)};`);
         else if (n) this.line(`memcpy(o, ${n <= 8 ? bytesOf(p.text) : `SCHARS(${this.em.str(p.text)})`}, ${n});${end && `${end} ${n};`}`);
-        else if (p.str) this.line(spare ? `o = put_short(o, ${p.str});` : `porf_copy(o, SCHARS(${p.str}), SLEN(${p.str}));${end && `${end} SLEN(${p.str});`}`);
+        else if (p.str) this.line(spare ? `o = ${p.part ? 'slice_put' : 'put_short'}(o, ${p.part ?? p.str});` : `porf_copy(o, ${p.part ? `slice_chars(${p.part})` : `SCHARS(${p.str})`}, ${lengthOf(p)});${end && `${end} ${lengthOf(p)};`}`);
         else if (p.int) this.line(`${end ? 'o = ' : ''}put_int(o, ${p.int}, ${p.len ?? `int_len(${p.int})`});`);
         else this.line(spare ? `o = put_num(o, ${p.num});` : `porf_copy(o, ${p.chars}, ${p.len});${end && `${end} ${p.len};`}`);
     });
@@ -350,7 +367,7 @@ export default (B, E) => {
       this.line(`u8 ${p.chars}[32];`);
       p.len = this.temp('const u32', `(u32)(put_num(${p.chars}, ${p.num}) - ${p.chars})`);
     } else if (p.int) p.len = this.temp('const u32', `int_len(${p.int})`);
-    return (spare && parts.filter(p => p.str).length > 1 ? '(u64)' : '') + [ ...known ? [ known ] : [], ...parts.filter(p => !p.text && !p.chr && !(spare && p.most)).map(p => p.str ? `SLEN(${p.str})` : p.len) ].join(' + ');
+    return (spare && parts.filter(p => p.str).length > 1 ? '(u64)' : '') + [ ...known ? [ known ] : [], ...parts.filter(p => !p.text && !p.chr && !(spare && p.most)).map(p => p.str ? lengthOf(p) : p.len) ].join(' + ');
   };
   B.sumOf = function (i) {
     const list = [], from = [], visit = x => { for (const y of x.a) if (this.folded.has(y)) visit(y); else { from.push(y); list.push(this.val(y)); } };
@@ -370,7 +387,7 @@ export default (B, E) => {
       const number = p => !(p.av.f & ~(NUM | NZ)) && !p.av.o.length;
       // what runs once or ends in an error isn't worth more code
       const seldom = !this.repeats(i) && (this.c.fn.program || this.c.fn.library || i.b.ins.at(-1).op === 'throw');
-      if (some.length < 2 || some.length === 2 && (seldom || !some.some(p => p.char || number(p) || constOf(p.av)))) {
+      if (some.length < 2 || some.length === 2 && (seldom || !some.some(p => p.char || p.slice || number(p) || constOf(p.av)))) {
         const [ x, y ] = [ some[0] ?? list[0], some[1] ?? list[1] ].map(shared);
         return { av: this.av(i), rep: 'box', code: `str_cat(${this.str(x)}, ${this.str(y)})` };
       }
