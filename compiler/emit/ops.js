@@ -991,7 +991,7 @@ export default B => {
   B.coroutine = function () {
     const { points } = this, vars = new Map();
     for (const p of points) for (const [ n, t ] of p.keep) vars.set(n, t);
-    for (const [ n, t ] of this.moreVars ?? []) if (!/^(got|aw|as)$/.test(n) && !t.startsWith('struct')) vars.set(n, t);
+    for (const [ n, t ] of this.moreVars ?? []) if (!/^(got|aw|as|mi\d+)$/.test(n) && !t.startsWith('struct')) vars.set(n, t);
     for (const [ n, rep ] of this.inMemory()) vars.set(n, CTYPE[rep]);
     for (const b of this.tried.rooms) vars.set(`m${b.id}_r`, 'u64');
     for (const [ i ] of this.c.appends ?? []) if (this.grown(i)) vars.set(`g${i.id}`, 'u64');
