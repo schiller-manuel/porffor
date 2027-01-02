@@ -926,12 +926,13 @@ static u32 str_split(u64 s, u64 sep, u32 cid, u32 size) {
 static inline __attribute__((always_inline)) double js_max(double a, double b) { return a != a || b != b ? NAN : a > b || (a == b && !signbit(a)) ? a : b; }
 static inline __attribute__((always_inline)) double js_min(double a, double b) { return a != a || b != b ? NAN : a < b || (a == b && signbit(a)) ? a : b; }
 static inline __attribute__((always_inline)) double js_mod(double a, double b) { return porf_mod(a, b); }
-static double js_pow(double x, double y) {
+static double js_power(double x, double y) {
   if (y != y) return NAN;
   if (y == 0) return 1;
   if ((x == 1 || x == -1) && (y == INFINITY || y == -INFINITY)) return NAN;
   return pow(x, y);
 }
+static inline __attribute__((always_inline)) double js_pow(double x, double y) { return y == 2 ? x * x : js_power(x, y); }
 static inline __attribute__((always_inline)) double js_sqrt(double x) {
 #if defined(__SSE2__) && !defined(__TINYC__)
   return _mm_cvtsd_f64(_mm_sqrt_sd(_mm_setzero_pd(), _mm_set_sd(x)));

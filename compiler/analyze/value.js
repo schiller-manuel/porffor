@@ -326,6 +326,8 @@ export const arith = (op, a, b) => {
       }
     }
   }
+  // NaN ** 0 is 1
+  if (op === '**' && b.f & (I | D)) return NUMBER;
   if (!(a.f & (I | D)) || !(b.f & (I | D))) return num(NaN);
   const ints = isInt(a) && isInt(b);
   const kind = ints ? I : I | D;
@@ -361,7 +363,6 @@ export const arith = (op, a, b) => {
       const z = (b.lo <= 0 && b.hi >= 0) || !Number.isFinite(a.lo) || !Number.isFinite(a.hi);
       return range(a.lo < 0 ? Math.max(a.lo, -m) : 0, a.hi > 0 ? Math.min(a.hi, m) : 0, kind | nan | (z ? NAN : 0) | (a.lo < 0 || a.f & NZ ? NZ : 0));
     }
-    case '**': return NUMBER;
   }
   throw new Error(op);
 };

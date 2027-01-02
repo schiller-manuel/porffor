@@ -1,13 +1,32 @@
 export const __Math_hypot = (...args: any[]): number => {
   const len: i32 = args.length;
-  let out: number = 0;
+  let most: number = 0;
+  let nan: boolean = false;
 
   for (let i: i32 = 0; i < len; i++) {
-    const n: number = ecma262.ToNumber(args[i]);
-    Porffor.c`${out} = hypot(${out}, ${n});`;
+    const n: number = Math.abs(ecma262.ToNumber(args[i]));
+    args[i] = n;
+    if (n > most) most = n;
+    if (n != n) nan = true;
   }
 
-  return out;
+  if (most == Infinity) return Infinity;
+  if (nan) return NaN;
+  if (most == 0) return 0;
+
+  // parts of the largest and what adding them lost, as V8 does it: the last digit is the same
+  let sum: number = 0;
+  let rest: number = 0;
+  for (let i: i32 = 0; i < len; i++) {
+    const n: number = args[i];
+    const part: number = n / most;
+    const more: number = part * part - rest;
+    const next: number = sum + more;
+    rest = next - sum - more;
+    sum = next;
+  }
+
+  return Math.sqrt(sum) * most;
 };
 
 export const __Math_sumPrecise = (values: any): number => {
