@@ -94,7 +94,7 @@ const turned = args => `const v = \`\${f(${args.join(', ')})}\`;`;
 const put = 'o = Porffor.text.add(o, s, s, last, a); o = Porffor.text.add(o, s, v, 0, v.length);';
 const done = 'return at === 0 ? s : Porffor.text.add(o, s, s, last, s.length);';
 // read before the function runs, it can use expressions too
-const found = (n, names) => `const a = Porffor.regex.capture(0), b = Porffor.regex.capture(1), x0 = Porffor.text.sub(s, a, b)${list(+n, 'x').map((_, k) => `, x${k + 1} = Porffor.regex.group(s, ${k + 1})`).join('')};
+const found = (n, names) => `const a = Porffor.regex.capture(0), b = Porffor.regex.capture(1), x0 = Porffor.text.sub(s, a, b)${list(+n, 'x').map((_, k) => `, x${k + 1} = Porffor.regex.group(r, s, ${k + 1})`).join('')};
   ${turned([ ...list(+n + 1, 'x'), 'a', 's', ...names.length ? [ `{ __proto__: null, ${names.map(x => x.replace(/(\d+):(.*)/, '$2: x$1')).join(', ')} }` ] : [] ])}`;
 const REPLACE = {
   text: () => `(p, f) { const s = this, m = \`\${p}\`, a = Porffor.text.index(s, m, 0); if (a < 0) return s; ${turned([ 'm', 'a', 's' ])} return Porffor.text.put(s, a, a + m.length, v); }`,

@@ -722,7 +722,7 @@ export const finding = {
   __proto__: null,
   'regex.find': (b, [ r, s, at ]) => ({ rep: 'b', code: `(${regex(b, r, 1).fn}(${b.str(s)}, ${b.index(at)}) != 0)`, effect: true }),
   'regex.capture': (b, [ k ]) => ({ rep: 'i32', code: `rx_cap[${constOf(k.av).v}]`, effect: true }),
-  'regex.group': (b, [ s, k ]) => ({ rep: 'box', code: `rx_group(${b.str(s)}, ${constOf(k.av).v})`, effect: true }),
+  'regex.group': (b, [ , s, k ], av) => { const n = constOf(k.av).v; return { rep: 'box', code: av.f === S ? `str_sub(${b.str(s)}, rx_cap[${n * 2}], rx_cap[${n * 2 + 1}])` : `rx_group(${b.str(s)}, ${n})`, effect: true }; },
   'text.index': (b, [ s, t, from ]) => ({ rep: 'i32', code: `str_index(${b.str(s)}, ${b.str(t)}, ${b.index(from)})`, effect: true }),
   'text.sub': (b, [ s, from, to ]) => ({ rep: 'box', code: `str_sub(${b.str(s)}, ${b.index(from)}, ${b.index(to)})`, effect: true }),
   'text.add': (b, [ o, s, t, from, to ]) => { text(b); return { rep: 'box', code: `tx_add(${b.str(o)}, ${b.str(s)}, ${b.str(t)}, ${b.index(from)}, ${b.index(to)})`, effect: true }; },

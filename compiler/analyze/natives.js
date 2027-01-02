@@ -1,7 +1,7 @@
 // what builtins return and do to the abstract heap
 import { SHARED } from '../syntax/scope.js';
 import { ERRORS } from '../library/names.js';
-import { hasNames } from '../emit/regex.js';
+import { canMatch, hasNames } from '../emit/regex.js';
 import { known } from './index.js';
 import { canBeArray } from './tests.js';
 import * as V from './value.js';
@@ -84,8 +84,9 @@ const pure = {
 };
 for (const x of [ 'exp', 'log', 'tan', 'atan', 'atan2', 'asin', 'acos', 'sinh', 'cosh', 'tanh', 'cbrt', 'log2', 'log10', 'hypot', 'sign', 'fround' ]) pure['Math.' + x] = () => NUMBER;
 for (const x of [ 'charAt', 'substring', 'substr', 'slice', 'toLowerCase', 'toUpperCase', 'trim', 'trimStart', 'trimEnd', 'concat', 'repeat', 'padStart', 'padEnd', 'replace' ]) pure['String.prototype.' + x] = () => STRING;
-pure['String.prototype.at'] = () => join(UNDEF, STRING);
-for (const x of [ 'String.fromCharCode', 'Number.prototype.toString', 'Number.prototype.toFixed', 'Number.prototype.toPrecision', 'Boolean.prototype.toString', 'RegExp.prototype.toString', 'Array.prototype.toString' ]) pure[x] = () => STRING;
+pure['String.prototype.at'] = () => join(UNDEF, V.CHARACTER);
+pure['String.fromCharCode'] = (a, c, i, t, args) => args.length === 1 ? V.CHARACTER : STRING;
+for (const x of [ 'Number.prototype.toString', 'Number.prototype.toFixed', 'Number.prototype.toPrecision', 'Boolean.prototype.toString', 'RegExp.prototype.toString', 'Array.prototype.toString' ]) pure[x] = () => STRING;
 pure['Error.prototype.toString'] = (a, c, i, t) => { converts(a, t); return STRING; };
 for (const x of [ 'startsWith', 'endsWith', 'includes' ]) pure['String.prototype.' + x] = () => BOOLEAN;
 pure['String.prototype.localeCompare'] = () => int(-1, 1);
@@ -122,14 +123,16 @@ const elems = (a, t) => {
   for (const x of arrays(t)) e = join(e, a.read(x.elem));
   return e;
 };
+const groupsOf = v => v.o.map(o => { const { source, flags } = regexOf(o); return canMatch(source, flags) || bail('an expression without code'); });
+// whether a group takes part in every match
+export const takesPart = (v, k) => v.o.every(o => { const { source, flags } = o.single ?? o, all = canMatch(source, flags); return all && all.always.has(k); });
 const matchArray = (a, i, v) => {
   if (v.o.some(o => regexOf(o).flags.includes('d'))) bail('where groups are');
-  const c = a.arrayAt(i.x.node, 'match');
-  if (!c.named && v.o.some(o => hasNames(regexOf(o).source))) { c.named = true; for (const n of c.unnamed ?? []) a.push(n); }
-  a.write(c.elem, STRING);
-  a.write(c.elem, UNDEF);
+  const c = a.arrayAt(i.x.node, 'match'), all = groupsOf(v), n = Math.max(...all.map(x => x.count));
+  if (!c.named && all.some(x => x.names.size)) { c.named = true; for (const n of c.unnamed ?? []) a.push(n); }
   c.match = true;
-  return objOf(c);
+  if (all.some(x => x.count < n)) a.mix(c);
+  return a.madeOf(c, [ STRING, ...Array.from({ length: n }, (_, k) => takesPart(v, k + 1) ? STRING : join(STRING, UNDEF)) ]);
 };
 
 export const regexOf = o => {
@@ -276,8 +279,11 @@ export const heap = {
   'String.prototype.split': (a, c, i, t, args) => {
     if (args.length > 1) bail('split with a limit');
     const r = a.arrayAt(i.x.node, 'split');
-    if (args[0]?.o.length) { matching(a, args[0]); a.write(r.elem, UNDEF); }
-    a.write(r.elem, STRING);
+    if (args[0]?.o.length) {
+      matching(a, args[0]);
+      if (groupsOf(args[0]).some(x => x.always.size < x.count)) a.write(r.elem, UNDEF);
+    }
+    a.write(r.elem, args.length && constOf(args[0])?.v === '' ? V.CHARACTER : STRING);
     return objOf(r);
   },
   'String.prototype.match': (a, c, i, t, args) => {
@@ -634,8 +640,9 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
     const seen = new Set(), look = v => {
       for (const y of v.o) if (!y.realm && !seen.has(y)) {
         seen.add(y);
+        if (y.match && y.named) a.expose(y);
         if (!V.isTyped(y)) { a.open(y); continue; }
-        if (y.match) y.asked = true;
+        if (y.match) { y.asked = true; if (a.now) (y.unnamed ??= new Set()).add(a.now); }
         if (y.accessors) { a.loosen(y); continue; }
         if (a.now && !a.frozen) (y.enumerated ??= new Set()).add(a.now);
         if (y.ctor || y.heir) for (let p = y.proto; p && !p.realm; p = y.heir && p.proto) a.field(p, 'constructor'); // its name is printed

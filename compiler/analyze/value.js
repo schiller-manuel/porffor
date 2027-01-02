@@ -43,7 +43,7 @@ export const TIME = new AV(I | NAN, -8.64e15, 8.64e15);
 export const unsigned = av => av.hi > 2 ** 31 - 1 && av.hi <= 2 ** 32 - 1 && av.lo >= -(2 ** 31);
 
 // what can be told about texts without knowing them: they end in a number, are what a number, boolean, null or undefined becomes,
-// have a character that no name of the language has, or are not the name of anything one of its objects has
+// have a character that no name of the language has, are not the name of anything one of its objects has, or have one to four characters
 export const ENDS = 1, SIMPLE = 2, ODD = 4;
 const NUMBER_END = /(\d|NaN|Infinity)$/, SIMPLE_NAME = /(\d|NaN|Infinity)$|^(undefined|null|true|false)$/;
 const homes = new Map(), named = new Map(), facts = new Map();
@@ -53,7 +53,9 @@ for (const path in MEMBERS) {
   for (const x of MEMBERS[path].flatMap(x => x.split(' ')).concat(at === 'Function.prototype' ? [ 'name', 'length', 'prototype', 'caller', 'arguments' ] : [ 'length', 'constructor' ])) if (x) named.set(x, named.get(x) | homes.get(at));
 }
 const HOMES = [ ...homes.values() ].reduce((r, x) => r | x, 0), CHARS = new Set([ ...named.keys() ].join(''));
-export const ALL_FACTS = ENDS | SIMPLE | ODD | HOMES;
+const LENGTHS = 4, LONG = (HOMES + 8) * (2 ** LENGTHS - 1);
+export const ALL_FACTS = ENDS | SIMPLE | ODD | HOMES | LONG;
+const ofLength = n => n > 0 && n <= LENGTHS ? HOMES + 8 << n - 1 : 0;
 // of those whose names all pass
 const homesWithout = is => { let r = HOMES; for (const [ x, at ] of named) if (is(x)) r &= ~at; return r; };
 const ENDING = homesWithout(x => NUMBER_END.test(x));
@@ -62,16 +64,24 @@ export const DIGITS = ENDS | SIMPLE | HOMES, NUMBERS = SIMPLE | ENDING;
 export const homeOf = path => path === undefined || path === '' ? 0 : homes.get(!path.endsWith('.prototype') ? 'statics' : homes.has(path) ? path : 'others');
 export const textFacts = x => {
   let r = facts.get(x);
-  if (r === undefined) facts.set(x, r = (NUMBER_END.test(x) ? ENDS : 0) | (SIMPLE_NAME.test(x) ? SIMPLE : 0) | ([ ...x ].some(c => !CHARS.has(c)) ? ODD : 0) | HOMES & ~(named.get(x) ?? 0));
+  if (r === undefined) facts.set(x, r = (NUMBER_END.test(x) ? ENDS : 0) | (SIMPLE_NAME.test(x) ? SIMPLE : 0) | ([ ...x ].some(c => !CHARS.has(c)) ? ODD : 0) | HOMES & ~(named.get(x) ?? 0) | ofLength(x.length));
   return r;
 };
 // of the strings in there
 export const factsOf = a => !(a.f & S) ? ALL_FACTS : a.s ? a.s.reduce((r, x) => r & textFacts(x), ALL_FACTS) : a.text;
+// how many characters each of them has, 0 when that isn't known
+export const lengthIn = a => {
+  if (!(a.f & S)) return 0;
+  if (a.s) return a.s.every(x => x.length === a.s[0].length) ? a.s[0]?.length ?? 0 : 0;
+  for (let n = 1; n <= LENGTHS; n++) if (a.text & ofLength(n)) return n;
+  return 0;
+};
 // of what it is as a key
 export const keyFacts = k => k.o.length || k.f & (O | ARGS) ? 0 : factsOf(k) & (k.f & (NIL | BOOL) ? SIMPLE | HOMES : ALL_FACTS) & (k.f & (NUM | NZ | BIG) ? ENDS | SIMPLE | ENDING : ALL_FACTS) & (k.f & SYM ? 0 : ALL_FACTS);
 // can one of them be key
 export const canBe = (facts, key) => (facts & ~(typeof key === 'string' ? textFacts(key) : 0)) === 0;
 export const textOf = facts => facts ? new AV(S, 0, 0, null, NO_OBJS, null, facts) : STRING;
+export const CHARACTER = textOf(ofLength(1) | homesWithout(x => x.length === 1));
 export const numberedKey = k => !k.o.length && !(k.f & (O | SYM | BIG)) && (!(k.f & S) || (factsOf(k) & SIMPLE) !== 0);
 const starts = new Map(), ends = new Map();
 const cached = (map, x, make) => { let r = map.get(x); if (r === undefined) map.set(x, r = make()); return r; };
@@ -82,6 +92,7 @@ export const concat = (a, b) => {
   if ((a.f === S && fa & ODD) || (b.f === S && fb & ODD)) r |= ODD | HOMES;
   if (a.f === S && a.s) r |= a.s.reduce((r, x) => r & (x ? cached(starts, x, () => homesWithout(y => y.startsWith(x))) : fb & HOMES), HOMES);
   if (b.f === S && b.s) r |= b.s.reduce((r, x) => r & (x ? cached(ends, x, () => homesWithout(y => y.endsWith(x))) : fa & HOMES), HOMES);
+  if (a.f === S && b.f === S && lengthIn(a) && lengthIn(b)) r |= ofLength(lengthIn(a) + lengthIn(b));
   return textOf(r);
 };
 export const objOf = (cls, inst = null) => new AV(0, 0, 0, null, [ cls ], inst);

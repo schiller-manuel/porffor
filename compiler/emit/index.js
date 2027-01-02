@@ -2558,7 +2558,7 @@ export class Body {
     switch (i.op) {
       case 'phi': case 'env': return;
       case 'cast': case 'rawbin': case 'rawlen': case 'setrawlen': case 'rawelem': case 'anyelem': case 'setrawelem': case 'rawdyn': return this.rawOp(i);
-      case 'intrinsic': return finding[i.x.path] ? this.assign(i, { av: this.av(i), ...finding[i.x.path](this, this.args(i, 0)) }) : this.intrinsic(i);
+      case 'intrinsic': return finding[i.x.path] ? this.assign(i, { av: this.av(i), ...finding[i.x.path](this, this.args(i, 0), this.av(i)) }) : this.intrinsic(i);
       case 'flag': return; // its branch asks
       case 'libget': case 'libset': case 'libcall': return this.libraryOp(i);
       case 'const':
