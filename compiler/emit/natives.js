@@ -480,6 +480,19 @@ const table = {
     const x = b.temp('u32', args[0].code);
     return ref(b.av(i), `(${x} > 1 ? ${x} : ${b.em.allocator(c)}())`);
   },
+  'Object.create': (b, i, t, [ p ]) => {
+    const o = b.temps++, box = p.av.f && b.temp('u64', b.em.conv(p, 'box'));
+    if (box) b.line(`if (UNLIKELY(!ISTYPED(${box}))) ${b.throwText('TypeError', 'Prototype should be an object or null')}`);
+    const from = b.temp('u32', box ? `(u32)${box}` : b.em.conv(p, 'ref'));
+    b.line(`u32 x${o};`);
+    b.dispatch(p.av.o, from, x => ({ text: String(x.id), v: x }), x => {
+      b.a.at = b.c;
+      const c = b.a.heirAt(i.x.node, x);
+      b.line(`x${o} = ${b.em.allocator(c)}();`);
+      if (c.up) b.store(c.up, `x${o}`, b.layout.group(c.up).off, { av: objOf(x), rep: 'ref', code: from }, 'only');
+    });
+    return ref(b.av(i), `x${o}`);
+  },
   'Array.prototype.push': (b, i, t, args) => {
     const a = arr(b, t);
     for (const x of args) b.putelem(a.code, a.classes, `LEN(${a.code})`, x, true);
@@ -712,9 +725,12 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
   const on = (name, f) => { table[`${type}.prototype.${name}`] = (b, i, t, args) => {
     const k = arg(b, args, 0), v = arg(b, args, 1);
     if (t.av.f || !t.av.o.length || t.av.o.some(o => o.kind !== 'host' || o.type !== type) || [ k, v ].some(x => x.av.f & ARGS)) none();
-    // others can't be held weakly
-    if (weak && /^[sa]/.test(name) && k.av.f & ~(O | SYM)) none();
     b.link.include('__Porffor_hashtableNew');
+    // others can't be held weakly
+    if (weak && /^[sa]/.test(name) && k.av.f & ~(O | SYM)) {
+      const x = boxed(b, k);
+      b.line(`if (UNLIKELY(!ISOBJECT(${x})${k.av.f & SYM ? ` && (${x} >> 43) != (JV_PATTERN >> 43 | ${TYPES.symbol})` : ''})) ${b.throwText('TypeError', `Value in ${type} needs to be an object or symbol`)}`);
+    }
     return f(b, b.temp('u32', `(u32)${b.em.conv(t, 'box')}`), k, v, t);
   }; };
   const found = (b, m, v) => {

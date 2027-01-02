@@ -111,7 +111,7 @@ export class Cls {
     this.linked = this.symbols = this.listed = this.named = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.going = this.calling = this.nameRead = this.rewrites = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = this.some = this.wraps = undefined;
-    this.how = this.callers = this.callable = this.bound = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = undefined;
+    this.how = this.callers = this.callable = this.bound = this.heir = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = undefined;
   }
 }
 
@@ -598,6 +598,17 @@ export class Analysis {
   siteCls(kind, node, proto, name) {
     const c = this.keyed(`${kind} ${node._site ??= nextSite++} ${name ?? ''}${this.within()}`, () => this.newCls(kind, this.clsOf(proto), `${kind}_${name ?? node.start}`));
     c.alloc = true;
+    return c;
+  }
+  // what Object.create makes there from objects of p, null when they can't have a layout
+  heirAt(node, p) {
+    if (p.kind !== 'object' || !isTyped(p)) return null;
+    // one class can't inherit from itself
+    for (let x = p; x; x = x.proto) if (x.heir === node) return null;
+    const c = this.keyed(`object ${node._site ??= nextSite++} from ${p.id}${this.within()}`, () => this.newCls('object', p, `object_${node.start}`));
+    c.alloc = true;
+    c.keys ??= [];
+    c.heir = node;
     return c;
   }
   site() { return nextSite++; }
@@ -1756,7 +1767,7 @@ export class Analysis {
   }
   // finds the prototype at runtime, false when it can't
   link(x, to) {
-    for (let p = x; p !== to; p = p.proto) if (!p.proto.single && !p.ctor && !p.late) return false;
+    for (let p = x; p !== to; p = p.proto) if (!p.proto.single && !p.ctor && !p.late && !p.heir && !p.single) return false;
     for (let p = x; p !== to; p = p.proto) if (!p.proto.single) p.linked = true;
     return true;
   }
@@ -4015,6 +4026,16 @@ export class Analysis {
   mergeSites() {
     const into = new Map(), root = x => { while (into.has(x)) x = into.get(x); return x; };
     for (const l of this.crowds.splice(0)) for (const x of l) { x.met = 0; const p = root(l[0]), q = root(x); if (p !== q) into.set(q, p); }
+    // and what Object.create made at one place from prototypes that are one class now
+    const keyOf = x => x.key.replace(/ from \d+/, ' from ' + root(x.proto).id);
+    for (let n = -1; into.size && n !== into.size;) {
+      n = into.size;
+      const first = new Map();
+      for (const x of this.classes) if (x.heir && !into.has(x)) {
+        const k = keyOf(x) + x.loose, y = first.get(k);
+        if (y) into.set(x, y); else first.set(k, x);
+      }
+    }
     const same = new Map();
     for (const x of into.keys()) {
       const y = root(x);
@@ -4059,6 +4080,11 @@ export class Analysis {
     }
     if (!same.size) return;
     for (const [ k, x ] of this.byKey) if (same.has(x)) this.byKey.set(k, same.get(x));
+    for (const x of this.classes) if (x.heir && same.has(x.proto) && !same.has(x)) {
+      const k = keyOf(x);
+      x.proto = same.get(x.proto);
+      this.byKey.set(x.key = k, this.byKey.get(k) ?? x);
+    }
     for (const c of new Set(this.clones.values())) {
       if (same.has(c.custom)) { c.dropped = true; for (const n of c.callers) if (!n.c.dropped) this.push(n); }
       for (const n of c.nodes) for (const k of [ 'makes', 'above' ]) if (n?.[k]?.some(x => same.has(x))) n[k] = n[k].map(x => same.get(x) ?? x);
@@ -4673,12 +4699,13 @@ const checkInit = a => {
       }
     } else for (const [ cls, first ] of x.op === 'object' ? [ [ a.siteCls('object', x.x.node, a.realm.ObjectPrototype), new Map(x.x.keys.map(k => [ k, true ])) ] ] : rests(c, x)) follow(c, x, cls, first);
   }
-  for (const { c, i, general } of a.empties) {
+  for (const { c, i, general, makes } of a.empties) {
     if (c.dropped || !c.reach[i.b.id] || general) continue;
     a.at = c;
-    const cls = a.siteCls('object', i.x.node, a.realm.ObjectPrototype);
-    if (calling(c, i, 'Object')) follow(c, i, cls, new Map());
-      else if (!cls.leaked) escape(cls, new Map()); // something calls it for the program
+    const heirs = makes.filter(x => x.heir === i.x.node), name = heirs.length ? 'Object.create' : 'Object';
+    for (const cls of heirs.length ? heirs : [ a.siteCls('object', i.x.node, a.realm.ObjectPrototype) ])
+      if (calling(c, i, name)) follow(c, i, cls, new Map());
+        else if (!cls.leaked) escape(cls, new Map()); // something calls it for the program
   }
   for (const c of a.classes) if (c.kind === 'object' && !c.leaked && c.key?.startsWith('object ') && !c.ctor && !c.keys && !c.from) escape(c, new Map());
 

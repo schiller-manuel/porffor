@@ -226,6 +226,13 @@ export const heap = {
     }
     return r;
   },
+  'Object.create': (a, c, i, t, args, isNew) => {
+    const p = args[0] ?? UNDEF;
+    if (isNew || p.f & N || !p.o.length || p.o.length > 8 || args.length > 1 && (args[1].f !== U || args[1].o.length)) bail('Object.create');
+    if (p.f) a.throws('TypeError');
+    if (a.now && !a.frozen) a.empties.add(a.now);
+    return p.o.reduce((r, x) => join(r, objOf(a.heirAt(i.x.node, x) ?? bail('an object of its own class'))), BOT);
+  },
   'Array.prototype.push': (a, c, i, t, args) => {
     for (const x of arrays(t)) for (const v of args) a.write(x.elem, v);
     return LENGTH;
@@ -293,7 +300,6 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
   const map = type.endsWith('Map'), held = t => { if (t.f || t.o.some(x => x.kind !== 'host' || x.type !== type)) bail(type + ' method'); return t.o; };
   const get = (a, t) => held(t).reduce((r, x) => join(r, a.read(x.kept)), UNDEF);
   const put = (a, t, k = UNDEF, v = UNDEF) => {
-    if (type.startsWith('Weak')) for (const x of k.o) a.expose(x); // checked to be objects
     for (const x of held(t)) { a.write(x.held, k); a.write(x.kept, v); }
   };
   const all = [
@@ -468,7 +474,7 @@ export const nativeCall = (a, c, i, name, thisv, args, isNew) => {
 const UNTYPED = new Set([ 'unshift', 'reverse', 'concat', 'sort', 'indexOf' ].map(x => 'Array.prototype.' + x));
 const loose = x => (x.f & (O | BIG | SYM)) !== 0 || x.o.some(c => c.loose && !c.realm);
 const READS = new Set([ 'Array.prototype.join', 'Array.prototype.toString', 'Array.isArray', 'Boolean', 'Object.prototype.valueOf', 'Object.prototype.toString', 'Function.prototype.toString' ]);
-const MAKES = /^((Weak)?(Map|Set)|__Porffor_AsyncLocalStorage|Array|Object|Array\.prototype\.slice|String\.prototype\.(split|match)|RegExp\.prototype\.exec)$/;
+const MAKES = /^((Weak)?(Map|Set)|__Porffor_AsyncLocalStorage|Array|Object(\.create)?|Array\.prototype\.slice|String\.prototype\.(split|match)|RegExp\.prototype\.exec)$/;
 const STORES = /^((Weak)?(Map|Set)\.prototype\.\w+|__Porffor_AsyncLocalStorage\.prototype\.\w+|Array|Boolean|Array\.isArray|Array\.prototype\.(push|unshift))$/;
 // printing gets copies of typed objects
 export const PRINTS = /^console\.(log|error|warn|info|debug)$/;
@@ -586,7 +592,7 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
         if (y.match) y.asked = true;
         if (y.accessors) { a.loosen(y); continue; }
         if (a.now && !a.frozen) (y.enumerated ??= new Set()).add(a.now);
-        if (y.ctor && y.proto) a.field(y.proto, 'constructor'); // its name is printed
+        if (y.ctor || y.heir) for (let p = y.proto; p && !p.realm; p = y.heir && p.proto) a.field(p, 'constructor'); // its name is printed
         a.ownFields(y);
         for (const f of y.fields.values()) look(a.read(f));
         for (const s of [ y.elem, y.extra ]) if (s) look(a.read(s));
