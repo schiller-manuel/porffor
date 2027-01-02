@@ -90,8 +90,9 @@ export const __Porffor_typeof = (v: any): bytestring => {
   return 'object';
 };
 
-// op as in __Porffor_bigint_arith
+// op as in porf_big_op
 export const __Porffor_arithmetic = (op: i32, a: any, b: any): any => {
+  if (Porffor.fastAnd(Porffor.type(a) == Porffor.TYPES.bigint, Porffor.type(b) == Porffor.TYPES.bigint)) return __Porffor_bigint_arith(op, a, b);
   a = __ecma262_ToNumeric(a);
   b = __ecma262_ToNumeric(b);
   if (Porffor.fastOr(Porffor.type(a) == Porffor.TYPES.bigint, Porffor.type(b) == Porffor.TYPES.bigint)) return __Porffor_bigint_binop(op, a, b);
@@ -113,13 +114,13 @@ export const __Porffor_arithmetic = (op: i32, a: any, b: any): any => {
 };
 export const __Porffor_negate = (v: any): any => {
   v = __ecma262_ToNumeric(v);
-  if (Porffor.type(v) == Porffor.TYPES.bigint) return __Porffor_bigint_arith(1, 0, v);
+  if (Porffor.type(v) == Porffor.TYPES.bigint) return __Porffor_bigint_arith(1, 0n, v);
   const x: number = v;
   return -x;
 };
 export const __Porffor_not = (v: any): any => {
   v = __ecma262_ToNumeric(v);
-  if (Porffor.type(v) == Porffor.TYPES.bigint) return __Porffor_bigint_arith(1, __Porffor_bigint_arith(1, 0, v), 1);
+  if (Porffor.type(v) == Porffor.TYPES.bigint) return __Porffor_bigint_arith(8, v, -1n);
   const x: number = v;
   return ~x;
 };

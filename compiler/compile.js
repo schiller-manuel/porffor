@@ -1,6 +1,7 @@
 import prepare, { printLast } from './syntax/prepare.js';
 import understandNames from './syntax/mentions.js';
 import { Linker } from './linker.js';
+import { BIGINT_ERROR } from './bigint.js';
 import resolve, { globalNames, SHARED } from './syntax/scope.js';
 import lowerDecorators from './syntax/decorators.js';
 import { Interp } from './analyze/interp.js';
@@ -26,7 +27,7 @@ const understand = (program, module, realm, names, shared = null) => {
 };
 
 const emit = (program, { module }, link) => {
-  const make = () => { const realm = createRealm(x => link.isName(x), link.allFunctions()); realm.resultOf = x => link.resultOf(x); realm.numeric = b => doubles(b) || b && link.cTypeOf(b) !== C.jsval; return realm; }, realm = make();
+  const make = () => { const realm = createRealm(x => link.isName(x), link.allFunctions()); realm.resultOf = x => link.resultOf(x); realm.numeric = b => doubles(b) || b && link.cTypeOf(b) !== C.jsval; realm.bigints = link.bigints(); return realm; }, realm = make();
   program = lowerDecorators(program);
   const names = module ? null : globalNames(program, x => realm.globals.has(x) || realm.lacks(x) || x === 'Temporal');
   let a;
@@ -57,6 +58,7 @@ export default program => {
   program = prepare(program);
   const link = new Linker(understandNames(program, new Set(names())), { entryName, modular: !!units });
   if (Prefs.p) printLast(program);
+  hooks.bigints = link.bigints();
   const em = emit(program, { module: Prefs.module }, link);
   link.finish(em);
   const typed = em.header(link.own);
@@ -71,6 +73,6 @@ export default program => {
   return {
     funcs: link.funcs, data: link.data, dataUnits: link.units, variables: link.variables, units, entry: link.entry, linkLibs: [ ...link.libraries ],
     prefs: link.head.length ? { ...Prefs, rawHead: [ ...before, ...link.head ].join('\n'), rawHeadBlocks: [ ...before, ...link.head ], rawHeadUnits: [ ...before.map(() => null), ...link.headUnits ] } : Prefs,
-    usedTypes: link.types, bigints: link.bigints(), coroutines: link.coroutines, typed
+    usedTypes: link.types, bigints: link.included.has(BIGINT_ERROR), coroutines: link.coroutines, typed
   };
 };

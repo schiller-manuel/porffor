@@ -105,7 +105,6 @@ export default (Body, Emitter, typeOfAV) => {
     return typeof value === 'string' && !/^[\d-]/.test(value) ? value : this.evaluate(m.property);
   };
   B.literalValue = function (node, av) {
-    if (node.bigint != null) return this.lib('__Porffor_bigint_fromString', [ this.em.constV(node.bigint) ], av);
     if (node.regex) {
       const parts = [ this.em.constV(node.regex.pattern), this.em.constV(node.regex.flags) ];
       this.matcher(node.regex.pattern, node.regex.flags);
@@ -502,7 +501,7 @@ ${cases}  }
     const out = [];
     for (const x of nodes) {
       if (!x) { out.push({ hole: true }); continue; }
-      const c = x.type === 'Literal' && !x.regex && x.bigint == null ? { v: x.value } : x.type === 'Value' && !x.v.av.sym ? constOf(x.v.av) : null;
+      const c = x.type === 'Literal' && !x.regex ? { v: x.value } : x.type === 'Value' && !x.v.av.sym ? constOf(x.v.av) : null;
       if (!c) return null;
       if (typeof c.v === 'number') out.push({ num: c.v });
         else if (typeof c.v === 'boolean') out.push({ jvType: TYPES.boolean, payload: c.v ? 1 : 0 });

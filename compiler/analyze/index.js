@@ -1924,8 +1924,8 @@ export class Analysis {
           return t && f ? BOOLEAN : t ? V.FALSE : V.TRUE;
         }
         const n = V.toNumber(v);
-        if (i.x === '+') return i.steps && v.f & BIG && this.root.bigints ? join(n, V.BIGINT) : n;
-        const big = v.f & BIG ? V.BIGINT : BOT;
+        if (i.x === '+') return i.steps && v.f & BIG && this.root.bigints ? join(n, V.withFlags(v, BIG, [])) : n;
+        const big = !(v.f & BIG) ? BOT : i.x === '-' ? V.bigArith('-', constAV(0n), v) : V.bigArith('^', v, constAV(-1n));
         if (big !== BOT) return isBot(n) ? big : join(big, V.NUMBER);
         if (i.x === '~') return V.arith('^', n, constAV(-1));
         const k = constOf(n);
@@ -1940,7 +1940,8 @@ export class Analysis {
         if (v.f & BOOL) out.push('boolean');
         if (v.f & NUM) out.push('number');
         if (v.f & S) out.push('string');
-        if (v.f & BIG) out.push('bigint');
+        // the runtime has nothing for them when the program names none, what is certainly one comes from a name made at run time
+        if (v.f & BIG && (this.realm.bigints !== false || v.f === BIG)) out.push('bigint');
         if (v.f & SYM) out.push('symbol');
         if (v.f & O) out.push('object', 'function');
         for (const o of v.o) out.push(o.kind === 'func' || o.kind === 'native' || o.callable ? 'function' : 'object');
@@ -1955,7 +1956,7 @@ export class Analysis {
         for (const o of v.o) r = join(r, this.toPrim(c, i, o, i.x));
         return r;
       }
-      case 'bin': return i.steps && val(0).f & BIG ? join(V.BIGINT, this.binary(i.x, V.without(val(0), BIG), val(1))) : this.binary(i.x, val(0), val(1));
+      case 'bin': return i.steps && val(0).f & BIG ? join(V.bigArith(i.x, val(0), constAV(val(1).lo < 0 ? -1n : 1n)), this.binary(i.x, V.without(val(0), BIG), val(1))) : this.binary(i.x, val(0), val(1));
       case 'instanceof': {
         const v = val(0), f = val(1);
         if (isBot(v) || isBot(f)) return BOT;
@@ -3266,8 +3267,13 @@ export class Analysis {
     return out && numbered ? [ ...numbered, ...out ] : out;
   }
   keyStrings(k) {
-    if (k.f & (O | SYM | BIG | ARGS) || k.o.length) return null;
+    if (k.f & (O | SYM | ARGS) || k.o.length) return null;
     const out = k.f & S && k.s ? k.s.slice() : [];
+    if (k.f & BIG) {
+      const v = constOf(V.withFlags(k, BIG, []));
+      if (!v) return null;
+      out.push(String(v.v));
+    }
     if (k.f & S && !k.s) return null;
     if (k.f & NUM) {
       const v = constOf(V.withFlags(k, NUM | NZ, []));
@@ -3679,7 +3685,7 @@ export class Analysis {
       case 'defelem': case 'defmethod': {
         const k = v[1].sym ? { v: symbolName(v[1].sym) } : constOf(v[1]);
         if (k && !/^\d/.test(k.v)) {
-          if (name === 'defelem') this.define(v[0], k.v, v[2], true); else this.method(v[0], { key: k.v, kind: i.x.kind, e: !!i.x.e }, v[2]);
+          if (name === 'defelem') this.define(v[0], String(k.v), v[2], true); else this.method(v[0], { key: String(k.v), kind: i.x.kind, e: !!i.x.e }, v[2]);
         } else this.defineAny(v[0], v[1], v[2], name === 'defmethod' && i.x.kind);
         return;
       }
@@ -3836,13 +3842,21 @@ export class Analysis {
     return text ? join(o.wraps ?? BOT, STRING) : PRIMITIVE;
   }
 
+  // a + b, null when not all of them are known
+  glued(a, b) {
+    const as = (a.f === S || b.f === S) && this.keyStrings(a), bs = as && this.keyStrings(b);
+    if (!bs || as.length * bs.length > 32) return null;
+    const all = as.flatMap(x => bs.map(y => x + y));
+    if (all.length > 1) for (const x of all) this.built.add(x);
+    return V.strings(all);
+  }
   binary(op, a, b) {
     if (isBot(a) || isBot(b)) return BOT;
     if ((a.f | b.f) & (BIG | SYM | O) && !(op.length > 1 && op[1] === '=') && op !== '<' && op !== '>') {
       if ((a.f | b.f) & (SYM | O) || a.f & BIG || b.f & BIG) this.throws('TypeError');
-      let r = a.f & (BIG | O) && b.f & (BIG | O) ? V.BIGINT : BOT;
+      let r = a.f & (BIG | O) && b.f & (BIG | O) ? (a.f | b.f) & O ? V.BIGINT : V.bigArith(op, a, b) : BOT;
       // usual for something that can be a string, the result is no name
-      if (op === '+' && (a.f | b.f) & (S | O | ARGS)) r = join(r, V.concat(a, b));
+      if (op === '+' && (a.f | b.f) & (S | O | ARGS)) r = join(r, this.glued(a, b) ?? V.concat(a, b));
       const p = V.withFlags(a, ~(BIG | SYM | S), []), q = V.withFlags(b, ~(BIG | SYM | S), []);
       if (op === '+' ? !isBot(p) && !isBot(q) : a.f & ~BIG && b.f & ~BIG) r = join(r, V.arith(op, V.toNumber(op === '+' ? p : a), V.toNumber(op === '+' ? q : b)));
       return r;
@@ -3855,13 +3869,8 @@ export class Analysis {
       }
       case '+': {
         if ((a.f | b.f) & (S | ARGS)) {
-          let r = BOT;
-          const as = (a.f === S || b.f === S) && this.keyStrings(a), bs = as && this.keyStrings(b);
-          if (bs && as.length * bs.length <= 32) {
-            const all = as.flatMap(x => bs.map(y => x + y));
-            if (all.length > 1) for (const x of all) this.built.add(x);
-            return V.strings(all);
-          }
+          let r = this.glued(a, b);
+          if (r) return r;
           r = V.concat(a, b);
           const na = V.withFlags(a, ~(S | ARGS), []), nb = V.withFlags(b, ~(S | ARGS), []);
           if (!isBot(na) && !isBot(nb)) r = join(r, V.arith('+', V.toNumber(na), V.toNumber(nb)));

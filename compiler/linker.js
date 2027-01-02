@@ -6,6 +6,7 @@ import { library } from './compile.js';
 import { TYPES, TYPE_NAMES, TYPED_ARRAY_TYPES, ITERATOR_TYPES } from './types.js';
 import { hashOf, ownerOf, oneByte } from './emit/general.js';
 import { PROMISE_CALLS, COMBINE_CALLS } from './render.js';
+import { BIGINT_ERROR } from './bigint.js';
 import { JSON_CALLS } from './json.js';
 import { JSON_PARSE_CALLS, JSON_REVIVE_CALLS } from './json-parse.js';
 import { declared } from './library/annotations.js';
@@ -403,6 +404,7 @@ export class Linker {
         if (this.included.has('__Porffor_promise_combinator')) for (const x of COMBINE_CALLS) this.include(x);
         this.jobs.text = `(void)${this.call('__Porffor_promise_runJobs', []).text};`;
       }
+      if (this.bigints() || [ ...this.included.keys() ].some(x => x.startsWith('__Porffor_bigint_'))) this.include(BIGINT_ERROR);
       if (this.included.has('__JSON_stringify')) for (const x of JSON_CALLS) this.include(x);
       if (this.included.has('__JSON_parse')) for (const x of JSON_PARSE_CALLS) this.include(x);
       if (this.included.has('__Porffor_json_reviverUsed')) for (const x of JSON_REVIVE_CALLS) this.include(x);

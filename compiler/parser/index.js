@@ -1692,7 +1692,7 @@ const parseExprAtom = (refDE, noIn, forNew) => {
     }
 
     case T_BIGINT: {
-      const node = { type: 'Literal', start, end: tokEnd, bigint: tokValue };
+      const node = { type: 'Literal', start, end: tokEnd, value: BigInt(tokValue), bigint: tokValue };
       next();
       return node;
     }
@@ -2084,8 +2084,13 @@ const parsePropertyName = () => {
     expect(T_RBRACKET);
     return { key, computed: true };
   }
-  if (tokKind === T_NUM || tokKind === T_STRING || tokKind === T_BIGINT) {
+  if (tokKind === T_NUM || tokKind === T_STRING) {
     return { key: parseExprAtom(null, false), computed: false };
+  }
+  if (tokKind === T_BIGINT) {
+    const key = { type: 'Literal', start: tokStart, end: tokEnd, value: String(BigInt(tokValue)) };
+    next();
+    return { key, computed: false };
   }
   return { key: parseIdent(true), computed: false };
 };

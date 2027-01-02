@@ -1,6 +1,6 @@
 import { AV, ARGS, BOT, U, S, NUM, NZ, O, SYM, TDZ, NIL, ANY, UNDEF, OBJECT, STRING, BOOLEAN, NULL, LENGTH, ELEMENTS, join, constOf, isBot, isTyped, isWalked, withFlags, objOf, symbolName } from '../analyze/value.js';
 import { goesOver } from '../analyze/index.js';
-import { slotRep, valueRep, SIZE, CTYPE } from './layout.js';
+import { argRep, valueRep, SIZE, CTYPE } from './layout.js';
 import { declared, doubles, isInt } from '../library/annotations.js';
 import { known, repOf } from './intrinsics.js';
 import { TYPES } from '../types.js';
@@ -630,8 +630,8 @@ export default B => {
       case 'tokey': return skip ? undefined : v(0).av.f === S && !v(0).av.o.length ? done(v(0)) : done(this.builtin('__ecma262_ToPropertyKey', [ v(0) ], strict));
       case 'defelem': case 'defmethod': {
         const k = v(1).av.sym ? { v: symbolName(v(1).av.sym) } : constOf(v(1).av), key = k && !/^\d/.test(k.v);
-        if (name === 'defelem') return key ? this.define1(v(0), k.v, v(2)) : this.builtinVoid('__Porffor_object_expr_init', [ v(0), v(1), v(2) ]);
-        return this.defMethod(v(0), key ? literal(k.v) : v(1), v(2), { kind: i.x.kind, e: !!i.x.e });
+        if (name === 'defelem') return key ? this.define1(v(0), String(k.v), v(2)) : this.builtinVoid('__Porffor_object_expr_init', [ v(0), v(1), v(2) ]);
+        return this.defMethod(v(0), key ? literal(String(k.v)) : v(1), v(2), { kind: i.x.kind, e: !!i.x.e });
       }
       case 'setname': {
         const f = v(0);
@@ -873,7 +873,7 @@ export default B => {
     const read = (s, n, rep) => ({ av: s.av, rep, code: isBot(s.av) ? '0' : this.layout.isConst(s.av) ? this.em.literal(s.av, rep) : `${name}.${n}` });
     return {
       steps, name, type, whole, inside, kept: lasts && c.steps && !inside && (whole ? 'gk' : `gk${i.id}`), get step() { return `${steps.sig.call}(&${name})`; },
-      value: read(g.gives, 'value', valueRep(g.gives.av, !!g.gives.nz)), result: read(steps.ret, 'ret', slotRep(steps.ret.av, !!steps.ret.nz))
+      value: read(g.gives, 'value', valueRep(g.gives.av, !!g.gives.nz)), result: read(steps.ret, 'ret', argRep(steps.ret.av, !!steps.ret.nz))
     };
   };
   B.begins = function ({ steps, name, type, whole, inside, kept, step }, list) {

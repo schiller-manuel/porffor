@@ -1,0 +1,829 @@
+// BigInts in c. One is a word: from -(2 ** 62) to 2 ** 62 - 1 twice its value, any other the address of a block in the upper half and 1.
+// A jsval has the word's bits. Eight bytes have what fits 42 bits themselves and else a block, for what is no block in a word too
+import { TYPES } from './types.js';
+
+export const BIGINT_ERROR = '__Porffor_bigint_error';
+
+const HEAD = 0xFFF8000000000000n | BigInt(TYPES.bigint) << 43n | 1n << 42n, hex = x => `0x${x.toString(16)}ull`;
+// what eight bytes have with the address of a block
+export const BLOCK = HEAD | 1n << 41n;
+// eight bytes and the word of a value, null when it needs a block
+export const boxOf = v => v >= 2n ** 31n - 2n ** 41n && v < 2n ** 41n ? HEAD | BigInt.asUintN(42, v) : null;
+export const wordOf = v => BigInt.asIntN(63, v) === v ? BigInt.asUintN(64, v << 1n) : null;
+export const BIGINT_WORDS = `
+// the lowest digit first, the highest is never 0
+typedef struct porf_bigint { u32 neg, len; u64 d[]; } porf_bigint;
+#define PORF_BIG(w) ((porf_bigint*)(MEM + (u32)((w) >> 32)))
+#define PORF_BIG_AT(p) ((u64)(p) << 32 | 1)
+// eight bytes that have a block
+#define PORF_BIG_BOXED(b) ((b) >> 31 == ${hex(BLOCK >> 31n)})
+static inline u64 porf_big_of(jsval v) { return porf_f64_to_bits(v.val); }
+static inline jsval porf_big_box(u64 w) { return (jsval){ porf_bits_to_f64(w), ${TYPES.bigint} }; }
+`;
+
+// fail: throws the error of a kind
+export default fail => `
+// @file bigint
+PORF_CC jsval ${fail}(i32);
+// 0 division by zero, 1 too large, 2 negative exponent, 3 not a whole number, 4 >>>
+PORF_NORETURN static void porf_big_fail(i32 kind) {
+  ${fail}(kind);
+  porf_unreachable("BigInt");
+}
+static PORF_NOINLINE u64 porf_big_new(u32 neg, u64 m) {
+  const u32 p = porf_alloc(16, ${TYPES.bigint});
+  porf_bigint* const b = (porf_bigint*)(MEM + p);
+  b->neg = neg;
+  b->len = 1;
+  b->d[0] = m;
+  return PORF_BIG_AT(p);
+}
+static inline u64 porf_big_sign(u32 neg, u64 m) { return m < (1ull << 62) + neg ? (neg ? 0 - m : m) << 1 : porf_big_new(neg, m); }
+static inline u64 porf_big_u64(u64 x) { return x >> 62 == 0 ? x << 1 : porf_big_new(0, x); }
+static inline u64 porf_big_s64(u64 x) { return (i64)(x << 1) >> 1 == (i64)x ? x << 1 : porf_big_new((u32)(x >> 63), x >> 63 ? 0 - x : x); }
+
+// 2 ** 30 bits, like node
+#define PORF_BIG_MAX (1u << 24)
+// one more than allowed, as the highest can turn out to be 0
+static u32 porf_big_alloc(u32 n) {
+  if (n > PORF_BIG_MAX + 1) porf_big_fail(1);
+  return porf_alloc(8 + n * 8, ${TYPES.bigint});
+}
+static u64 porf_big_done(u32 p, u32 neg, u32 n) {
+  porf_bigint* const b = (porf_bigint*)(MEM + p);
+  while (n && b->d[n - 1] == 0) n--;
+  if (n == 0 || (n == 1 && b->d[0] < (1ull << 62) + neg)) return n ? porf_big_sign(neg, b->d[0]) : 0;
+  if (n > PORF_BIG_MAX) porf_big_fail(1);
+  b->neg = neg;
+  b->len = n;
+  return PORF_BIG_AT(p);
+}
+static u64 porf_big_new2(u32 neg, u64 low, u64 high) {
+  if (high == 0) return porf_big_sign(neg, low);
+  const u32 p = porf_alloc(24, ${TYPES.bigint});
+  porf_bigint* const b = (porf_bigint*)(MEM + p);
+  b->neg = neg;
+  b->len = 2;
+  b->d[0] = low;
+  b->d[1] = high;
+  return PORF_BIG_AT(p);
+}
+
+// the digits of any, d[0] is there for 0 too
+typedef struct porf_big_digits { const u64* d; u64 one; u32 len, neg; } porf_big_digits;
+static inline void porf_big_see(porf_big_digits* x, u64 w) {
+  if (w & 1) {
+    const porf_bigint* const b = PORF_BIG(w);
+    x->d = b->d;
+    x->len = b->len;
+    x->neg = b->neg;
+  } else {
+    x->neg = (u32)(w >> 63);
+    x->one = (w >> 63 ? 0 - w : w) >> 1;
+    x->d = &x->one;
+    x->len = w != 0;
+  }
+}
+static inline u32 porf_clz64(u64 x) { return (u32)__builtin_clzll(x); }
+static u64 porf_big_bitlen(const porf_big_digits* x) { return x->len == 0 ? 0 : (u64)x->len * 64 - porf_clz64(x->d[x->len - 1]); }
+// the 64 bits from the highest one on, and whether any after them are set
+static u64 porf_big_top(const porf_big_digits* x, u32* more) {
+  const u32 n = x->len, s = porf_clz64(x->d[n - 1]);
+  u64 top = x->d[n - 1] << s, rest = 0;
+  if (n > 1) {
+    if (s) top |= x->d[n - 2] >> (64 - s);
+    rest = x->d[n - 2] << s;
+    for (u32 i = 0; rest == 0 && i + 2 < n; i++) rest = x->d[i];
+  }
+  *more = rest != 0;
+  return top;
+}
+
+static i32 porf_big_cmp_digits(const u64* a, u32 an, const u64* b, u32 bn) {
+  if (an != bn) return an < bn ? -1 : 1;
+  while (an--) if (a[an] != b[an]) return a[an] < b[an] ? -1 : 1;
+  return 0;
+}
+static PORF_NOINLINE i32 porf_big_cmp_slow(u64 a, u64 b) {
+  porf_big_digits x, y;
+  porf_big_see(&x, a);
+  porf_big_see(&y, b);
+  if (x.neg != y.neg) return x.neg ? -1 : 1;
+  return x.neg ? porf_big_cmp_digits(y.d, y.len, x.d, x.len) : porf_big_cmp_digits(x.d, x.len, y.d, y.len);
+}
+static inline i32 porf_big_cmp(u64 a, u64 b) { return (a | b) & 1 ? porf_big_cmp_slow(a, b) : ((i64)a > (i64)b) - ((i64)a < (i64)b); }
+// two blocks
+static PORF_NOINLINE i32 porf_big_same(u64 a, u64 b) {
+  const porf_bigint* const x = PORF_BIG(a);
+  const porf_bigint* const y = PORF_BIG(b);
+  return x->neg == y->neg && x->len == y->len && x->d[0] == y->d[0] && (x->len == 1 || memcmp(x->d, y->d, (size_t)x->len * 8) == 0);
+}
+static inline i32 porf_big_eq(u64 a, u64 b) { return a == b || (a & b & 1 && porf_big_same(a, b)); }
+
+// (high, low) / d with high < d
+static u64 porf_div_wide(u64 high, u64 low, u64 d, u64* rest) {
+  const u32 s = porf_clz64(d);
+  if (s) {
+    d <<= s;
+    high = high << s | low >> (64 - s);
+    low <<= s;
+  }
+  // two steps of 32 bits, a guess is at most 2 too large
+  const u64 dh = d >> 32, dl = (u32)d;
+  u64 q = 0;
+  for (u32 i = 0; i < 2; i++) {
+    const u64 next = i == 0 ? low >> 32 : (u32)low;
+    u64 guess = high / dh, r = high - guess * dh;
+    while (guess >> 32 != 0 || guess * dl > (r << 32 | next)) {
+      guess--;
+      r += dh;
+      if (r >> 32 != 0) break;
+    }
+    high = (high << 32 | next) - guess * d;
+    q = q << 32 | guess;
+  }
+  *rest = high >> s;
+  return q;
+}
+// the same for a d with its highest bit set and by = (2 ** 128 - 1) / d - 2 ** 64 (Moeller and Granlund 2011)
+static inline u64 porf_div_by(u64 high, u64 low, u64 d, u64 by, u64* rest) {
+  u64 part, q = porf_mul64(by, high, &part);
+  part += low;
+  q += high + 1 + (part < low);
+  u64 r = low - q * d;
+  if (r > part) {
+    q--;
+    r += d;
+  }
+  if (r >= d) {
+    q++;
+    r -= d;
+  }
+  *rest = r;
+  return q;
+}
+
+// a << s for s below 64 into out, returns the bits above
+static u64 porf_big_shl_digits(u64* out, const u64* a, u32 n, u32 s) {
+  if (s == 0) {
+    memmove(out, a, (size_t)n * 8);
+    return 0;
+  }
+  u64 carry = 0;
+  for (u32 i = 0; i < n; i++) {
+    const u64 x = a[i];
+    out[i] = x << s | carry;
+    carry = x >> (64 - s);
+  }
+  return carry;
+}
+static void porf_big_shr_digits(u64* out, const u64* a, u32 n, u32 s) {
+  if (s == 0) {
+    memmove(out, a, (size_t)n * 8);
+    return;
+  }
+  for (u32 i = 0; i + 1 < n; i++) out[i] = a[i] >> s | a[i + 1] << (64 - s);
+  out[n - 1] = a[n - 1] >> s;
+}
+// a * b into out with room for all digits of both, an >= bn
+static void porf_big_mul_digits(u64* out, const u64* a, u32 an, const u64* b, u32 bn) {
+  for (u32 j = 0; j < bn; j++) {
+    const u64 by = b[j];
+    u64 carry = 0;
+    if (j == 0) for (u32 i = 0; i < an; i++) {
+      u64 low, high = porf_mul64(a[i], by, &low);
+      low += carry;
+      carry = high + (low < carry);
+      out[i] = low;
+    }
+    else for (u32 i = 0; i < an; i++) {
+      u64 low, high = porf_mul64(a[i], by, &low);
+      const u64 old = out[i + j];
+      low += carry;
+      high += low < carry;
+      low += old;
+      carry = high + (low < old);
+      out[i + j] = low;
+    }
+    out[an + j] = carry;
+  }
+}
+// a / by into q, which can be a or NULL. Returns the rest
+static u64 porf_big_div_digit(u64* q, const u64* a, u32 n, u64 by) {
+  u64 rest = 0;
+  if (by >> 32 == 0) {
+    while (n--) {
+      const u64 x = rest << 32 | a[n] >> 32, high = x / by;
+      const u64 y = (x - high * by) << 32 | (u32)a[n], low = y / by;
+      rest = y - low * by;
+      if (q) q[n] = high << 32 | low;
+    }
+    return rest;
+  }
+  if (n < 3) {
+    while (n--) {
+      const u64 a0 = a[n];
+      u64 digit;
+      if (rest == 0) {
+        digit = a0 / by;
+        rest = a0 - digit * by;
+      } else digit = porf_div_wide(rest, a0, by, &rest);
+      if (q) q[n] = digit;
+    }
+    return rest;
+  }
+  const u32 s = porf_clz64(by);
+  const u64 d = by << s, inverse = porf_div_wide(~d, ~0ull, d, &rest);
+  rest = s ? a[n - 1] >> (64 - s) : 0;
+  while (n--) {
+    const u64 next = a[n] << s | (s && n ? a[n - 1] >> (64 - s) : 0);
+    const u64 digit = porf_div_by(rest, next, d, inverse, &rest);
+    if (q) q[n] = digit;
+  }
+  return rest >> s;
+}
+// knuth's algorithm D: a of an digits / b of n, at least 2 and at most an. The quotient's an - n + 1 digits go into q unless that is NULL,
+// the rest into u, which has room for an + 1. v is room for n
+static void porf_big_div_digits(u64* q, u64* u, u64* v, const u64* a, u32 an, const u64* b, u32 n) {
+  const u32 s = porf_clz64(b[n - 1]);
+  porf_big_shl_digits(v, b, n, s);
+  u[an] = porf_big_shl_digits(u, a, an, s);
+  const u64 top = v[n - 1], second = v[n - 2];
+  u64 r;
+  const u64 inverse = porf_div_wide(~top, ~0ull, top, &r);
+  for (u32 j = an - n + 1; j--;) {
+    u64* const w = u + j;
+    const u64 u2 = w[n], u1 = w[n - 1], u0 = w[n - 2];
+    // a guess from the highest digits, with the second one it is at most 1 too large
+    u64 guess;
+    u32 check = 1;
+    if (u2 >= top) {
+      guess = ~0ull;
+      r = u1 + top;
+      check = r >= top;
+    } else guess = porf_div_by(u2, u1, top, inverse, &r);
+    while (check) {
+      u64 low;
+      const u64 high = porf_mul64(guess, second, &low);
+      if (high < r || (high == r && low <= u0)) break;
+      guess--;
+      r += top;
+      check = r >= top;
+    }
+    u64 carry = 0;
+    for (u32 i = 0; i < n; i++) {
+      u64 low, high = porf_mul64(guess, v[i], &low);
+      const u64 old = w[i];
+      low += carry;
+      high += low < carry;
+      w[i] = old - low;
+      carry = high + (old < low);
+    }
+    w[n] = u2 - carry;
+    if (u2 < carry) {
+      guess--;
+      carry = 0;
+      for (u32 i = 0; i < n; i++) {
+        const u64 x = w[i] + v[i], sum = x + carry;
+        carry = (x < v[i]) | (sum < x);
+        w[i] = sum;
+      }
+      w[n] += carry;
+    }
+    if (q) q[j] = guess;
+  }
+  porf_big_shr_digits(u, u, n, s);
+}
+
+// a + b, a - b with flip
+static PORF_NOINLINE u64 porf_big_sum(u64 a, u64 b, u32 flip) {
+  porf_big_digits x, y;
+  porf_big_see(&x, a);
+  porf_big_see(&y, b);
+  y.neg ^= flip;
+  if (x.len <= 1 && y.len <= 1) {
+    const u64 p = x.d[0], q = y.d[0];
+    if (x.neg == y.neg) return p + q < p ? porf_big_new2(x.neg, p + q, 1) : porf_big_sign(x.neg, p + q);
+    return p >= q ? porf_big_sign(x.neg, p - q) : porf_big_sign(y.neg, q - p);
+  }
+  const u32 less = porf_big_cmp_digits(x.d, x.len, y.d, y.len) < 0, same = x.neg == y.neg;
+  const porf_big_digits* const p = less ? &y : &x;
+  const porf_big_digits* const q = less ? &x : &y;
+  const u32 n = p->len, m = q->len, at = porf_big_alloc(n + same);
+  const u64* const pd = p->d;
+  const u64* const qd = q->d;
+  u64* const out = ((porf_bigint*)(MEM + at))->d;
+  u64 carry = 0;
+  if (same) {
+    for (u32 i = 0; i < n; i++) {
+      const u64 s = pd[i] + carry, t = i < m ? s + qd[i] : s;
+      carry = (s < carry) | (t < s);
+      out[i] = t;
+    }
+    out[n] = carry;
+  } else for (u32 i = 0; i < n; i++) {
+    const u64 s = pd[i] - carry, t = i < m ? s - qd[i] : s;
+    carry = (pd[i] < carry) | (s < t);
+    out[i] = t;
+  }
+  return porf_big_done(at, p->neg, n + same);
+}
+static PORF_NOINLINE u64 porf_big_product(u64 a, u64 b) {
+  porf_big_digits x, y;
+  porf_big_see(&x, a);
+  porf_big_see(&y, b);
+  const u32 neg = x.neg ^ y.neg;
+  if (x.len <= 1 && y.len <= 1) {
+    u64 low;
+    const u64 high = porf_mul64(x.d[0], y.d[0], &low);
+    return porf_big_new2(neg, low, high);
+  }
+  if (x.len == 0 || y.len == 0) return 0;
+  const u32 at = porf_big_alloc(x.len + y.len);
+  u64* const out = ((porf_bigint*)(MEM + at))->d;
+  if (x.len < y.len) porf_big_mul_digits(out, y.d, y.len, x.d, x.len);
+    else porf_big_mul_digits(out, x.d, x.len, y.d, y.len);
+  return porf_big_done(at, neg, x.len + y.len);
+}
+// a / b, or a % b with rest
+static PORF_NOINLINE u64 porf_big_divide(u64 a, u64 b, u32 rest) {
+  porf_big_digits x, y;
+  porf_big_see(&x, a);
+  porf_big_see(&y, b);
+  if (y.len == 0) porf_big_fail(0);
+  const u32 an = x.len, n = y.len, neg = rest ? x.neg : x.neg ^ y.neg;
+  if (an <= 1 && n == 1) {
+    const u64 q = x.d[0] / y.d[0];
+    return porf_big_sign(neg, rest ? x.d[0] - q * y.d[0] : q);
+  }
+  if (porf_big_cmp_digits(x.d, an, y.d, n) < 0) return rest ? a : 0;
+  if (n == 1) {
+    if (rest) return porf_big_sign(neg, porf_big_div_digit(NULL, x.d, an, y.d[0]));
+    const u32 at = porf_big_alloc(an);
+    porf_big_div_digit(((porf_bigint*)(MEM + at))->d, x.d, an, y.d[0]);
+    return porf_big_done(at, neg, an);
+  }
+  const u32 size = rest ? n : an - n + 1, at = porf_big_alloc(size);
+  u64* const out = ((porf_bigint*)(MEM + at))->d;
+  u64 few[64];
+  u64* const u = an + n < 64 ? few : (u64*)malloc(((size_t)an + n + 1) * 8);
+  if (!u) porf_big_fail(1);
+  porf_big_div_digits(rest ? NULL : out, u, u + an + 1, x.d, an, y.d, n);
+  if (rest) memcpy(out, u, (size_t)n * 8);
+  if (u != few) free(u);
+  return porf_big_done(at, neg, size);
+}
+// a << b, or a >> b, which rounds down
+static PORF_NOINLINE u64 porf_big_shift(u64 a, u64 b, u32 right) {
+  porf_big_digits x, y;
+  porf_big_see(&x, a);
+  porf_big_see(&y, b);
+  if (x.len == 0 || y.len == 0) return a;
+  const u64 by = y.len > 1 ? ~0ull : y.d[0];
+  const u32 s = (u32)by & 63;
+  if (right == y.neg) {
+    if (by >= 1u << 30) porf_big_fail(1);
+    const u32 skip = (u32)(by >> 6), n = x.len + skip + 1;
+    if (n == 2) return porf_big_new2(x.neg, x.d[0] << s, s ? x.d[0] >> (64 - s) : 0);
+    const u32 at = porf_big_alloc(n);
+    u64* const out = ((porf_bigint*)(MEM + at))->d;
+    memset(out, 0, (size_t)skip * 8);
+    out[n - 1] = porf_big_shl_digits(out + skip, x.d, x.len, s);
+    return porf_big_done(at, x.neg, n);
+  }
+  if (by >= (u64)x.len * 64) return porf_big_sign(x.neg, x.neg);
+  if (x.len == 1) return porf_big_sign(x.neg, (x.d[0] >> s) + (x.neg && x.d[0] >> s << s != x.d[0]));
+  const u32 skip = (u32)(by >> 6), n = x.len - skip, at = porf_big_alloc(n + 1);
+  u64* const out = ((porf_bigint*)(MEM + at))->d;
+  porf_big_shr_digits(out, x.d + skip, n, s);
+  out[n] = 0;
+  if (x.neg) {
+    u64 lost = s ? x.d[skip] << (64 - s) : 0;
+    for (u32 i = 0; lost == 0 && i < skip; i++) lost = x.d[i];
+    if (lost) for (u32 i = 0; ++out[i] == 0;) i++;
+  }
+  return porf_big_done(at, x.neg, n + 1);
+}
+// & (6), | (7) or ^ (8) as in two's complement
+static PORF_NOINLINE u64 porf_big_bits(u64 a, u64 b, i32 op) {
+  porf_big_digits x, y;
+  porf_big_see(&x, a);
+  porf_big_see(&y, b);
+  const u32 neg = op == 6 ? x.neg & y.neg : op == 7 ? x.neg | y.neg : x.neg ^ y.neg;
+  const u64 low = x.neg ? 0 - x.d[0] : x.d[0], other = y.neg ? 0 - y.d[0] : y.d[0];
+  if (op == 6 && ((x.len <= 1 && x.neg == 0) || (y.len <= 1 && y.neg == 0))) return porf_big_u64(low & other);
+  if (x.len <= 1 && y.len <= 1) {
+    const u64 r = op == 6 ? low & other : op == 7 ? low | other : low ^ other;
+    return neg == 0 ? porf_big_u64(r) : porf_big_new2(1, 0 - r, r == 0);
+  }
+  const u32 n = (x.len > y.len ? x.len : y.len) + 1, at = porf_big_alloc(n);
+  u64* const out = ((porf_bigint*)(MEM + at))->d;
+  u64 xc = 1, yc = 1, rc = 1;
+  for (u32 i = 0; i < n; i++) {
+    u64 p = i < x.len ? x.d[i] : 0, q = i < y.len ? y.d[i] : 0;
+    if (x.neg) {
+      p = ~p + xc;
+      xc &= p == 0;
+    }
+    if (y.neg) {
+      q = ~q + yc;
+      yc &= q == 0;
+    }
+    u64 r = op == 6 ? p & q : op == 7 ? p | q : p ^ q;
+    if (neg) {
+      r = ~r + rc;
+      rc &= r == 0;
+    }
+    out[i] = r;
+  }
+  return porf_big_done(at, neg, n);
+}
+static PORF_NOINLINE u64 porf_big_minus(u64 w) {
+  porf_big_digits x;
+  porf_big_see(&x, w);
+  if (x.len <= 1) return porf_big_sign(!x.neg, x.d[0]);
+  const u32 at = porf_big_alloc(x.len);
+  memcpy(((porf_bigint*)(MEM + at))->d, x.d, (size_t)x.len * 8);
+  return porf_big_done(at, !x.neg, x.len);
+}
+static PORF_NOINLINE u64 porf_big_pow(u64 a, u64 b) {
+  porf_big_digits x, y;
+  porf_big_see(&x, a);
+  porf_big_see(&y, b);
+  if (y.neg) porf_big_fail(2);
+  if (y.len == 0) return 2;
+  const u32 neg = x.neg & (u32)y.d[0] & 1;
+  if (x.len == 0) return a;
+  if (x.len == 1 && x.d[0] == 1) return porf_big_sign(neg, 1);
+  const u64 bits = porf_big_bitlen(&x);
+  if (y.len > 1 || y.d[0] >> 30 != 0 || (bits - 1) * y.d[0] >> 30 != 0) porf_big_fail(1);
+  const u32 e = (u32)y.d[0];
+
+  // up to 64 bits
+  if (x.len == 1) {
+    u64 r = 1, f = x.d[0], over = 0;
+    for (u32 rest = e;;) {
+      if (rest & 1) over |= porf_mul64(r, f, &r);
+      rest >>= 1;
+      if (rest == 0 || over != 0) break;
+      over = porf_mul64(f, f, &f);
+    }
+    if (over == 0) return porf_big_sign(neg, r);
+  }
+
+  u32 more = 0, n = x.len;
+  u64 top = porf_big_top(&x, &more);
+  if (top << 1 == 0 && more == 0) {
+    // a power of two
+    const u64 at = (bits - 1) * e;
+    n = (u32)(at >> 6) + 1;
+    const u32 p = porf_big_alloc(n);
+    u64* const out = ((porf_bigint*)(MEM + p))->d;
+    memset(out, 0, (size_t)n * 8);
+    out[n - 1] = 1ull << (at & 63);
+    return porf_big_done(p, neg, n);
+  }
+  // 16 bits of the logarithm's fraction, to not go on for long with what is too large
+  u64 log = bits - 1;
+  for (u32 i = 0; i < 16; i++) {
+    u64 low;
+    const u64 high = porf_mul64(top, top, &low);
+    top = high >> 63 ? high : high << 1 | low >> 63;
+    log = log << 1 | high >> 63;
+  }
+  if (log * e >> 46 != 0) porf_big_fail(1);
+
+  // from the exponent's highest bit down
+  const u32 room = (u32)(bits * e >> 6) + 3;
+  u64 few[64];
+  u64* const both = room <= 32 ? few : (u64*)malloc((size_t)room * 16);
+  if (!both) porf_big_fail(1);
+  u64* r = both;
+  u64* next = both + room;
+  memcpy(r, x.d, (size_t)n * 8);
+  for (u32 i = 31 - (u32)porf_clz32(e); i--;) for (u32 step = 0; step < 1 + (e >> i & 1); step++) {
+    const u32 m = step == 0 ? n : x.len;
+    porf_big_mul_digits(next, r, n, step == 0 ? r : x.d, m);
+    n += m;
+    n -= next[n - 1] == 0;
+    u64* const old = r;
+    r = next;
+    next = old;
+  }
+  const u32 at = porf_big_alloc(n);
+  memcpy(((porf_bigint*)(MEM + at))->d, r, (size_t)n * 8);
+  if (both != few) free(both);
+  return porf_big_done(at, neg, n);
+}
+
+// both have no block and r is right
+#define PORF_BIG_FAST(a, b, r) __builtin_expect(!(((a) | (b)) & 1) && (r), 1)
+#ifdef __TINYC__
+#define PORF_BIG_ADD(a, b, r) (*(r) = (a) + (b), !((((a) ^ *(r)) & ((b) ^ *(r))) >> 63))
+#define PORF_BIG_SUB(a, b, r) (*(r) = (a) - (b), !((((a) ^ (b)) & ((a) ^ *(r))) >> 63))
+#define PORF_BIG_MUL(a, b, r) (*(r) = (a) * (b), !((a) + (1ull << 31) >> 32 | (b) + (1ull << 31) >> 32))
+#else
+#define PORF_BIG_ADD(a, b, r) !__builtin_add_overflow((i64)(a), (i64)(b), (i64*)(r))
+#define PORF_BIG_SUB(a, b, r) !__builtin_sub_overflow((i64)(a), (i64)(b), (i64*)(r))
+#define PORF_BIG_MUL(a, b, r) !__builtin_mul_overflow((i64)(a), (i64)(b), (i64*)(r))
+#endif
+static inline u64 porf_big_add(u64 a, u64 b) {
+  u64 r;
+  return PORF_BIG_FAST(a, b, PORF_BIG_ADD(a, b, &r)) ? r : porf_big_sum(a, b, 0);
+}
+static inline u64 porf_big_sub(u64 a, u64 b) {
+  u64 r;
+  return PORF_BIG_FAST(a, b, PORF_BIG_SUB(a, b, &r)) ? r : porf_big_sum(a, b, 1);
+}
+static inline u64 porf_big_mul(u64 a, u64 b) {
+  const u64 x = (u64)((i64)a >> 1);
+  u64 r;
+  return PORF_BIG_FAST(a, b, PORF_BIG_MUL(x, b, &r)) ? r : porf_big_product(a, b);
+}
+// not for -1, -(2 ** 62) / -1 has a block
+static inline u64 porf_big_div(u64 a, u64 b) { return PORF_BIG_FAST(a, b, b + 2 > 2) ? (u64)((i64)a / (i64)b) << 1 : porf_big_divide(a, b, 0); }
+static inline u64 porf_big_mod(u64 a, u64 b) { return PORF_BIG_FAST(a, b, b != 0) ? (u64)((i64)a % (i64)b) : porf_big_divide(a, b, 1); }
+static inline u64 porf_big_and(u64 a, u64 b) { return PORF_BIG_FAST(a, b, 1) ? a & b : porf_big_bits(a, b, 6); }
+static inline u64 porf_big_or(u64 a, u64 b) { return PORF_BIG_FAST(a, b, 1) ? a | b : porf_big_bits(a, b, 7); }
+static inline u64 porf_big_xor(u64 a, u64 b) { return PORF_BIG_FAST(a, b, 1) ? a ^ b : porf_big_bits(a, b, 8); }
+static inline u64 porf_big_shl(u64 a, u64 b) {
+  const u32 n = (u32)b >> 1 & 63;
+  return PORF_BIG_FAST(a, b, b < 126 && (i64)(a << n) >> n == (i64)a) ? a << n : porf_big_shift(a, b, 0);
+}
+static inline u64 porf_big_shr(u64 a, u64 b) { return PORF_BIG_FAST(a, b, (i64)b >= 0) ? (u64)((i64)a >> (b < 126 ? b >> 1 : 63)) & ~1ull : porf_big_shift(a, b, 1); }
+static inline u64 porf_big_neg(u64 a) { return PORF_BIG_FAST(a, 0, a != 1ull << 63) ? 0 - a : porf_big_minus(a); }
+static inline u64 porf_big_not(u64 a) { return PORF_BIG_FAST(a, 0, 1) ? a ^ ~1ull : porf_big_minus(porf_big_sum(a, 2, 0)); }
+
+// the lowest 64 bits in two's complement
+static inline u64 porf_big_low(u64 w) {
+  if (!(w & 1)) return (u64)((i64)w >> 1);
+  const porf_bigint* const b = PORF_BIG(w);
+  return b->neg ? 0 - b->d[0] : b->d[0];
+}
+// BigInt.asUintN and asIntN
+static PORF_NOINLINE u64 porf_big_wrap(f64 bits, u64 w, u32 is_signed) {
+  if (bits == 0) return 0;
+  if (bits <= 64) {
+    const u32 s = 64 - (u32)bits;
+    const u64 x = porf_big_low(w) << s;
+    return is_signed ? porf_big_s64((u64)((i64)x >> s)) : porf_big_u64(x >> s);
+  }
+  porf_big_digits x;
+  porf_big_see(&x, w);
+  if ((is_signed || x.neg == 0) && bits > (f64)porf_big_bitlen(&x)) return w;
+  if (bits > 1073741824.0) porf_big_fail(1);
+  const u32 size = (u32)bits, n = (size + 63) >> 6, at = porf_big_alloc(n);
+  const u64 mask = ~0ull >> ((64 - (size & 63)) & 63);
+  u64* const out = ((porf_bigint*)(MEM + at))->d;
+  u64 carry = 1;
+  for (u32 i = 0; i < n; i++) {
+    out[i] = i < x.len ? x.d[i] : 0;
+    if (x.neg) {
+      out[i] = ~out[i] + carry;
+      carry &= out[i] == 0;
+    }
+  }
+  out[n - 1] &= mask;
+  const u32 neg = is_signed && out[n - 1] > mask >> 1;
+  if (neg) {
+    carry = 1;
+    for (u32 i = 0; i < n; i++) {
+      out[i] = ~out[i] + carry;
+      carry &= out[i] == 0;
+    }
+    out[n - 1] &= mask;
+  }
+  return porf_big_done(at, neg, n);
+}
+
+static PORF_NOINLINE u64 porf_big_from_far(f64 d) {
+  const f64 m = fabs(d);
+  if (!(m < INFINITY) || m != trunc(m)) porf_big_fail(3);
+  if (m < 18446744073709551616.0) return porf_big_sign(d < 0.0, (u64)m);
+  const u64 b = porf_f64_to_bits(m), whole = (b & 0xfffffffffffffull) | 1ull << 52;
+  const u32 by = (u32)(b >> 52) - 1075, skip = by >> 6, s = by & 63, at = porf_big_alloc(skip + 2);
+  u64* const out = ((porf_bigint*)(MEM + at))->d;
+  memset(out, 0, (size_t)skip * 8);
+  out[skip] = whole << s;
+  out[skip + 1] = s ? whole >> (64 - s) : 0;
+  return porf_big_done(at, d < 0.0, skip + 2);
+}
+static inline u64 porf_big_from_num(f64 d) { return fabs(d) < 4611686018427387904.0 && (f64)(i64)d == d ? (u64)(i64)d << 1 : porf_big_from_far(d); }
+// the nearest number
+static PORF_NOINLINE f64 porf_big_num_far(u64 w) {
+  porf_big_digits x;
+  porf_big_see(&x, w);
+  f64 d = (f64)x.d[0];
+  if (x.len > 1) {
+    u32 more = 0;
+    const u64 top = porf_big_top(&x, &more);
+    d = ldexp((f64)(top | more), (int)(porf_big_bitlen(&x) - 64));
+  }
+  return x.neg ? -d : d;
+}
+static inline f64 porf_big_num(u64 w) { return __builtin_expect(w & 1, 0) ? porf_big_num_far(w) : (f64)((i64)w >> 1); }
+
+static inline u32 porf_hex_digit(u32 c) {
+  const u32 digit = c - '0', letter = (c | 32) - 'a';
+  return digit < 10 ? digit : letter < 6 ? letter + 10 : 128;
+}
+#define PORF_BIG_CHAR(p, i, wide) ((wide) ? (u32)((const u16*)(p))[i] : (u32)(p)[i])
+// StringToBigInt, 1 for other text
+static PORF_NOINLINE u64 porf_big_parse(jsval str) {
+  const u32 wide = str.type == ${TYPES.string};
+  const u8* const p = MEM + (u32)str.val + 4;
+  u32 i = 0, end = *(u32*)(MEM + (u32)str.val), neg = 0, bits = 0;
+  if (!wide && end - 1 < 19) {
+    u64 x = 0;
+    u32 c = 0;
+    for (; i < end && (c = p[i] - (u32)'0') < 10; i++) x = x * 10 + c;
+    if (i == end) return porf_big_u64(x);
+    i = 0;
+  }
+  while (i < end && porf_is_space(PORF_BIG_CHAR(p, i, wide))) i++;
+  while (i < end && porf_is_space(PORF_BIG_CHAR(p, end - 1, wide))) end--;
+  if (i == end) return 0;
+  const u32 first = PORF_BIG_CHAR(p, i, wide);
+  if (first == '-' || first == '+') {
+    neg = first == '-';
+    i++;
+  } else if (first == '0' && end - i > 1) {
+    const u32 c = PORF_BIG_CHAR(p, i + 1, wide) | 32;
+    bits = c == 'x' ? 4 : c == 'o' ? 3 : c == 'b';
+    if (bits) i += 2;
+  }
+  if (i == end) return 1;
+  while (i < end && PORF_BIG_CHAR(p, i, wide) == '0') i++;
+
+  // 3402 / 1024 is a little more than the bits of a decimal digit
+  const u32 count = end - i;
+  const u64 size = bits ? ((u64)count * bits + 63) >> 6 : count <= 19 ? 1 : ((u64)count * 3402 >> 16) + 1;
+  if (size > PORF_BIG_MAX) porf_big_fail(1);
+  u64 one = 0;
+  const u32 at = size > 1 ? porf_big_alloc((u32)size) : 0;
+  u64* const out = size > 1 ? ((porf_bigint*)(MEM + at))->d : &one;
+  u32 n = 0;
+  if (bits == 4 || bits == 1) while (end > i) {
+    const u32 from = end - i > 64 / bits ? end - 64 / bits : i;
+    u64 x = 0;
+    u32 all = 0;
+    for (u32 k = from; k < end; k++) {
+      const u32 d = porf_hex_digit(PORF_BIG_CHAR(p, k, wide));
+      all |= d;
+      x = x << bits | d;
+    }
+    if (all >> bits) return 1;
+    out[n++] = x;
+    end = from;
+  }
+  else {
+    // from the start, as many chars at a time as fit into a digit
+    const u32 radix = bits ? 8 : 10, chunk = bits ? 21 : 19;
+    const u64 scale = bits ? 1ull << 63 : 10000000000000000000ull;
+    while (i < end) {
+      const u32 left = (end - i) % chunk, stop = i + (left ? left : chunk);
+      u64 carry = 0;
+      u32 bad = 0;
+      for (; i < stop; i++) {
+        const u32 c = PORF_BIG_CHAR(p, i, wide) - (u32)'0';
+        bad |= c >= radix;
+        carry = carry * radix + c;
+      }
+      if (bad) return 1;
+      for (u32 k = 0; k < n; k++) {
+        u64 low, high = porf_mul64(out[k], scale, &low);
+        low += carry;
+        carry = high + (low < carry);
+        out[k] = low;
+      }
+      if (carry) out[n++] = carry;
+    }
+  }
+  return size > 1 ? porf_big_done(at, neg, n) : porf_big_sign(neg, one);
+}
+
+static u8* porf_u64_write(u8* p, u64 x) {
+  if (x >> 32 == 0) return porf_write_u32(p, (u32)x);
+  if (x >= 10000000000000000ull) {
+    u64 text[2];
+    p = porf_write_u32(p, (u32)(x / 10000000000000000ull));
+    porf_16_digits(x % 10000000000000000ull, text, text + 1);
+    memcpy(p, text, 16);
+    return p + 16;
+  }
+  p = porf_write_u32(p, (u32)(x / 100000000));
+  const u64 text = __builtin_bswap64(porf_8_digits(x % 100000000) | PORF_ZEROS);
+  memcpy(p, &text, 8);
+  return p + 8;
+}
+// 8 characters
+static inline void porf_hex_write(u8* p, u32 x) {
+  u64 y = x;
+  y = (y << 16 | y) & 0xffff0000ffffull;
+  y = (y << 8 | y) & 0xff00ff00ff00ffull;
+  y = (y << 4 | y) & 0xf0f0f0f0f0f0f0full;
+  y = __builtin_bswap64(y + PORF_ZEROS + ((y + 0x606060606060606ull) >> 4 & 0x101010101010101ull) * 39);
+  memcpy(p, &y, 8);
+}
+#define PORF_BIG_CHARS "0123456789abcdefghijklmnopqrstuvwxyz"
+static PORF_NOINLINE jsval porf_big_text(u64 w, u32 radix) {
+  porf_big_digits x;
+  porf_big_see(&x, w);
+  if (x.len <= 1 && radix == 10) {
+    u8 text[24];
+    text[0] = '-';
+    return porf_bstr_of((const char*)text, (u32)(porf_u64_write(text + x.neg, x.d[0]) - text));
+  }
+  if ((radix & (radix - 1)) == 0) {
+    const u32 bits = 31 - (u32)porf_clz32(radix), n = (x.len ? (u32)((porf_big_bitlen(&x) + bits - 1) / bits) : 1) + x.neg, s = porf_bstr_new(n);
+    u8* const first = MEM + s + 4 + x.neg;
+    u8* at = MEM + s + 4 + n;
+    u32 i = 0, bit = 0;
+    if (x.neg) MEM[s + 4] = '-';
+    if (bits == 4) for (; at - first >= 16; i++) {
+      at -= 16;
+      porf_hex_write(at, (u32)(x.d[i] >> 32));
+      porf_hex_write(at + 8, (u32)x.d[i]);
+    }
+    for (; at > first; i++) {
+      u64 part = x.d[i] >> bit;
+      u32 k = (64 - bit) / bits;
+      if (k > (u32)(at - first)) k = (u32)(at - first);
+      bit += k * bits;
+      for (; k; k--, part >>= bits) *--at = PORF_BIG_CHARS[part & (radix - 1)];
+      // a char in two digits
+      if (at > first && bit < 64) {
+        *--at = PORF_BIG_CHARS[(part | (i + 1 < x.len ? x.d[i + 1] << (64 - bit) : 0)) & (radix - 1)];
+        bit += bits;
+      }
+      bit -= 64;
+    }
+    return porf_box((f64)s, ${TYPES.bytestring});
+  }
+  // as many chars at a time as fit into a digit
+  u32 chunk = 1;
+  u64 scale = radix;
+  for (; scale <= ~0ull / radix; chunk++) scale *= radix;
+  const u32 n = x.len, size = (u32)(((u64)n * 64 / (63 - porf_clz64(scale)) + 1) * chunk) + 1;
+  u64 few[64];
+  u64* const rest = n * 8 + size <= sizeof few ? few : (u64*)malloc((size_t)n * 8 + size);
+  if (!rest) porf_big_fail(1);
+  memcpy(rest, x.d, (size_t)n * 8);
+  u8* const end = (u8*)(rest + n) + size;
+  u8* at = end;
+  for (u32 left = n; left;) {
+    u64 part = porf_big_div_digit(rest, rest, left, scale);
+    while (left && rest[left - 1] == 0) left--;
+    u8* const next = at - chunk;
+    for (; part; part /= radix) *--at = PORF_BIG_CHARS[part % radix];
+    if (left) while (at > next) *--at = '0';
+  }
+  if (at == end) *--at = '0';
+  if (x.neg) *--at = '-';
+  const jsval out = porf_bstr_of((const char*)at, (u32)(end - at));
+  if (rest != few) free(rest);
+  return out;
+}
+
+// op: 0 + 1 - 2 * 3 / 4 % 5 ** 6 & 7 | 8 ^ 9 << 10 >> 11 >>>
+static u64 porf_big_op(i32 op, u64 a, u64 b) {
+  switch (op) {
+    case 0: return porf_big_add(a, b);
+    case 1: return porf_big_sub(a, b);
+    case 2: return porf_big_mul(a, b);
+    case 3: return porf_big_div(a, b);
+    case 4: return porf_big_mod(a, b);
+    case 5: return porf_big_pow(a, b);
+    case 6: return porf_big_and(a, b);
+    case 7: return porf_big_or(a, b);
+    case 8: return porf_big_xor(a, b);
+    case 9: return porf_big_shl(a, b);
+    case 10: return porf_big_shr(a, b);
+  }
+  porf_big_fail(4);
+}
+
+// eight bytes of what doesn't fit them
+static PORF_NOINLINE u32 porf_big_block(u64 w) {
+  porf_gc_held = 1;
+  const u32 p = (u32)(porf_big_new((u32)(w >> 63), (w >> 63 ? 0 - w : w) >> 1) >> 32);
+  porf_gc_held = 0;
+  return p;
+}
+static PORF_RARE jsbits porf_pack_bigint(f64 v) {
+  const u64 w = porf_f64_to_bits(v);
+  // what is below -(2 ** 41) + 2 ** 31 would look like a block
+  if (w + ${hex((1n << 42n) - (1n << 32n))} < ${hex((1n << 43n) - (1n << 32n))} && !(w & 1)) return ${hex(HEAD)} | (w >> 1 & ${hex((1n << 42n) - 1n)});
+  return ${hex(BLOCK)} | (w & 1 ? w >> 32 : porf_big_block(w));
+}
+static inline jsbits porf_big_pack(u64 w) {
+  return w + ${hex((1n << 42n) - (1n << 32n))} < ${hex((1n << 43n) - (1n << 32n))} && !(w & 1) ? ${hex(HEAD)} | w << 21 >> 22 : porf_pack_bigint(porf_bits_to_f64(w));
+}
+static PORF_NOINLINE u64 porf_big_load_block(u32 p) {
+  const porf_bigint* const b = (porf_bigint*)(MEM + p);
+  if (b->len > 1 || (b->d[0] - b->neg) >> 62 != 0) return PORF_BIG_AT(p);
+  return b->neg ? 0 - (b->d[0] << 1) : b->d[0] << 1;
+}
+static inline u64 porf_big_load(jsbits b) { return PORF_BIG_BOXED(b) ? porf_big_load_block((u32)b) : (u64)((i64)(b << 22) >> 21); }
+// @file
+`;

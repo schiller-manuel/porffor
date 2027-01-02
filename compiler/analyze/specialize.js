@@ -1,7 +1,7 @@
 // a second version of a function that assumes the likely: integers stay integers, indexes are in bounds
 // where that fails it carries on in the general version
 import { Clone, NoClone, added, tested, isTyped } from './index.js';
-import { buffers, ELEMENTS, AV, U, S, O, T, F, I, D, NAN, NZ, NUM, BIG, NUMBER, STRING, TIME, MAX_INT, constOf, join, unsigned, without } from './value.js';
+import { buffers, ELEMENTS, AV, U, S, O, T, F, I, D, NAN, NZ, NUM, BIG, BIGINT, NUMBER, STRING, TIME, MAX_INT, constOf, join, unsigned, without } from './value.js';
 
 const LOADS = new Set([ 'getprop', 'getelem', 'getvar', 'param', 'call', 'callm' ]), loads = i => LOADS.has(i.op) || i.op === 'rt' && (i.x.name === 'itervalue' || i.x.name === 'iternext');
 const MIN32 = -(2 ** 31), MAX32 = 2 ** 31 - 1;
@@ -76,10 +76,10 @@ const assume = a => (c, i, av) => {
       if (!recv.o.length || recv.o.some(x => x.kind !== 'array')) return av;
       // numbers keep undefined as a NaN, only bounds are assumed
       const e = recv.o.reduce((r, x) => join(r, x.elem.av), new AV(0));
-      if (av.f & D && !(av.f & ~(U | NUM | NZ)) && !av.o.length) return e.f & U ? av : without(av, U);
+      if ((av.f & D && !(av.f & ~(U | NUM | NZ)) || av.f === (U | BIG) && !asked(c, i)) && !av.o.length) return e.f & U ? av : without(av, U);
       // not a surprise when they are stored there
       if (!tested(i) && !(e.f & U)) return without(av, U);
-    }
+    } else if (av.f === (U | BIG) && !av.o.length && !asked(c, i)) return BIGINT;
     return av;
   }
   if (i.op === 'tdz' && c.general && av.f & I && av.f & ~I && !(av.f & ~(NUM | NZ)) && !av.o.length && wantsInt(c.general, i, av)) return new AV(I, Math.max(av.lo, MIN32), Math.min(av.hi, MAX32));

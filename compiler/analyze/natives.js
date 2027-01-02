@@ -105,6 +105,14 @@ pure['Date.prototype.getTimezoneOffset'] = () => new AV(I | NAN, -1440, 1440);
 for (const x of [ 'toString', 'toDateString', 'toTimeString', 'toUTCString', 'toGMTString' ]) pure['Date.prototype.' + x] = () => STRING;
 pure['Date.prototype.toISOString'] = a => { a.throws('RangeError'); return STRING; };
 for (const [ x, f ] of [ [ 'String.prototype.toString', S ], [ 'String.prototype.valueOf', S ], [ 'Number.prototype.valueOf', NUM | NZ ], [ 'Boolean.prototype.valueOf', V.BOOL ] ]) pure[x] = (a, c, i, t) => t.o.length || t.f & ~f ? bail() : t;
+// of these nothing else is called
+const bigs = {
+  __proto__: null,
+  'BigInt': (t, [ x ]) => x && !(x.f & ~(NUM | NZ | V.BOOL | S | BIG)) && !x.o.length ? BIGINT : null,
+  'BigInt.prototype.toString': (t, [ radix ]) => V.onlyBig(t) && (!radix || !(radix.f & ~(NUM | NZ | U)) && !radix.o.length) ? STRING : null,
+  'BigInt.prototype.valueOf': t => V.onlyBig(t) ? t : null
+};
+for (const x of [ 'asIntN', 'asUintN' ]) bigs['BigInt.' + x] = (t, [ bits, x ]) => x && V.onlyBig(x) && !(bits.f & ~(NUM | NZ)) && !bits.o.length ? BIGINT : null;
 
 const arrays = t => t.f & ~V.NIL || t.o.some(x => x.kind !== 'array') ? bail('array method on something else') : t.o;
 const elems = (a, t) => {
@@ -618,6 +626,7 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
     if (a.now && !a.frozen) a.now.above = args[0].o;
     return above(a, args[0]);
   }
+  if (bigs[name] && !isNew) return args.some(V.isBot) ? BOT : folded(a, name, thisv, args) ?? bigs[name](thisv, args) ?? bail();
   // these read or set the time and nothing else
   const dates = name.startsWith('Date.prototype.');
   if ((dates ? !isDate(thisv) : loose(thisv)) || !heap[name] && !pure[name]) bail('native ' + name);
@@ -629,7 +638,7 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
   if (args.some((x, k) => x.o.length && hintOf(name, k) && !early(name, k, thisv, args))) bail();
   if (name.startsWith('Array.prototype.') && (thisv.f & ~V.NIL || !thisv.o.length || thisv.o.some(x => x.kind !== 'array'))) bail();
   if (!STORES.test(name)) args = args.map((x, k) => {
-    if (!loose(x) || isNew && name === 'Date' && args.length === 1 && isDate(x)) return x;
+    if (!loose(x) || V.onlyBig(x) && (name === 'String' || name === 'Number') || isNew && name === 'Date' && args.length === 1 && isDate(x)) return x;
     const hint = hintOf(name, k);
     if (!hint || x.f & (O | V.SYM) && KEYS.test(name)) bail();
     converts(a, V.withFlags(x, -1, x.o.filter(y => !V.isTyped(y))));
@@ -653,15 +662,13 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
   const p = pure[name];
   // constant arguments are folded
   if (!READS.has(name) && (thisv.o.some(V.isTyped) || args.some(x => x.o.some(V.isTyped)))) bail();
-  const impl = a.realm.natives[name];
-  if (impl && !isNew && !/^(Object|Array|console|Error|RegExp)/.test(name)) {
-    const k = args.map(constOf), kt = V.isBot(thisv) ? null : constOf(thisv);
-    if (k.every(x => x) && kt) {
-      try {
-        const v = impl(a.it, kt.v, k.map(x => x.v), undefined);
-        if (v === null || typeof v !== 'object') return constAV(v);
-      } catch { /* left to runtime */ }
-    }
-  }
-  return p(a, c, i, thisv, args, isNew);
+  return (isNew || /^(Object|Array|console|Error|RegExp)/.test(name) ? null : folded(a, name, thisv, args)) ?? p(a, c, i, thisv, args, isNew);
+};
+const folded = (a, name, thisv, args) => {
+  const impl = a.realm.natives[name], k = args.map(constOf), kt = V.isBot(thisv) ? null : constOf(thisv);
+  if (impl && kt && k.every(x => x)) try {
+    const v = impl(a.it, kt.v, k.map(x => x.v), undefined);
+    if (v === null || typeof v !== 'object') return constAV(v);
+  } catch { /* left to runtime */ }
+  return null;
 };

@@ -13,7 +13,7 @@ const only = x => {
   while (x.type === 'ParenthesizedExpression' || x.type === 'ChainExpression') x = x.expression;
   return x;
 };
-const literal = x => x.type === 'Literal' && !x.regex && x.bigint == null ? constAV(x.value) :
+const literal = x => x.type === 'Literal' && !x.regex ? constAV(x.value) :
   x.type === 'Identifier' && x.name === 'undefined' && !x._b || x.type === 'UnaryExpression' && x.operator === 'void' && x.argument.type === 'Literal' ? constAV(undefined) : null;
 
 // the function a variable always holds

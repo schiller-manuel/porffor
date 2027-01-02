@@ -4,6 +4,7 @@ import { C, REGISTERS, written } from './emit/c.js';
 import JSON_RUNTIME, { JSON_CALLS } from './json.js';
 import JSON_PARSE_RUNTIME, { JSON_PARSE_CALLS, JSON_REVIVE_CALLS } from './json-parse.js';
 import { numbersOf } from './numbers.js';
+import BIGINT_RUNTIME, { BIGINT_WORDS, BIGINT_ERROR, BLOCK } from './bigint.js';
 
 // ieee 754 binary64
 const ieee754Buffer = new Float64Array(1);
@@ -53,7 +54,7 @@ const cleanIdentRe = /\W/;
 // builtins the c runtime calls
 export const PROMISE_CALLS = [ '__Porffor_promise_resolve', '__Porffor_promise_isPlain' ];
 export const COMBINE_CALLS = [ '__Porffor_promise_outcome', '__Porffor_promise_allRejected', '__Porffor_promise_isThenless', '__Porffor_object_underlyingPtr' ];
-const RUNTIME_BUILTINS = { toStr: '__ecma262_ToString', iterClose: '__Porffor_iterator_close', fatal: '__Porffor_fatal', compare: '__Porffor_compare', getIc: '__Porffor_object_get_ic', getIcOther: '__Porffor_object_get_icOther', getAt: '__Porffor_get_at', setAt: '__Porffor_set_at', setAtStrict: '__Porffor_set_atStrict' };
+const RUNTIME_BUILTINS = { bigError: BIGINT_ERROR, toStr: '__ecma262_ToString', iterClose: '__Porffor_iterator_close', fatal: '__Porffor_fatal', compare: '__Porffor_compare', getIc: '__Porffor_object_get_ic', getIcOther: '__Porffor_object_get_icOther', getAt: '__Porffor_get_at', setAt: '__Porffor_set_at', setAtStrict: '__Porffor_set_atStrict' };
 // each once, with how often
 const runs = list => list.reduce((out, x) => { if (out.at(-1)?.[0] === x) out.at(-1)[1]++; else out.push([ x, 1 ]); return out; }, []);
 const uniqueName = (name, used) => {
@@ -1122,7 +1123,7 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
       for (const [ at, type, to, rec, plus = 0 ] of seg.relocs ?? []) {
         const p = (rec ? fnrecOff[linkIdx[to]] : dataOffsets[to]) + plus;
         if (type === 0) writeU32(off + at, p);
-          else writeU64(off + at, jvConstBits(type, p));
+          else writeU64(off + at, type === TYPES.bigint ? BLOCK | BigInt(p >>> 0) : jvConstBits(type, p));
       }
     }
     data.length = 0;
@@ -2617,10 +2618,7 @@ ${sti}int porf_gc_type_can_reference(i32 type) {
 }
 
 static inline i32 porf_gc_value_body(f64 value, i32 type) {
-  if (type == ${TYPES.bigint}) {
-    if (value < 2251799813685248.0) return 0;
-    value -= 2251799813685248.0;
-  }
+  if (type == ${TYPES.bigint}) return porf_f64_to_bits(value) & 1 ? (i32)(porf_f64_to_bits(value) >> 32) : 0;
   return (i32)value;
 }
 
@@ -2860,7 +2858,7 @@ static void porf_gc_mark_array_entries(i32 entries, u32 len) {
     if (t <= ${TYPES.boolean}) continue;
     const u32 ptr = (u32)b;
     if (t == ${TYPES.bigint}) {
-      if (b & (1ull << 42)) porf_gc_mark_js(2251799813685248.0 + (f64)ptr, t);
+      if (PORF_BIG_BOXED(b)) porf_gc_mark_js(porf_bits_to_f64(PORF_BIG_AT(ptr)), t);
       continue;
     }
     if (ptr == 0u) continue;
@@ -2900,8 +2898,10 @@ static void porf_gc_mark_array_like(i32 body) {
   }
 }
 
+// the block of a BigInt too when a jsval of it needs none
+static jsval porf_gc_unpack(jsbits b) { return PORF_BIG_BOXED(b) ? porf_big_box(PORF_BIG_AT((u32)b)) : porf_unpack(b); }
 static void porf_gc_mark_jsbits(jsbits bits) {
-  const jsval v = porf_unpack(bits);
+  const jsval v = porf_gc_unpack(bits);
   if (porf_gc_type_can_reference(v.type)) porf_gc_mark_js(v.val, v.type);
 }
 
@@ -3231,8 +3231,8 @@ static void porf_gc_mark_js(f64 value, i32 type) {
     porf_gc_mark_js_now(value, type);
     return;
   }
-  const i32 body = (i32)value;
-  if (body == 0 && type != ${TYPES.bigint}) return;
+  const i32 body = porf_gc_value_body(value, type);
+  if (body == 0) return;
   if ((u32)body < porf_heap_base && (type == ${TYPES.bytestring} || type == ${TYPES.string})) return;
   if (body > 0 && (u32)body >= porf_heap_base && (u32)body < porf_heap_top) {
     const u32 g = porf_gc_gran(body);
@@ -3544,7 +3544,7 @@ static int porf_gc_mark_weakmap_values_once(void) {
       const jsbits key_bits = *(jsbits*)(MEM + keys_entries + ((u64)i << 3));
       if (key_bits == 0xffffffffffffffffull) continue;
       if (!porf_gc_weak_alive(porf_unpack(key_bits))) continue;
-      const jsval val = porf_unpack(*(jsbits*)(MEM + vals_entries + ((u64)i << 3)));
+      const jsval val = porf_gc_unpack(*(jsbits*)(MEM + vals_entries + ((u64)i << 3)));
       const int marked_before = porf_gc_is_marked_js(val.val, val.type);
       porf_gc_mark_js_now(val.val, val.type);
       if (!marked_before && porf_gc_is_marked_js(val.val, val.type)) changed = 1;
@@ -3583,7 +3583,7 @@ static void porf_gc_sweep_weakmaps(void) {
     if (porf_gc_minor_mode) for (u32 i = porf_gc_weakmap_from(body, len); i < len; i++) {
       const jsbits key_bits = *(jsbits*)(MEM + keys_entries + ((u64)i << 3));
       if (key_bits == 0xffffffffffffffffull) continue;
-      if (porf_gc_young_value(porf_unpack(key_bits)) || (vals != 0 && porf_gc_young_value(porf_unpack(*(jsbits*)(MEM + vals_entries + ((u64)i << 3)))))) {
+      if (porf_gc_young_value(porf_unpack(key_bits)) || (vals != 0 && porf_gc_young_value(porf_gc_unpack(*(jsbits*)(MEM + vals_entries + ((u64)i << 3)))))) {
         first_young = i;
         porf_gc_cards[(u32)body >> 9] = 1;
         break;
@@ -3677,8 +3677,6 @@ static void porf_gc_cons_f64(f64 d) {
     const i64 iv = (i64)d;
     if ((f64)iv == d) porf_gc_cons_candidate((u32)(u64)iv);
   }
-  // heap bigints hold 2^51 + ptr
-  if (d >= 2251799813685248.0 && d < 2251804108652544.0) porf_gc_cons_candidate((u32)(d - 2251799813685248.0));
 }
 static void porf_gc_cons_mark_block(i32 body) {
   if (!porf_gc_mark_body(body)) return;
@@ -4182,7 +4180,7 @@ static void porf_gc_collect_now(i64 minor) {
 
 // jsval encoding: f64 numbers are themselves, else 0xFFF8 (sign + quiet-NaN) << 48 |
 // type:8 << 43 | payload:32
-const RUNTIME_HEAD = (prefs, bigints, { toStr, iterClose, fatal, compare, getIc, getIcOther, tables, dates, promises, parses, getAt, setAt, setAtStrict }, { shifts, frames }) => {
+const RUNTIME_HEAD = (prefs, bigints, { toStr, iterClose, fatal, compare, getIc, getIcOther, tables, dates, promises, parses, getAt, setAt, setAtStrict, bigError }, { shifts, frames }) => {
   const st = 'static ';
   const sti = 'static inline ';
   return `// generated by porffor ${globalThis.version}
@@ -4426,15 +4424,14 @@ static inline jsval porf_box(f64 payload, i32 type) {
 #define PORF_RARE PORF_NOINLINE
 #define PORF_LEAF PORF_NOINLINE
 #endif
-static PORF_RARE jsbits porf_pack_bigint(f64 d);
-static inline PORF_ALWAYS_INLINE jsbits porf_pack(jsval v) {
+${BIGINT_WORDS}${bigints ? 'static PORF_RARE jsbits porf_pack_bigint(f64 v);\n' : ''}static inline PORF_ALWAYS_INLINE jsbits porf_pack(jsval v) {
   if (v.type == ${TYPES.number}) {
     const jsbits b = porf_f64_to_bits(v.val);
     // negative quiet NaNs collide with the boxed encoding: canonicalize
     return (b & JV_PATTERN) == JV_PATTERN ? 0x7FF8000000000000ull : b;
   }
-  if (__builtin_expect(v.type == ${TYPES.bigint}, 0)) return porf_pack_bigint(v.val);
-  return JV_PATTERN | ((u64)(v.type & 0xFF) << 43) | (u64)(u32)v.val;
+${bigints ? `  if (__builtin_expect(v.type == ${TYPES.bigint}, 0)) return porf_pack_bigint(v.val);
+` : ''}  return JV_PATTERN | ((u64)(v.type & 0xFF) << 43) | (u64)(u32)v.val;
 }
 ${sti}jsbits porf_arr_pack(jsval v) {
   const jsbits b = porf_pack(v);
@@ -4442,7 +4439,10 @@ ${sti}jsbits porf_arr_pack(jsval v) {
 }
 ${st}PORF_RARE jsval porf_unpack_bigint(jsbits b) {
   if (((b >> 43) & 0xFF) == ${TYPES.__porffor_rope}) return (jsval){(f64)(u32)b, ${TYPES.__porffor_rope}};
-  return (jsval){(f64)(u32)b + 2251799813685248.0, ${TYPES.bigint}};
+  if (!PORF_BIG_BOXED(b)) return porf_big_box((u64)((i64)(b << 22) >> 21));
+  const porf_bigint* const a = (porf_bigint*)(MEM + (u32)b);
+  const u64 m = a->d[0];
+  return porf_big_box(a->len == 1 && m < (1ull << 62) + a->neg ? (a->neg ? 0 - m : m) << 1 : PORF_BIG_AT((u32)b));
 }
 // inline bigints out of line
 static inline PORF_ALWAYS_INLINE jsval porf_as(jsval v, i32 type) { v.type = type; return v; }
@@ -4583,7 +4583,7 @@ static inline i32 porf_jv_eq(jsval a, jsval b) {
 static inline i32 porf_truthy_of(jsval v) {
   if (v.type == ${TYPES.number}) return v.val == v.val && v.val != 0.0;
   if (v.type == ${TYPES.string} || v.type == ${TYPES.bytestring}) return *(u32*)(MEM + (u32)v.val) != 0u;
-  if (v.type == ${TYPES.bigint}) return v.val != 0.0;
+  if (v.type == ${TYPES.bigint}) return porf_big_of(v) != 0;
   return (u32)v.val != 0u;
 }
 ${st}PORF_LEAF i32 porf_truthy_call(jsval v) { return porf_truthy_of(v); }
@@ -5183,28 +5183,12 @@ ${st}void porf_arr_set_append(u32 a, u32 i, jsval v) {
   if (v.type == ${TYPES.__porffor_rope}) *(jsbits*)(MEM + PORF_ARR_ENT(a) + ((u64)i << 3)) = PORF_ROPE_BITS | (u32)v.val;
 }
 
-${bigints ? `// packs a BigInt for to in a: its heap block can take a collection, which has to find what is before to and can make a old
-// calls nothing but porf_pack_bigint, clang breaks PORF_RARE functions with normal calls on arm64 (llvm/llvm-project#204564)
-static PORF_RARE jsbits porf_arr_pack_bigint(u32 a, const jsbits* to, f64 v) {
-  if (v >= 0.0 && v < 4294967296.0 || v >= 2251799813685248.0) return porf_pack_bigint(v); // no new block
-  const i32 len = PORF_ARR_LEN(a);
-  PORF_ARR_LEN(a) = (i32)(to - (const jsbits*)(MEM + PORF_ARR_ENT(a)));
-  porf_gc_card_fast(a);
-  const jsbits b = porf_pack_bigint(v);
-  PORF_ARR_LEN(a) = len;
-  porf_gc_card_fast(a);
-  return b;
-}
-static inline PORF_ALWAYS_INLINE jsbits porf_arr_pack_to(u32 a, const jsbits* to, jsval v) {
-  if (porf_jv_is_num(v)) return porf_arr_pack(v);
-  return v.type == ${TYPES.bigint} ? porf_arr_pack_bigint(a, to, v.val) : porf_arr_pack(v);
-}
-` : ''}${st}u32 porf_arr_of(u32 n, const jsval* v) {
+${st}u32 porf_arr_of(u32 n, const jsval* v) {
   const u32 cap = n < 4 ? 4 : n, a = porf_alloc(16 + (cap << 3), ${TYPES.array});
   PORF_ARR_LEN(a) = (i32)n; PORF_ARR_ENT(a) = a + 16; PORF_ARR_CAP(a) = (i32)cap; PORF_ARR_UNDERLYING(a) = 0;
   jsbits* ent = (jsbits*)(MEM + a + 16);
   if (n < 4) memset(ent, 0, 32);
-  for (u32 i = 0; i < n; i++) ent[i] = ${bigints ? 'porf_arr_pack_to(a, ent + i, v[i])' : 'porf_arr_pack(v[i])'};
+  for (u32 i = 0; i < n; i++) ent[i] = porf_arr_pack(v[i]);
   return a;
 }
 ${sti}i32 porf_strict_eq(jsval a, jsval b);
@@ -5446,7 +5430,7 @@ ${st}jsval porf_arr_push_all(u32 a, u32 n, const jsval* v) {
   jsbits* to = (jsbits*)(MEM + ent) + len;
   i32 refs = 0;
   for (u32 i = 0; i < n; i++) {
-    to[i] = ${bigints ? 'porf_arr_pack_to(a, to + i, v[i])' : 'porf_arr_pack(v[i])'};
+    to[i] = porf_arr_pack(v[i]);
     if (porf_gc_type_can_reference(v[i].type)) {
       if (ent != a + 16u) porf_gc_barrier_slot(a, ent, ent + ((len + i) << 3));
         else refs = 1;
@@ -6163,72 +6147,7 @@ ${sti}f64 porf_to_num(jsval v) {
   return porf_bits_to_f64(0x7FF8000000000000ull); // NaN
 }
 
-static inline int porf_bigint_is_heap(jsval v) {
-  return v.type == ${TYPES.bigint} && v.val >= 2251799813685248.0;
-}
-
-static inline u32 porf_bigint_ptr(jsval v) {
-  return (u32)(v.val - 2251799813685248.0);
-}
-
-static inline int porf_bigint_is_negative(jsval v) {
-  return porf_bigint_is_heap(v) ? *(u32*)(MEM + porf_bigint_ptr(v)) != 0 : v.val < 0;
-}
-
-static i32 porf_bigint_cmp_abs(jsval a, jsval b) {
-  const int ah = porf_bigint_is_heap(a), bh = porf_bigint_is_heap(b);
-  if (!ah && !bh) {
-    const f64 av = a.val < 0 ? -a.val : a.val;
-    const f64 bv = b.val < 0 ? -b.val : b.val;
-    return av < bv ? -1 : av > bv ? 1 : 0;
-  }
-  if (ah != bh) {
-    // heap vs inline: heap bigints can hold small values too (see porf_pack)
-    const u32* limbs = (u32*)(MEM + porf_bigint_ptr(ah ? a : b));
-    i32 c = 1;
-    if (limbs[1] <= 2) {
-      const u64 hv = limbs[1] == 2 ? (u64)limbs[3] << 32 | limbs[2] : limbs[2];
-      const f64 iv = ah ? b.val : a.val;
-      const u64 im = (u64)(iv < 0 ? -iv : iv);
-      c = hv < im ? -1 : hv > im ? 1 : 0;
-    }
-    return ah ? c : -c;
-  }
-
-  const u32* al = (u32*)(MEM + porf_bigint_ptr(a));
-  const u32* bl = (u32*)(MEM + porf_bigint_ptr(b));
-  if (al[1] != bl[1]) return al[1] < bl[1] ? -1 : 1;
-  for (u32 i = al[1] + 1; i > 1; i--) if (al[i] != bl[i]) return al[i] < bl[i] ? -1 : 1;
-  return 0;
-}
-
-${st}u32 porf_bigint_alloc64(int negative, u64 magnitude) {
-  porf_gc_held = 1;
-  const u32 ptr = porf_alloc(16, ${TYPES.bigint});
-  porf_gc_held = 0;
-  u32* limbs = (u32*)(MEM + ptr);
-  limbs[0] = negative;
-  limbs[1] = magnitude >> 32 ? 2 : 1;
-  limbs[2] = (u32)magnitude;
-  limbs[3] = (u32)(magnitude >> 32);
-  return ptr;
-}
-
-// bigints not fitting the 32-bit payload are packed as a heap pointer, flagged by bit 42
-static PORF_RARE jsbits porf_pack_bigint(f64 d) {
-  if (d >= 0.0 && d < 4294967296.0) return JV_PATTERN | ((u64)${TYPES.bigint} << 43) | (u64)(u32)d;
-  const u32 ptr = d >= 2251799813685248.0 && d < 2251804108652544.0 ? (u32)(d - 2251799813685248.0) : porf_bigint_alloc64(d < 0, (u64)fabs(d));
-  return JV_PATTERN | ((u64)${TYPES.bigint} << 43) | (1ull << 42) | (u64)ptr;
-}
-
-static PORF_NOINLINE i32 porf_bigint_cmp(jsval a, jsval b) {
-  const int an = porf_bigint_is_negative(a), bn = porf_bigint_is_negative(b);
-  if (an != bn) return an ? -1 : 1;
-  const i32 c = porf_bigint_cmp_abs(a, b);
-  return an ? -c : c;
-}
-
-${sti}int porf_is_strlike(jsval v) {
+${bigints ? BIGINT_RUNTIME(bigError) : ''}${sti}int porf_is_strlike(jsval v) {
   if (porf_jv_is_num(v)) return 0;
   const i32 t = v.type;
   return t == ${TYPES.bytestring} || t == ${TYPES.string} ||
@@ -6286,7 +6205,7 @@ ${st}PORF_NOINLINE __attribute__((pure)) i32 porf_str_cmp(u32 a, i32 wideA, u32 
 
 ${st}PORF_NOINLINE i32 porf_cmp_call(jsval a, jsval b) {
   const i32 ta = porf_jv_type(a), tb = porf_jv_type(b);
-${bigints ? `  if (ta == ${TYPES.bigint} && tb == ${TYPES.bigint}) return porf_bigint_cmp(a, b);
+${bigints ? `  if (ta == ${TYPES.bigint} && tb == ${TYPES.bigint}) return porf_big_cmp(porf_big_of(a), porf_big_of(b));
 ` : ''}  if ((ta == ${TYPES.bytestring} || ta == ${TYPES.string}) && (tb == ${TYPES.bytestring} || tb == ${TYPES.string})) {
     return porf_str_cmp((u32)a.val, ta == ${TYPES.string}, (u32)b.val, tb == ${TYPES.string});
   }
@@ -6327,7 +6246,7 @@ ${sti}i32 porf_loose_eq(jsval a, jsval b) {
   if (sa && sb) return porf_str_eq(a, b);
   if (ta == ${TYPES.boolean}) return porf_loose_eq(porf_box_num((f64)(u32)a.val), b);
   if (tb == ${TYPES.boolean}) return porf_loose_eq(a, porf_box_num((f64)(u32)b.val));
-${bigints ? `  if (ta == ${TYPES.bigint} && tb == ${TYPES.bigint}) return porf_bigint_cmp(a, b) == 0;
+${bigints ? `  if (ta == ${TYPES.bigint} && tb == ${TYPES.bigint}) return porf_big_eq(porf_big_of(a), porf_big_of(b));
 ` : ''}  const int pa = porf_is_prim_type(ta), pb = porf_is_prim_type(tb);
   if (!pa && !pb) return porf_jv_eq(a, b);
   if (pa && pb) {
@@ -6364,11 +6283,13 @@ ${st}PORF_NOINLINE i32 porf_strict_eq_call(jsval a, jsval b) {
   const i32 ta = porf_jv_type(a), tb = porf_jv_type(b);
   if ((ta | 128) == ${TYPES.bytestring} && (tb | 128) == ${TYPES.bytestring}) return porf_str_eq(a, b);
   if (ta != tb) return 0;
-${bigints ? `  if (ta == ${TYPES.bigint}) return porf_bigint_cmp(a, b) == 0;
+${bigints ? `  if (ta == ${TYPES.bigint}) return porf_big_eq(porf_big_of(a), porf_big_of(b));
 ` : ''}  return (u32)a.val == (u32)b.val;
 }
 ${sti}PORF_ALWAYS_INLINE i32 porf_strict_eq(jsval a, jsval b) {
-  return a.type == b.type && (a.val == b.val || porf_jv_is_num(a)) ? a.val == b.val : porf_strict_eq_call(a, b);
+${bigints ? `  // a BigInt's bits can look like -0 or NaN
+  if (a.type == ${TYPES.bigint}) return b.type == ${TYPES.bigint} && porf_big_eq(porf_big_of(a), porf_big_of(b));
+` : ''}  return a.type == b.type && (a.val == b.val || porf_jv_is_num(a)) ? a.val == b.val : porf_strict_eq_call(a, b);
 }
 
 #define PORF_HASH 0x1E3779B185EBCA87ull
@@ -6509,18 +6430,22 @@ ${st}i32 porf_table_find_text(u32 table, jsbits key, u32 hash) {
   return porf_table_find_short(table, key, hash, q, key >> 50 & 1 ? *(u32*)q : 13u);
 }
 ${bigints ? `${st}PORF_NOINLINE u32 porf_hash_bigint(jsbits key) {
-  const jsval v = porf_unpack(key);
-  u64 h = 0;
-  if (porf_bigint_is_heap(v)) {
-    const u32* limbs = (const u32*)(MEM + porf_bigint_ptr(v));
-    for (u32 i = limbs[1]; i > 0; i--) h = h * PORF_HASH + limbs[i + 1];
-  } else {
-    const u64 m = (u64)fabs(v.val);
-    h = (m >> 32) * PORF_HASH + (u32)m;
+  u64 h = key;
+  if (PORF_BIG_BOXED(key)) {
+    const porf_bigint* const b = (porf_bigint*)(MEM + (u32)key);
+    h = b->d[0];
+    for (u32 i = 1; i < b->len; i++) h = h * PORF_HASH + b->d[i];
   }
+  h = (h ^ h >> 32) * PORF_HASH;
   return porf_hash_word((u32)(h ^ h >> 32));
 }
 ${st}PORF_NOINLINE i32 porf_table_find_bigint(u32 table, jsbits key, u32 hash) { return porf_table_look(table, key, hash, 2); }
+${sti}u32 porf_hash_big(jsbits key) {
+  if (PORF_BIG_BOXED(key)) return porf_hash_bigint(key);
+  const u64 h = (key ^ key >> 32) * PORF_HASH;
+  return porf_hash_word((u32)(h ^ h >> 32));
+}
+${sti}i32 porf_table_find_big(u32 table, jsbits key, u32 hash) { return PORF_BIG_BOXED(key) ? porf_table_find_bigint(table, key, hash) : porf_table_find(table, key, hash); }
 ` : ''}// for all kinds of keys
 #define PORF_KEY_NUM(key) (((key) & JV_PATTERN) != JV_PATTERN)
 #define PORF_KEY_TEXT(key) (((key) >> 43 | 128) == (JV_PATTERN >> 43 | ${TYPES.bytestring}))
@@ -6531,7 +6456,7 @@ ${sti}u32 porf_hash_any(jsbits key) {
 }
 ${sti}i32 porf_table_find_hashed(u32 table, jsbits key, u32 hash) {
   return PORF_KEY_TEXT(key) ? porf_table_find_text(table, key, hash)
-    : ${bigints ? `key >> 43 == (JV_PATTERN >> 43 | ${TYPES.bigint}) ? porf_table_find_bigint(table, key, hash) : ` : ''}porf_table_find(table, key, hash);
+    : ${bigints ? 'PORF_BIG_BOXED(key) ? porf_table_find_bigint(table, key, hash) : ' : ''}porf_table_find(table, key, hash);
 }
 ${st}PORF_NOINLINE i32 porf_table_find_rest(u32 table, jsbits key) { return porf_table_find_hashed(table, key, porf_hash_any(key)); }
 ${st}i32 porf_table_find_any(u32 table, jsbits key) {

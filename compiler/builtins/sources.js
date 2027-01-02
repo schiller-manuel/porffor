@@ -40,7 +40,6 @@ import z_ecma262Source from './z_ecma262.ts' with { type: 'text' };
 import internal_object_setOf from './_internal_object_set.js';
 import annexb_stringOf from './annexb_string.js';
 import atomicsOf from './atomics.js';
-import bigint_limbsOf from './bigint_limbs.js';
 import errorOf from './error.js';
 import math_nativeOf from './math_native.js';
 import nativeOf from './native.js';
@@ -90,7 +89,6 @@ export default [
   internal_object_setOf(types),
   annexb_stringOf(types),
   atomicsOf(types),
-  bigint_limbsOf(types),
   errorOf(types),
   math_nativeOf(types),
   nativeOf(types),
