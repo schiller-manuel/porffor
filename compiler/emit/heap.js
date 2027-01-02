@@ -10,6 +10,8 @@ export const EL = { __proto__: null, b: 1, i32: 1, ref: 2, i64: 3, f64: 3, ti: 3
 export const ELS_TAG = 0x80000000;
 export const INTS = 0x20000;
 export const GAPS = 0x10000;
+// in the first word of everything else, from when the collector made it old
+export const OLD = 0x1000000;
 
 const tag = type => 0xFFF8000000000000n | BigInt(type) << 43n;
 export const boxBits = (type, payload = 0) => tag(type) | BigInt(payload >>> 0);
@@ -17,7 +19,7 @@ export const hex = x => `0x${x.toString(16)}ull`;
 
 const KEPT = { __proto__: null, uint8clampedarray: 'u8', uint8array: 'u8', int8array: 'int8_t', uint16array: 'u16', int16array: 'int16_t', uint32array: 'u32', int32array: 'i32', float32array: 'float', float64array: 'f64' };
 
-export default ({ types, slots, roots, image, used, shifts }) => `
+export default ({ types, slots, roots, image, used, shifts, ids = types.length > 0xFFFF ? '0xFFFFFF' : '0xFFFF' }) => `
 #define LIKELY(x) __builtin_expect(!!(x), 1)
 ${process.env.PORF_CHECK_NEVER ? `static __attribute__((noinline, noreturn)) void porf_never(const char* at, int line) { fflush(stdout); fprintf(stderr, "never: %s %d\\n", at, line); _Exit(99); }
 #define __builtin_unreachable() porf_never(__func__, __LINE__)
@@ -57,7 +59,9 @@ struct BufAt { u32 v; };
 ${Object.values(ELEMENTS).map(({ c }) => c).filter((c, i, l) => l.indexOf(c) === i).map(c => `struct MAY_ALIAS El_${c} { ${C_TYPES[c]} v; };`).join('\n')}
 #define BUFLEN(o) M(BufLen, o, 0)
 #define BUFELS(o) (M(BufAt, o, 4) + 4)
-#define CID(o) M(Hdr, o, 0)
+#define CID(o) (M(Hdr, o, 0) & ${ids})
+#define SETCID(o, id) (M(Hdr, o, 0) = (id))
+#define OLD(o) (M(Hdr, o, 0) & ${OLD})
 #define LEN(o) M(Len, o, 4)
 #define CAP(o) M(Cap, o, 8)
 // a push writes only the length: when one load gets both, the next push has to wait for that
@@ -175,10 +179,10 @@ static inline __attribute__((always_inline)) u32 clampi(double x, u32 n) { retur
 
 #if !PORF_GC_ENABLED
 #define ALLOC(size) porf_alloc(size, ${TYPES.__porffor_typed})
-#define WB(o, off, x) ((void)0)
-#define WBS(e, off, n) ((void)0)
-#define WBE WB
+#define WB(o, off) ((void)0)
 #define WBA(a, e, off) ((void)0)
+#define WBS(a, e, off, n) ((void)0)
+#define WBG(a, e, off, n) ((void)0)
 #else
 static NOINLINE u32 alloc_large(u32 size) { return porf_alloc_slow(size, ${TYPES.__porffor_typed}); }
 static inline __attribute__((always_inline)) u32 ALLOC(u32 size) {
@@ -188,19 +192,15 @@ static inline __attribute__((always_inline)) u32 ALLOC(u32 size) {
   const u32 ci = porf_gc_cls_lut[(size + 7u) >> 3];
   return porf_alloc_window(ci, porf_gc_cls_size[ci], ${TYPES.__porffor_typed});
 }
-// a new block's card would only rescan its old neighbours
-#define WB(o, off, x) do { const u32 _o = (u32)(o); if (porf_gc_old_block(_o)) porf_gc_cards[(_o + (u32)(off)) >> 9] = 1; } while (0)
-// elements in the block of their array and those moved by shift don't start with it
-static inline __attribute__((always_inline)) int OLDELS(u32 e) {
-  if (porf_gc_old_block(e)) return 1;
-  const u32 h = M(Raw, e, 0);
-  return ${shifts ? 'h >> 30 == 3 || ' : ''}(h & INSIDE && porf_gc_old_block(e - 16));
-}
-#define WBE(e, off, x) do { const u32 _e = (u32)(e); if (OLDELS(_e)) porf_gc_cards[(_e + (u32)(off)) >> 9] = 1; } while (0)
+// a new block's card would only rescan its old neighbours, those in the image are roots
+#define WB(o, off) do { const u32 _o = (u32)(o); if (OLD(_o)) porf_gc_cards[(_o + (u32)(off)) >> 9] = 1; } while (0)
 // elements are never older than their array
-#define WBA(a, e, off) do { if (porf_gc_old_block(a)) porf_gc_cards[((u32)(e) + (u32)(off)) >> 9] = 1; } while (0)
+#define WBA(a, e, off) do { if (OLD(a)) porf_gc_cards[((u32)(e) + (u32)(off)) >> 9] = 1; } while (0)
+static inline void cards(u32 from, u32 to) { for (u32 c = from >> 9; c << 9 < to; c++) porf_gc_cards[c] = 1; }
 // n bytes of them
-#define WBS(e, off, n) do { const u32 _e = (u32)(e), _to = _e + (u32)(off) + (u32)(n); if (OLDELS(_e)) for (u32 _c = (_e + (u32)(off)) >> 9; _c << 9 < _to; _c++) porf_gc_cards[_c] = 1; } while (0)
+#define WBS(a, e, off, n) do { if (OLD(a)) cards((u32)(e) + (u32)(off), (u32)(e) + (u32)(off) + (u32)(n)); } while (0)
+// those of an array without a layout, looked at from the start when they are in its block
+#define WBG(a, e, off, n) do { const u32 _a = (u32)(a), _e = (u32)(e); if (_e == _a + 16) { if (porf_gc_old_block(_a)) porf_gc_cards[_a >> 9] = 1; } else if (porf_gc_old_block(_e)) cards(_e + (u32)(off), _e + (u32)(off) + (u32)(n)); } while (0)
 #endif
 
 struct type { u32 slots, els; u64 refs, boxes; }; // of slots: from where in typed_slots, how many
@@ -226,7 +226,8 @@ ${shifts ? `    // for a distance of 4 the kind is there twice
       else for (; at < end; at += 8) GC_BITS(M(Raw8, at, 0));
     return;
   }
-  const struct type *t = &typed_types[h];
+  if (porf_gc_promote && !(h & ${OLD})) M(Raw, p, 0) = h | ${OLD};
+  const struct type *t = &typed_types[h & ${ids}];
   if (t->slots) {
     for (u32 i = 0; i < t->boxes; i++) {
       const u16 s = typed_slots[t->refs + i];
@@ -564,7 +565,7 @@ static inline __attribute__((always_inline)) void arr_append(u32 a, u64 b) {
   const u32 e = PORF_ARR_ENT(a);
   *(u64*)(MEM + e + ((u64)n << 3)) = b ? b : JV_ZERO_BITS;
   PORF_ARR_LEN(a) = n + 1;
-  if (b >= JV_PATTERN) { if (e == a + 16) WB(a, 0, b); else WB(e, n << 3, b); }
+  if (b >= JV_PATTERN) WBG(a, e, n << 3, 8);
 }
 static NOINLINE int iter_done(u64 r) { return box_true(arr_bits((u32)r, 2)); }
 static NOINLINE u64 box_add_slow(u64 a, u64 b) { return porf_pack(porf_add(porf_unpack(a), porf_unpack(b))); }
@@ -589,7 +590,7 @@ static u32 els_new(u32 kind, u32 cap) {
 // with its elements in one block of that size
 static inline u32 arr_few(u32 cid, u32 kind, u32 len, u32 size) {
   const u32 cap = (size - 24) / (kind == EL4 || kind == ELREF ? 4 : 8), a = ALLOC(size), e = a + 16;
-  CID(a) = cid; LEN(a) = len; CAP(a) = cap; ELS(a) = e;
+  SETCID(a, cid); LEN(a) = len; CAP(a) = cap; ELS(a) = e;
   M(Raw, e, 0) = ELS_TAG | INSIDE | kind | (kind == EL8 && !len ? INTS : 0);
   els_clear(e, kind, cap);
   return a;
@@ -601,8 +602,10 @@ static u32 arr_new(u32 cid, u32 size, u32 kind, u32 len, u32 cap) {
   M(Raw, a, 0) = ELS_TAG | EL8; // so far nothing the collector has to look at
   const u32 e = els_new(kind, cap);
   if (kind == EL8 && !len) M(Raw, e, 0) |= INTS;
-  CID(a) = cid; LEN(a) = len; CAP(a) = cap; ELS(a) = e;
-  WB(a, 12, e);
+  SETCID(a, cid); LEN(a) = len; CAP(a) = cap; ELS(a) = e;
+#if PORF_GC_ENABLED
+  if (UNLIKELY(porf_gc_old_block(a))) { M(Raw, a, 0) |= ${OLD}; WB(a, 12); }
+#endif
   return a;
 }
 ${shifts ? 'static int arr_back(u32 a, u32 kind, i64 at);\n' : ''}static NOINLINE void arr_grow(u32 a, u32 kind, i64 at) {
@@ -614,7 +617,7 @@ ${shifts ? 'static int arr_back(u32 a, u32 kind, i64 at);\n' : ''}static NOINLIN
     memcpy(P(e, 8), P(old, 8), (size_t)n * (kind == EL4 || kind == ELREF ? 4 : 8));
     CAP(a) = c;
     ELS(a) = e;
-    WB(a, 12, e);
+    WB(a, 12);
   }
   if (at != n) M(Raw, ELS(a), 0) = (M(Raw, ELS(a), 0) & ~INTS) | GAPS;
   LEN(a) = (u32)at + 1;
@@ -672,7 +675,7 @@ ${shifts ? `static NOINLINE void arr_front(u32 a, u32 kind) {
     M(Raw, e, 0) = M(Raw, old, 0) & ~(ASKED | INSIDE);
     memcpy(P(e, 8), P(old, 8), (size_t)LEN(a) * w);
     CAP(a) = LEN(a); ELS(a) = e;
-    WB(a, 12, e);
+    WB(a, 12);
   }
   // the collector looks at all from there on
   const u32 cap = CAP(a);
@@ -702,7 +705,7 @@ static int arr_back(u32 a, u32 kind, i64 at) {
   M(Raw, b, 0) = h & ~MOVED; LEN(b) = cap;
   CAP(a) = cap; ELS(a) = b;
   arr_clear(a, kind, n, cap);
-  if (kind == ELREF || kind == ELBOX) WBS(b, 0, 8 + n * w);
+  if (kind == ELREF || kind == ELBOX) WBS(a, b, 0, 8 + n * w);
   return 1;
 }
 ` : ''}// the places where a text or an expression was found: start and end of each, then those of its groups
@@ -841,7 +844,7 @@ static u32 str_split(u64 s, u64 sep, u32 cid, u32 size) {
   const u32 a = arr_new(cid, size, ELBOX, 0, count | 1), e = ELS(a);
   const i32 *const p = str_spots;
   u32 k = 0, at = 0;
-#define ADD(x) do { const u64 part = (x); M(Raw8, e, 8 + k * 8) = part; WBE(e, 8 + k * 8, 0); k++; } while (0)
+#define ADD(x) do { const u64 part = (x); M(Raw8, e, 8 + k * 8) = part; WBA(a, e, 8 + k * 8); k++; } while (0)
   if (m == 0) while (k < n) ADD(str_char(str_unit(s, k)));
   else {
     for (u32 i = 0; i + 1 < count; i++) { ADD(str_sub(s, at, p[i * 2])); at = p[i * 2 + 1]; }

@@ -8,7 +8,7 @@ import specialize, { intish } from '../analyze/specialize.js';
 import { TYPES } from '../types.js';
 import { C } from './c.js';
 import { single } from '../library/annotations.js';
-import typedHeap, { boxBits, hex, UNDEF_NUM, EL, ELS_TAG, INTS, GAPS } from './heap.js';
+import typedHeap, { boxBits, hex, UNDEF_NUM, EL, ELS_TAG, INTS, GAPS, OLD } from './heap.js';
 import { emitNative, finding } from './natives.js';
 import intrinsics, { repOf } from './intrinsics.js';
 import library from '../library/index.js';
@@ -107,7 +107,7 @@ class Image {
     p = this.alloc(c.size);
     this.objs.set(o, p);
     this.queue.push(() => {
-      this.set(p, c.cid);
+      this.set(p, c.kind === 'array' ? c.cid | OLD : c.cid);
       if (c.kind === 'func' && c.env && layout.dynamic(c.env)) this.env(c.env, p + 4);
       for (const f of layout.fieldsOf(c)) {
         const g = layout.group(f), [ kind, name ] = c.live?.includes(f) ? f.name.split(/ (.*)/s) : [], prop = f === c.more ? null : o.props.get(name ?? f.name), q = kind ? prop && { v: prop[kind] ?? undefined } : prop;
@@ -190,6 +190,11 @@ export class Emitter {
     this.shifts = false;
     this.statics = new Map();
     this.helpers = main?.helpers ?? new Map();
+    this.lasts = new Map();
+    this.nameIds = new Map();
+    this.asked = new Set();
+    this.read = new Set();
+    this.ways = null;
     this.queue = [];
     this.near = 2000; // so many reads are checked in place, more would only be more code
     // all are set here so objects have one shape
@@ -344,7 +349,7 @@ export class Emitter {
     if (f) return f;
     f = `new${c.cid}_${c.name.replace(/\W/g, '_')}`;
     this.allocs.set(c, f);
-    this.makers.set(f, `static inline __attribute__((always_inline)) u32 ${f}(void) { u32 p = ALLOC(${c.size}); CID(p) = ${c.cid};${this.starting(c, 'p')} return p; }\n`);
+    this.makers.set(f, `static inline __attribute__((always_inline)) u32 ${f}(void) { u32 p = ALLOC(${c.size}); SETCID(p, ${c.cid});${this.starting(c, 'p')} return p; }\n`);
     return f;
   }
   // what a new one's fields hold before they are set
@@ -437,6 +442,7 @@ export class Emitter {
     b.write(f);
     b.guard(f);
     while (this.queue.length) this.emitClone(this.queue.pop());
+    this.writeLasts();
   }
   genericOf(cls) {
     this.link.uses(TYPES.function);
@@ -466,6 +472,7 @@ export class Emitter {
     if ([ ...a.uncaught ?? [] ].some(isTyped)) this.uncaught = this.typedStr();
     for (;;) {
       while (this.queue.length) this.emitClone(this.queue.pop());
+      this.writeLasts();
       this.image.finish();
       if (this.startup()) continue;
       for (const name of a.standIns.keys()) if (!given.has(name) && asked.has(of(name)) && this.link.usesType(name)) {
@@ -602,7 +609,7 @@ export class Body {
     this.fast = slow !== null;
     // all are set here so objects have one shape
     this.f = this.first = this.used = this.at = this.out = this.liveIn = this.tracked = this.folded = this.loops = this.depths = this.views = this.extended = this.growing = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
-    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.tests = this.places = undefined;
+    this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.small = this.tests = this.places = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
     this.walked = new Map(); // see ops.js
@@ -624,7 +631,7 @@ export class Body {
     b.growing = this.growing; b.spares = this.spares; b.tried = this.tried; b.tabled = this.tabled; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
     b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
     b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on; b.handed = this.handed; b.starts = this.starts;
-    b.safe = this.safe; b.tests = this.tests; b.keeps = this.keeps; b.places = this.places;
+    b.safe = this.safe; b.small = this.small; b.tests = this.tests; b.keeps = this.keeps; b.places = this.places;
     b.shown = null;
     return b;
   }
@@ -1365,7 +1372,7 @@ export class Body {
     const x = this.num(a), y = this.num(b);
     const ints = x.rep !== 'f64' && y.rep !== 'f64' && x.rep !== 'x' && y.rep !== 'x';
     if (ints && (rep === 'i32' || rep === 'i64')) {
-      const check = this.fast && this.v.checks.has(i) && !(this.clean && this.safe.has(i));
+      const check = this.fast && this.v.checks.has(i) && !this.small?.has(i) && !(this.clean && this.safe.has(i));
       if (op === '%') {
         if (check) this.line(`if (UNLIKELY(${y.code} == 0)) ${this.exit(i)}`);
         const wide = x.rep === 'i64' || y.rep === 'i64' ? '(i64)' : '';
@@ -1505,7 +1512,7 @@ export class Body {
     if (key === 'name' && cls.kind === 'func' && !a.field(cls, key).exists && !a.wild(cls, key)) return this.constSource(constAV(cls.fn.jsName));
     if (key === a.SPECIES && a.givesSelf(cls)) return { text: 'self', v: { av: objOf(cls), rep: 'ref', code: obj } };
     if (key === 'name' && cls.kind === 'func' || cls.kind === 'array' && a.field(cls, key).exists || a.inExtra(cls, key) || !a.field(cls, key).exists && a.wild(cls, key))
-      return { text: 'more', v: { av, rep: 'box', code: `${this.em.typedGet()}(TYPED_B | ${obj}, ${em.str(key)})`, effect: true } };
+      return { text: 'more', v: { av, rep: 'box', code: `${em.typedGet({ o: [ cls ] })}(TYPED_B | ${obj}, ${em.str(key)})`, effect: true } };
     if (isSymbolName(key)) for (let p = cls; p && !a.field(p, key).exists; p = p.proto)
       if (p.realm && p.single && (!p.single.ownSymbols || p.single.ownSymbols.has(key))) return { text: 'r' + p.id + key, v: { av, rep: 'box', code: `\x01Q${em.realmRef(p.single, key)}\x01` } };
     const f = layout.holder(cls, key);
@@ -1633,7 +1640,7 @@ export class Body {
     const g = this.layout.group(slot), rep = this.layout.repOf(g);
     const code = this.em.conv(v, rep, g.av);
     this.line(`M(G${g.id}, ${obj}, ${off}) = ${code};`);
-    if ((rep === 'ref' || rep === 'box' || rep === 'jv') && this.heapValue(v) && !/^(\(IMG \+ |LOCAL\()/.test(obj) && !(made && !(v.av.f & BIG) && (made === 'only' || /^(\w+\()?v\d+\)?$/.test(v.code)))) this.line(array ? `WBA(${array}, ${obj}, ${off});` : `WB(${obj}, ${off}, 0);`);
+    if ((rep === 'ref' || rep === 'box' || rep === 'jv') && this.heapValue(v) && !/^(\(IMG \+ |LOCAL\()/.test(obj) && !(made && !(v.av.f & BIG) && (made === 'only' || /^(\w+\()?v\d+\)?$/.test(v.code)))) this.line(array ? `WBA(${array}, ${obj}, ${off});` : `WB(${obj}, ${off});`);
   }
   unlessNumber(v, rep, code) { return rep === 'box' && v.av.f & NUM ? `if (!ISNUM(${code})) ` : ''; }
   heapValue(v) { return v.av.o.some(x => x.alloc || x.ctor || !x.insts.length) || (v.av.f & S && (!v.av.s || v.av.s.some(x => this.a.built.has(x)))) || (v.av.f & (O | BIG | SYM)) !== 0; }
@@ -1787,7 +1794,7 @@ export class Body {
     if (o.av.f === ARGS) return this.argument(i, k);
     const none = () => this.missing(i);
     const skip = !this.used.has(i) || this.known(i);
-    const any = o => this.assign(i, { av: (this.slow ?? this).av(i), rep: 'box', code: `${this.em.typedGet()}(TYPED_B | ${o.code}, ${this.em.conv(k, 'box')})`, effect: true });
+    const any = o => this.assign(i, { av: (this.slow ?? this).av(i), rep: 'box', code: `${this.em.typedGet(o.av)}(TYPED_B | ${o.code}, ${this.em.conv(k, 'box')})`, effect: true });
     this.split(o, o => {
       if (skip) return;
       const arrays = this.arrays(o.av), objects = o.av.o.filter(x => x.kind !== 'array');
@@ -1854,7 +1861,7 @@ export class Body {
     this.assign(i, load);
     if (extra) {
       this.line(`} else if (${at} < 0) {`);
-      this.assign(i, { av: (this.slow ?? this).av(i), rep: 'box', code: `${this.em.typedGet()}(TYPED_B | ${o.code}, ${this.em.conv(k, 'box')})`, effect: true });
+      this.assign(i, { av: (this.slow ?? this).av(i), rep: 'box', code: `${this.em.typedGet(o.av)}(TYPED_B | ${o.code}, ${this.em.conv(k, 'box')})`, effect: true });
     }
     this.line('} else {');
     this.missing(i);
@@ -2389,7 +2396,7 @@ export class Body {
       case 'newenv': {
         const d = this.a.rootEnv(this.av(i)), p = this.av(i.a[0]);
         if (!this.layout.dynamic(d)) return;
-        this.line(`v${i.id} = ALLOC(${d.size}); CID(v${i.id}) = ${d.cid}; M(Env, v${i.id}, 4) = ${p ? this.envRef(i.a[0]) : 0};`);
+        this.line(`v${i.id} = ALLOC(${d.size}); SETCID(v${i.id}, ${d.cid}); M(Env, v${i.id}, 4) = ${p ? this.envRef(i.a[0]) : 0};`);
         this.initEnv(i, d);
         return;
       }
@@ -2438,7 +2445,7 @@ export class Body {
         return this.assign(i, { av, rep: 'f64', code: `-${this.f64(v)}` });
       }
       case 'typeof': return this.typeOf(i);
-      case 'toprim': return this.ropeCopy(i) ? undefined : this.toprim(i);
+      case 'toprim': return this.ropeCopy(i) ? this.ropePrimitive(i) : this.toprim(i);
       case 'bin': {
         if (this.folded.has(i)) return;
         const rope = this.appendOf(i);
@@ -2499,7 +2506,7 @@ export class Body {
     if ((n || !c.grows) && !made && !c.stored && !c.resized && !c.rewritten && fixed) {
       // elements that never change are shared
       const e = em.image.elements(values.map(v => em.image.valueOf(v.av)), rep);
-      this.line(`${to} = ALLOC(${c.size}); CID(${to}) = ${c.cid}; LEN(${to}) = ${n}; CAP(${to}) = 0; ELS(${to}) = IMG + ${e};`);
+      this.line(`${to} = ALLOC(${c.size}); SETCID(${to}, ${c.cid}); LEN(${to}) = ${n}; CAP(${to}) = 0; ELS(${to}) = IMG + ${e};`);
       return this.initMore(c, to);
     }
     this.line(`${to} = ${made ?? this.newArray(c, n)};`);
@@ -2534,7 +2541,7 @@ export class Body {
     const own = this.layout.fieldsOf(c), made = c.fn.prototyped ? own.find(f => f.name === 'prototype' && f !== c.more) : null;
     // first, the collector reads what is in the function's slots as soon as something else is allocated
     const p = made ? this.a.protoOf(c) : null, t = made && this.temp('u32', `${this.em.allocator(p)}()`);
-    this.line(`v${i.id} = ALLOC(${c.size}); CID(v${i.id}) = ${c.cid}; M(Env, v${i.id}, 4) = ${env};`);
+    this.line(`v${i.id} = ALLOC(${c.size}); SETCID(v${i.id}, ${c.cid}); M(Env, v${i.id}, 4) = ${env};`);
     for (const f of own) {
       const g = this.layout.group(f), rep = this.layout.repOf(g);
       if (f === made) {

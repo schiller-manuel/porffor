@@ -299,7 +299,7 @@ export class Layout {
           elems(v(0));
           for (const x of v(0).o) if (x.kind !== 'array' && isTyped(x)) {
             const names = a.namesOf(x, v(1));
-            if (names && names.length <= 8) for (const k of names) readField([ x ], k, BOT); else this.whole(objOf(x));
+            if (names && names.length <= 8) for (const k of names) readField([ x ], k, BOT); else for (let p = x; p && isTyped(p); p = p.proto) this.whole(objOf(p));
           }
           break;
         case 'instanceof': readField(v(1).o.filter(x => x.kind === 'func' && !this.isConst(a.lookup(x, 'prototype'))), 'prototype', BOT); break;

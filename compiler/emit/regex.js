@@ -1070,11 +1070,11 @@ static NOINLINE u32 rx_array(u64 s, u32 cid, u32 size, u32 kind, u32 n) {
   int cap[256];
   memcpy(cap, rx_cap, n * 8);
   u32 a = arr_new(cid, size, kind, n, (n + 1) & ~1u);
-  if (size > 16) { M(Any_int, a, 16) = cap[0]; M(Raw8, a, 24) = s; WB(a, 24, 0); }
+  if (size > 16) { M(Any_int, a, 16) = cap[0]; M(Raw8, a, 24) = s; WB(a, 24); }
   for (u32 k = 0; k < n; k++) {
     const u64 x = cap[k * 2] < 0 ? JV_UNDEFINED_BITS : str_sub(s, cap[k * 2], cap[k * 2 + 1]);
     const u32 e = ELS(a);
-    M(Raw8, e, 8 + k * 8) = x; WBE(e, 8 + k * 8, 0);
+    M(Raw8, e, 8 + k * 8) = x; WBA(a, e, 8 + k * 8);
   }
   return a;
 }
@@ -1112,7 +1112,7 @@ static NOINLINE u32 rx_all(rx_fn f, u64 s, u32 cid, u32 size, u32 kind) {
   const u32 a = arr_new(cid, size, kind, 0, count | 1), e = ELS(a);
   for (u32 k = 0; k < count; k++) {
     const u64 x = str_sub(s, str_spots[k * 2], str_spots[k * 2 + 1]);
-    M(Raw8, e, 8 + k * 8) = x; WBE(e, 8 + k * 8, 0);
+    M(Raw8, e, 8 + k * 8) = x; WBA(a, e, 8 + k * 8);
   }
   LEN(a) = count;
   return a;
@@ -1125,7 +1125,7 @@ static NOINLINE u32 rx_split(rx_fn f, u64 s, u32 cid, u32 size, u32 kind, u32 gr
   const i32 *p = str_spots;
   for (u32 k = 0, i = 0, at = 0; k < all; k++) {
     const u64 x = i ? p[i * 2] < 0 ? JV_UNDEFINED_BITS : str_sub(s, p[i * 2], p[i * 2 + 1]) : str_sub(s, at, k + 1 < all ? (u32)p[0] : n);
-    M(Raw8, e, 8 + k * 8) = x; WBE(e, 8 + k * 8, 0);
+    M(Raw8, e, 8 + k * 8) = x; WBA(a, e, 8 + k * 8);
     if (++i == groups && k + 1 < all) { at = p[1]; p += groups * 2; i = 0; }
   }
   LEN(a) = all;

@@ -89,7 +89,7 @@ const owns = (b, o, k) => {
   if (o.av.f) b.line(nil(b, o));
   o = { ...o, av: withFlags(o.av, 0) };
   const name = constOf(k.av), own = c => { const v = name ? b.a.ownsAlways(c, String(name.v)) : null; return { text: String(v), v }; };
-  if (o.av.o.some(c => own(c).v === null)) return bool(`${b.em.typedHas()}(${b.em.conv(o, 'box')}, ${b.str(k)})`);
+  if (o.av.o.some(c => own(c).v === null)) return bool(`${b.em.typedHas(o.av)}(${b.em.conv(o, 'box')}, ${b.str(k)})`);
   const out = b.temp('int', 0);
   b.dispatch(o.av.o, b.em.conv(o, 'ref'), own, v => { if (v) b.line(`${out} = 1;`); });
   return bool(out);
@@ -230,9 +230,10 @@ const table = {
     return ref(objOf(c), b.typedArray(c, args));
   },
   'Object': (b, i, t, args) => {
-    const c = b.av(i).o.find(x => x.key?.startsWith('object '));
+    if (args.length && !args[0].av.f) return args[0];
+    b.a.at = b.c;
+    const c = b.a.siteCls('object', i.x.node, b.a.realm.ObjectPrototype);
     if (!args.length || !args[0].av.o.length) return ref(objOf(c), `${b.em.allocator(c)}()`);
-    if (!args[0].av.f) return args[0];
     if (args[0].rep !== 'ref') none();
     const x = b.temp('u32', args[0].code);
     return ref(b.av(i), `(${x} > 1 ? ${x} : ${b.em.allocator(c)}())`);

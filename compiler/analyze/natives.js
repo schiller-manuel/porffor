@@ -220,6 +220,7 @@ export const heap = {
     if (!args.length || args[0].f) {
       const cls = a.siteCls('object', i.x.node, a.realm.ObjectPrototype);
       cls.keys ??= [];
+      if (a.now && !a.frozen) a.empties.add(a.now);
       r = join(r, objOf(cls));
     }
     return r;

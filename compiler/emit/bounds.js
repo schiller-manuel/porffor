@@ -1,20 +1,22 @@
 // checks in loops that always hold. Everything is a sum: an index is in bounds when `length - 1 - index`
 // is never below zero, shown by adding others that never are. What's left to values from before the loop
-// is tested once when it's entered
+// is tested once when it's entered. Sums that stay small with nothing left need no check in any loop
 import { AV, I, NZ, O } from '../analyze/value.js';
 
 const EXACT = 2 ** 53, HUGE = 2 ** 62, NEAR = 2 ** 10;
+// what may be rounded shows nothing
+const exact = (x, other = NaN) => Math.abs(x) < EXACT ? x : other;
 // products of values, by name, and how often each is in there. '' is the constant
 const plus = (a, b, n = 1) => {
   const r = new Map(a);
-  for (const [ k, c ] of b) { const v = (r.get(k) ?? 0) + c * n; if (v) r.set(k, v); else r.delete(k); }
+  for (const [ k, c ] of b) { const v = exact((r.get(k) ?? 0) + exact(c * n)); if (v === 0) r.delete(k); else r.set(k, v); }
   return r;
 };
 const only = c => new Map(c ? [ [ '', c ] ] : []);
 const split = k => k ? k.split('*') : [];
 const times = (a, b) => {
   let r = new Map();
-  for (const [ k, c ] of a) for (const [ l, d ] of b) r = plus(r, [ [ [ ...split(k), ...split(l) ].sort().join('*'), c * d ] ]);
+  for (const [ k, c ] of a) for (const [ l, d ] of b) r = plus(r, [ [ [ ...split(k), ...split(l) ].sort().join('*'), exact(c * d) ] ]);
   return r;
 };
 const gcd = (a, b) => { while (b) [ a, b ] = [ b, a % b ]; return a; };
@@ -23,6 +25,7 @@ const isMask = i => i?.op === 'bin' && /^[&%]$/.test(i.x);
 export default B => {
   B.findBounds = function () {
     this.safe = new Set(); // their checks are left out in the clean copy
+    this.small = new Set(); // and in all
     this.tests = new Map(); // loop header to what has to hold there
     this.keeps = []; // which need to be known later
     const { loops, views } = this, { edges, reach } = this.v, { blocks } = this.c.ssa;
@@ -34,10 +37,11 @@ export default B => {
       if (!steady.has(top)) steady.set(top, top.twice && ![ ...top.set ].some(b => b.ins.some(calls)));
       return r.steady = steady.get(top);
     }));
-    if (!regions.size) return;
+    const checked = new Set(this.fast ? [ ...this.v.checks ].filter(i => i.op === 'bin' && /^[-+*]$/.test(i.x) && this.depths[i.b.id] && this.v.vals[i.id]) : []);
+    if (!regions.size && !checked.size) return;
     this.dominates(blocks[0], blocks.at(-1)); // finds this.dom
     const names = new Map(), sums = new Map(), known = new Map(), changes = new Map();
-    let tried;
+    let tried, clean = false; // where lengths are those of views
     const whole = av => av instanceof AV && (av.f & ~NZ) === I && !av.o.length && av.lo >= -EXACT && av.hi <= EXACT;
     const int32 = av => whole(av) && av.lo >= -(2 ** 31) && av.hi < 2 ** 31;
     const constant = i => { const v = this.av(i); return whole(v) && v.lo === v.hi ? v.lo : null; };
@@ -48,7 +52,7 @@ export default B => {
       for (const [ k, c ] of s) {
         let a = c, b = c;
         for (const id of split(k)) { const x = names.get(id), all = [ a * x.lo, a * x.hi, b * x.lo, b * x.hi ]; a = Math.min(...all); b = Math.max(...all); }
-        lo += a; hi += b;
+        lo = exact(lo + exact(a, -Infinity), -Infinity); hi = exact(hi + exact(b, Infinity), Infinity);
       }
       return [ lo, hi ];
     };
@@ -88,7 +92,7 @@ export default B => {
       if (!whole(this.av(i))) return null;
       if (i.op === 'phi') { const x = origin(i); return x && sum(x); }
       if (bare(i) !== i || i.op === 'un' && i.x === '+') return sum(i.a[0]);
-      if (i.op === 'getprop' && i.x === 'length') { const v = this.viewOf(i); return v && !v.bytes ? length(v, i.b) : null; }
+      if (i.op === 'getprop' && i.x === 'length') { const v = clean && this.viewOf(i); return v && !v.bytes ? length(v, i.b) : null; }
       if (i.op !== 'bin') return null;
       const x = sum(i.a[0]), y = sum(i.a[1]), by = constant(i.a[1]);
       if (!x || !y) return null;
@@ -172,16 +176,18 @@ export default B => {
             seen.set(x, r = [ Infinity, -Infinity ]);
             const inner = loops.get(x.b);
             for (const y of inputs(x, b => !inner?.has(b))) { const [ lo, hi ] = away(same(y)); r[0] = Math.min(r[0], lo); r[1] = Math.max(r[1], hi); }
-            if (inner) { const [ lo, hi ] = change(x); if (lo < 0) r[0] = -Infinity; if (hi > 0) r[1] = Infinity; }
+            if (inner) { const [ lo, hi ] = change(x), n = rounds(x.b); if (n && lo < 0) r[0] += lo * n; if (n && hi > 0) r[1] += hi * n; }
           }
           return [ r[0] + lo, r[1] + hi ];
         }
         return [ -Infinity, Infinity ];
       };
       const all = inputs(p, x => set.has(x)).map(x => away(same(x)));
-      changes.set(p, r = [ Math.min(...all.map(x => x[0])), Math.max(...all.map(x => x[1])) ]);
+      changes.set(p, r = [ exact(Math.min(...all.map(x => x[0])), -Infinity), exact(Math.max(...all.map(x => x[1])), Infinity) ]);
       return r;
     };
+    // of loop h at most, by its counters
+    const rounds = h => Math.min(...h.phis.filter(p => this.used.has(p) && named(p)).map(p => { const [ lo, hi ] = change(p), step = lo > 0 ? lo : -hi, av = this.av(p); return step > 0 ? Math.floor((av.hi - av.lo) / step) : Infinity; }));
     // the same as a sum, when it's always one from before the loop
     const adds = p => {
       const [ lo, hi ] = change(p);
@@ -290,6 +296,15 @@ export default B => {
       for (const [ h, s ] of all) if (!stronger(h, s)) { if (!this.tests.has(h)) this.tests.set(h, new Map()); this.tests.get(h).set(terms(s), s); }
       return true;
     };
+    // of a sum that stays an integer
+    const limits = i => {
+      const x = sum(i.a[0]), y = sum(i.a[1]), s = x && y && (i.x === '*' ? times(x, y) : plus(x, y, i.x === '+' ? 1 : -1));
+      return s && [ plus(only(2 ** 52), s, -1), plus(s, only(2 ** 52)) ];
+    };
+    for (const i of checked) if (limits(i)?.every(g => [ ...loops ].some(([ h, set ]) => set.has(i.b) && (tried = new Map(), prove(g, h, i.b, false)?.length === 0)))) this.small.add(i);
+    if (!regions.size) return;
+    clean = true;
+    for (const x of [ names, sums, known, changes ]) x.clear();
     const work = [];
     for (const [ b, r ] of views) if (r.steady) for (const i of b.ins) {
       if (!this.v.vals[i.id]) continue;
@@ -300,10 +315,7 @@ export default B => {
         if (!at || i.op === 'getelem' && !this.used.has(i)) continue;
         const n = length(v, b, v.bytes && i.x.key[0] === 's'), size = v.bytes ? parseInt(i.x.key.match(/\d+/)[0]) / 8 : 1;
         work.push([ i, [ plus(plus(n, at, -1), only(-size)), at ], b, true ]);
-      } else if (i.op === 'bin' && /^[-+*]$/.test(i.x) && this.fast && this.v.checks.has(i)) {
-        const x = sum(i.a[0]), y = sum(i.a[1]), s = x && y && (i.x === '*' ? times(x, y) : plus(x, y, i.x === '+' ? 1 : -1));
-        if (s) work.push([ i, [ plus(only(2 ** 52), s, -1), plus(s, only(2 ** 52)) ], b, false ]);
-      }
+      } else if (checked.has(i) && !this.small.has(i)) { const goals = limits(i); if (goals) work.push([ i, goals, b, false ]); }
     }
     // the second time with all tests of the first
     for (const [ i, ...x ] of [ ...work, ...work ]) if (!this.safe.has(i) && holds(...x)) this.safe.add(i);
