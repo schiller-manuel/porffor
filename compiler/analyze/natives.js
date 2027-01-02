@@ -334,8 +334,18 @@ for (const x in V.ELEMENTS) heap[x] = (a, c, i, t, args, isNew) => {
   const e = elems(a, args[0]);
   if (e.f & (O | BIG | SYM) || e.o.length || a.above.length) bail();
   if (x[0] === 'F') a.sees();
-  return objOf(a.host(x));
+  return V.atLeast(objOf(a.host(x)), elementsOf(a, args));
 };
+// a new typed array has at least
+export const elementsOf = (a, [ x, ...more ]) => {
+  if (!x || more.length) return 0;
+  if (!x.o.length) return x.f & ~(V.I | V.D | V.NZ) ? 0 : Math.min(Math.max(Math.floor(x.lo), 0), V.LENGTH.hi);
+  if (!x.f && x.o.every(y => y.at?.length)) return Math.min(...x.o.map(y => { a.read(y.at[0]); return y.at.length; }));
+  return !x.f && V.buffers(x) ? x.least : 0;
+};
+// a part of one
+const partOf = ({ least }, [ from = V.constAV(0), to = V.constAV(Infinity) ]) =>
+  from.f & ~(I | NZ) || from.o.length || from.lo < 0 || to.f & ~(I | D | NZ) || to.o.length ? 0 : Math.max(Math.min(Math.floor(to.lo), least) - Math.min(from.hi, least), 0);
 
 export const hintOf = (name, k) => /^Number\.is/.test(name) ? null : k > 0 && /^(String|Array)\.prototype\.(indexOf|lastIndexOf|includes|startsWith|endsWith|fill)$/.test(name) ? 'number' : /^Math\.|^Number|charCodeAt|charAt|substr|String.prototype.(slice|at$|repeat)|isNaN|isFinite|fromCharCode|^Date\.(UTC|prototype\.set)/.test(name) ? 'number' :
   /^Array\.prototype\.(slice|splice|flat|with|at)$/.test(name) && k < (/slice?$/.test(name) ? 2 : 1) || k === 0 && /^String\.prototype\.pad/.test(name) ? 'number' : name === 'Array.prototype.join' && k === 0 ||
@@ -350,9 +360,9 @@ const RETURNS = [
   [ /^\w+Array\.(of|from)$/, (a, name, thisv) => { const x = name.slice(0, name.indexOf('.')); return isHost(x) && !thisv.f && thisv.o.every(o => o.native === x) ? objOf(a.host(x)) : null; } ],
   [ /^Promise\.resolve$/, () => OBJECT ], // promises are given back
   [ /^Promise\.prototype\.(then|catch|finally)$/, (a, name, thisv) => a.customizes(thisv, 'species') ? ANY : null ],
-  [ /^\w+Array\.prototype\.(subarray|slice|map|filter|with|toReversed|toSorted)$/, (a, name, thisv) => {
+  [ /^\w+Array\.prototype\.(subarray|slice|map|filter|with|toReversed|toSorted)$/, (a, name, thisv, args) => {
     if (/(subarray|slice|map|filter)$/.test(name) && thisv.o.some(o => { const k = a.lookup(o, 'constructor'); return !V.isStatic(k) || k.o[0]?.native !== o.type; })) return ANY;
-    const kinds = V.buffers(V.withFlags(thisv, O)); return kinds && kinds.reduce((r, x) => join(r, objOf(a.host(x))), BOT); } ],
+    const kinds = V.buffers(V.withFlags(thisv, O)); return kinds && V.atLeast(kinds.reduce((r, x) => join(r, objOf(a.host(x))), BOT), /filter$/.test(name) ? 0 : /(subarray|slice)$/.test(name) ? partOf(thisv, args) : thisv.least); } ],
   // these are in runtime/
   [ /^console\.(table|profile|profileEnd|timeStamp)$/, () => UNDEF ]
 ];
@@ -414,7 +424,7 @@ export const generalCall = (a, c, i, name, thisv, args, isNew) => {
   }
   if (isNew) return isHost(name) ? objOf(a.host(name)) : OBJECT;
   if (args.length && name.startsWith('String.') && CUSTOM[name.slice(17)] && a.customizes(args[0], CUSTOM[name.slice(17)])) return ANY;
-  const result = resultOf(a, name), r = RETURNS.find(x => x[0].test(name))?.[1](a, name, thisv) ?? (result ? gives(a, i, result, thisv, args) : ANY);
+  const result = resultOf(a, name), r = RETURNS.find(x => x[0].test(name))?.[1](a, name, thisv, args) ?? (result ? gives(a, i, result, thisv, args) : ANY);
   // of what is in memory
   const fits = LENGTHS.test(name) && r.f & I && (name.startsWith('String') || !(thisv.f & (O | S)) && thisv.o.every(x => x.kind === 'array' || x.kind === 'host'));
   return fits ? new AV(r.f, Math.max(r.lo, -1), Math.min(r.hi, a.read(a.lengths).hi), r.s, r.o) : r;

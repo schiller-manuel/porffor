@@ -3,7 +3,7 @@ import { litOf, NoClone, suspends, WRAPPED, SOME, slicesArgs } from '../analyze/
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst } from './ops.js';
 import { tries } from '../analyze/build.js';
-import { ELEMENTS, C_TYPES, buffers, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolName, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, isStatic, mayTrue, mayFalse } from '../analyze/value.js';
+import { ELEMENTS, C_TYPES, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, isBot, isTyped, isPrivate, isSymbolName, symbolName, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, isStatic, mayTrue, mayFalse } from '../analyze/value.js';
 import { valueRep, slotRep, SIZE, CTYPE } from './layout.js';
 import specialize, { intish } from '../analyze/specialize.js';
 import { TYPES } from '../types.js';
@@ -786,6 +786,8 @@ export class Body {
     if (isIter(i)) return this.iterAgain(i);
     return (AGAIN.has(i.op) || i.op === 'rt' && i.x.name === 'coercible') && !this.acts(i, true);
   }
+  // whether the general version may have to go on from here, also for typed arrays that ask their buffer for their length
+  leaves(i) { return this.v.checks.has(i) || (i.op === 'getelem' || i.op === 'setelem') && buffers(this.av(i.a[0])) !== null && !within(this.av(i.a[0]), this.av(i.a[1])); }
   // checks share a way out when everything between them may be done again: back to where that starts
   findStarts() {
     const ends = [];
@@ -796,7 +798,7 @@ export class Body {
       let start = from.every(x => x === from[0]) ? from[0] : undefined;
       for (const i of b.ins) {
         if (i.op !== 'jmp') start ??= i;
-        if (this.v.checks.has(i)) this.starts.set(i, start);
+        if (this.leaves(i)) this.starts.set(i, start);
         if (!this.again(i)) start = undefined;
       }
       ends[b.id] = start;
@@ -813,7 +815,7 @@ export class Body {
         const operand = x => { if (!(this.av(x) instanceof AV) || !(this.isConst(x) || isBot(this.av(x)))) stack.push(x); };
         if (i.op === 'phi') i.a.forEach((x, n) => { if (this.v.edges[i.b.first + n]) operand(x); });
           else if (!this.isConst(i) || this.effect(i)) this.operandsOf(i).forEach(operand);
-        if (this.fast && this.v.checks.has(i)) for (const at of this.again(i) ? [ this.starts.get(i) ] : [ this.starts.get(i), i ]) for (const x of this.slow.liveAt(at, false)) { handed.add(x); operand(x); }
+        if (this.fast && this.leaves(i)) for (const at of this.again(i) || !this.v.checks.has(i) ? [ this.starts.get(i) ] : [ this.starts.get(i), i ]) for (const x of this.slow.liveAt(at, false)) { handed.add(x); operand(x); }
       }
     };
     for (const i of this.c.ssa.instrs) if (this.v.reach[i.b.id] && this.effect(i)) need(i);
@@ -1796,7 +1798,8 @@ export class Body {
     if (!set && (!this.used.has(i) || this.known(i))) return;
     const { c, size } = ELEMENTS[kind], v = set && this.stored(kind, this.val(i.a[2])), at = this.temp('i64', this.index(this.val(i.a[1]))), e = `((struct El_${c}*)(${p} + ${at} * ${size}))->v`;
     const go = () => { if (set) this.line(`${e} = ${v};`); else this.assign(i, this.loaded(kind, e)); };
-    if (this.clean) { if (!this.safe.has(i)) this.line(`if (UNLIKELY((u64)${at} >= ${n})) ${this.fall(i)}`); return go(); }
+    const sure = !hope && !this.av(i.a[0]).f && within(this.av(i.a[0]), this.av(i.a[1]));
+    if (this.clean || sure) { if (!sure && !this.safe.has(i)) this.line(`if (UNLIKELY((u64)${at} >= ${n})) ${this.fall(i)}`); return go(); }
     this.line(`if (LIKELY((u64)${at} < ${n})) {`);
     go();
     this.line('} else {');
@@ -1814,13 +1817,14 @@ export class Body {
   }
   // slow: for typed arrays without a length of their own
   buffered(o, k, what, slow, none) {
-    const kinds = buffers(o.av), b = this.em.conv(o, 'box'), at = this.temp('i64', this.index(k)), p = this.temp('u32', `(u32)${b}`), n = this.temp('i32', `BUFLEN(${p})`);
-    this.line(`if (LIKELY(${at} >= 0 && ${at} < ${n})) {`);
+    const kinds = buffers(o.av), b = this.em.conv(o, 'box'), at = this.temp('i64', this.index(k)), p = this.temp('u32', `(u32)${b}`), sure = within(o.av, k.av), n = sure ? null : this.temp('i32', `BUFLEN(${p})`);
+    if (!sure) this.line(`if (LIKELY(${at} >= 0 && ${at} < ${n})) {`);
     kinds.forEach((kind, x) => {
       if (kinds.length > 1) this.line(`${x ? 'else ' : ''}${x === kinds.length - 1 ? '' : `if (ISTAG(${b}, ${this.em.hostType(kind)})) `}{`);
       what(kind, `M(El_${ELEMENTS[kind].c}, BUFELS(${p}), ${at} * ${ELEMENTS[kind].size})`);
       if (kinds.length > 1) this.line('}');
     });
+    if (sure) return;
     this.line(`} else if (UNLIKELY(${n} < 0)) {`);
     slow();
     this.line('} else {');
@@ -1883,7 +1887,7 @@ export class Body {
         return;
       }
       if (skip && !(o.av.f & O) && !o.av.o.length) return;
-      if (buffers(o.av) && !(k.av.f & ~(NUM | NZ | U)) && !k.av.o.length) return skip ? undefined : this.buffered(o, k, (kind, e) => this.assign(i, this.loaded(kind, e)), () => this.genericElem(i, o, k), none);
+      if (buffers(o.av) && !(k.av.f & ~(NUM | NZ | U)) && !k.av.o.length) return skip ? undefined : this.buffered(o, k, (kind, e) => this.assign(i, this.loaded(kind, e)), () => this.starts?.has(i) ? this.line(this.exit(i)) : this.otherElem(i, o, k), none);
       this.genericElem(i, o, k);
     });
   }
@@ -2021,7 +2025,7 @@ export class Body {
     }, o => {
       if (!buffers(o.av) || k.av.f & ~(NUM | NZ | U) || k.av.o.length || v.av.f & (O | BIG | SYM) || v.av.o.length) return this.genericSetElem(i, o, k, v);
       const kinds = buffers(o.av), s = new Map(kinds.map(kind => [ kind, this.stored(kind, v) ]));
-      this.buffered(o, k, (kind, e) => this.line(`${e} = ${s.get(kind)};`), () => this.genericSetElem(i, o, k, v), () => {});
+      this.buffered(o, k, (kind, e) => this.line(`${e} = ${s.get(kind)};`), () => this.starts?.has(i) ? this.line(this.exit(i)) : this.genericSetElem(i, o, k, v), () => {});
     });
   }
   putelem(obj, arrays, index, v, append = false) {

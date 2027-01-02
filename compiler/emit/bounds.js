@@ -110,7 +110,7 @@ export default B => {
     const length = (v, b, w = false) => {
       let r = views.get(b);
       while (!r.own.has(v.base)) r = r.around;
-      return name(w ? v.w : v.n, { b: r.header, lo: 0, hi: 2 ** 32 });
+      return name(w ? v.w : v.n, { b: r.header, lo: v.hope || this.av(v.base).f ? 0 : this.av(v.base).least, hi: 2 ** 32 });
     };
 
     // from each side of branches
@@ -146,7 +146,7 @@ export default B => {
         const p = names.get(k)?.i, set = p?.op === 'phi' && loops.get(p.b), by = set && adds(p), n = by?.size === 1 ? c * by.get('') : 0;
         if (Math.abs(n) !== 1 || !set.has(at) || !set.has(to) || at.succs.every(x => set.has(x)) || !p.b.preds.every(x => !set.has(x) || !reach[x.id] || this.dominates(at, x))) continue;
         const first = start(p), rest = plus(d, [ [ k, c ] ], -1);
-        if (first && every(rest, x => !inside(x, p.b))) list.push({ s: plus(only(-1), d, -n), given: plus([], plus(rest, times(first, only(c))), -n) });
+        if (first && every(rest, x => !inside(x, p.b))) list.push({ s: plus(only(-1), d, -n), given: [ plus([], plus(rest, times(first, only(c))), -n) ] });
       }
     };
 
@@ -225,6 +225,14 @@ export default B => {
           }
         }
       }
+      // a mask or remainder is never above what it's made with, best what stays the same in the loop
+      if (isMask(i) && constant(i.a[1]) === null && (i.x === '%' || constant(i.a[0]) === null)) {
+        const h = views.get(i.b)?.header, moves = s => h && every(s, x => !inside(x, h)) ? 0 : 1;
+        for (const by of (i.x === '%' ? [ i.a[1] ] : i.a).map(sum).filter(s => s).sort((x, y) => moves(x) - moves(y))) {
+          const most = i.x === '%' ? plus(by, only(-1)) : by;
+          list.push({ s: plus(most, me, -1), given: i.x === '%' ? [ most ] : [ most, plus(only(2 ** 31 - 1), most, -1) ] });
+        }
+      }
       const near = tight(i);
       list.push({ s: plus(me, only(x.lo), -1), far: x.lo < 0 || x.lo > 0 && !near }, { s: plus(only(x.hi), me, -1), far: !near || x.hi > NEAR && !isMask(i) });
       return list;
@@ -252,7 +260,7 @@ export default B => {
         if (!part.includes(x.id) || !part.every(id => { const n = rest.indexOf(id); return n >= 0 && rest.splice(n, 1); }) || rest.some(id => names.get(id).lo < 0)) continue;
         const m = gcd(Math.abs(q), Math.abs(c)), of = k === x.id && Math.abs(q) === 1 && last(x, f.s, h) || f.s;
         let r = prove(plus(times(s, only(Math.abs(q) / m)), times(of, new Map([ [ rest.join('*'), Math.abs(c) / m ] ])), -1), h, b, far, depth + 1);
-        if (r && f.given) { const g = prove(f.given, h, b, far, depth + 1); r = g && [ ...r, ...g ]; }
+        for (const x of f.given ?? []) { const g = r && prove(x, h, b, far, depth + 1); r = g && [ ...r, ...g ]; }
         if (r && !r.length) return r;
         best ??= r;
       }
