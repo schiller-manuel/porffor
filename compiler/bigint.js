@@ -560,6 +560,46 @@ static inline u64 porf_big_low(u64 w) {
   const porf_bigint* const b = PORF_BIG(w);
   return b->neg ? 0 - b->d[0] : b->d[0];
 }
+// those of w >> n
+static PORF_NOINLINE u64 porf_big_low_far(u64 w, u64 n) {
+  const porf_bigint* const b = PORF_BIG(w);
+  const u32 s = n & 63, at = n >> 6 < b->len ? (u32)(n >> 6) : b->len;
+  // of -x they are ~((x - 1) >> n)
+  u64 less = b->neg;
+  for (u32 i = 0; i < at && less; i++) less = b->d[i] == 0;
+  const u64 low = at < b->len ? b->d[at] : 0, high = at + 1 < b->len ? b->d[at + 1] : 0;
+  const u64 x = (low - less) >> s | (s ? (high - (less && low == 0)) << (64 - s) : 0);
+  return b->neg ? ~x : x;
+}
+static inline u64 porf_big_low_from(u64 w, u64 n) { return w & 1 ? porf_big_low_far(w, n) : (u64)((i64)w >> (n < 63 ? n + 1 : 63)); }
+// w % m for a w with a block, without its sign
+static PORF_NOINLINE u64 porf_big_rest(u64 w, u64 m) { return porf_big_div_digit(NULL, PORF_BIG(w)->d, PORF_BIG(w)->len, m); }
+static inline i64 porf_big_mod_s64(u64 w, i64 m) {
+  if (__builtin_expect(!(w & 1), 1)) return ((i64)w >> 1) % m;
+  const u64 r = porf_big_rest(w, m < 0 ? 0 - (u64)m : (u64)m);
+  return (i64)(PORF_BIG(w)->neg ? 0 - r : r);
+}
+static inline u64 porf_big_mod_u64(u64 w, u64 m) { return __builtin_expect(!(w & 1), 1) ? (w >> 1) % m : porf_big_rest(w, m); }
+static inline u64 porf_big_pow_low(u64 a, u64 n) {
+  u64 r = 1;
+  for (; n; n >>= 1, a *= a) if (n & 1) r *= a;
+  return r;
+}
+// two that fit 64 bits, with what doesn't
+static inline i32 porf_big_cmp_mixed(i64 a, u64 b) { return a < 0 || (u64)a < b ? -1 : (u64)a > b; }
+static inline u64 porf_big_add_u64(u64 a, u64 b) { return a + b < a ? porf_big_new2(0, a + b, 1) : porf_big_u64(a + b); }
+static inline u64 porf_big_sub_u64(u64 a, u64 b) { return a < b ? porf_big_sign(1, b - a) : porf_big_sign(0, a - b); }
+static inline u64 porf_big_mul_u64(u64 a, u64 b) {
+  u64 low;
+  const u64 high = porf_mul64(a, b, &low);
+  return high ? porf_big_new2(0, low, high) : porf_big_u64(low);
+}
+static inline u64 porf_big_mul_s64(i64 a, i64 b) {
+  const u32 neg = (a ^ b) < 0;
+  u64 low;
+  const u64 high = porf_mul64(a < 0 ? 0 - (u64)a : (u64)a, b < 0 ? 0 - (u64)b : (u64)b, &low);
+  return high ? porf_big_new2(neg, low, high) : porf_big_sign(neg, low);
+}
 // BigInt.asUintN and asIntN
 static PORF_NOINLINE u64 porf_big_wrap(f64 bits, u64 w, u32 is_signed) {
   if (bits == 0) return 0;
@@ -609,6 +649,11 @@ static PORF_NOINLINE u64 porf_big_from_far(f64 d) {
   return porf_big_done(at, d < 0.0, skip + 2);
 }
 static inline u64 porf_big_from_num(f64 d) { return fabs(d) < 4611686018427387904.0 && (f64)(i64)d == d ? (u64)(i64)d << 1 : porf_big_from_far(d); }
+// one that fits 64 bits
+static inline i64 porf_big_whole(f64 d) {
+  if (__builtin_expect(!(d >= -9223372036854775808.0 && d < 9223372036854775808.0 && (f64)(i64)d == d), 0)) porf_big_fail(3);
+  return (i64)d;
+}
 // the nearest number
 static PORF_NOINLINE f64 porf_big_num_far(u64 w) {
   porf_big_digits x;
@@ -803,7 +848,10 @@ static u64 porf_big_op(i32 op, u64 a, u64 b) {
   porf_big_fail(4);
 }
 
-// eight bytes of what doesn't fit them
+// eight bytes of a value they have room for. below -(2 ** 41) + 2 ** 31 they would look like those of a block
+#define PORF_BIG_IS_SHORT(x) ((u64)(x) + ${hex((1n << 41n) - (1n << 31n))} < ${hex((1n << 42n) - (1n << 31n))})
+#define PORF_BIG_SHORT(x) (${hex(HEAD)} | (u64)(x) << 22 >> 22)
+#define PORF_BIG_BOX(p) (${hex(BLOCK)} | (p))
 static PORF_NOINLINE u32 porf_big_block(u64 w) {
   porf_gc_held = 1;
   const u32 p = (u32)(porf_big_new((u32)(w >> 63), (w >> 63 ? 0 - w : w) >> 1) >> 32);
@@ -812,12 +860,11 @@ static PORF_NOINLINE u32 porf_big_block(u64 w) {
 }
 static PORF_RARE jsbits porf_pack_bigint(f64 v) {
   const u64 w = porf_f64_to_bits(v);
-  // what is below -(2 ** 41) + 2 ** 31 would look like a block
-  if (w + ${hex((1n << 42n) - (1n << 32n))} < ${hex((1n << 43n) - (1n << 32n))} && !(w & 1)) return ${hex(HEAD)} | (w >> 1 & ${hex((1n << 42n) - 1n)});
-  return ${hex(BLOCK)} | (w & 1 ? w >> 32 : porf_big_block(w));
+  if (!(w & 1) && PORF_BIG_IS_SHORT((i64)w >> 1)) return PORF_BIG_SHORT((i64)w >> 1);
+  return PORF_BIG_BOX(w & 1 ? w >> 32 : porf_big_block(w));
 }
 static inline jsbits porf_big_pack(u64 w) {
-  return w + ${hex((1n << 42n) - (1n << 32n))} < ${hex((1n << 43n) - (1n << 32n))} && !(w & 1) ? ${hex(HEAD)} | w << 21 >> 22 : porf_pack_bigint(porf_bits_to_f64(w));
+  return !(w & 1) && PORF_BIG_IS_SHORT((i64)w >> 1) ? PORF_BIG_SHORT((i64)w >> 1) : porf_pack_bigint(porf_bits_to_f64(w));
 }
 static PORF_NOINLINE u64 porf_big_load_block(u32 p) {
   const porf_bigint* const b = (porf_bigint*)(MEM + p);
@@ -825,5 +872,6 @@ static PORF_NOINLINE u64 porf_big_load_block(u32 p) {
   return b->neg ? 0 - (b->d[0] << 1) : b->d[0] << 1;
 }
 static inline u64 porf_big_load(jsbits b) { return PORF_BIG_BOXED(b) ? porf_big_load_block((u32)b) : (u64)((i64)(b << 22) >> 21); }
+static inline u64 porf_big_low_of(jsbits b) { return PORF_BIG_BOXED(b) ? porf_big_low(PORF_BIG_AT((u32)b)) : (u64)((i64)(b << 22) >> 22); }
 // @file
 `;

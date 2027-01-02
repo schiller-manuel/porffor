@@ -6517,7 +6517,7 @@ ${st}u32 porf_hash_text(jsbits key) {
   return key >> 50 & 1 ? porf_hash_bytes(p, *(u32*)p) : porf_hash_wide((u32)key);
 }
 // the entry or -1, eight slots at a time. those in use come first, so the subtraction never borrows for a lower free one
-// deep: 1 for strings, 2 for BigInts
+// deep: 1 for strings${bigints ? ', 2 for BigInts, 3 for those with one digit, 4 below 0' : ''}
 ${sti}PORF_ALWAYS_INLINE i32 porf_table_look(u32 table, jsbits key, u32 hash, const int deep) {
   const porf_table* const t = PORF_TABLE(table);
   const jsbits* const keys = (const jsbits*)(MEM + t->key);
@@ -6529,10 +6529,13 @@ ${sti}PORF_ALWAYS_INLINE i32 porf_table_look(u32 table, jsbits key, u32 hash, co
     for (u64 m = (0x8080808080808080ull - x) & ~x & 0x8080808080808080ull; m != 0; m &= m - 1) {
       const u32 i = *(const u32*)(slots + mask + 8 + ((at + ((u32)__builtin_ctzll(m) >> 3)) << 2));
       const jsbits had = keys[i];
-      if (had == key) return (i32)i;
+      if (${bigints ? 'deep < 3 && ' : ''}had == key) return (i32)i;
       if (deep == 1 && (had >> 43 | 128) == (JV_PATTERN >> 43 | ${TYPES.bytestring}) && porf_str_eq(porf_unpack(had), porf_unpack(key))) return (i32)i;
-      if (deep == 2 && had != ~0ull && porf_strict_eq(porf_unpack(had), porf_unpack(key))) return (i32)i;
-    }
+${bigints ? `      if (deep > 1 && PORF_BIG_BOXED(had)) {
+        const porf_bigint* const b = (porf_bigint*)(MEM + (u32)had);
+        if (deep == 2 ? porf_big_eq(PORF_BIG_AT((u32)had), PORF_BIG_AT((u32)key)) : b->d[0] == key && b->len == 1 && (b->neg != 0) == (deep == 4)) return (i32)i;
+      }
+` : ''}    }
     if ((~w & 0x8080808080808080ull) != 0) return -1;
   }
 }
@@ -6569,34 +6572,44 @@ ${st}i32 porf_table_find_text(u32 table, jsbits key, u32 hash) {
   const u8* const q = MEM + (u32)key;
   return porf_table_find_short(table, key, hash, q, key >> 50 & 1 ? *(u32*)q : 13u);
 }
-${bigints ? `${st}PORF_NOINLINE u32 porf_hash_bigint(jsbits key) {
-  u64 h = key;
-  if (PORF_BIG_BOXED(key)) {
-    const porf_bigint* const b = (porf_bigint*)(MEM + (u32)key);
-    h = b->d[0];
-    for (u32 i = 1; i < b->len; i++) h = h * PORF_HASH + b->d[i];
-  }
+${bigints ? `// BigInts by their lowest 64 bits and the digits above
+${sti}u32 porf_hash_low(u64 h) {
   h = (h ^ h >> 32) * PORF_HASH;
   return porf_hash_word((u32)(h ^ h >> 32));
 }
-${st}PORF_NOINLINE i32 porf_table_find_bigint(u32 table, jsbits key, u32 hash) { return porf_table_look(table, key, hash, 2); }
-${sti}u32 porf_hash_big(jsbits key) {
-  if (PORF_BIG_BOXED(key)) return porf_hash_bigint(key);
-  const u64 h = (key ^ key >> 32) * PORF_HASH;
-  return porf_hash_word((u32)(h ^ h >> 32));
+${st}PORF_NOINLINE u32 porf_hash_block(u32 p) {
+  const porf_bigint* const b = (porf_bigint*)(MEM + p);
+  u64 h = b->neg ? 0 - b->d[0] : b->d[0];
+  for (u32 i = 1; i < b->len; i++) h = h * PORF_HASH + b->d[i];
+  return porf_hash_low(h);
 }
-${sti}i32 porf_table_find_big(u32 table, jsbits key, u32 hash) { return PORF_BIG_BOXED(key) ? porf_table_find_bigint(table, key, hash) : porf_table_find(table, key, hash); }
+${sti}u32 porf_hash_big(jsbits key) { return PORF_BIG_BOXED(key) ? porf_hash_block((u32)key) : porf_hash_low(porf_big_low_of(key)); }
+${sti}u32 porf_hash_big_word(u64 w) { return w & 1 ? porf_hash_block((u32)(w >> 32)) : porf_hash_low((u64)((i64)w >> 1)); }
+// those that need a block, without one
+${st}PORF_NOINLINE i32 porf_table_find_digit(u32 table, u64 digit, u32 hash) { return porf_table_look(table, digit, hash, 3); }
+${st}PORF_NOINLINE i32 porf_table_find_below(u32 table, u64 digit, u32 hash) { return porf_table_look(table, digit, hash, 4); }
+${st}PORF_NOINLINE i32 porf_table_find_block(u32 table, jsbits key, u32 hash) {
+  const porf_bigint* const b = (porf_bigint*)(MEM + (u32)key);
+  if (b->len > 1) return porf_table_look(table, key, hash, 2);
+  return b->neg ? porf_table_find_below(table, b->d[0], hash) : porf_table_find_digit(table, b->d[0], hash);
+}
+${sti}i32 porf_table_find_big(u32 table, jsbits key, u32 hash) { return PORF_BIG_BOXED(key) ? porf_table_find_block(table, key, hash) : porf_table_find(table, key, hash); }
+${sti}i32 porf_table_find_u64(u32 table, u64 x, u32 hash) { return x >> 41 == 0 ? porf_table_find(table, PORF_BIG_SHORT(x), hash) : porf_table_find_digit(table, x, hash); }
+${sti}i32 porf_table_find_s64(u32 table, i64 x, u32 hash) {
+  return PORF_BIG_IS_SHORT(x) ? porf_table_find(table, PORF_BIG_SHORT(x), hash) : x < 0 ? porf_table_find_below(table, 0 - (u64)x, hash) : porf_table_find_digit(table, (u64)x, hash);
+}
+${sti}i32 porf_table_find_big_word(u32 table, u64 w, u32 hash) { return w & 1 ? porf_table_find_block(table, PORF_BIG_BOX(w >> 32), hash) : porf_table_find_s64(table, (i64)w >> 1, hash); }
 ` : ''}// for all kinds of keys
 #define PORF_KEY_NUM(key) (((key) & JV_PATTERN) != JV_PATTERN)
 #define PORF_KEY_TEXT(key) (((key) >> 43 | 128) == (JV_PATTERN >> 43 | ${TYPES.bytestring}))
 ${sti}PORF_ALWAYS_INLINE jsbits porf_key_any(jsbits key) { return PORF_KEY_NUM(key) ? porf_key_num(porf_bits_to_f64(key)) : key; }
 ${sti}u32 porf_hash_any(jsbits key) {
   return PORF_KEY_TEXT(key) ? porf_hash_text(key) : PORF_KEY_NUM(key) ? porf_hash_num(porf_bits_to_f64(key))
-    : ${bigints ? `key >> 43 == (JV_PATTERN >> 43 | ${TYPES.bigint}) ? porf_hash_bigint(key) : ` : ''}porf_hash_word((u32)key);
+    : ${bigints ? `key >> 43 == (JV_PATTERN >> 43 | ${TYPES.bigint}) ? porf_hash_big(key) : ` : ''}porf_hash_word((u32)key);
 }
 ${sti}i32 porf_table_find_hashed(u32 table, jsbits key, u32 hash) {
   return PORF_KEY_TEXT(key) ? porf_table_find_text(table, key, hash)
-    : ${bigints ? 'PORF_BIG_BOXED(key) ? porf_table_find_bigint(table, key, hash) : ' : ''}porf_table_find(table, key, hash);
+    : ${bigints ? 'PORF_BIG_BOXED(key) ? porf_table_find_block(table, key, hash) : ' : ''}porf_table_find(table, key, hash);
 }
 ${st}PORF_NOINLINE i32 porf_table_find_rest(u32 table, jsbits key) { return porf_table_find_hashed(table, key, porf_hash_any(key)); }
 ${st}i32 porf_table_find_any(u32 table, jsbits key) {

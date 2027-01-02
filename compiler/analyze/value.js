@@ -14,7 +14,7 @@ export const hooks = { lost: null, room: null, mixed: null, bigints: false, prox
 export class AV {
   constructor(f, lo = 0, hi = 0, s = null, o = NO_OBJS, inst = null, text = 0) {
     this.f = f;
-    this.lo = lo === 0 ? 0 : lo; // with I or D. never -0, NZ says that
+    this.lo = lo === 0 ? 0 : lo; // with I or D. never -0, NZ says that. without them of a big integer, 0 when it has no end there
     this.hi = hi === 0 ? 0 : hi;
     this.s = s; // the possible strings, null for any
     this.o = o; // classes, by id
@@ -31,6 +31,7 @@ export const BOT = new AV(0);
 export const UNDEF = new AV(U), NULL = new AV(N), TRUE = new AV(T), FALSE = new AV(F), BOOLEAN = new AV(BOOL);
 export const STRING = new AV(S), ARGUMENTS = new AV(ARGS), OBJECT = new AV(O), BIGINT = new AV(BIG), SYMBOL = new AV(SYM), UNSET = new AV(TDZ);
 export const onlyBig = v => v.f === BIG && !v.o.length && hooks.bigints;
+const isBig = x => typeof x === 'bigint';
 export const PRIMITIVE = new AV(U | N | T | F | S | I | D | NAN | NZ | BIG | SYM, -Infinity, Infinity);
 export const ANY = new AV(PRIMITIVE.f | O, -Infinity, Infinity);
 export const NUMBER = new AV(I | D | NAN | NZ, -Infinity, Infinity);
@@ -199,7 +200,8 @@ export const join = (a, b) => {
     else if (bn) { lo = b.lo; hi = b.hi; }
     else if (f & BIG) {
       const x = a.f & BIG ? a : b, y = b.f & BIG ? b : a;
-      if (x.lo === y.lo && x.hi === y.hi) { lo = x.lo; hi = x.hi; }
+      if (isBig(x.lo) && isBig(y.lo)) lo = x.lo < y.lo ? x.lo : y.lo;
+      if (isBig(x.hi) && isBig(y.hi)) hi = x.hi > y.hi ? x.hi : y.hi;
     }
   let s = null;
   if (a.f & S && b.f & S) {
@@ -234,12 +236,15 @@ export const join = (a, b) => {
 
 const HIGH = [ 0, 1, 2 ** 8, 2 ** 16, 2 ** 28, 2 ** 30, 2 ** 31 - 1, 2 ** 32 - 1, MAX_INT, Infinity ];
 const LOW = [ 0, -1, -(2 ** 16), -(2 ** 31), -MAX_INT, -Infinity ];
+const BIG_HIGH = [ 0n, 1n, 2n ** 8n, 2n ** 16n, 2n ** 31n - 1n, 2n ** 32n - 1n, 2n ** 53n, 2n ** 62n - 1n, 2n ** 63n - 1n, 2n ** 64n - 1n ];
+const BIG_LOW = [ 0n, -1n, -(2n ** 31n), -(2n ** 53n), -(2n ** 62n), -(2n ** 63n) ];
 // jumps to the next of these, so fixpoints end
 export const widen = (old, a) => {
   if (a.least < old.least) a = atLeast(a, 0);
-  if (!(old.f & a.f & (I | D))) return a;
-  const lo = a.lo < old.lo ? LOW.find(x => x <= a.lo) : a.lo;
-  const hi = a.hi > old.hi ? HIGH.find(x => x >= a.hi) : a.hi;
+  const big = isBig(a.lo) || isBig(a.hi);
+  if (!big && !(old.f & a.f & (I | D))) return a;
+  const lo = a.lo < old.lo && (!big || isBig(old.lo) && isBig(a.lo)) ? (big ? BIG_LOW : LOW).find(x => x <= a.lo) ?? 0 : a.lo;
+  const hi = a.hi > old.hi && (!big || isBig(old.hi) && isBig(a.hi)) ? (big ? BIG_HIGH : HIGH).find(x => x >= a.hi) ?? 0 : a.hi;
   return lo === a.lo && hi === a.hi ? a : atLeast(new AV(a.f, lo, hi, a.s, a.o, a.inst, a.text), a.least);
 };
 
@@ -259,7 +264,7 @@ export const covers = (a, b) => {
   return join(a, b) === a;
 };
 
-const notZero = a => typeof a.lo === 'bigint' && a.lo > 0n || typeof a.hi === 'bigint' && a.hi < 0n;
+const notZero = a => isBig(a.lo) && a.lo > 0n || isBig(a.hi) && a.hi < 0n;
 export const mayTrue = a => a.o.length > 0 || (a.f & (T | ARGS | O | SYM)) !== 0 || (a.f & BIG) !== 0 && !(a.lo === 0n && a.hi === 0n) ||
   ((a.f & (I | D)) !== 0 && (a.lo !== 0 || a.hi !== 0)) || ((a.f & S) !== 0 && (!a.s || a.s.some(x => x !== '')));
 export const mayFalse = a => (a.f & (NIL | F | NAN)) !== 0 || (a.f & BIG) !== 0 && !notZero(a) || ((a.f & (I | D)) !== 0 && a.lo <= 0 && a.hi >= 0) || ((a.f & S) !== 0 && (!a.s || a.s.includes('')));
@@ -402,10 +407,70 @@ export const foldBig = (op, a, b) => {
   const r = fold(op, a, b);
   return bits(r) > LARGEST ? null : r;
 };
-export const bigArith = (op, a, b) => {
-  const x = constOf(withFlags(a, BIG, NO_OBJS)), y = constOf(withFlags(b, BIG, NO_OBJS)), r = x && y ? foldBig(op, x.v, y.v) : null;
-  return r === null ? BIGINT : constAV(r);
+const FAR = 2n ** 130n;
+// null for no end, further out they are of no use
+export const bigint = (lo, hi) => {
+  if (lo !== null && lo === hi) return constAV(lo);
+  const from = lo === null || lo < -FAR ? 0 : lo > FAR ? FAR : lo, to = hi === null || hi > FAR ? 0 : hi < -FAR ? -FAR : hi;
+  return isBig(from) || isBig(to) ? new AV(BIG, from, to) : BIGINT;
 };
+// where the range of a big integer ends, null when nobody knows
+export const endsOf = a => [ isBig(a.lo) ? a.lo : null, isBig(a.hi) ? a.hi : null ];
+const least = (a, b) => a < b ? a : b, most = (a, b) => a > b ? a : b;
+// of two ends the one that says more
+const lower = (x, y) => isBig(x) && isBig(y) ? least(x, y) : isBig(x) ? x : y, higher = (x, y) => isBig(x) && isBig(y) ? most(x, y) : isBig(x) ? x : y;
+const under = (x, y) => isBig(x) && isBig(y) && x < y, upTo = (x, y) => isBig(x) && isBig(y) && x <= y;
+// all bits up to the highest one of it
+const maskOf = x => x > 0n ? (1n << BigInt(x.toString(2).length)) - 1n : 0n;
+// -(2 ** n), at most x
+const maskBelow = x => -maskOf(-x - 1n) - 1n;
+const bigEnds = (op, [ a, b ], [ c, d ]) => {
+  const has = x => x !== null, up = has(a) && a >= 0n, right = has(c) && c >= 0n;
+  switch (op) {
+    case '+': return [ has(a) && has(c) ? a + c : null, has(b) && has(d) ? b + d : null ];
+    case '-': return [ has(a) && has(d) ? a - d : null, has(b) && has(c) ? b - c : null ];
+    case '*':
+      if (has(a) && has(b) && has(c) && has(d)) return [ [ a * d, b * c, b * d ].reduce(least, a * c), [ a * d, b * c, b * d ].reduce(most, a * c) ];
+      return [ up && right ? a * c : null, null ];
+    case '/':
+      if (right) {
+        const x = most(c, 1n), y = has(d) ? most(d, 1n) : null;
+        return [ up ? y ? a / y : 0n : has(a) ? a / x : null, !has(b) ? null : b >= 0n ? b / x : y ? b / y : 0n ];
+      }
+      return has(a) && has(b) ? [ -most(-a, b), most(-a, b) ] : [ null, null ];
+    case '%': {
+      const m = has(c) && has(d) ? most(most(-c, d) - 1n, 0n) : null;
+      return [ up ? 0n : has(a) ? has(m) ? most(a, -m) : a : has(m) ? -m : null, !has(b) ? m : b <= 0n ? 0n : has(m) ? least(b, m) : b ];
+    }
+    case '**': return [ up ? least(a, 1n) : null, up && has(b) && right && has(d) && d <= 128n && BigInt(b.toString(2).length) * d <= 130n ? most(b ** d, 1n) : null ];
+    case '&': return [ up || right ? 0n : has(a) && has(c) ? maskBelow(least(a, c)) : null, up && right ? has(b) && has(d) ? least(b, d) : b ?? d : up ? b : right ? d : has(b) && has(d) ? most(b, d) : null ];
+    case '|': return [ up && right ? most(a, c) : has(a) && has(c) ? least(a, c) : null, has(b) && b < 0n || has(d) && d < 0n ? -1n : has(b) && has(d) ? maskOf(most(b, d)) : null ];
+    case '^': {
+      const top = has(b) && has(d) ? maskOf(most(b, d)) : null;
+      if (up && right) return [ 0n, top ];
+      if (!has(top) || !has(a) || !has(c)) return [ null, null ];
+      const m = most(top, -maskBelow(least(least(a, c), -1n)) - 1n);
+      return [ -m - 1n, m ];
+    }
+    case '<<':
+      if (right && has(d) && d <= 1024n) return [ has(a) ? up ? a << c : a << d : null, has(b) ? b >= 0n ? b << d : b << c : null ];
+      break;
+    case '>>':
+      if (right) return [ up ? has(d) ? a >> d : 0n : has(a) ? a >> c : null, !has(b) ? null : b >= 0n ? b >> c : has(d) ? b >> d : -1n ];
+      break;
+    default: return [ null, null ];
+  }
+  // in whatever direction
+  return [ up ? 0n : null, has(b) && b <= 0n ? 0n : null ];
+};
+export const bigArith = (op, a, b) => {
+  a = withFlags(a, BIG, NO_OBJS);
+  b = withFlags(b, BIG, NO_OBJS);
+  const x = constOf(a), y = constOf(b), r = x && y ? foldBig(op, x.v, y.v) : null;
+  return r === null ? bigint(...bigEnds(op, endsOf(a), endsOf(b))) : constAV(r);
+};
+// no big integer is both of them
+const neverSame = (a, b) => !((a.f | b.f) & (I | D)) && (under(a.hi, b.lo) || under(b.hi, a.lo));
 
 // null for either
 // functions of the language that were found under a name only known at runtime
@@ -424,10 +489,20 @@ export const compare = (op, a, b) => {
     const r = equal(op.length === 2, a, b);
     return r === null ? null : r === (op[0] === '=');
   }
+  let r = null;
+  if ((a.f | b.f) & BIG && !((a.f | b.f) & ~(BIG | U)) && !a.o.length && !b.o.length) {
+    if (!(a.f & b.f & BIG)) return false;
+    switch (op) {
+      case '<': r = under(a.hi, b.lo) ? true : upTo(b.hi, a.lo) ? false : null; break;
+      case '>': r = under(b.hi, a.lo) ? true : upTo(a.hi, b.lo) ? false : null; break;
+      case '<=': r = upTo(a.hi, b.lo) ? true : under(b.hi, a.lo) ? false : null; break;
+      case '>=': r = upTo(b.hi, a.lo) ? true : under(a.hi, b.lo) ? false : null; break;
+    }
+    return r === true && (a.f | b.f) & U ? null : r;
+  }
   if ((a.f | b.f) & (S | O | BIG | SYM) || a.o.length || b.o.length) return null;
   const x = toNumber(a), y = toNumber(b);
   if (!(x.f & (I | D)) || !(y.f & (I | D))) return false;
-  let r = null;
   switch (op) {
     case '<': r = x.hi < y.lo ? true : x.lo >= y.hi ? false : null; break;
     case '>': r = x.lo > y.hi ? true : x.hi <= y.lo ? false : null; break;
@@ -439,10 +514,11 @@ export const compare = (op, a, b) => {
 const equal = (loose, a, b) => {
   if (a.sym && b.sym) return a.sym === b.sym;
   const f = a.f | b.f;
+  if (onlyBig(a) && onlyBig(b)) return neverSame(a, b) ? false : null;
   if (f & (O | BIG | SYM)) {
     if (loose) return null;
     const obj = x => x.f & O || x.o.length;
-    if (f & O && obj(a) && obj(b) || a.f & b.f & (BIG | SYM)) return null;
+    if (f & O && obj(a) && obj(b) || a.f & b.f & SYM || a.f & b.f & BIG && !neverSame(a, b)) return null;
   }
   if (a.o.length === 1 && b.o.length === 1 && !a.f && !b.f && a.inst && a.inst === b.inst) return true;
   if (!a.o.length && !b.o.length && a.f === b.f && (a.f === U || a.f === N || a.f === T || a.f === F)) return true;
@@ -470,6 +546,7 @@ const equal = (loose, a, b) => {
   return false;
 };
 
+const NOT = { __proto__: null, '!<': '>=', '!<=': '>', '!>': '<=', '!>=': '<' };
 export const refine = (how, a, b) => {
   switch (how) {
     case 'truthy': {
@@ -480,7 +557,8 @@ export const refine = (how, a, b) => {
         if (r.lo === 0) r = new AV(r.f, 1, r.hi, r.s, r.o, r.inst);
           else if (r.hi === 0) r = new AV(r.f, r.lo, -1, r.s, r.o, r.inst);
       }
-      return r.f & BIG && r.lo === 0n && r.hi === 0n ? without(r, BIG) : r;
+      if (r.lo === 0n) return r.hi === 0n ? without(r, BIG) : new AV(r.f, 1n, r.hi, r.s, r.o, r.inst);
+      return r.hi === 0n ? new AV(r.f, r.lo, -1n, r.s, r.o, r.inst) : r;
     }
     case 'falsy': {
       let r = withFlags(a, ~(T | O | SYM | ARGS), NO_OBJS);
@@ -501,7 +579,10 @@ export const refine = (how, a, b) => {
         const lo = Math.max(r.lo, b.lo), hi = Math.min(r.hi, b.hi);
         r = lo > hi ? without(r, I | D | NZ) : new AV(r.f, lo, hi, r.s, r.o, r.inst);
       }
-      if (r.f & BIG && !((r.f | b.f) & (I | D)) && typeof b.lo === 'bigint') r = constOf(withFlags(r, BIG, NO_OBJS)) && r.lo !== b.lo ? without(r, BIG) : new AV(r.f, b.lo, b.hi, r.s, r.o, r.inst);
+      if (r.f & BIG && !((r.f | b.f) & (I | D)) && (isBig(b.lo) || isBig(b.hi))) {
+        const lo = higher(r.lo, b.lo), hi = lower(r.hi, b.hi);
+        r = under(hi, lo) ? without(r, BIG) : new AV(r.f, lo, hi, r.s, r.o, r.inst);
+      }
       if (r.f & S && b.s) {
         const s = r.s ? r.s.filter(x => b.s.includes(x)) : b.s;
         r = s.length ? new AV(r.f, r.lo, r.hi, s, r.o, r.inst) : without(r, S);
@@ -521,21 +602,27 @@ export const refine = (how, a, b) => {
         if (a.lo === c.v) return new AV(a.f, a.lo + 1, a.hi, a.s, a.o, a.inst);
         if (a.hi === c.v) return new AV(a.f, a.lo, a.hi - 1, a.s, a.o, a.inst);
       }
-      if (c && typeof c.v === 'bigint' && a.lo === c.v && a.hi === c.v) return without(a, BIG);
+      if (c && isBig(c.v) && (a.lo === c.v || a.hi === c.v)) return a.lo === a.hi ? without(a, BIG) : a.lo === c.v ? new AV(a.f, a.lo + 1n, a.hi, a.s, a.o, a.inst) : new AV(a.f, a.lo, a.hi - 1n, a.s, a.o, a.inst);
       if (c && typeof c.v === 'string' && a.f & S && a.s?.includes(c.v)) return a.s.length === 1 ? without(a, S) : new AV(a.f, a.lo, a.hi, a.s.filter(x => x !== c.v), a.o, a.inst);
       return a;
     }
     case '<': case '<=': case '>': case '>=': case '!<': case '!<=': case '!>': case '!>=': {
-      const other = toNumber(b);
+      const other = toNumber(b), neg = how[0] === '!';
+      if (a.f & b.f & BIG && !((a.f | b.f) & ~(neg ? BIG : BIG | U)) && !a.o.length && !b.o.length) {
+        const op = neg ? NOT[how] : how;
+        let { lo, hi } = a;
+        if (op[0] === '<' && isBig(b.hi)) hi = lower(hi, op === '<' ? b.hi - 1n : b.hi);
+        if (op[0] === '>' && isBig(b.lo)) lo = higher(lo, op === '>' ? b.lo + 1n : b.lo);
+        return under(hi, lo) ? BOT : new AV(BIG, lo, hi);
+      }
       if (b.f & (S | BIG) || b.o.length || !(other.f & (I | D))) return a;
-      const neg = how[0] === '!';
       let r = a;
       if (!neg) {
         if (a.f & (S | ARGS | O | BIG | SYM) || a.o.length) return a;
         r = without(a, U | NAN);
       } else if ((a.f & ~(I | D | NZ)) !== 0 || other.f & NAN || a.o.length) return a;
       if (!(r.f & (I | D))) return r;
-      let op = neg ? { '!<': '>=', '!<=': '>', '!>': '<=', '!>=': '<' }[how] : how;
+      let op = neg ? NOT[how] : how;
       const one = isInt(r) && isInt(other) ? 1 : 0;
       let { lo, hi } = r;
       if (op === '<') hi = Math.min(hi, other.hi - one);

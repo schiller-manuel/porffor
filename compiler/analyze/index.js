@@ -2054,7 +2054,7 @@ export class Analysis {
         }
         const n = V.toNumber(v);
         if (i.x === '+') return i.steps && v.f & BIG && this.root.bigints && this.bigs(v) ? join(n, V.withFlags(v, BIG, [])) : n;
-        const big = !(v.f & BIG) || !this.bigs(v) ? BOT : i.x === '-' ? V.bigArith('-', constAV(0n), v) : V.bigArith('^', v, constAV(-1n));
+        const big = !(v.f & BIG) || !this.bigs(v) ? BOT : i.x === '-' ? V.bigArith('-', constAV(0n), v) : V.bigArith('-', constAV(-1n), v);
         if (big !== BOT) return isBot(n) ? big : join(big, V.NUMBER);
         if (i.x === '~') return V.arith('^', n, constAV(-1));
         const k = constOf(n);

@@ -4,7 +4,7 @@ import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst } from './ops.js';
 import { tries } from '../analyze/build.js';
 import { ELEMENTS, C_TYPES, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, onlyBig, isBot, isTyped, isPrivate, isSymbolName, symbolName, keyText, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, isStatic, mayTrue, mayFalse, UINT32 } from '../analyze/value.js';
-import { valueRep, slotRep, argRep, SIZE, CTYPE } from './layout.js';
+import { valueRep, slotRep, argRep, SIZE, CTYPE, isWord } from './layout.js';
 import specialize, { intish } from '../analyze/specialize.js';
 import { TYPES } from '../types.js';
 import { C } from './c.js';
@@ -32,9 +32,10 @@ import callees from './callees.js';
 import carry from './carry.js';
 import early from './early.js';
 import narrow from './narrow.js';
+import words from './words.js';
 
-export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL4', i64: 'EL8', f64: 'EL8', ti: 'EL8' };
-const IRT = { __proto__: null, b: C.i32, i32: C.i32, ref: C.u32, i64: C.i64, f64: C.f64, ti: C.u64, big: C.u64, box: C.u64, slice: 'slice' };
+export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL4', i64: 'EL8', f64: 'EL8', ti: 'EL8', bi: 'EL8', bu: 'EL8' };
+const IRT = { __proto__: null, b: C.i32, i32: C.i32, ref: C.u32, i64: C.i64, f64: C.f64, ti: C.u64, big: C.u64, bi: C.i64, bu: C.u64, box: C.u64, slice: 'slice' };
 const f64 = new Float64Array(1), bits64 = new BigUint64Array(f64.buffer);
 export const FUNC_B = hex(boxBits(TYPES.function)), ARRAY_B = hex(boxBits(TYPES.array));
 const STR_B = [ hex(boxBits(TYPES.string)), hex(boxBits(TYPES.bytestring)) ];
@@ -46,7 +47,6 @@ const below = v => {
   bits64[0]--;
   return f64[0];
 };
-const BIG_OPS = { __proto__: null, '+': 'add', '-': 'sub', '*': 'mul', '/': 'div', '%': 'mod', '**': 'pow', '&': 'and', '|': 'or', '^': 'xor', '<<': 'shl', '>>': 'shr' };
 const isInt32 = v => typeof v === 'number' && (v | 0) === v && !Object.is(v, -0);
 const TI = 0xFFF9n << 48n;
 
@@ -76,12 +76,12 @@ class Image {
   }
   put(at, v, rep) {
     if (v === HOLE) v = undefined;
-    if (v === undefined && /^(b|i32|i64)$/.test(rep)) v = 0; // never read
+    if (v === undefined && /^(b|i32|i64|bi|bu)$/.test(rep)) v = 0; // never read
     if (v instanceof Moment) { this.em.moments.push([ at, v, rep ]); v = 0; }
     switch (rep) {
       case 'b': this.set(at, v ? 1 : 0); return;
       case 'i32': this.set(at, v); return;
-      case 'i64': this.set8(at, BigInt.asUintN(64, BigInt(v))); return;
+      case 'i64': case 'bi': case 'bu': this.set8(at, BigInt.asUintN(64, BigInt(v))); return;
       case 'f64': this.set8(at, v === undefined ? UNDEF_NUM : numBits(v)); return;
       case 'ti': this.set8(at, v === undefined ? UNDEF_NUM : isInt32(v) ? TI | BigInt(v >>> 0) : numBits(v)); return;
       case 'ref': this.ref(at, v); this.roots.push(at); return;
@@ -286,6 +286,8 @@ export class Emitter {
       case 'b': return v ? '1' : '0';
       case 'ref': return v === null ? '0u' : '1u';
       case 'big': { const w = wordOf(v); return w === null ? `PORF_BIG_AT(IMG + ${this.image.big(v)})` : hex(w); }
+      case 'bi': return BigInt.asIntN(64, v) === -(2n ** 63n) ? '(-9223372036854775807ll-1)' : `${BigInt.asIntN(64, v)}ll`;
+      case 'bu': return `${BigInt.asUintN(64, v)}ull`;
       case 'jv': return typeof v === 'bigint' ? `porf_big_box(${this.literal(av, 'big')})` : v === undefined ? 'JV_UNDEFINED' : unpacked(this.literal(av, 'box'), av);
       case 'i32': return v === -(2 ** 31) ? '(-2147483647-1)' : `${v}`;
       case 'i64': return `${v}ll`;
@@ -318,6 +320,8 @@ export class Emitter {
   conv(v, to, toAv = null) {
     if (to === 'slice') return v.slice ?? (v.rep === 'x' ? '(slice){ 0 }' : this.layout.isConst(v.av) ? `(slice){ ${this.literal(v.av, 'box')}, 0, ${constOf(v.av).v.length} }` : this.sliceOf(this.conv(v, 'box')));
     if (v.rep === 'jv' && to === 'jv') return v.code;
+    if (isWord(to)) return this.lowOf(v, to);
+    if (isWord(v.rep)) v = { ...v, rep: 'big', code: this.widened(v) };
     if (to === 'big') {
       if (v.rep === 'big') return v.code;
       if (typeof constOf(v.av)?.v === 'bigint') return this.literal(v.av, 'big');
@@ -468,7 +472,8 @@ export class Emitter {
         if (c.lent?.includes(n ?? kind)) return p.push({ name, rep: 'ref', kind, slot: s, n, local: true });
         if (isBot(s.av) || layout.isConst(s.av)) return;
         if (this.cuts?.has(s)) { this.withSlices(''); return p.push({ name, rep: 'slice', kind, slot: s, n }); }
-        const rep = argRep(s.av, !!s.nz);
+        let rep = argRep(s.av, !!s.nz);
+        if (rep === 'big' && kind === 'arg' && this.cutArg(c, n)) rep = 'bu';
         const any = (s.av.f & (O | BIG | SYM)) !== 0, wide = kind !== 'arg' ? any : any ? !(c.given?.[n] && this.looked(c, n)) : (s.av.f & NUM) !== 0 && paramsOf(c, n).some(i => summed(c, i));
         p.push({ name, rep, kind, slot: s, n, jsval: rep === 'box' && wide });
       };
@@ -682,6 +687,7 @@ export class Body {
     this.count = 0;
     this.reps = new Array(c.ssa.instrs.length).fill(undefined);
     this.lows = new Map();
+    this.words = null; // see words.js
     this.wides = new Map();
     this.chars = new Map();
     this.slices = new Map();
@@ -714,7 +720,7 @@ export class Body {
   // one to write some of the same code elsewhere with
   apart() {
     const b = new Body(this.em, this.c, this.v, this.slow);
-    b.reps = this.reps; b.lows = this.lows; b.wides = this.wides; b.chars = this.chars; b.slices = this.slices; b.hits = this.hits; b.made = this.made; b.exits = this.exits; b.temps = this.temps; b.fast = this.fast;
+    b.reps = this.reps; b.lows = this.lows; b.words = this.words; b.wides = this.wides; b.chars = this.chars; b.slices = this.slices; b.hits = this.hits; b.made = this.made; b.exits = this.exits; b.temps = this.temps; b.fast = this.fast;
     b.f = this.f; b.first = this.first; b.used = this.used; b.at = this.at; b.out = this.out; b.liveIn = this.liveIn; b.catches = this.catches;
     b.tracked = this.tracked; b.folded = this.folded; b.loops = this.loops; b.depths = this.depths; b.views = this.views; b.extended = this.extended;
     b.growing = this.growing; b.heldIn = this.heldIn; b.spares = this.spares; b.tried = this.tried; b.tabled = this.tabled; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
@@ -736,7 +742,9 @@ export class Body {
     if (!(av instanceof AV)) return 'env';
     if (i.t) { const r = repOf(i.t); if (r) return r; }
     if (this.used && av.o.length === 1 && av.o[0].sent && this.placed(i)) return 'x';
-    return this.low(i) ? 'i32' : this.fullRep(i);
+    if (this.low(i)) return 'i32';
+    const r = this.fullRep(i);
+    return r === 'big' && this.isLow(i) ? 'bu' : r;
   }
   fullRep(i) { return valueRep(this.av(i), !!this.c.nz?.[i.id]); }
   // sums only used for their low 32 bits wrap
@@ -1348,7 +1356,7 @@ export class Body {
         return { av, rep: 'f64', code: v.slice ? this.withSlices(`slice_num(${v.slice})`) : `box_num(${v.code})` };
       }
       // throws
-      case 'big': return { av, rep: 'f64', code: `box_num(${this.em.conv(v, 'box')})` };
+      case 'big': case 'bi': case 'bu': return { av, rep: 'f64', code: `box_num(${this.em.conv(v, 'box')})` };
     }
   }
   f64(v) { const n = this.num(v); return n.rep === 'f64' ? n.code : n.rep === 'x' ? '0.0' : constOf(n.av) ? cnum(constOf(n.av).v) : `(double)${n.code}`; }
@@ -1380,7 +1388,7 @@ export class Body {
     if (v.slice) return `(${v.slice}.n != 0)`;
     switch (v.rep) {
       case 'b': return v.code;
-      case 'i32': case 'i64': case 'big': return `(${v.code} != 0)`;
+      case 'i32': case 'i64': case 'big': case 'bi': case 'bu': return `(${v.code} != 0)`;
       case 'ti': return this.truth({ ...v, rep: 'f64', code: `TD(${v.code})` });
       case 'f64': return v.av.f & (U | NAN) ? `({ double _x = ${v.code}; _x == _x && _x != 0; })` : `(${v.code} != 0)`;
       case 'ref': return `(${v.code} > 1)`;
@@ -1408,11 +1416,7 @@ export class Body {
     if (localOf(a) || localOf(b)) return (a.code === b.code) === (op[0] === '=') ? '1' : '0';
     const near = (a.char || b.char ? this.compareChars(op, a, b) : null) ?? (a.slice || b.slice ? this.compareSlices(op, a, b) : null);
     if (near) return near;
-    if (onlyBig(a.av) && onlyBig(b.av)) {
-      const x = em.conv(a, 'big'), y = em.conv(b, 'big'), short = v => constOf(v.av) && wordOf(constOf(v.av).v) !== null;
-      if (!eq) return `(porf_big_cmp(${x}, ${y}) ${op} 0)`;
-      return short(a) || short(b) ? `(${x} ${op[0]}= ${y})` : `${op[0] === '!' ? '!' : ''}porf_big_eq(${x}, ${y})`;
-    }
+    if (onlyBig(a.av) && onlyBig(b.av)) return this.bigCompare(op, a, b);
     if (!eq) {
       const strs = (a.av.f & S) !== 0 && (b.av.f & S) !== 0;
       if (!strs) {
@@ -1529,12 +1533,7 @@ export class Body {
     const av = this.av(i), rep = this.rep(i);
     const text = op === '+' && av.f === S && [ a, b ].some(v => v.av.f === S && !v.av.o.length) && ![ a, b ].some(v => v.av.o.length || v.av.f & (O | ARGS));
     if (text) return this.sumOf(i);
-    const big = BIG_OPS[op];
-    if (onlyBig(a.av) && (i.steps || onlyBig(b.av))) {
-      const x = this.em.conv(a, 'big');
-      if (i.steps) return { av, rep: 'big', code: `porf_big_${constOf(b.av).v > 0 ? 'add' : 'sub'}(${x}, 2)` };
-      return big ? { av, rep: 'big', code: `porf_big_${big}(${x}, ${this.em.conv(b, 'big')})` } : op === '>>>' ? this.genericBinary(i, a, b) : { av, rep: 'b', code: this.compare(op, a, b) };
-    }
+    if (onlyBig(a.av) && (i.steps || onlyBig(b.av))) return this.bigBinary(i, a, b);
     if (/^[<>]=?$/.test(op) && (this.odd(a) || this.odd(b))) return { av, rep: 'b', code: this.genericOrder(op, a, b) };
     if (op !== '===' && op !== '!==' && (this.odd(a) || this.odd(b))) return i.steps ? this.genericStep(i, a, b) : this.genericBinary(i, a, b);
     if (/[=<>]/.test(op[0]) && op !== '<<' && op !== '>>' && op !== '>>>' || op[0] === '!') return { av, rep: 'b', code: this.compare(op, a, b) };
@@ -2640,7 +2639,7 @@ export class Body {
     for (const s of d.slots) {
       const g = this.layout.group(s), rep = this.layout.repOf(g);
       if (s.binding.early) this.line(`M(G${g.id}, v${i.id}, ${s.off}) = ${rep === 'box' ? 'TDZ_B' : rep === 'jv' ? `(jsval){ 0, ${TYPES.__porffor_closureenv} }` : '0'};`);
-        else if (rep !== 'b' && rep !== 'i32' && rep !== 'i64') this.line(`M(G${g.id}, v${i.id}, ${s.off}) = ${this.em.literal(UNDEF, rep)};`);
+        else if (!/^(b|i32|i64|bi|bu)$/.test(rep)) this.line(`M(G${g.id}, v${i.id}, ${s.off}) = ${this.em.literal(UNDEF, rep)};`);
     }
   }
   grown(i) { const x = this.c.appends?.get(i); return !!x && x.get === i && !x.general; }
@@ -2706,7 +2705,7 @@ export class Body {
         // first, the collector reads what is in it as soon as something else is allocated
         for (const [ s, x ] of this.startsWith(i)) {
           const g = this.layout.group(s), rep = this.layout.repOf(g), none = x === this.c.ssa.unset || isBot(this.av(x));
-          if (none && /^(b|i32|i64)$/.test(rep)) continue;
+          if (none && /^(b|i32|i64|bi|bu)$/.test(rep)) continue;
           const code = none ? em.literal(UNDEF, rep) : this.as(x, rep, g.av);
           vals.push(`M(G${g.id}, ${v}, ${s.off}) = ${none || this.isConst(x) || /^v\d+$/.test(code) ? code : this.temp(CTYPE[rep], code)};`);
         }
@@ -2765,7 +2764,7 @@ export class Body {
       case 'un': {
         const v = this.val(i.a[0]), av = this.av(i);
         if (i.x === '!') return this.assign(i, { av, rep: 'b', code: `!${this.truth(v)}` });
-        if (onlyBig(v.av) && (i.steps || i.x !== '+')) return this.assign(i, i.steps ? v : { av, rep: 'big', code: `porf_big_${i.x === '-' ? 'neg' : 'not'}(${em.conv(v, 'big')})` });
+        if (onlyBig(v.av) && (i.steps || i.x !== '+')) return this.assign(i, this.bigUnary(i, v));
         if (this.odd(v)) return i.steps && av.f & BIG ? this.assign(i, this.builtin('__ecma262_ToNumeric', [ v ], av)) : this.genericUnary(i, v);
         if (i.x === '+') return this.assign(i, this.num(v));
         if (i.x === '~') return this.assign(i, { av, rep: 'i32', code: `~${this.int32(v)}` });
@@ -3303,7 +3302,7 @@ const tidy = s => s.replace(/\b(?:porf_unpack|up_obj|up_num)\((?:porf_pack|pk_ob
   .replace(/\(u32\)(?:porf_pack|pk_obj|pk_num)\((\w+)\)/g, '(u32)$1.val');
 // of C's types
 const WORDS = { __proto__: null, int: 'i32', u32: 'ref', u64: 'box', i64: 'i64', double: 'f64' };
-const bits = ({ rep, code }) => rep === 'f64' ? `BD(${code})` : rep === 'i64' || rep === 'box' || rep === 'ti' || rep === 'big' ? `(u64)(${code})` : `(u64)(u32)(${code})`;
+const bits = ({ rep, code }) => rep === 'f64' ? `BD(${code})` : rep === 'i64' || rep === 'box' || rep === 'ti' || rep === 'big' || isWord(rep) ? `(u64)(${code})` : `(u64)(u32)(${code})`;
 const unbits = (rep, code) => rep === 'f64' ? `DB(${code})` : rep === 'box' || rep === 'ti' ? code : `(${CTYPE[rep]})${code}`;
 
 fallback(Body, Emitter);
@@ -3320,3 +3319,4 @@ callees(Body.prototype);
 carry(Body.prototype);
 early(Body.prototype);
 narrow(Emitter);
+words(Body.prototype, Emitter.prototype);

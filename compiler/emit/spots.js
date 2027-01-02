@@ -10,9 +10,11 @@ const primitive = av => av instanceof AV && !(av.f & (O | ARGS)) && !av.o.length
 const NOTHING = 0, STORES = 1, SOME = 2, ANYTHING = 3;
 const calm = new WeakMap(), codes = new WeakMap();
 
+// whether i can only call this method of the language
+export const native = (b, i, av, key, name) => !(av.f & ~NIL) && !i.a.some(x => b.av(x).f & ARGS) && !(b.c.general ?? b.c).nodes[i.id]?.outside && !b.a.leaves(b.v, i, av) &&
+  b.a.methods(b.v, withFlags(av, 0), key).every(([ , f ]) => !f.f && f.o.length === 1 && f.o[0].native === name);
+
 export default B => {
-  const native = (b, i, av, key, name) => !(av.f & ~NIL) && !i.a.some(x => b.av(x).f & ARGS) && !(b.c.general ?? b.c).nodes[i.id]?.outside && !b.a.leaves(b.v, i, av) &&
-    b.a.methods(b.v, withFlags(av, 0), key).every(([ , f ]) => !f.f && f.o.length === 1 && f.o[0].native === name);
   // whether i can only be one of these methods, called on maps or on sets. weak ones lose entries at any time
   const asks = (b, i) => {
     if (i.op !== 'callm' || !CALLS.test(i.x.key) || b.folded.has(i) || i.x.key !== 'clear' && i.a.length < 2) return false;

@@ -1,6 +1,6 @@
 import { AV, ARGS, BOT, U, S, NUM, NZ, O, SYM, TDZ, NIL, ANY, UNDEF, OBJECT, STRING, BOOLEAN, NULL, LENGTH, ELEMENTS, join, constOf, isBot, isTyped, isWalked, withFlags, objOf, symbolName } from '../analyze/value.js';
 import { goesOver } from '../analyze/index.js';
-import { argRep, valueRep, SIZE, CTYPE } from './layout.js';
+import { argRep, valueRep, isWord, SIZE, CTYPE } from './layout.js';
 import { declared, doubles, isInt } from '../library/annotations.js';
 import { known, repOf } from './intrinsics.js';
 import { TYPES } from '../types.js';
@@ -465,6 +465,14 @@ export default B => {
       const each = (step, body) => { b.line(`for (${step}) {`); body(); b.append(to, any('x', kind === 2 ? STRING : undefined)); b.line('}'); };
       b.line(`const u32 p = (u32)ts, m = ${n}; ${e}`);
       b.line('if (!m) return;');
+      if (isWord(v.rep) && rep === 'box') {
+        // each can get a block
+        b.reserve(to, 'm', 'tr');
+        b.line(`for (u32 k = 0; k < m; k++) { const ${CTYPE[v.rep]} x = ${v.code};`);
+        b.append(to, { ...v, code: 'x' });
+        b.line('}');
+        return;
+      }
       if (kind === 2) {
         b.line('if (SWIDE(ts)) {');
         b.reserve(to, 'm', 'tr');
