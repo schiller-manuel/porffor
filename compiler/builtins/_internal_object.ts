@@ -25,7 +25,7 @@
 //   private - 0b10000, also on deleted entries (null symbols)
 //  value - type (u8, 1)
 //  key - type (u8, 1)
-//  padding (u8, 1): 0xa0 | log2 of the capacity in the first entry
+//  padding (u8, 1): 0xa0 | log2 of the capacity in the first entry, and 0x40 once the object is known to be frozen
 // 20-byte stride means the value payload is only 8-aligned every other entry: it needs unaligned loads/stores
 // objects with a capacity of 16+ (a power of 2) keep a key index after their entries:
 //  capacity * 2 slots of entry index + 1 (0 empty), open addressed by key hash, u16 or u32 past 32768
@@ -1506,6 +1506,7 @@ export const __Porffor_object_getPrototypeWithHidden = (obj: any, trueType: i32)
   const objectProto: any = __Porffor_object_getPrototype(obj);
   if (Porffor.type(objectProto) != Porffor.TYPES.undefined) return objectProto;
 
+  if (trueType == Porffor.TYPES.object) return __Object_prototype;
   return __Porffor_object_getHiddenPrototype(trueType);
 };
 
@@ -1543,6 +1544,26 @@ export const __Porffor_object_freezeKnown = (obj: any): boolean => {
   Porffor.IR.storeU8(obj, 4, Porffor.IR.loadU8(obj, 4) | 0b0001);
   Porffor.IR.storeU16(obj, 6, to);
   return true;
+};
+
+// nothing makes a frozen object anything else again
+export const __Porffor_object_entriesFrozen = (obj: any): boolean => (Porffor.IR.loadU8(Porffor.IR.loadI32(obj, 12), 19) & 0x40) != 0;
+
+export const __Porffor_object_freezeEntries = (obj: any): void => {
+  if (__Porffor_object_entriesFrozen(obj)) return;
+  __Porffor_object_icInvalidate(obj);
+  Porffor.IR.storeU8(obj, 4, Porffor.IR.loadU8(obj, 4) | 0b0001);
+  const entries: i32 = Porffor.IR.loadI32(obj, 12);
+  const size: i32 = Porffor.IR.loadI32(obj, 0);
+  Porffor.c`{
+    u8* e = MEM + (u32)${entries};
+    e[19] |= 0x40u;
+    for (const u8* const end = e + (u32)${size} * 20ull; e < end; e += 20) {
+      const u32 h = *(const u32*)e, f = e[16];
+      e[16] = (u8)(f & 16u ? f : f & 21u);
+      porf_accessor_keys[h >> 5 & 63] |= 1u << (h & 31);
+    }
+  }`;
 };
 
 export const __Porffor_object_freezeLearn = (from: i32, to: i32): void => {
@@ -3148,25 +3169,42 @@ export const __Porffor_object_cloneEntries = (dst: any, src: any, plain: boolean
   let logCapacity: i32 = 2;
   while ((1 << logCapacity) <= size) logCapacity++;
   const capacity: i32 = 1 << logCapacity;
-  const entries: i32 = Porffor.malloc(capacity * 20 + __Porffor_object_indexBytes(capacity));
+  const bytes: i32 = capacity * 20 + __Porffor_object_indexBytes(capacity);
   const check: i32 = Porffor.fastAnd(!plain, root) ? 1 : 0;
   const rope: i32 = Porffor.TYPES.__porffor_rope;
+  let entries: i32 = 0;
   let live: i32 = 0;
   Porffor.c`{
-    const u8* e = MEM + (u32)${from};
-    const u8* const end = e + (u32)${size} * 20ull;
-    u8* const to = MEM + (u32)${entries};
-    u8* d = to;
-    u32 other = 0;
-    for (; e < end; e += 20) {
-      const u32 w = *(const u32*)(e + 16);
-      if (!(w & 4u)) continue;
-      other |= (w & 1u) | ((w >> 8 & 255u) == (u32)${rope}) | (${check} && porf_root_has(*(const u32*)e));
-      memcpy(d, e, 16);
-      *(u32*)(d + 16) = (w & 0xffff00u) | 14u;
-      d += 20;
+    const u32 n = (u32)${size} * 20u, at = porf_alloc_after((u32)${bytes}, n);
+    u8* const to = MEM + at;
+    u8* const end = to + n;
+    memcpy(to, MEM + (u32)${from}, n);
+    u32 all = 4u, other = 0;
+    if (${check}) for (const u8* e = to; e < end; e += 20) other |= (u32)porf_root_has(*(const u32*)e);
+    for (u8* e = to + 16; e < end; e += 20) {
+      const u32 w = *(const u32*)e;
+      all &= w;
+      other |= (w & 1u) | ((w >> 8 & 255u) == (u32)${rope});
+      *(u32*)e = (w & 0xffff00u) | 14u;
     }
-    ${live} = other ? -1 : (i32)((d - to) / 20);
+    ${entries} = (i32)at;
+    ${live} = other ? -1 : ${size};
+    if (!all) {
+      // without what isn't enumerable
+      const u8* e = MEM + (u32)${from};
+      u8* d = to;
+      other = 0;
+      for (const u8* const last = e + n; e < last; e += 20) {
+        const u32 w = *(const u32*)(e + 16);
+        if (!(w & 4u)) continue;
+        other |= (w & 1u) | ((w >> 8 & 255u) == (u32)${rope}) | (${check} && porf_root_has(*(const u32*)e));
+        memcpy(d, e, 16);
+        *(u32*)(d + 16) = (w & 0xffff00u) | 14u;
+        d += 20;
+      }
+      memset(d, 0, (size_t)(end - d));
+      ${live} = other ? -1 : (i32)((d - to) / 20);
+    }
   }`;
   if (live <= 0) return live == 0;
 

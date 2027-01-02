@@ -24,7 +24,7 @@ const ieee754_binary64 = value => {
 // inlining these has little perf benefit and significantly increases binary size
 const NEVER_INLINE = new Set([
   '__Porffor_object_get_icDictionary', '__Porffor_object_set_icDictionary', '__Porffor_object_get_icSlow', '__Porffor_object_get_icMiss', '__Porffor_object_set_icMiss', '__Porffor_object_get_withHash', '__Porffor_object_keyIndexNew', '__Porffor_array_holeGet', '__Porffor_array_undefinedGet',
-  '__ecma262_ToNumeric', '__RegExp_prototype_exec', '__Porffor_object_set_icRest',
+  '__ecma262_ToNumeric', '__RegExp_prototype_exec', '__Porffor_object_set_icRest', '__Porffor_object_instanceofTypeWalk',
   '__Porffor_proxy_trapAsked', '__Porffor_proxy_getRest', '__Porffor_proxy_setRest', '__Porffor_proxy_hasRest', '__Porffor_proxy_checkGet', '__Porffor_proxy_checkSet', '__Porffor_proxy_checkHas'
 ]);
 
@@ -1796,6 +1796,9 @@ ${st}u32 porf_alloc_slow(u32 size) {
   return p;
 }
 
+// all of it is zeroed
+static inline u32 porf_alloc_after(u32 bytes, u32 n) { (void)n; return porf_alloc(bytes, 0u); }
+
 ${st}void porf_gc_barrier_impl(u32 p, i32 type) { (void)p; (void)type; }
 ${sti}void porf_gc_barrier_slot(u32 owner, u32 block, u32 slot) { (void)owner; (void)block; (void)slot; }
 ${sti}void porf_gc_entries_moved(u32 from, u32 to) { (void)from; (void)to; }
@@ -2491,6 +2494,14 @@ ${sti}u32 porf_alloc(u32 bytes, u32 typeId) {
   return __builtin_constant_p(bytes) ? porf_alloc_cls(ci, typeId) : porf_alloc_window(ci, porf_gc_cls_size[ci], typeId);
 }
 
+// zeroed but for the first n bytes, which the caller writes
+static inline u32 porf_alloc_after(u32 bytes, u32 n) {
+  const u32 p = porf_alloc(bytes, ${TYPES.bytestring});
+  porf_gc_kinds[p >> 4] = (u8)PORF_GC_KIND_LEAF;
+  memset(MEM + p + n, 0, porf_gc_block_size((i32)p) - n);
+  return p;
+}
+
 static void porf_gc_cycle(i64 allocated);
 static void porf_gc_collect_now(i64 minor);
 static i64 porf_gc_budget(void);
@@ -2649,7 +2660,7 @@ static int porf_gc_dictionary_valid(i32 body) {
   const u32 block_size = porf_gc_block_size(entries);
   if (block_size < 80u) return 0;
   const u32 tag = *(u8*)(MEM + entries + 19);
-  if ((tag & 0xe0u) != 0xa0u) return 0;
+  if ((tag & 0xa0u) != 0xa0u) return 0;
   const u64 capacity = 1ull << (tag & 31u);
   return *(u32*)(MEM + body) <= capacity && capacity * 20ull <= (u64)block_size;
 }
