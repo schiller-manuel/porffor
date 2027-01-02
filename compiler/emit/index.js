@@ -10,7 +10,7 @@ import { TYPES } from '../types.js';
 import { C } from './c.js';
 import { single } from '../library/annotations.js';
 import typedHeap, { boxBits, hex, UNDEF_NUM, EL, ELS_TAG, INTS, GAPS, OLD } from './heap.js';
-import { emitNative, finding } from './natives.js';
+import { emitNative, finding, rejoin } from './natives.js';
 import intrinsics, { repOf } from './intrinsics.js';
 import library from '../library/index.js';
 import { takes } from '../analyze/effects.js';
@@ -2184,8 +2184,9 @@ export class Body {
       if (this.shaky?.has(i)) this.refresh(i);
       return;
     }
-    const o = this.receiver(i), args = this.args(i, 1);
     const { key } = i.x;
+    if (key === 'join' && this.folded.has(i.a[0])) return done(rejoin(this, i));
+    const o = this.receiver(i), args = this.args(i, 1);
     if (isBot(o.av)) return;
     const bytes = i.op === 'callm' && this.bytesOf(i);
     if (bytes) return this.bytesCall(i, o, bytes);

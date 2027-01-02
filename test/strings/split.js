@@ -67,6 +67,63 @@ for (const wide of [ '', 'λ' ]) for (let m = 1; m <= marks.length; m++) {
   if (text.split(sep).join(by) !== want) fail('joined with ' + by, text.split(sep).join(by), want);
 }
 
+// a sticky expression finds everywhere too
+const later = String(Date.now()).slice(99), list = 'a,b,,c' + later;
+same('sticky', list.split(/,/y), [ 'a', 'b', '', 'c' ]);
+same('sticky and global', list.split(/b|,/gy), [ 'a', '', '', '', 'c' ]);
+
+// put together again right away
+const joined = (parts, by) => {
+  let out = '';
+  for (let i = 0; i < parts.length; i++) out += (i ? by : '') + parts[i];
+  return out;
+};
+const mirrored = s => {
+  let out = '';
+  for (let i = s.length; i--;) out += s.charAt(i);
+  return out;
+};
+for (const x of texts) {
+  const s = x + later;
+  for (const by of [ '', '-', '$&', 'Ā', '\u2c2c,' ]) {
+    for (const sep of separators) if (s.split(sep).join(by) !== joined(splitSlowly(s, sep, Infinity), by)) fail('joined ' + JSON.stringify([ s, sep ]), s.split(sep).join(by), joined(splitSlowly(s, sep, Infinity), by));
+    const parts = [ s.split(/,/).join(by), s.split(/a*/).join(by), s.split(/[\s,]+|$/y).join(by), s.split(/(a)|,/).join(by) ];
+    same('joined after an expression', parts, [ joined(s.split(/,/), by), joined(s.split(/a*/), by), joined(s.split(/[\s,]+|$/y), by), joined(s.split(/(a)|,/).map(x => x ?? ''), by) ]);
+  }
+  same('joined with a comma', [ s.split(' ').join() ], [ joined(s.split(' '), ',') ]);
+  same('backwards', [ s.split('').reverse().join(''), s.split('').reverse().join('-'), s.split(',').reverse().join('') ], [ mirrored(s), joined(mirrored(s).split(''), '-'), joined(s.split(',').reverse(), '') ]);
+}
+let missing = 0, asked = 0;
+for (const s of [ list, undefined, null ]) {
+  try { s.split(',').join((asked++, '-')); } catch (e) { if (e instanceof TypeError) missing++; }
+  try { s.split('').reverse().join(''); } catch (e) { if (e instanceof TypeError) missing++; }
+}
+same('nothing to split', [ missing, asked ], [ 4, 1 ]);
+let longer = later;
+for (let i = 0; i < 20; i++) {
+  longer += i + ',';
+  same('while it grows', [ longer.split(',').join(';'), longer.split('').reverse().join('') ], [ joined(longer.split(','), ';'), mirrored(longer) ]);
+}
+const forwards = n => {
+  let s = later, out = '';
+  for (let i = 0; i < n; i++) {
+    const parts = s.split(',');
+    s += i + ',';
+    out += parts.join(';') + '|';
+  }
+  return out;
+};
+const backwards = n => {
+  let s = later, out = '';
+  for (let i = 0; i < n; i++) {
+    const turned = s.split('').reverse();
+    s += i;
+    out += turned.join('') + '|';
+  }
+  return out;
+};
+same('before it grew', [ forwards(5), backwards(5) ], [ '|0;|0;1;|0;1;2;|0;1;2;3;|', '|0|10|210|3210|' ]);
+
 // narrow text in a wide string
 const narrowed = 'λabc,def'.slice(1), wideComma = 'λ,'.slice(1);
 same('narrowed text', narrowed.split(','), [ 'abc', 'def' ]);
