@@ -12,7 +12,7 @@ export default () => [ false, true ].map(strict => {
 ${dynamic ? `        if (Porffor.IR.loadU16(_obj, 6) == 0) __Porffor_object_learnEntry(_obj, key, slot - 1);
 ` : ''}        return value;
       }
-    } else if (Porffor.fastAnd(${dynamic ? 'hash != 212292208, ' : ''}!__Porffor_object_mayHaveSetter(hash), (Porffor.IR.loadU8(_obj, 4) & 0b0001) == 0)) {
+    } else if (Porffor.fastAnd(${dynamic ? 'hash != 1852231000, ' : ''}!__Porffor_object_mayHaveSetter(hash), (Porffor.IR.loadU8(_obj, 4) & 0b0001) == 0)) {
       slot = __Porffor_object_add(_obj, key, hash, 0b1110);
       __Porffor_object_slotWrite(_obj, slot, value);
       return value;
@@ -22,7 +22,7 @@ ${dynamic ? `        if (Porffor.IR.loadU16(_obj, 6) == 0) __Porffor_object_lear
   if (slot == 0) {
     // builtin-typed values inherit setters and getter-only accessors from their hidden prototype
     let proto: any = trueType == Porffor.TYPES.object ? null : __Porffor_object_getPrototypeWithHidden(obj, trueType);
-${dynamic ? `    if (hash == 212292208) if (Porffor.strcmp(key, '__proto__')) if ((trueType == Porffor.TYPES.object ? __Porffor_object_getPrototype(obj) : proto) !== null) {
+${dynamic ? `    if (hash == 1852231000) if (Porffor.strcmp(key, '__proto__')) if ((trueType == Porffor.TYPES.object ? __Porffor_object_getPrototype(obj) : proto) !== null) {
       if (Porffor.object.isObjectOrNull(value)) __Object_setPrototypeOf(_obj, value);
       return value;
     }
@@ -116,7 +116,7 @@ export const ${name} = (_obj: any, key: any, value: any): any => {
     if (Porffor.fastAnd(at == 0, __Porffor_object_keySeen())) {
       if (__Porffor_object_appendKnown(_obj, key, value)) return value;
       const hash: i32 = __Porffor_object_hash(key);
-      if (hash != 212292208) { // __proto__
+      if (hash != 1852231000) { // __proto__
         const shape: i32 = Porffor.IR.loadU16(_obj, 6);
         const size: i32 = Porffor.IR.loadU16(_obj, 0);
         const out: any = ${name}_withHash(_obj, key, value, hash);

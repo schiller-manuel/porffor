@@ -1,8 +1,9 @@
 // values nothing is known about: quick checks inline, the rest in library functions
-import { ANY, U, O, S, NUM, NZ, OBJECT, STRING, NUMBER, BOOLEAN, LENGTH, constOf, constAV } from '../analyze/value.js';
+import { ANY, U, O, S, NUM, NZ, OBJECT, STRING, NUMBER, BOOLEAN, LENGTH, constOf, constAV, isPlain } from '../analyze/value.js';
 import { takes } from '../analyze/realm.js';
 import { TYPES, TYPE_NAMES, TYPE_FLAGS } from '../types.js';
 import { C, piece, num32, undef, convert, callValue } from './c.js';
+import { CTYPE } from './layout.js';
 import { canMatch, textOf } from './regex.js';
 
 const TYPED_ARRAYS = [ 'uint8array', 'int8array', 'uint8clampedarray', 'uint16array', 'int16array', 'uint32array', 'int32array', 'bigint64array', 'biguint64array', 'float16array', 'float32array', 'float64array' ];
@@ -25,13 +26,21 @@ export const oneByte = s => { for (let i = 0; i < s.length; i++) if (s.charCodeA
 // null for ones the runtime looks for in another way
 export const hashOf = key => {
   if (!key || key === '__proto__' || key === 'Infinity' || key === 'NaN' || !oneByte(key)) return null;
-  const rotl = (n, k) => n << k | n >>> 32 - k, word = i => key.charCodeAt(i) | key.charCodeAt(i + 1) << 8 | key.charCodeAt(i + 2) << 16 | key.charCodeAt(i + 3) << 24;
-  let h = 374761393, i = 0;
-  for (; i + 4 <= key.length; i += 4) h = Math.imul(rotl(h + Math.imul(word(i), 3266489917), 17), 668265263);
-  if (i < key.length) h = Math.imul(rotl(h + Math.imul(word(i), 3266489917), 17), 668265263);
-  h = Math.imul(h ^ h >>> 15, 2246822519);
-  h = Math.imul(h ^ h >>> 13, 3266489917);
-  return h ^ h >>> 16;
+  if (/^(0|[1-9]\d{0,9})$/.test(key) && +key < 2147483647) return +key | 0x80000000;
+  const n = key.length, bytes = new DataView(new ArrayBuffer(n + 12)), M = 0xffffffffffffffffn, K = 0x1E3779B185EBCA87n;
+  const at = i => bytes.getBigUint64(i, true);
+  bytes.setUint32(0, n, true);
+  for (let i = 0; i < n; i++) bytes.setUint8(i + 4, key.charCodeAt(i));
+  let h = BigInt(n);
+  if (n > 12) {
+    for (let i = 4; i < n - 4; i += 8) { h = (h ^ at(i)) * K & M; h ^= h >> 32n; }
+    h ^= at(n - 4);
+  } else {
+    const shift = n < 4 ? 32n - h * 8n : 0n, end = at(n < 4 ? 0 : n - 4) << shift & M;
+    h = at(0) << shift & M ^ (end << 28n & M | end >> 36n);
+  }
+  h = h * K & M;
+  return Number((h ^ h >> 32n) * K >> 32n & 0x7fffffffn);
 };
 
 const print = text => `printf("%.*s", ${text.length}, "${[ ...text ].map(c => '\\' + c.charCodeAt(0).toString(8).padStart(3, '0')).join('')}");`;
@@ -148,6 +157,12 @@ export default (Body, Emitter, typeOfAV) => {
     const code = this.em.conv(v, 'box');
     return v.effect || /\x01[FSQ]/.test(code) ? this.temp('u64', code) : code;
   };
+  // the runtime's functions for keys like this, and the key as they take it
+  B.anyKey = function (k) {
+    if (!isNumber(k)) return [ 'key', this.boxed(k) ];
+    const rep = k.rep === 'i32' || k.rep === 'i64' ? k.rep : 'f64', code = this.em.conv(k, rep);
+    return [ rep === 'f64' ? 'num' : 'int', k.effect ? this.temp(CTYPE[rep], code) : code ];
+  };
   B.getAny = function (o, k, av = ANY) {
     k = named(k);
     const t = typeOf(o);
@@ -157,10 +172,11 @@ export default (Body, Emitter, typeOfAV) => {
         if (own) this.asked('Symbol_' + own, o, t);
         return this.getNamed(o, k, null, av);
       }
-      if (this.em.main || isNumber(k)) return this.lib('__Porffor_get_at', [ o, k ], av);
+      if (this.em.main) return this.lib('__Porffor_get_at', [ o, k ], av);
       for (const x of k.av.s ?? []) this.asked(x, o, t);
       this.link.include('__Porffor_get_at');
-      return this.result(piece(C.jsval, `porf_key_get(${this.boxed(o)}, ${this.boxed(k)})`), av);
+      const from = this.boxed(o), [ kind, key ] = this.anyKey(k);
+      return this.result(piece(C.jsval, `porf_${kind}_get(${from}, ${key})`), av);
     }
     if (k === 'length') return this.lengthAny(o, t, av);
     if (k === 'size' && (t === TYPES.map || t === TYPES.set)) {
@@ -245,11 +261,12 @@ export default (Body, Emitter, typeOfAV) => {
       if (this.em.main && !(k.av.f & (NUM | O))) return void this.lib(strict ? '__Porffor_object_setStrict' : '__Porffor_object_set', [ o, k, v ]);
       const put = (o, k, v) => {
         const name = strict ? '__Porffor_set_atStrict' : '__Porffor_set_at';
-        if (this.em.main || isNumber(k)) return void this.lib(name, [ o, k, v ]);
+        if (this.em.main) return void this.lib(name, [ o, k, v ]);
         this.link.include(name);
-        this.line(`porf_key_set${strict ? '_strict' : ''}(${this.boxed(o)}, ${this.boxed(k)}, ${convert(C.jsval, this.arg(v))});`);
+        const to = this.boxed(o), [ kind, key ] = this.anyKey(k);
+        this.line(`porf_${kind}_set${strict ? '_strict' : ''}(${to}, ${key}, ${convert(C.jsval, this.arg(v))});`);
       };
-      if (k.av.f & (NUM | O) && this.f.loops && (t == null || t === TYPES.array)) {
+      if (k.av.f & (NUM | O) && this.f.loops && (t == null || t === TYPES.array) && !isPlain(o.av)) {
         if (!this.em.main) o = o.rep === 'jv' ? this.hold(o) : { ...o, rep: 'box', code: this.temp('u64', this.em.conv(o, 'box')) };
         const r = this.hold(o), x = this.hold(v), number = x => (x.rep === 'f64' || x.rep === 'i32' || x.rep === 'i64') && !(x.av.f & ~(NUM | NZ)) && !x.av.o.length;
         const n = number(k) ? null : this.temp('u64', this.em.conv(k, 'box')), at = this.temp('u32', n ? `ISNUM(${n}) ? d2at(UD(${n})) : 4294967295u` : this.elemIndex(k));
@@ -283,7 +300,7 @@ export default (Body, Emitter, typeOfAV) => {
     if (header) this.line('}');
   };
   B.deleteAny = function (o, k) {
-    const key = typeof k === 'string' ? this.em.constV(k) : this.lib('__ecma262_ToPropertyKey', [ k ]);
+    const key = typeof k === 'string' ? this.em.constV(k) : isNumber(k) ? k : this.lib('__ecma262_ToPropertyKey', [ k ]);
     return this.lib(this.f.strict ? '__Porffor_object_deleteStrict' : '__Porffor_object_delete', [ o, key ], BOOLEAN);
   };
 
