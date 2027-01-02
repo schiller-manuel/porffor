@@ -285,10 +285,10 @@ export default (fn, body, rootScope) => {
       start(yes); write(t, type === TYPES.function ? x : cast(emit('intrinsic', [ x, constant(0) ], { path: 'IR.loadJv' }), fn.thisType)); jump(end);
       start(no);
     }
-    if (type === TYPES.number || type === TYPES.boolean) {
+    if (type === TYPES.number || type === TYPES.boolean || type === TYPES.function) {
       const mine = block(), not = block();
       branch(emit('intrinsic', [ x ], { path: 'isPrototype', name: TYPE_NAMES[type] }), mine, not);
-      start(mine); write(t, constant(type === TYPES.number ? 0 : false)); jump(end);
+      start(mine); write(t, type === TYPES.function ? x : constant(type === TYPES.number ? 0 : false)); jump(end);
       start(not);
     }
     fail('TypeError', `${bad}a ${TYPE_NAMES[type].replace('__Porffor_', '')}`);

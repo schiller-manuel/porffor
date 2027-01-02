@@ -394,6 +394,8 @@ export const listable = x => known(x) ? LISTED.has(x.kind) : x.kind === 'native'
 export const WRAPPED = S | NUM | NZ | BOOL | BIG | SYM;
 // what an expression of inline C gives, text after the variable
 const IN_C = [ [ /^porf_(node_(str|cstr|utf16le)|bstr_of|num_to_(str|radix|fixed|exponential|precision))\(/, STRING ], [ /^porf_ada_take\(/, join(STRING, UNDEF) ], [ /^JV_UNDEFINED$/, UNDEF ] ];
+// what these have besides fields is only known of themselves, not where they are a prototype
+const elemented = (x, key) => !x.realm && (x.kind === 'array' || x.type in V.ELEMENTS || x.kind === 'func' && (key === 'name' || key === 'length'));
 const madeInC = text => {
   const parts = [ '' ];
   let depth = 0;
@@ -467,6 +469,7 @@ export class Analysis {
     this.mergeAt = 0;
     this.empties = new Set(); // calls that give a new object without fields
     this.above = []; // indexes in what arrays inherit from
+    this.beneath = []; // names of numbers in what primitives inherit from
     this.exposing = false;
 
     // names of properties unknown code can see, and the calls of unknown methods by name
@@ -668,6 +671,13 @@ export class Analysis {
     for (const f of this.above) { const v = this.read(f); r = join(r, f.accessor ? ANY : v); }
     return r;
   }
+  // what primitives give for numbers that aren't theirs
+  besides() {
+    for (const f of this.beneath) this.escape(this.read(f));
+    this.asking(this.clsOf(this.realm.ObjectPrototype));
+    return this.inheritNumbers() ? ANY : UNDEF;
+  }
+  inheritNumbers() { return this.beneath.length > 0 || !!this.clsOf(this.realm.ObjectPrototype).anyName; }
   nth(x, k) {
     const n = constOf(k)?.v;
     if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) return null;
@@ -1067,6 +1077,7 @@ export class Analysis {
     if (c.kind === 'func' && key === 'prototype' && !c.single && c.fn.prototyped) {
       this.there(f);
       f.e = false;
+      f.ro = !!c.fn.cls;
       f.av = objOf(this.protoOf(c));
     }
     if (f.exists && (key === this.TO_PRIMITIVE || key === this.HAS_INSTANCE || key === this.TAG || key === this.ITERATOR)) for (const r of this.implicit.readers) this.push(r);
@@ -1096,8 +1107,12 @@ export class Analysis {
     c.fieldsOf = c.insts.length;
     for (const o of c.insts) for (const k of o.props.keys()) this.field(c, k);
   }
-  // what is not in an array is looked for in these
+  // what is not in an array or a primitive is looked for in these
   indexed(f) {
+    if (f.cls.realm && isNumber(f.name) && !this.beneath.includes(f) && (f.cls.single === this.realm.ObjectPrototype || this.primitiveProto(-1).includes(f.cls))) {
+      this.beneath.push(f);
+      for (const x of new Set(this.clones.values())) for (const i of x.ssa.instrs) if (i.op === 'getelem') this.push(this.node(x, i));
+    }
     if (!f.cls.realm || !isNumber(f.name) || f.cls.single !== this.realm.ArrayPrototype && f.cls.single !== this.realm.ObjectPrototype || this.above.includes(f)) return;
     this.above.push(f);
     for (const x of new Set(this.clones.values())) for (const i of x.ssa.instrs) if (i.op === 'getelem' || i.op === 'callm' || i.op === 'call') this.push(this.node(x, i));
@@ -2785,6 +2800,7 @@ export class Analysis {
       if (STATICS.has(key) && !this.isMethod(o)) { this.unknown(); return ANY; }
     }
     if (key === 'size' && p === o && !p.moved && p.kind === 'host' && (p.type === 'Map' || p.type === 'Set')) return LENGTH;
+    if (p !== o && elemented(p, key)) this.loosen(p);
     const f = this.field(p, key);
     let r = this.read(f);
     if (p === o && this.inExtra(p, key)) {
@@ -2841,6 +2857,12 @@ export class Analysis {
           }
       }
     } else r = p.realm && (p.loose || p.anyName) ? r : this.wild(p, key) ? this.read(p.extra) : BOT;
+    // what it has besides its fields
+    if (p !== o && !p.realm && (p.kind === 'array' ? /^(0|[1-9]\d*)$/.test(key) : p.kind === 'func' && (key === 'name' || key === 'length'))) {
+      this.expose(o);
+      this.expose(p);
+      r = join(r, p.kind === 'array' ? this.read(p.elem) : this.lookup(p, key, c, i, recv));
+    }
     if (p.anyAccess && this.wild(p, key)) { const g = this.read(p.anyAccess.getter); if (!isBot(g)) r = join(r, this.callBack(g, receiver(recv), [])); }
     if (f.exists && !f.absent) return r;
     const list = this.protosOf(p);
@@ -3214,10 +3236,10 @@ export class Analysis {
     }
     if (o.f & S) {
       r = join(r, numeric || k.f & S || other ? V.CHARACTER : BOT);
-      if (!(o.s && !(k.f & ~(I | NZ)) && !k.o.length && k.lo >= 0 && o.s.every(s => k.hi < s.length))) r = join(r, UNDEF);
+      if (!(o.s && !(k.f & ~(I | NZ)) && !k.o.length && k.lo >= 0 && o.s.every(s => k.hi < s.length))) r = join(r, this.besides());
       if (named & ~U) r = join(r, LENGTH);
     }
-    if (o.f & (NUM | BOOL | BIG | SYM)) r = join(r, UNDEF);
+    if (o.f & (NUM | BOOL | BIG | SYM)) r = join(r, this.besides());
     if (named & ~U) for (const p of this.primitiveProto(o.f)) r = join(r, this.anyProp(p, k));
     for (const x of o.o) {
       if (x.kind === 'array') {
@@ -3318,6 +3340,7 @@ export class Analysis {
     if (!(k.f & NUM) || constOf(V.withFlags(k, NUM | NZ, [])) || x.protoSlot) return null;
     const out = new Set();
     for (const p of this.chain(x)) {
+      if (p !== x && elemented(p)) { this.loosen(p); this.expose(x); return null; }
       if (p.instsSeen !== p.insts.length) {
         p.instsSeen = p.insts.length;
         p.instNames = [];
@@ -3344,7 +3367,7 @@ export class Analysis {
   named(x) { return isTyped(x) && (x.kind === 'array' || !x.protoSlot && (x.kind === 'object' && x.ctor === true || x.kind === 'func')); }
   // by any name, reading only
   readable(x) { return this.named(x) || isTyped(x) && x.kind === 'object' && !x.protoSlot; }
-  wild(x, key) { return x.extra !== null && x.kind !== 'array' && !(x.kind === 'func' && key === 'prototype') && V.canBe(x.facts, key) && (x.anySymbol || !isSymbolName(key)); }
+  wild(x, key) { return x.extra !== null && x.kind !== 'array' && !(key === 'prototype' && V.hasPrototype(x)) && V.canBe(x.facts, key) && (x.anySymbol || !isSymbolName(key)); }
   anyAccessor(x, k, get, set) {
     this.expose(x);
     if (!x.anyAccess) {

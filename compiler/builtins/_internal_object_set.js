@@ -30,27 +30,26 @@ ${dynamic ? `    if (hash == 1852231000) if (Porffor.strcmp(key, '__proto__')) i
     if (!__Porffor_object_mayHaveSetter(hash)) proto = null;
       else if (trueType == Porffor.TYPES.object) proto = __Porffor_object_getPrototypeWithHidden(obj, trueType);
     if (proto != null) {
-      if (Porffor.comptime.flag\`hasFunc.Proxy\`) {
-        if (Porffor.type(proto) == Porffor.TYPES.proxy) {
-          ${proxySet('key', 'proto')}
-          return value;
-        }
-      }
-      if (Porffor.type(proto) != Porffor.TYPES.object) proto = __Porffor_object_underlying(proto);
-      let lastProto: any = proto;
+      let lastProto: i32 = 0;
       while (true) {
-        if ((slot = __Porffor_object_find(proto, key, hash)) != 0) break;
-
-        proto = __Porffor_object_getPrototypeWithHidden(proto, Porffor.type(proto));
+        const t: i32 = Porffor.type(proto);
         if (Porffor.comptime.flag\`hasFunc.Proxy\`) {
-          if (Porffor.type(proto) == Porffor.TYPES.proxy) {
+          if (t == Porffor.TYPES.proxy) {
             ${proxySet('key', 'proto')}
             return value;
           }
         }
-        if (Porffor.type(proto) != Porffor.TYPES.object) proto = __Porffor_object_underlying(proto);
-        if (Porffor.fastOr(proto == null, Porffor.IR.ptr(proto) == Porffor.IR.ptr(lastProto))) break;
-        lastProto = proto;
+        if (t != Porffor.TYPES.object) {
+          if (__Porffor_object_hasElements(t) != 0) {
+            if (!__Porffor_object_setWithReceiver(proto, key, value, _obj)) ${fail('Cannot assign to read only property')}
+            return value;
+          }
+          proto = __Porffor_object_underlying(proto);
+        }
+        if (Porffor.fastOr(proto == null, Porffor.IR.ptr(proto) == lastProto)) break;
+        if ((slot = __Porffor_object_find(proto, key, hash)) != 0) break;
+        lastProto = Porffor.IR.ptr(proto);
+        proto = __Porffor_object_getPrototypeWithHidden(proto, t);
       }
 
       if (slot != 0) {

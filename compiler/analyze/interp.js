@@ -111,6 +111,8 @@ const moves = (x, loop, leaves, labels) => {
 export const FLAGS = { __proto__: null, global: 'g', ignoreCase: 'i', multiline: 'm', sticky: 'y', unicode: 'u', dotAll: 's', hasIndices: 'd', unicodeSets: 'v' };
 const MISSING = { missing: true }; // leaves an optional chain
 export const ofBytes = k => typeof k === 'number' || String(Number(k)) === k || /^(length|byteLength|byteOffset|buffer)$/.test(k);
+// what an object has besides its props
+const besides = (o, key) => o.kind === 'array' ? key === 'length' || /^\d/.test(key) : o.kind === 'function' ? key === 'length' || key === 'name' : o.list && ofBytes(key);
 export const keyOf = p => p.key.type === 'Identifier' ? p.key.name : p.key.type === 'PrivateIdentifier' ? p._priv.key : String(p.key.value);
 
 export class Interp {
@@ -186,7 +188,8 @@ export class Interp {
   // the language has it there, what it is isn't known here
   hides(o, key) { return !!o.unknown?.has(key) || o.id < this.language && isSymbolName(key) && (!o.ownSymbols || o.ownSymbols.has(key)); }
   findProp(o, key, setting = false) {
-    while (o) {
+    for (const first = o; o;) {
+      if (o !== first && besides(o, key)) stop('further up: ' + key);
       if (this.watched && o === this.realm.global && this.watched.has(key)) throw SHARED;
       if (this.later?.readsProp(o, key)) stop('changed later: ' + key);
       const p = o.props.get(key);
@@ -234,7 +237,7 @@ export class Interp {
       if (typeof o === 'string') {
         if (key === 'length') return o.length;
         const i = typeof key === 'number' ? key : /^(0|[1-9]\d*)$/.test(key) ? +key : -1;
-        if (i >= 0 && Number.isInteger(i)) return i < o.length ? o[i] : undefined;
+        if (i >= 0 && i < o.length && Number.isInteger(i)) return o[i];
       }
       holder = this.protoOfPrimitive(o);
     } else if (o.kind === 'array') {

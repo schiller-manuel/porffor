@@ -114,15 +114,17 @@ export const __Porffor_function_boundNames = (f: any, underlying: any): void => 
   let name: any = '';
   let taken: i32 = 0;
   let from: any = f;
-  while (true) {
+  while (Porffor.type(from) == Porffor.TYPES.function) {
     const target: any = __Porffor_function_targetOf(from);
     if (target === undefined) break;
     name += 'bound ';
     taken += Porffor.IR.loadI32(Porffor.IR.loadI32(from, 4), 4) - 2;
     from = target;
   }
-  __Porffor_object_fastAdd(underlying, 'length', Math.max(__Porffor_funcLut_length(from) - taken, 0), 0b0010);
-  __Porffor_object_fastAdd(underlying, 'name', name + __Porffor_funcLut_name(from), 0b0010);
+  // bind itself looks those of a proxy or Function.prototype up
+  const own: boolean = Porffor.type(from) == Porffor.TYPES.function;
+  __Porffor_object_fastAdd(underlying, 'length', own ? Math.max(__Porffor_funcLut_length(from) - taken, 0) : 0, 0b0010);
+  __Porffor_object_fastAdd(underlying, 'name', own ? name + __Porffor_funcLut_name(from) : name, 0b0010);
 };
 
 // those the compiler wrote out are constructed with null to learn whether obj is an instance of what they were bound from

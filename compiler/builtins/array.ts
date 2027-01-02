@@ -47,7 +47,8 @@ export const __Array_isArray = (x: unknown): boolean => {
     }
   }
 
-  return Porffor.type(x) == Porffor.TYPES.array;
+  if (Porffor.type(x) == Porffor.TYPES.array) return true;
+  return Porffor.isPrototype(x, 'Array');
 };
 
 // 23.1.2.5 get Array [ @@species ]
@@ -614,24 +615,20 @@ export const __Porffor_array_createDataProperty = (A: any, k: number, V: any): v
     const P: any = ecma262.ToPropertyKey(k);
     const entryPtr: i32 = __Porffor_object_lookup(u, P, __Porffor_object_hash(P));
     if (entryPtr == 0) {
-      if (__Porffor_array_has(A as any[], k)) {
-        (A as any[])[k] = V;
-        return;
-      }
-
-      if (Porffor.object.isInextensible(u)) throw new TypeError('Cannot add property to inextensible array');
+      const had: boolean = __Porffor_array_has(A as any[], k);
+      if (had ? __Porffor_array_fixed(A as any[]) != 0 : Porffor.object.isInextensible(u)) __Porffor_object_refuseKey(P, had);
       (A as any[])[k] = V;
       return;
     }
 
-    if ((Porffor.IR.loadU8(entryPtr, 16) & 0b0010) == 0) throw new TypeError('Cannot redefine property');
+    if ((Porffor.IR.loadU8(entryPtr, 16) & 0b0010) == 0) __Porffor_object_refuseKey(P, true);
     __Porffor_object_delete(u, P);
     (A as any[])[k] = V;
     return;
   }
 
   if (__Porffor_array_isTyped(A)) {
-    if (k >= A.length) throw new TypeError('Cannot define property outside of typed array');
+    if (k >= A.length) __Porffor_object_refuseKey(ecma262.ToPropertyKey(k), true);
     A[k] = V;
     return;
   }
@@ -733,9 +730,11 @@ export const __Array_prototype_push = function (this: any, ...items: any[]): i64
   if (Porffor.type(this) == Porffor.TYPES.array) {
     const arr: any[] = this;
     const arrLen: i32 = arr.length;
-    const u: any = __Porffor_object_underlyingIfAny(arr);
-    if (Porffor.fastAnd(arrLen >= 0, arrLen + itemsLen <= 2147483647, __Porffor_object_indexKeysUsed() == 0, Porffor.fastOr(u == null, !Porffor.object.isInextensible(u)))) {
-      if (u != null) __Porffor_array_setLengthOf(arr, arrLen); // throws for non-writable length
+    let fixed: i32 = 0;
+    const at: i32 = Porffor.IR.ptr(arr);
+    Porffor.c`${fixed} = porf_arr_fixed((u32)${at});`;
+    if (Porffor.fastAnd(arrLen >= 0, arrLen + itemsLen <= 2147483647, __Porffor_object_indexKeysUsed() == 0, fixed == 0)) {
+      if (__Porffor_object_underlyingIfAny(arr) != null) __Porffor_array_setLengthOf(arr, arrLen); // throws for non-writable length
 
       for (let i: i32 = 0; i < itemsLen; i++) {
         arr[arrLen + i] = items[i];

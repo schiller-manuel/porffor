@@ -373,7 +373,7 @@ export class Later {
         this.after.push(() => this.gone(c, node.arguments, env));
         if (c.type === 'MemberExpression' && !c.computed) {
           if (REDEFINES.has(c.property.name)) {
-            const [ o, k ] = node.arguments;
+            const [ o, k ] = c.property.name[0] === '_' ? [ c.object, ...node.arguments ] : node.arguments;
             const base = o?.type === 'MemberExpression' && !o.computed && o.property.name === 'prototype' ? o.object : o, to = o && this.own(o, env);
             if (base?.type === 'Identifier' && !base._b || to instanceof HObj && to.id < this.it.language) {
               const key = k?.type === 'Literal' ? String(k.value) : '*';

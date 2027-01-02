@@ -1,7 +1,7 @@
 // what builtins done by the runtime give and do with general objects, others can do anything
 import { hasNames } from '../emit/regex.js';
 import { NUMBERS, Slot, known, listable } from './index.js';
-import { above, elementsOf, written, GENERAL } from './natives.js';
+import { above, callable, elementsOf, written, GENERAL } from './natives.js';
 import { ERRORS } from '../library/names.js';
 import { ANOTHER, CALLING, MUTATING } from '../library/names.js';
 import { takes } from '../library/index.js';
@@ -384,13 +384,22 @@ export const OTHERS = {
     if (to.f) return null;
     // setters run
     const sets = x => { a.asking(x); for (let p = x; p && !p.realm; p = p.proto) if (p.accessors || p.protoSlot) return true; return false; };
-    const own = withFlags(to, 0, to.o.filter(x => x.realm || sets(x) || x.kind === 'func')), rest = withFlags(to, 0, to.o.filter(x => !own.o.includes(x)));
+    const own = withFlags(to, 0, to.o.filter(x => x.realm || sets(x) || x.kind !== 'object' && known(x))), rest = withFlags(to, 0, to.o.filter(x => !own.o.includes(x)));
     for (const x of own.o) if (!x.realm) a.expose(x);
     for (const from of args.slice(1)) {
       if (own.o.length) {
         if (from.f & O || !from.o.every(listable)) return null;
         let some = false;
-        const put = (k, v, any) => { if (k !== null) a.setProp(c, i, own, k, v); else if (own.o.every(x => known(x) && x.kind !== 'func')) for (const x of own.o) a.setAny(x, v, any); else some = true; };
+        const put = (k, v, any = constAV(k)) => {
+          if (k !== null && !(/^\d/.test(k) && own.o.some(x => x.kind === 'array'))) { a.setProp(c, i, own, k, v); return; }
+          // under a name only known at runtime a function can take the place of a method of lists
+          if (own.o.some(x => !known(x) || x.kind === 'func' || x.kind === 'array' && k === null && (v.f & O || v.o.some(callable)))) { some = true; return; }
+          for (const x of own.o) {
+            if (k !== null) a.stretch(x, constAV(Number(k)));
+            a.setAny(x, v, any);
+            if (x.kind === 'array') x.stored = true;
+          }
+        };
         if (from.f & S) put(null, STRING, V.textOf(V.DIGITS));
         for (const y of from.o) a.listed(y, put);
         if (some) return null;

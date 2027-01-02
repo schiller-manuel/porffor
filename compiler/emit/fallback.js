@@ -1,6 +1,6 @@
 // operations the analysis knows too little about, as syntax over values that exist
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
-import { LENGTH, AV, ARGS, U, S, I, NZ, O, BIG, SYM, BOOL, NUM, NIL, ANY, OBJECT, STRING, NUMBER, BOOLEAN, PRIMITIVE, join, constAV, constOf, isBot, isTyped, isPlain, isPrivate, isSymbolName, symbolOf, symbolName, withFlags, objOf, isStatic, buffers, TDZ, canBe } from '../analyze/value.js';
+import { LENGTH, AV, ARGS, U, S, I, NZ, O, BIG, SYM, BOOL, NUM, NIL, ANY, OBJECT, STRING, NUMBER, BOOLEAN, PRIMITIVE, join, constAV, constOf, isBot, isTyped, hasPrototype, isPlain, isPrivate, isSymbolName, symbolOf, symbolName, withFlags, objOf, isStatic, buffers, TDZ, canBe } from '../analyze/value.js';
 import { valueRep, SIZE, CTYPE } from './layout.js';
 import { TYPES } from '../types.js';
 import { C, piece, num32 } from './c.js';
@@ -421,7 +421,10 @@ export default (Body, Emitter) => {
     const p = of && isStatic(of) ? this.constSource(of).v : this.gen(member(this.operand(f), 'prototype'));
     if (site) return this.builtin('__Porffor_object_newFrom', [ p, room, site ], OBJECT).code;
     const o = this.builtin('__Porffor_object_new', [ room ], OBJECT);
-    this.builtinVoid('__Porffor_object_setPrototype', [ o, p ]);
+    const proto = any(this.temp('u64', this.em.conv(p, 'box')), p.av);
+    this.line(`if (ISOBJECT(${proto.code})) {`);
+    this.builtinVoid('__Porffor_object_setPrototype', [ o, proto ]);
+    this.line('}');
     return o.code;
   };
   B.genericPrimitive = function (i, v, hint, done) {
@@ -917,8 +920,9 @@ export default (Body, Emitter) => {
       }
     });
   };
-  E.typedSet = function () {
-    return this.helper('#typed_set', [ ...box2, { name: '#v', type: C.u64 } ], C.none, b => {
+  E.typedSet = function (strict) {
+    strict = strict && this.layout.types.some(c => c.more && c.kind === 'func');
+    return this.helper(strict ? '#typed_set_strict' : '#typed_set', [ ...box2, { name: '#v', type: C.u64 } ], C.none, b => {
       const { layout } = this;
       key(b);
       b.line(`const u32 o = (u32)to; const u64 s = ISTAG(tk, ${TYPES.symbol}) ? tk : box_str(tk);`);
@@ -933,12 +937,15 @@ export default (Body, Emitter) => {
           b.line('return; }');
           b.line(`if (str_eq(s, ${this.str('length')})) { arr_setlen(o, ${KIND[layout.repOf(layout.group(c.elem))]}, box_num(tv)); return; }`);
         } else for (const f of c.fields.values()) if (f.exists && f.stored) {
-          if (c.kind === 'func' && f.name === 'prototype') continue;
+          if (f.name === 'prototype' && hasPrototype(c)) continue;
           b.line(`if (str_eq(s, ${this.str(f.name)})) {`);
           b.store(f, 'o', layout.group(f).off, v(f.av));
           b.line('return; }');
         }
-        if (c.kind === 'func') b.line(`if (str_eq(s, ${this.str('prototype')})) ${b.throwText('TypeError', "Cannot assign to read only property 'prototype' of a function")}`);
+        if (c.kind === 'func') for (const name of [ 'name', 'length', 'prototype' ]) if (name === 'prototype' ? hasPrototype(c) : !c.fields.get(name)?.exists) {
+          // prototypes that could be replaced are taken not to be
+          b.line(`if (str_eq(s, ${this.str(name)})) ${strict || name === 'prototype' && !c.fn.cls ? b.throwText('TypeError', `Cannot assign to read only property '${name}' of a function`) : 'return;'}`);
+        }
         const g = layout.group(c.more);
         b.line(`if (M(G${g.id}, o, ${g.off}) == JV_UNDEFINED_BITS) {`);
         const made = b.gen({ type: 'ObjectExpression', properties: [] });
@@ -1318,7 +1325,7 @@ export default (Body, Emitter) => {
           : this.dispatch(o.av.o, o.code, c => { const yes = this.a.contains(c, key); return { text: String(yes), v: yes }; }, yes => done(this.em.constV(yes))),
           o => give({ type: 'BinaryExpression', operator: 'in', left: this.operand(v(0)), right: this.operand(o) }));
       }
-      case 'defprop': return this.define1(v(0), i.x, v(1));
+      case 'defprop': return this.define1(v(0), i.x, v(1), false, i.a[0].op === 'this');
       case 'defmethod': return this.defMethod(v(0), literal(i.x.key), v(1), i.x);
       case 'class': return this.makeClass(i);
       case 'protoof': return this.split(v(0), o => this.dispatch(o.av.o, o.code, c => this.source(c, 'prototype', o.code), r => done(r)), o => give(member(this.operand(o), 'prototype')));
@@ -1331,12 +1338,12 @@ export default (Body, Emitter) => {
     }
     throw new Error('emit ' + i.op);
   };
-  B.define1 = function (o, key, v, made = false) {
+  B.define1 = function (o, key, v, made = false, field = false) {
     this.split(o, o => this.dispatch(o.av.o, o.code, c => {
       const f = this.a.field(c, key);
       if (!f.stored || this.layout.isConst(this.a.lookup(c, key))) return { text: '', v: null };
       return { text: 'g' + this.layout.group(f).id, v: f };
-    }, f => { if (f) this.store(f, o.code, this.layout.group(f).off, v, made); }), o => this.builtinVoid(isPrivate(key) ? '__Porffor_private_define' : '__Porffor_object_expr_init', [ o, isSymbolName(key) ? this.em.constV(symbolOf(key)) : this.em.constV(key), v ]));
+    }, f => { if (f) this.store(f, o.code, this.layout.group(f).off, v, made); }), o => this.builtinVoid(isPrivate(key) ? '__Porffor_private_define' : field && /^\d/.test(key) ? '__Porffor_object_initElement' : '__Porffor_object_expr_init', [ o, isSymbolName(key) ? this.em.constV(symbolOf(key)) : this.em.constV(key), v ]));
   };
   B.defMethod = function (o, key, f, { kind, e }) {
     if (kind !== 'get' && kind !== 'set' && key.type === 'Literal' && o.av.o.some(isTyped)) return this.define1(o, key.value, f);

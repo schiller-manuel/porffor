@@ -106,8 +106,10 @@ for (const x of [ 'toString', 'toFixed', 'toPrecision', 'valueOf' ])
     if (typeof t !== 'number') throw new Stop('Number method');
     return t[x](...nums(it, a, 1));
   };
-natives['Boolean.prototype.toString'] = (it, t) => String(t);
-natives['Boolean.prototype.valueOf'] = (it, t) => t;
+for (const x of [ 'toString', 'valueOf' ]) natives['Boolean.prototype.' + x] = (it, t) => {
+  if (typeof t !== 'boolean') throw new Stop('Boolean method');
+  return t[x]();
+};
 
 natives['parseInt'] = (it, _, a) => parseInt(it.toStr(a[0]), undef(it, a[1]));
 natives['parseFloat'] = (it, _, a) => parseFloat(it.toStr(a[0]));
@@ -449,7 +451,7 @@ natives['Array'] = (it, _, a) => {
   }
   return it.array(a.slice(), it.site);
 };
-natives['Array.isArray'] = (it, _, a) => a[0] instanceof HObj && a[0].kind === 'array' && !a[0].isArguments;
+natives['Array.isArray'] = (it, _, a) => a[0] instanceof HObj && (a[0].kind === 'array' && !a[0].isArguments || a[0] === it.realm.ArrayPrototype);
 natives['Array.prototype.push'] = (it, t, a) => {
   arr(t);
   for (const x of a) it.set(t, t.elems.length, x);
@@ -610,6 +612,7 @@ export const createRealm = (knows = null, builtins = []) => {
 
   for (const name of [ 'Array', 'String', 'Number', 'Boolean', 'Date', 'RegExp', ...ERRORS ])
     r[name + 'Prototype'] = obj(name !== 'Error' && ERRORS.includes(name) ? r.ErrorPrototype : r.ObjectPrototype);
+  r.StringPrototype.props.set('length', fixed(0));
   const owners = { Math: obj(r.ObjectPrototype), console: obj(r.ObjectPrototype), performance: obj(r.ObjectPrototype), navigator: obj(r.ObjectPrototype) };
   owners.navigator.props.set('userAgent', { ...prop(`Porffor/${globalThis.version}`), ro: true, fixed: true });
   for (const x in owners) globals.set(x, owners[x]);
