@@ -200,7 +200,8 @@ export class Clone {
     this.nz = this.fast = this.sig = this.custom = this.generic = this.slowFunc = this.sums = this.restCls = this.appends = this.general = this.checks = this.given = this.adds = undefined;
     this.locals = this.lents = this.lent = this.filled = this.whole = undefined; // see emit/local.js
     this.narrowed = this.kinds = this.suffix = undefined; // see emit/narrow.js
-    this.open = this.awake = this.all = this.argcs = this.large = this.often = this.adopts = false;
+    this.open = this.awake = this.argcs = this.large = this.often = this.adopts = false;
+    this.all = null; // what is in its arguments object
     this.sloppy = !fn.strict && fn.usesThis && !fn.arrow; // see givenThis
     this.wraps = this.sloppy && fn.wholeThis;
   }
@@ -287,6 +288,11 @@ const poolsOf = (it, protos, made) => {
 // uses of a list of arguments that need no object: length, an index, what a call spreads, going over it, slice.call(arguments, n)
 const onlyRead = i => i.uses.every(u => u.op === 'getprop' ? u.x === 'length' : u.op === 'getelem' ? u.a[1] !== i : u.op === 'rt' ? u.x.name === 'getiter' || u.x.name === 'pushall' && u.a[0] !== i :
   u.a.every((x, n) => x !== i || n === (u.op !== 'callm' ? LISTS[u.op] : u.x.key === 'apply' ? 2 : u.x.key === 'call' && (u.a.length < 3 || u.a.length < 4 && u.a[2].op === 'const' && u.a[2].x >= 0 && Number.isInteger(u.a[2].x)) ? 1 : -1)));
+// whether a value is the arguments object of the function it's in
+export const isOwnList = i => {
+  while (i.op === 'refine' || i.op === 'tdz') [ i ] = i.a;
+  return i.op === 'arguments';
+};
 const SLICE = 'Array.prototype.slice';
 // whether a call of the builtin copies the arguments of the function it's in, and from which on
 export const slicesArgs = (name, thisv, args) => name === SLICE && thisv.f === ARGS ? args.length ? constOf(args[0]).v : 0 : null;
@@ -356,7 +362,13 @@ const PLAIN = { __proto__: null, host: /^length$/, array: /^(length|index|input|
 // primitives with an object for them
 const WRAPPERS = { __proto__: null, String: STRING, Number: V.NUMBER, Boolean: BOOLEAN };
 // what is own and enumerable of these is known
-export const LISTED = new Set([ 'object', 'func', 'array' ]);
+const LISTED = new Set([ 'object', 'func', 'array' ]);
+// bound functions can be given what has no meaning for functions
+const adorns = (x, key) => !!x.bound && !x.leaked && !isSymbolName(key) && !/^(\d.*|name|length|prototype|caller|arguments|__proto__)$/.test(key);
+// objects of the runtime have nothing of their own to list, given something they leak
+const nothingOwn = x => !!(x.held || x.gives || x.value || x.bound) && !x.insts.some(o => o.props.size);
+// whether listed says all it has
+export const listable = x => known(x) ? LISTED.has(x.kind) : x.kind === 'native' ? x.realm : x.kind === 'host' && !x.leaked && nothingOwn(x);
 export const WRAPPED = S | NUM | NZ | BOOL | BIG | SYM;
 // what an expression of inline C gives, text after the variable
 const IN_C = [ [ /^porf_(node_(str|cstr|utf16le)|bstr_of|num_to_(str|radix|fixed|exponential|precision))\(/, STRING ], [ /^porf_ada_take\(/, join(STRING, UNDEF) ], [ /^JV_UNDEFINED$/, UNDEF ] ];
@@ -394,6 +406,8 @@ export class Analysis {
     this.wilds = new Map(); // given to the language's own objects: ? under names only known at runtime, .name, .1 numbered ones, . all; f before it for its functions
     this.wildSeen = new Slot('realm[?] seen'); // what runtime modules can see of those
     this.wildOn = new Set(); // objects those can be on
+    this.adorned = new Set(); // functions of the language the program gave something
+    this.overNatives = new Set(); // instructions that count on these
     this.strays = new Slot('strays'); // whether unknown objects get other prototypes
     this.strewn = new Slot('?[?]'); // given to unknown objects under names only known at runtime
     this.strewnSymbols = new Slot('?[symbol]');
@@ -904,8 +918,10 @@ export class Analysis {
   // false when it can be more than that
   // give(name, value) for all of its own that is enumerable, null for names only known at runtime and what they can be
   listed(y, give) {
+    if (y.realm) return this.listedNative(y, give);
     this.expose(y);
     this.asking(y);
+    if (y.kind === 'host' && !y.bound) return;
     if (this.now) (y.enumerated ??= new Set()).add(this.now);
     this.ownFields(y);
     for (const f of [ ...y.fields.values() ]) if (f.exists && f.listed && !isPrivate(f.name)) give(f.name, f.accessor ? this.gives(f, y) : this.read(f));
@@ -913,11 +929,24 @@ export class Analysis {
     if (y.extra && !isBot(this.read(y.extra))) give(null, this.read(y.extra), this.lateNames(y));
     if (y.anyAccess) give(null, this.gives(y.anyAccess, y), this.lateNames(y));
   }
+  // functions of the language have what the program gave them
+  listedNative(y, give) {
+    if (y.some) {
+      if (this.now) this.overNatives.add(this.now);
+      for (const o of this.it.touched.keys()) if (o.native) this.adorned.add(this.clsOf(o));
+      if (isBot(this.wildAt(null, y))) { for (const x of this.adorned) this.listedNative(x, give); return; }
+    }
+    const list = y.some ? null : this.keysOf(y, [], true), shown = ([ k, p ]) => p.e && p.exists !== false && isSymbolName(k);
+    if (list && !y.insts.some(o => [ ...o.props ].some(shown)) && ![ ...y.fields ].some(shown)) for (const k of list) give(k, this.lookup(y, k));
+      else { this.unknown(); give(null, this.anything(), ANY); }
+  }
   // what it was given under names only known at runtime can be called
   lateNames(x) { return x.kind === 'array' ? V.textOf(V.NUMBERS & (x.anyText ? x.facts : V.ALL_FACTS)) : join(V.textOf(x.facts), x.anySymbol ? V.SYMBOL : BOT); }
   copyAll(to, from) {
-    if (to.f || !to.o.every(x => x.kind === 'object' && known(x)) || from.f & (S | O) && !(from.f & O) || !from.o.every(x => LISTED.has(x.kind) && known(x))) return false;
+    if (to.f || !to.o.every(x => x.kind === 'object' && known(x)) || !from.o.every(listable)) return false;
     for (const x of to.o) this.expose(x);
+    // each character of a text
+    if (from.f & S && !(from.f & O)) for (const x of to.o) this.setAny(x, STRING, V.textOf(V.DIGITS));
     if (from.f & O) { this.unknown(); for (const x of to.o) this.setAny(x, ANY, ANY); }
     for (const y of from.o) this.listed(y, (k, v, any) => { for (const x of to.o) if (k === null) this.setAny(x, v, any); else this.writeField(this.field(x, k), v); });
     return true;
@@ -963,7 +992,7 @@ export class Analysis {
     this.write(c.thisv, cls.fn.kind === 'constructor' ? OBJECT : ANY);
     this.write(c.newt, ANY);
     for (const s of c.args) this.write(s, ANY);
-    if (c.rest) this.write(c.rest, ANY);
+    for (const s of [ c.rest, c.all ]) if (s) this.write(s, ANY);
     this.looseSlot(c.ret, true);
     if (cls.fn.generator) this.escape(this.result(c));
     this.looseSlot(c.thrown, true);
@@ -1051,6 +1080,7 @@ export class Analysis {
     // what was written under names only known at runtime can be there already
     if (!f.exists && this.wild(f.cls, f.name)) { f.absent = true; this.write(f, this.read(f.cls.extra)); }
     f.exists = true;
+    if (f.cls.realm && f.cls.kind === 'native') { this.adorned.add(f.cls); for (const n of this.overNatives) this.push(n); }
     this.indexed(f);
     this.maybeGone(f);
     if (f.cls.realm ? this.now : f.cls.leaked && !implicit(f)) this.defines(f.name);
@@ -1480,10 +1510,7 @@ export class Analysis {
     const n = argc !== null && fn.rest !== null ? Math.max(+fn.rest, argc) : Math.max(fn.params.length, fn.node.params.length, argc);
     for (let i = 0; i < n; i++) { const s = new Slot('arg' + i); s.given = true; c.args.push(s); }
     if (fn.rest !== null && argc === null) c.rest = c.args[+fn.rest];
-    if (fn.usesArguments && fn.argsObject) {
-      c.all = true;
-      for (const s of c.args) this.looseSlot(s, true);
-    }
+    if (fn.usesArguments && fn.argsObject) c.all = new Slot('arguments');
     if (fn.generator && fn.async) { this.looseSlot(c.ret, true); this.looseSlot(c.thrown, true); }
     if (!generic || fn.generator || fn.async) this.awake(c);
     return c;
@@ -1849,7 +1876,12 @@ export class Analysis {
       case 'this': return this.read(c.thisv);
       case 'self': return this.read(c.self);
       case 'newtarget': return this.read(c.newt);
-      case 'arguments': return c.argc === null ? OBJECT : V.ARGUMENTS;
+      case 'arguments': {
+        if (c.argc !== null) return V.ARGUMENTS;
+        const cls = this.arrayAt(c.fn.node, 'arguments');
+        this.write(cls.elem, this.read(c.all));
+        return objOf(cls);
+      }
       case 'tdz': {
         const v = val(0);
         if (v.f & TDZ && i.x !== null) this.throws('ReferenceError');
@@ -1994,6 +2026,7 @@ export class Analysis {
           let by = val(1);
           if (i.x.key !== null) by = by.f & ~NIL ? ANY : by.o.reduce((r, o) => join(r, this.lookup(o, i.x.key)), BOT);
           r = by.f & O || !by.o.length ? v : by.o.reduce((r, o) => join(r, passing(this, o, i.x, told(o, i.x, v))), BOT);
+          for (const x of v.o) if (x.kind === 'object' && !x.leaked && !r.o.includes(x)) this.asking(x);
         } else r = V.refine(i.x, v, i.a.length > 1 ? val(1) : null);
         if (r.s?.length > 1 && !v.s) for (const x of r.s) this.built.add(x);
         return r;
@@ -2014,8 +2047,8 @@ export class Analysis {
         }
         {
           const o = this.recv(val(0), i, val(1)), from = this.sameKey(c, i);
-          // text that is appended to only grows in general arrays
-          if (val(2).f & S && addsTo(i)) for (const x of o.o) if (x.kind === 'array') this.expose(x);
+          // text that is appended to only grows in general arrays, arguments past the end don't change the length
+          if (val(2).f & S && addsTo(i) || isOwnList(i.a[0])) for (const x of o.o) if (x.kind === 'array') this.expose(x);
           if (from) this.copyNames(c, i, o, val(1), from); else this.setElem(c, i, o, val(1), val(2));
         }
         return;
@@ -2846,7 +2879,7 @@ export class Analysis {
     if (o.f & NIL) this.throws('TypeError');
     if (o.f & O) { this.escape(v); this.writeName(key, v); this.unknown(); if (key === 'length') this.long(v); if (key === '__proto__') this.write(this.strays, ANY); }
     if (o.f & (S | NUM | BOOL | BIG | SYM)) this.throws('TypeError');
-    for (const x of o.o) if (x.kind === 'host' && !x.realm) this.loosen(x);
+    for (const x of o.o) if (x.kind === 'host' && !x.realm && !adorns(x, key)) this.loosen(x);
     for (const x of o.o) {
       if (x.kind === 'array' && key === 'length' && (v.f & ~(NUM | NZ) || v.o.length)) this.loosen(x);
       if (x.kind === 'array' && key === 'length') {
@@ -3910,47 +3943,48 @@ export class Analysis {
       if (any && !isTyped(x)) continue;
       if (newt === UNDEF && x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) { this.throws('TypeError'); continue; }
       const t = this.cloneFor(x, thisv, argc, lits, false, args);
-      r = join(r, answers(x.fn, args, this.calledWith(t, thisv, args, newt, +(x.fn.rest ?? t.args.length))));
+      r = join(r, answers(x.fn, args, this.calledWith(t, thisv, args, newt)));
     }
     return r;
   }
-  // seen: how many arguments it has by name
-  calledWith(t, thisv, args, newt, seen) {
+  calledWith(t, thisv, args, newt) {
     const n = t.rest ? +t.fn.rest : t.args.length;
     this.write(t.thisv, this.givenThis(t, thisv));
     this.write(t.newt, newt);
     for (let k = 0; k < n; k++) this.write(t.args[k], args[k] ?? UNDEF);
     if (t.rest) for (let k = n; k < args.length; k++) this.write(t.rest, args[k]);
-    if (t.all && args.length > seen) { for (let k = seen; k < args.length; k++) this.escape(args[k]); this.sees(); }
+    if (t.all) for (const v of args) this.write(t.all, v);
     return this.result(t);
   }
   // whether a version was analyzed for these values
   takes(t, thisv, args) {
     const n = t.rest ? +t.fn.rest : t.args.length, has = (s, v) => s.loose || V.covers(s.av, v);
-    return has(t.thisv, this.givenThis(t, thisv)) && t.args.every((s, k) => k >= n || has(s, args[k] ?? UNDEF)) && (!t.rest || args.every((v, k) => k < n || has(t.rest, v)));
+    return has(t.thisv, this.givenThis(t, thisv)) && t.args.every((s, k) => k >= n || has(s, args[k] ?? UNDEF)) && (!t.rest || args.every((v, k) => k < n || has(t.rest, v))) && (!t.all || args.every(v => has(t.all, v)));
   }
   givenThis(t, v) {
     if (t.sloppy && v.f & NIL) v = join(V.without(v, NIL), this.avOf(this.realm.global));
     return t.wraps && v.f & WRAPPED ? join(V.without(v, WRAPPED), OBJECT) : v;
   }
-  callBack(f, thisv, args) {
+  // e: what any number of further arguments can be
+  callBack(f, thisv, args, e = BOT) {
     if (this.quiet) return ANY;
-    if (f.f & O || f.o.some(x => x.kind !== 'func' && x.kind !== 'native' && !(x.bound && !x.leaked))) { this.escape(f); return this.callUnknown([ thisv, ...args ]); }
+    const many = !isBot(e);
+    if (f.f & O || f.o.some(x => x.kind !== 'func' && !(x.kind === 'native' && !(many && !SPREADS.has(x.native))) && !(x.bound && !x.leaked))) { this.escape(f); return this.callUnknown([ thisv, ...args, e ]); }
     const own = f.o.filter(x => x.kind === 'func'), at = this.now;
     for (const x of own) this.expose(x);
     return f.o.reduce((r, x) => {
-      if (x.kind === 'native') return join(r, at ? generalCall(this, at.c, asCall(at.i), x.native, thisv, taken(x.native, args), false) : ANY);
-      return x.bound ? join(r, this.callBound(x, args)) : r;
-    }, this.callKnown(own, thisv, args));
+      if (x.kind === 'native') return (many ? [ args, [ ...args, e, e ] ] : [ args ]).reduce((r, l) => join(r, at ? generalCall(this, at.c, asCall(at.i), x.native, thisv, taken(x.native, l), false) : ANY), r);
+      return x.bound ? join(r, this.callBound(x, args, e)) : r;
+    }, many ? own.reduce((r, x) => join(r, this.callKnown([ x ], thisv, this.manyArgs(x.fn, args, e))), BOT) : this.callKnown(own, thisv, args));
   }
-  callBound(x, args) {
+  callBound(x, args, e = BOT) {
     this.asking(x);
-    if (x.bound.takes) { this.write(x.bound.takes, args[0] ?? UNDEF); if (x.bound.settles) this.settle(args[0] ?? UNDEF); return UNDEF; }
+    if (x.bound.takes) { const v = args[0] ?? join(e, UNDEF); this.write(x.bound.takes, v); if (x.bound.settles) this.settle(v); return UNDEF; }
     // when it can be bound to itself, there is no telling how many arguments that adds
     if (x.calling) this.loosen(x);
-    if (x.leaked) return this.callUnknown(args);
+    if (x.leaked) return this.callUnknown([ ...args, e ]);
     x.calling = true;
-    try { return this.callBack(this.read(x.bound.f), this.read(x.bound.self), [ ...x.bound.args.map(s => this.read(s)), ...args ]); } finally { x.calling = false; }
+    try { return this.callBack(this.read(x.bound.f), this.read(x.bound.self), [ ...x.bound.args.map(s => this.read(s)), ...args ], e); } finally { x.calling = false; }
   }
   methodOf(c, i, f, recv, args, key) {
     if (f.f & O) return this.callUnknown([ recv, f, ...args ]);
@@ -3969,7 +4003,7 @@ export class Analysis {
       if (newt === UNDEF && x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) { this.throws('TypeError'); continue; }
       const t = this.cloneFor(x, ANY, 0, null, true);
       this.awake(t);
-      r = join(r, this.calledWith(t, thisv, args, newt, 0));
+      r = join(r, this.calledWith(t, thisv, args, newt));
     }
     return r;
   }
@@ -4365,7 +4399,7 @@ export class Analysis {
     for (const x of [ ...f.o, ...list.o ]) if (known(x)) this.expose(x);
     return this.callMany(c, i, f, thisv, this.many(this.elementsOf(c, list)), true);
   }
-  callMany(c, i, f, thisv, { args, lead, of }, any = this.callsAny(f)) {
+  callMany(c, i, f, thisv, { e, args, lead, of }, any = this.callsAny(f)) {
     let r = BOT;
     const n = this.node(c.general ?? c, i), tells = v => { for (const x of v.o) this.asking(x); return v.o.some(isTyped) || !(v.f & O) && (v.f & ~NIL) !== 0; };
     // a version of its own would know no more than the general one
@@ -4379,7 +4413,8 @@ export class Analysis {
         r = join(r, (any || n.blind) && !isTyped(x) ? this.callKnown([ x ], thisv, own.args) : this.invoke(c, i, one, thisv, own.args, own.lits, UNDEF, null));
       } else if (x.some && x.native !== '*') r = join(r, generalCall(this, c, i, x.native, thisv, [ 0, 1, 2, 3 ].map(k => join(args[k] ?? UNDEF, UNDEF)), false));
         else if (SPREADS.has(x.native) || !any && !f.f && f.o.length === 1 && PRINTS.test(x.native)) for (const l of [ lead, args ]) r = join(r, (any ? generalCall : nativeCall)(this, c, i, x.native, thisv, l, false));
-        else if (known(x) && !x.bound) this.throws('TypeError');
+        else if (x.bound && !x.leaked) r = join(r, this.callBound(x, lead, e));
+        else if (known(x)) this.throws('TypeError');
         else r = join(r, this.callUnknown([ thisv, ...args, one ]));
     }
     return r;

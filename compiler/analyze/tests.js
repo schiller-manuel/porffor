@@ -117,7 +117,9 @@ const decides = (t, depth) => {
   return true;
 };
 
-const arrays = (v, yes) => yes ? withFlags(v, O, v.o.filter(o => o.kind === 'array' || o.realm || o.loose && o.kind === 'object')) :
+// objects made by classes that extend Array are leaked
+export const canBeArray = o => o.kind === 'array' || !!o.realm || !!o.leaked && o.kind === 'object';
+const arrays = (v, yes) => yes ? withFlags(v, O, v.o.filter(canBeArray)) :
   withFlags(v, -1, v.o.filter(o => o.kind !== 'array' || o.single?.isArguments));
 
 // the value v of variable b when the test comes out as yes

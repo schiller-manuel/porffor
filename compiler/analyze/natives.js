@@ -3,6 +3,7 @@ import { SHARED } from '../syntax/scope.js';
 import { ERRORS } from '../library/names.js';
 import { hasNames } from '../emit/regex.js';
 import { known } from './index.js';
+import { canBeArray } from './tests.js';
 import * as V from './value.js';
 import { effects, iterator, pairs, converts, arr, CUSTOM, refuses } from './effects.js';
 import { gives, resultOf, isHost } from './returns.js';
@@ -91,8 +92,9 @@ pure['String.prototype.localeCompare'] = () => int(-1, 1);
 for (const x of [ 'isNaN', 'isFinite', 'Number.isInteger', 'Number.isNaN', 'Number.isFinite' ]) pure[x] = () => BOOLEAN;
 pure['Array.isArray'] = (a, c, i, t, [ x ]) => {
   if (!x) return V.FALSE;
-  if (x.f & O || x.o.some(y => y.realm || y.kind === 'object' && y.loose)) return BOOLEAN;
   const list = x.o.filter(y => y.kind === 'array');
+  if (x.f & O || x.o.some(y => y.kind !== 'array' && canBeArray(y))) return BOOLEAN;
+  for (const y of x.o) if (y.kind === 'object') a.asking(y);
   return !list.length ? V.FALSE : !(x.f & ~ARGS) && list.length === x.o.length && !x.f ? V.TRUE : BOOLEAN;
 };
 pure['Array.prototype.toString'] = pure['Array.prototype.join'];

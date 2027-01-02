@@ -54,7 +54,7 @@ const isNum = t => t?.type === TYPES.number, isText = t => !!t && (t.text || t.t
 // conversions that give values of these types back unchanged
 const SAME = { __proto__: null, __ecma262_ToNumber: isNum, __ecma262_ToNumeric: t => isNum(t) || t?.type === TYPES.bigint, __ecma262_ToString: isText, __ecma262_ToPropertyKey: t => isText(t) || t?.type === TYPES.symbol, __ecma262_ToObject: t => t?.ir === 'jsval' && t.type === TYPES.array };
 export default (fn, body, rootScope) => {
-  let blocks = [], cur;
+  let blocks = [], cur, passed; // all its arguments
   const node = fn.node;
   const lib = fn.library, top = scope => scope === rootScope || !!lib && scope.func.program;
 
@@ -162,8 +162,8 @@ export default (fn, body, rootScope) => {
     return i;
   };
   const inEnv = b => b.captured || b.kept || top(b.scope);
-  // captured, but never changed: known here as well as if it weren't
-  const steady = b => !lib && b.captured && !b.kept && !b.inTry && !b.early && !b.before && !b.far && b.writes < (b.kind === 'param' ? 1 : 2) && !top(b.scope) && b.scope.func === fn && !fn.async && !fn.generator;
+  // captured, but only changed here: known here as well as if it weren't
+  const steady = b => !lib && b.captured && !b.kept && !b.inTry && !b.early && !b.before && !b.far && !top(b.scope) && b.scope.func === fn && !fn.async && !fn.generator;
   // what a captured variable was just given, while nothing else could change it
   const given = b => {
     for (let n = cur.ins.length - 1; n >= 0; n--) {
@@ -220,8 +220,8 @@ export default (fn, body, rootScope) => {
     return read(t);
   };
   const readIdent = node => {
-    if (node._arguments) return emit('arguments');
     const plain = () => {
+      if (node._arguments) return passed;
       if (node._b) return readVar(node._b, node._early);
       if (node.name === 'undefined') return undef();
       if (lib && node.name === '_argc') { const i = emit('intrinsic', [], { path: 'argc' }); i.t = I32; return i; }
@@ -1393,7 +1393,8 @@ export default (fn, body, rootScope) => {
     enterScope(fn.scope);
     if (lib && fn.shared && fn.usesThis) write(RECEIVER, fn.method && fn.thisType ? receiver() : cast(emit('this'), fn.thisType));
     if (fn.thisBinding && fn.kind !== 'derived') writeBinding(fn.thisBinding, ownThis());
-    if (fn['%arguments']) writeBinding(fn['%arguments'], emit('arguments'));
+    if (fn.usesArguments) passed = emit('arguments');
+    if (fn['%arguments']) writeBinding(fn['%arguments'], passed);
     if (fn['%newtarget']) writeBinding(fn['%newtarget'], emit('newtarget'));
     tdz(fn.scope);
     fn.params.forEach((b, i) => {

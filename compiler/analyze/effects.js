@@ -1,9 +1,9 @@
 // what builtins done by the runtime give and do with general objects, others can do anything
 import { hasNames } from '../emit/regex.js';
-import { Slot, known, LISTED } from './index.js';
+import { NUMBERS, Slot, known, listable } from './index.js';
 import { above, elementsOf, written, GENERAL } from './natives.js';
 import { ERRORS } from '../library/names.js';
-import { ANOTHER, CALLING } from '../library/names.js';
+import { ANOTHER, CALLING, MUTATING } from '../library/names.js';
 import * as V from './value.js';
 import { ARGS, isBot, isPrivate, OBJECT, symbolName, constAV, SYMBOL, AV, BOT, U, S, I, NAN, O, TDZ, NIL, N, ANY, UNDEF, NULL, STRING, NUMBER, BOOLEAN, LENGTH, join, objOf, constOf, int, withFlags } from './value.js';
 
@@ -18,7 +18,31 @@ export const list = (a, i, e, name = 'made') => {
   return objOf(c);
 };
 export const arr = (a, i, depth = 0) => { const c = a.siteCls('array', i.x.node, a.realm.ArrayPrototype, 'made' + (depth || '')); a.loosen(c); return objOf(c); };
-const elements = (a, v) => v.o.reduce((r, x) => join(r, a.read(x.elem)), a.gapOf());
+// methods of lists take anything, and go by its length and numbers
+const lists = (x, key) => known(x) || x.realm && x.kind === 'native' && !MUTATING.has(key);
+const INDEXES = V.textOf(V.DIGITS);
+const asksLength = (a, x) => converts(a, a.lookup(x, 'length'));
+const numbered = (a, x) => {
+  if (x.kind === 'array') return a.read(x.elem);
+  asksLength(a, x);
+  return a.anyProp(x, INDEXES);
+};
+const elements = (a, v) => v.o.reduce((r, x) => join(r, numbered(a, x)), a.gapOf());
+// what isn't an array gets these, moves: what it has changes its place or goes
+export const rearranged = (a, c, i, x, given, moves = true) => {
+  if (moves) given = join(given, numbered(a, x)); else asksLength(a, x);
+  if (!isBot(given)) a.setAny(x, given, LENGTH);
+  a.setProp(c, i, objOf(x), 'length', NUMBER); // more than arrays can have
+  if (!moves) return;
+  a.removed(x, NUMBERS);
+  for (const y of x.digits ?? []) if (y.exists) a.maybeGone(y);
+};
+// lists in there become what they hold
+const spread = (a, v) => v.o.reduce((r, x) => {
+  if (x.kind !== 'array') return join(r, objOf(x));
+  a.expose(x);
+  return join(r, a.read(x.elem));
+}, withFlags(v, -1, []));
 export const pairs = (a, node, key, value) => {
   const c = a.arrayAt(node, 'entry');
   a.expose(c);
@@ -105,7 +129,7 @@ const TEXT = {
   split: texts((a, i) => list(a, i, MAYBE_STRING)), search: text(INDEX), match: (a, c, i, t, args) => { plain(a, args); return args[0]?.o.length && args[0].o.every(x => x.kind === 'regexp' && (x.single?.flags ?? '').includes('g')) ? join(list(a, i, STRING), NULL) : matched(a, i, args[0]); }, matchAll: texts((a, i) => { const m = matched(a, i, null); return iterator(a, i, withFlags(m, 0)); }), replace, replaceAll: replace
 };
 const compared = r => (a, c, i, t, args) => {
-  if (t.f || t.o.some(x => x.kind !== 'array')) plain(a, args); else { expose(a, args[0]); plain(a, args.slice(1)); }
+  if (t.f || t.o.some(x => x.kind !== 'array' && !lists(x))) plain(a, args); else { elements(a, t); expose(a, args[0]); plain(a, args.slice(1)); }
   return r;
 };
 const LOOKS = { __proto__: null, indexOf: compared(INDEX), lastIndexOf: compared(INDEX), includes: compared(BOOLEAN) };
@@ -116,52 +140,64 @@ const REGEX = {
 };
 
 const calls = (a, f, t, args) => a.callBack(f, t ?? UNDEF, args);
+// others can say they have any number
+const places = t => t.o.some(x => x.kind !== 'array') ? NUMBER : LENGTH;
 const goes = give => (a, c, i, t, args) => {
-  const e = elements(a, t), r = calls(a, args[0], args[1], [ e, LENGTH, t ]);
+  const e = elements(a, t), r = calls(a, args[0], args[1], [ e, places(t), t ]);
   return give(a, i, r, e, t);
 };
 const reduce = (a, c, i, t, args) => {
   const e = elements(a, t), acc = a.node(c, i).acc ??= new Slot('so far'), was = acc.av;
   acc.av = join(acc.av, args.length > 1 ? args[1] : e);
-  acc.av = join(acc.av, calls(a, args[0], UNDEF, [ acc.av, e, LENGTH, t ]));
+  acc.av = join(acc.av, calls(a, args[0], UNDEF, [ acc.av, e, places(t), t ]));
   if (acc.av !== was) a.push(a.node(c, i));
   return acc.av;
 };
-const stores = (a, t, args) => { for (const x of t.o) for (const v of args) a.write(x.elem, v); };
+// moves: what is there already changes its place
+const stores = (a, c, i, t, args, moves = false) => {
+  for (const x of t.o) if (x.kind === 'array') for (const v of args) a.write(x.elem, v);
+    else rearranged(a, c, i, x, args.reduce((r, v) => join(r, v), BOT), moves);
+};
 const ARRAY = {
   __proto__: null, ...LOOKS,
-  push: (a, c, i, t, args) => { stores(a, t, args); return a.read(a.lengths); },
-  unshift: (a, c, i, t, args) => { stores(a, t, args); return a.read(a.lengths); },
-  pop: (a, c, i, t) => elements(a, t), shift: (a, c, i, t) => elements(a, t), at: (a, c, i, t, args) => { plain(a, args); return elements(a, t); },
+  push: (a, c, i, t, args) => { stores(a, c, i, t, args); return a.read(a.lengths); },
+  unshift: (a, c, i, t, args) => { stores(a, c, i, t, args, true); return a.read(a.lengths); },
+  pop: (a, c, i, t) => { stores(a, c, i, t, [], true); return elements(a, t); },
+  shift: (a, c, i, t) => { stores(a, c, i, t, [], true); return elements(a, t); },
+  at: (a, c, i, t, args) => { plain(a, args); return elements(a, t); },
   slice: (a, c, i, t, args) => { plain(a, args); return list(a, i, elements(a, t)); },
-  reverse: (a, c, i, t) => withFlags(t, 0), toReversed: (a, c, i, t) => list(a, i, elements(a, t)),
-  splice: (a, c, i, t, args) => { plain(a, args.slice(0, 2)); stores(a, t, args.slice(2)); return list(a, i, elements(a, t)); },
+  reverse: (a, c, i, t) => { stores(a, c, i, t, [], true); return withFlags(t, 0); },
+  toReversed: (a, c, i, t) => list(a, i, elements(a, t)),
+  splice: (a, c, i, t, args) => { plain(a, args.slice(0, 2)); stores(a, c, i, t, args.slice(2), true); return list(a, i, elements(a, t)); },
   concat: (a, c, i, t, args) => {
     if ([ t, ...args ].some(x => a.spreads(x)) || args.some(x => x.f & O) && a.customizes(ANY, 'isConcatSpreadable')) return null;
-    let e = elements(a, t);
-    for (const x of args) {
-      e = join(e, withFlags(x, -1, x.o.filter(y => y.kind !== 'array')));
-      for (const y of x.o) if (y.kind === 'array') { a.expose(y); e = join(e, a.read(y.elem)); }
-    }
-    return list(a, i, e);
+    return list(a, i, args.reduce((r, x) => join(r, spread(a, x)), join(spread(a, withFlags(t, 0)), a.gapOf())));
   },
-  keys: (a, c, i) => iterator(a, i, LENGTH), values: (a, c, i, t) => iterator(a, i, elements(a, t)), entries: (a, c, i, t) => iterator(a, i, pairs(a, i.x.node, LENGTH, elements(a, t))),
-  toString: (a, c, i, t) => { converts(a, t); return STRING; },
+  // what others are asked while one runs isn't followed
+  keys: (a, c, i, t) => all(t, 'array') ? iterator(a, i, LENGTH) : null, values: (a, c, i, t) => all(t, 'array') ? iterator(a, i, elements(a, t)) : null,
+  entries: (a, c, i, t) => all(t, 'array') ? iterator(a, i, pairs(a, i.x.node, LENGTH, elements(a, t))) : null,
+  toString: (a, c, i, t) => t.o.reduce((r, x) => {
+    if (x.kind === 'array') { converts(a, objOf(x)); return r; }
+    // that of all objects when it has no join
+    const f = a.lookup(x, 'join'), on = withFlags(f, O, f.o.filter(y => y.kind !== 'object' && y.kind !== 'array'));
+    if (f.f & ~O || on.o.length < f.o.length) a.lookup(x, a.TAG);
+    return join(r, a.callBack(on, objOf(x), []));
+  }, STRING),
   join: (a, c, i, t, args) => { plain(a, args); converts(a, elements(a, t)); return STRING; },
-  fill: (a, c, i, t, args) => { plain(a, args.slice(1)); stores(a, t, args.slice(0, 1)); return withFlags(t, 0); },
+  fill: (a, c, i, t, args) => { plain(a, args.slice(1)); stores(a, c, i, t, args.length ? args.slice(0, 1) : [ UNDEF ]); return withFlags(t, 0); },
   map: goes((a, i, r) => list(a, i, r)), filter: goes((a, i, r, e) => list(a, i, e)), forEach: goes(() => UNDEF), some: goes(() => BOOLEAN), every: goes(() => BOOLEAN),
   find: goes((a, i, r, e) => e), findLast: goes((a, i, r, e) => e), findIndex: goes(() => INDEX), findLastIndex: goes(() => INDEX),
-  flatMap: goes((a, i, r) => expose(a, r) ?? list(a, i, r.o.reduce((s, x) => join(s, x.kind === 'array' ? a.read(x.elem) : objOf(x)), withFlags(r, -1, [])))),
-  flat: (a, c, i, t, args) => { if (args.length) return null; const e = elements(a, t); expose(a, e); return list(a, i, e.o.reduce((s, x) => join(s, x.kind === 'array' ? a.read(x.elem) : objOf(x)), withFlags(e, -1, []))); },
+  flatMap: goes((a, i, r) => expose(a, r) ?? list(a, i, spread(a, r))),
+  flat: (a, c, i, t, args) => { if (args.length) return null; const e = elements(a, t); expose(a, e); return list(a, i, spread(a, e)); },
   reduce, reduceRight: reduce,
-  sort: (a, c, i, t, args) => { const e = elements(a, t); if (args.length && (args[0].f !== U || args[0].o.length)) converts(a, calls(a, args[0], UNDEF, [ e, e ])); else converts(a, e); return withFlags(t, 0); },
+  sort: (a, c, i, t, args) => { const e = elements(a, t); if (args.length && (args[0].f !== U || args[0].o.length)) converts(a, calls(a, args[0], UNDEF, [ e, e ])); else converts(a, e); stores(a, c, i, t, [], true); return withFlags(t, 0); },
   toSorted: (a, c, i, t, args) => { if (!args.length) return null; const e = elements(a, t); converts(a, calls(a, args[0], UNDEF, [ e, e ])); return list(a, i, e); }
 };
 
 // all it has, null when that is not known
 const own = (a, v) => {
-  if (v.f & S || !v.o.every(x => known(x) && LISTED.has(x.kind))) return null;
-  let r = v.f & O ? ANY : BOT;
+  if (!v.o.every(listable)) return null;
+  let r = v.f & O ? ANY : v.f & S ? STRING : BOT;
   for (const x of v.o) a.listed(x, (k, v) => { r = join(r, v); });
   return r;
 };
@@ -330,9 +366,11 @@ export const OTHERS = {
     for (const x of own.o) if (!x.realm) a.expose(x);
     for (const from of args.slice(1)) {
       if (own.o.length) {
-        if (from.f & (S | O) || !from.o.every(x => LISTED.has(x.kind) && known(x))) return null;
+        if (from.f & O || !from.o.every(listable)) return null;
         let some = false;
-        for (const y of from.o) a.listed(y, (k, v, any) => { if (k !== null) a.setProp(c, i, own, k, v); else if (own.o.every(x => known(x) && x.kind !== 'func')) for (const x of own.o) a.setAny(x, v, any); else some = true; });
+        const put = (k, v, any) => { if (k !== null) a.setProp(c, i, own, k, v); else if (own.o.every(x => known(x) && x.kind !== 'func')) for (const x of own.o) a.setAny(x, v, any); else some = true; };
+        if (from.f & S) put(null, STRING, V.textOf(V.DIGITS));
+        for (const y of from.o) a.listed(y, put);
         if (some) return null;
       }
       if (rest.o.length && !a.copyAll(rest, from)) return null;
@@ -450,7 +488,7 @@ export const OTHERS = {
     return o;
   },
   'Object.defineProperties': (a, c, i, t, [ o, d ]) => {
-    if (!d || d.f & (S | O) || !d.o.every(x => known(x) && LISTED.has(x.kind))) return null;
+    if (!d || d.f & (S | O) || !d.o.every(listable)) return null;
     if (d.f & NIL) a.throws('TypeError');
     let all = true;
     for (const x of d.o) a.listed(x, (k, v, any) => { all &&= OTHERS['Object.defineProperty'](a, c, i, t, [ o, k === null ? any : constAV(k), v ]) !== null; });
@@ -625,12 +663,13 @@ export const effects = (a, c, i, name, thisv, args, isNew = false) => {
   if (CUSTOM[key] && args.length && a.customizes(args[0], CUSTOM[key]) || args.length && refuses(a, name, 0, args[0])) return null;
   if (kind === 'String') return thisv.o.length || thisv.f & ~S ? null : (TEXT[key] ?? LOOKS[key])?.(a, c, i, thisv, args) ?? null;
   if (kind === 'RegExp') return all(thisv, 'regexp') ? REGEX[key]?.(a, c, i, thisv, args) ?? null : null;
-  if (!ARRAY[key] || !all(thisv, 'array') || CALLING.has(key) && (!args.length || args[0].f & ~(O | NIL) || !args[0].o.length && !(args[0].f & O))) return null;
+  if (!ARRAY[key] || thisv.f & ~NIL || !thisv.o.length || !thisv.o.every(x => lists(x, key)) || CALLING.has(key) && (!args.length || args[0].f & ~(O | NIL) || !args[0].o.length && !(args[0].f & O))) return null;
   if (ANOTHER.test(key) && !a.makesArrays(thisv)) return null;
   // none given
   if (CALLING.has(key) && args[0].f & NIL) { a.throws('TypeError'); args = [ withFlags(args[0], O), ...args.slice(1) ]; }
   expose(a, thisv);
-  return ARRAY[key](a, c, i, thisv, args);
+  const r = ARRAY[key](a, c, i, thisv, args);
+  return r && r.f & I && thisv.o.some(x => x.kind !== 'array') ? join(r, NUMBER) : r;
 };
 
 OTHERS['String.prototype.Symbol.iterator'] = (a, c, i, t) => t.o.length || t.f & ~S ? null : iterator(a, i, STRING);
