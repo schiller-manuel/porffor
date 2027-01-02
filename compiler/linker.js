@@ -78,6 +78,7 @@ export class Linker {
     // whether the program itself asks values it doesn't know for their constructor
     this.asksConstructor = mentions.members.has('constructor');
     this.demandedIterators = new Set();
+    this.anyKey = this.anyGlobal = false;
     this.full = new Set();
     this.lazy = [];
     this.queue = [];
@@ -334,6 +335,16 @@ export class Linker {
     if (iterator) this.demandedIterators.add(name);
   }
   demandIterator(name) { this.demandedIterators.add(name); }
+  // a key only known at run time
+  demandAny(global) {
+    if (global && !this.anyGlobal) {
+      this.anyGlobal = true;
+      for (const names of [ this.objects.keys(), this.functions ]) for (const key of names) if (!key.startsWith('__') && this.mentions.composes(key)) this.demandedGlobals.add(key);
+    }
+    if (this.anyKey) return;
+    this.anyKey = true;
+    for (const names of [ this.methods, this.getters, this.statics ]) for (const key of names.keys()) if (!key.startsWith('Symbol_') && this.mentions.composes(key)) this.demand(key);
+  }
   // what the program's async and generator functions inherit from has a constructor too
   resolveKinds() {
     const asks = x => this.mentions.members.has(x) || this.definesKey(x) || this.has('__Object_' + x) || this.has('__Reflect_' + x);
@@ -369,7 +380,7 @@ export class Linker {
       } else for (const x of [ ...this.prototypeFunctions(key), ...this.prototypeGetters(key) ]) {
         const owner = ownerOf(x);
         // any object can inherit from it
-        if (owner === 'Iterator' && !this.demandedIterators.has(key) && !(this.mentions.iterator && this.mentions.members.has(key))) continue;
+        if (owner === 'Iterator' && !this.demandedIterators.has(key) && !(this.mentions.iterator && this.mentions.members.has(key)) && !(this.anyKey && this.mentions.composes(key) && ITERATED.some(t => this.types.has(t)))) continue;
         const types = typesOf(owner).filter(used);
         if (!types.length && !this.included.has('__' + owner)) continue;
         this.include(x);

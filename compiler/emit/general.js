@@ -173,6 +173,7 @@ export default (Body, Emitter, typeOfAV) => {
       }
       if (this.em.main) return this.lib('__Porffor_get_at', [ o, k ], av);
       for (const x of k.av.s ?? []) this.asked(x, o, t);
+      if (k.av.f & S || k.av.o.length) this.link.demandAny(t == null && o.maybeGlobal);
       this.link.include('__Porffor_get_at');
       const from = this.boxed(o), [ kind, key ] = this.anyKey(k);
       return this.result(piece(C.jsval, `porf_${kind}_get(${from}, ${key})`), av);
