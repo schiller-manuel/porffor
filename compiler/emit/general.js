@@ -214,7 +214,7 @@ export default (Body, Emitter, typeOfAV) => {
   // what the program asks for by name has to be included
   B.asked = function (k, o, t) {
     if (k === '__proto__') return;
-    this.link.demand(k, !this.em.main && t == null && !!o.maybeGlobal, !this.em.main && (t == null || t === TYPES.proxy || t === TYPES.object || t === TYPES.__porffor_generator));
+    this.link.demand(k, !this.em.main && t == null && !!o.maybeGlobal, !this.em.main && (t == null || t === TYPES.proxy || t === TYPES.object || t === TYPES.__porffor_generator), !!this.c?.fn?.library);
   };
   const REMEMBERED = new Set([ 'object', 'array', 'function', 'promise', 'map', 'set', 'date', 'arraybuffer', 'weakmap', '__porffor_iteratorhelper', '__porffor_asynciterator' ].map(x => TYPES[x]));
   B.getNamed = function (o, k, t = null, av = ANY) {
