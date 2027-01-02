@@ -3,7 +3,7 @@ import { litOf, NoClone, callsNothing, suspends, WRAPPED, SOME, slicesArgs, isOw
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst, isIter } from './ops.js';
 import { tries } from '../analyze/build.js';
-import { ELEMENTS, C_TYPES, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, onlyBig, isBot, isTyped, isPrivate, isSymbolName, symbolName, keyText, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, mayTrue, mayFalse, UINT32 } from '../analyze/value.js';
+import { ELEMENTS, C_TYPES, holdsBigs, buffers, within, AV, ANY, BOT, U, N, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, BOOLEAN, NUM, NIL, UNDEF, STRING, OBJECT, join, constAV, constOf, onlyBig, isBot, isTyped, isPrivate, isSymbolName, symbolName, keyText, toNumber, withFlags, objOf, LENGTH, TIME, NUMBER, mayTrue, mayFalse, UINT32 } from '../analyze/value.js';
 import { valueRep, slotRep, argRep, SIZE, CTYPE, isWord } from './layout.js';
 import specialize, { intish } from '../analyze/specialize.js';
 import { TYPES } from '../types.js';
@@ -15,6 +15,7 @@ import { emitNative, finding, rejoin } from './natives.js';
 import { told } from './told.js';
 import intrinsics, { repOf } from './intrinsics.js';
 import library, { takes } from '../library/index.js';
+import { TYPED_ARRAY_NAMES } from '../library/objects.js';
 import { kindOf } from '../library/names.js';
 import { outcomes, watched } from '../analyze/tests.js';
 import { RegexCompiler, REGEX } from './regex.js';
@@ -212,7 +213,7 @@ export class Emitter {
     this.makers = main?.makers ?? new Map();
     this.allocs = new Map();
     this.moments = [];
-    this.shifts = this.frames = false;
+    this.shifts = this.frames = this.walking = false;
     this.walk = this.steppers = null; // see stepper in ops.js
     this.stepped = 0;
     this.statics = new Map();
@@ -530,7 +531,7 @@ export class Emitter {
 
   run() {
     const { a } = this;
-    if (a.ownIterators) this.link.patchArrayIterator();
+    if (a.ownIterators || TYPED_ARRAY_NAMES.some(x => (p => p && a.iteratorChanged(p))(a.byObj.get(a.realm[x + 'Prototype'])))) this.link.patchArrayIterator();
     this.link.astray = a.astray();
     if (this.layout.eaten) this.withParts();
     findAppends(this);
@@ -628,7 +629,7 @@ export class Emitter {
       seg: image.seg, types: Array.from({ length: last.cid }, (_, i) => types[i] ?? '{0}'), slots: slots.length ? slots : [ 0 ], roots: [ 0, ...image.roots ], used: this.link.types, shifts: this.shifts,
       tables: regexps.done.size ? regexps.tables() : null, matchers: regexps.text, extra: [ ...this.extra.map(x => x.text), ...regexps.listed.size ? [ regexps.lookup() ] : [] ].join('\n')
     });
-    return { text, matchers: this.regexps.text, kinds: new Map(groups.map(g => [ g.id, CTYPE[layout.repOf(g)] ])), makers: this.makers, shifts: this.shifts, frames: this.frames, slices: this.extra.some(x => x.slices) };
+    return { text, matchers: this.regexps.text, kinds: new Map(groups.map(g => [ g.id, CTYPE[layout.repOf(g)] ])), makers: this.makers, shifts: this.shifts, frames: this.frames, walking: this.walking, slices: this.extra.some(x => x.slices) };
   }
 }
 
@@ -699,7 +700,7 @@ export class Body {
     this.temps = 0;
     this.fast = slow !== null;
     // all are set here so objects have one shape
-    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.catches = this.tracked = this.folded = this.loops = this.depths = this.views = this.fresh = this.extended = this.growing = this.heldIn = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
+    this.f = this.first = this.used = this.at = this.out = this.liveIn = this.catches = this.tracked = this.folded = this.unpaired = this.loops = this.depths = this.views = this.fresh = this.extended = this.growing = this.heldIn = this.spares = this.tried = this.tabled = this.clean = this.cuts = this.range = this.falls = this.proofs = this.tries = this.nexts = undefined;
     this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.spots = this.pairs = this.keyed = this.unsure = this.passed = this.small = this.tests = this.places = this.laters = this.part = this.handlers = this.tested = this.entering = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
@@ -725,7 +726,7 @@ export class Body {
     const b = new Body(this.em, this.c, this.v, this.slow);
     b.reps = this.reps; b.lows = this.lows; b.words = this.words; b.wides = this.wides; b.chars = this.chars; b.numerals = this.numerals; b.slices = this.slices; b.hits = this.hits; b.made = this.made; b.exits = this.exits; b.temps = this.temps; b.fast = this.fast;
     b.f = this.f; b.first = this.first; b.used = this.used; b.at = this.at; b.out = this.out; b.liveIn = this.liveIn; b.catches = this.catches;
-    b.tracked = this.tracked; b.folded = this.folded; b.loops = this.loops; b.depths = this.depths; b.views = this.views; b.fresh = this.fresh; b.extended = this.extended;
+    b.tracked = this.tracked; b.folded = this.folded; b.unpaired = this.unpaired; b.loops = this.loops; b.depths = this.depths; b.views = this.views; b.fresh = this.fresh; b.extended = this.extended;
     b.growing = this.growing; b.heldIn = this.heldIn; b.spares = this.spares; b.tried = this.tried; b.tabled = this.tabled; b.clean = this.clean; b.cuts = this.cuts; b.range = this.range; b.falls = this.falls; b.proofs = this.proofs;
     b.tries = this.tries; b.entries = this.entries; b.results = this.results; b.moreVars = this.moreVars; b.points = this.points;
     b.iters = this.iters; b.reads = this.reads; b.dom = this.dom; b.sums = this.sums; b.on = this.on; b.handed = this.handed; b.starts = this.starts;
@@ -1150,10 +1151,13 @@ export class Body {
     const { loops } = this;
     const simple = av => !(av.f & (S | ARGS | O | BIG | SYM)) && !av.o.length;
     const typed = av => !(av.f & (O | BIG | SYM)) && av.o.every(isTyped);
+    // these call nothing
+    const plain = (x, c) => x.kind === 'native' && (/^(Math\.|BigInt\.as)/.test(x.native) || c.kind === 'host' && /^DataView\.prototype\.[gs]et/.test(x.native));
+    const turns = (x, args) => (x.native === 'BigInt' || x.native === 'Number' && args.length === 1 && onlyBig(args[0])) && args.every(primitive);
     // unknown values indexed by numbers are often bytes, checked before the loop
     const hopes = (i, set) => {
       const base = this.viewBase(i.a[0], i), av = this.av(base), k = this.av(i.a[1]);
-      return av instanceof AV && !(av.f & ARGS) && ((av.f & O) !== 0 || av.o.some(x => x.kind === 'host' && x.type in ELEMENTS)) && !buffers(av) && this.steady(base, set) && !this.isConst(base) && (base.variable || this.used.has(base)) && !(k.f & ~(NUM | NZ)) && (k.f & NUM) !== 0 && !k.o.length &&
+      return av instanceof AV && !(av.f & ARGS) && !av.o.some(x => holdsBigs(x.type)) && ((av.f & O) !== 0 || av.o.some(x => x.kind === 'host' && x.type in ELEMENTS)) && !buffers(av) && this.steady(base, set) && !this.isConst(base) && (base.variable || this.used.has(base)) && !(k.f & ~(NUM | NZ)) && (k.f & NUM) !== 0 && !k.o.length &&
         !this.appendOf(i);
     };
     const primitive = av => !(av.f & (O | ARGS)) && !av.o.length;
@@ -1176,7 +1180,7 @@ export class Body {
         case 'bin': return /^[!=]==$/.test(i.x) || i.a.every(x => primitive(this.av(x)));
         case 'getprop': if (i.x === 'length' && buffers(this.av(i.a[0]))) return true; return typed(this.av(i.a[0])) && !this.accessible(this.av(i.a[0]), i.x);
         case 'setprop': return typed(this.av(i.a[0])) && !this.accessible(this.av(i.a[0]), i.x) && !this.arrays(this.av(i.a[0])).length;
-        case 'getelem': case 'setelem': { if (hopes(i, set)) return true; const v = this.av(i.a[0]); if (buffers(v)) return !((k => k.f & ~(NUM | NZ | U) || k.o.length)(this.av(i.a[1]))) && (i.op === 'getelem' || primitive(this.av(i.a[2]))); return !(v.f & S) && typed(v) && v.o.every(x => x.kind === 'array' && (isBot(x.extra.av) || (k => !(k.f & ~(NUM | NZ)) && !k.o.length)(this.av(i.a[1])))) && simple(this.av(i.a[1])); }
+        case 'getelem': case 'setelem': { if (hopes(i, set)) return true; const v = this.av(i.a[0]); if (buffers(v)) return !((k => k.f & ~(NUM | NZ | U) || k.o.length)(this.av(i.a[1]))) && (i.op === 'getelem' || (buffers(v).some(holdsBigs) ? onlyBig : primitive)(this.av(i.a[2]))); return !(v.f & S) && typed(v) && v.o.every(x => x.kind === 'array' && (isBot(x.extra.av) || (k => !(k.f & ~(NUM | NZ)) && !k.o.length)(this.av(i.a[1])))) && simple(this.av(i.a[1])); }
         case 'in': { const { f, o } = this.av(i.a[1]); return !f && o.length > 0 && o.every(x => x.kind === 'array' && isTyped(x)) && this.a.numbers(this.av(i.a[0])); }
         case 'callm': return this.computes(i) === 'yes' || i.x.key === 'isArray' && this.onlyNative(i, 'isArray', 'Array.isArray');
       }
@@ -1377,11 +1381,12 @@ export class Body {
   }
 
   bytesOf(i) {
-    const o = this.av(i.a[0]), m = /^[gs]et((?:Ui|I)nt(?:8|16|32)|Float(?:32|64))$/.exec(i.x.key), num = x => x && !(this.av(x).f & ~(NUM | NZ)) && this.av(x).f !== 0 && !this.av(x).o.length;
+    const o = this.av(i.a[0]), m = /^[gs]et((?:Ui|I)nt(?:8|16|32)|Big(?:Ui|I)nt64|Float(?:32|64))$/.exec(i.x.key), num = x => x && !(this.av(x).f & ~(NUM | NZ)) && this.av(x).f !== 0 && !this.av(x).o.length;
     if (!m || i.x.general || o.f & ~NIL || !o.o.length || !o.o.every(x => x.kind === 'host' && x.type === 'DataView')) return null;
     if (o.o.some(x => this.a.lookup(x, i.x.key).o[0]?.native !== 'DataView.prototype.' + i.x.key)) return null;
     const set = i.x.key[0] === 's', le = i.a[set ? 3 : 2];
-    return num(i.a[1]) && (!set || num(i.a[2])) && i.a.length <= (set ? 4 : 3) && (!le || !(this.av(le).f & (O | ARGS)) && !this.av(le).o.length) ? m[1] : null;
+    if (holdsBigs(m[1] + 'Array') && (!(m[1] + 'Array' in ELEMENTS) || set && !(i.a[2] && onlyBig(this.av(i.a[2]))))) return null;
+    return num(i.a[1]) && (!set || m[1][0] === 'B' || num(i.a[2])) && i.a.length <= (set ? 4 : 3) && (!le || !(this.av(le).f & (O | ARGS)) && !this.av(le).o.length) ? m[1] : null;
   }
   // none when the builtin has to look
   bytesAt(base, n, p, w) {
@@ -1398,7 +1403,7 @@ export class Body {
       this.line(this.bytesAt(i.a[0], x.n, x.p, x.w));
     }
     const at = this.temp('i64', this.index(args[0])), le = little ? `(${this.truth(little)})` : '0', where = `(u32)(${x.p} - (char*)MEM) + (u32)${at}`;
-    const fits = `(u64)${at} < ${set ? x.w : x.n} && (u64)${at} + ${size} <= ${set ? x.w : x.n}`, put = set && this.f64(args[1]);
+    const fits = `(u64)${at} < ${set ? x.w : x.n} && (u64)${at} + ${size} <= ${set ? x.w : x.n}`, put = set && (type[0] === 'B' ? this.em.lowOf(args[1], 'bu') : this.f64(args[1]));
     const go = () => {
       if (set) return this.line(`porf_view_set${type}(${where}, ${put}, ${le});`);
       const { av, rep } = type.startsWith('Float') ? { av: NUMBER, rep: 'f64' } : ELEMENTS[type + 'Array'];
@@ -2113,7 +2118,9 @@ export class Body {
   }
   loaded(kind, e) { const { av, rep } = ELEMENTS[kind]; return { av, rep, code: `(${CTYPE[rep]})${e}` }; }
   stored(kind, v) {
-    const { c } = ELEMENTS[kind], n = this.num(v);
+    const { c, rep } = ELEMENTS[kind];
+    if (isWord(rep)) return this.temp(C_TYPES[c], this.em.lowOf(v, rep));
+    const n = this.num(v);
     if (c === 'f64' || c === 'f32') return this.temp(C_TYPES[c], `(${C_TYPES[c]})${this.f64(n)}`);
     if (kind !== 'Uint8ClampedArray' || n.av.f === I && n.av.lo >= 0 && n.av.hi <= 255) return this.temp(C_TYPES[c], `(${C_TYPES[c]})${this.int32(n)}`);
     const d = this.temp('double', this.f64(n));
@@ -2357,8 +2364,9 @@ export class Body {
       object(objects);
       this.line('}');
     }, o => {
-      if (!buffers(o.av) || k.av.f & ~(NUM | NZ | U) || k.av.o.length || v.av.f & (O | BIG | SYM) || v.av.o.length) return this.genericSetElem(i, o, k, v);
-      const kinds = buffers(o.av), s = new Map(kinds.map(kind => [ kind, this.stored(kind, v) ]));
+      const kinds = buffers(o.av);
+      if (!kinds || k.av.f & ~(NUM | NZ | U) || k.av.o.length || v.av.o.length || kinds.some(x => v.av.f & (holdsBigs(x) ? ~BIG : O | BIG | SYM))) return this.genericSetElem(i, o, k, v);
+      const s = new Map(kinds.map(kind => [ kind, this.stored(kind, v) ]));
       this.buffered(o, k, (kind, e) => this.line(`${e} = ${s.get(kind)};`), () => this.starts?.has(i) ? this.line(this.exit(i)) : this.genericSetElem(i, o, k, v), () => {});
     });
   }

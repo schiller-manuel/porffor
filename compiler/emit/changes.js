@@ -2,7 +2,7 @@
 // can a loop look at the variable instead, or count what was asked about it before. What changed a variable last before
 // an instruction has a number: the instruction that did, or -1 minus the block where ways with different ones meet. With
 // the same number for a read and for something that uses it, nothing came between them, also not in a loop
-import { ARGS, BIG, ELEMENTS, NIL, NUM, NZ, O, S, SYM, buffers, isStatic, isTyped } from '../analyze/value.js';
+import { ARGS, BIG, ELEMENTS, NIL, NUM, NZ, O, S, SYM, buffers, isStatic, isTyped, keeps, onlyBig } from '../analyze/value.js';
 import { NoClone, litOf } from '../analyze/index.js';
 import { isIter } from './ops.js';
 
@@ -19,15 +19,16 @@ const shared = (x, f) => x.far || x.scope.func !== f && (waits(f) || waits(x.sco
 const reckons = (a, c, i, given) => {
   const o = c.vals[i.a[0].id];
   return !(o.f & ~NIL) && i.a.every((x, n) => !n || given(c.vals[x.id])) &&
-    o.o.every(x => { const f = a.lookup(x, i.x.key); return !f.f && f.o.every(y => y.kind === 'native' && (/^Math\./.test(y.native) || x.kind === 'host' && /^DataView\.prototype\.[gs]et/.test(y.native))); });
+    o.o.every(x => { const f = a.lookup(x, i.x.key); return !f.f && f.o.every(y => y.kind === 'native' && (/^(Math\.|BigInt\.as)/.test(y.native) || x.kind === 'host' && /^DataView\.prototype\.[gs]et/.test(y.native))); });
 };
+const converts = (x, args) => (x.native === 'BigInt' || x.native === 'Number' && args.length === 1 && onlyBig(args[0])) && args.every(primitive);
 // whether functions only compute from numbers and elements of typed arrays. maybe: unless something they convert is an object
 const computes = (a, c, i) => {
-  const f = c.vals[i.a[0].id];
+  const f = c.vals[i.a[0].id], args = i.a.slice(2).map(x => c.vals[x.id]);
   if (f.f || !f.o.length) return 'no';
   const of = f.o.map(x => {
-    if (x.kind !== 'func' || x.fn.cls || x.loose) return 'no';
-    try { return sums(a, a.cloneFor(x, c.vals[i.a[1].id], i.a.length - 2, i.a.slice(2).map(litOf), false, i.a.slice(2).map(y => c.vals[y.id]))); } catch (e) {
+    if (x.kind !== 'func' || x.fn.cls || x.loose) return converts(x, args) ? 'yes' : 'no';
+    try { return sums(a, a.cloneFor(x, c.vals[i.a[1].id], args.length, i.a.slice(2).map(litOf), false, args)); } catch (e) {
       if (!(e instanceof NoClone)) throw e; // never called that way
       return 'no';
     }
@@ -50,7 +51,7 @@ const sums = (a, t) => {
       case 'un': if (i.x !== '!' && !primitive(av(0))) r = 'no'; continue;
       case 'bin': if (!/^[!=]==$/.test(i.x) && !(primitive(av(0)) && primitive(av(1)))) r = 'no'; continue;
       case 'getelem': if (!buffers(av(0)) || !number(av(1))) r = 'no'; continue;
-      case 'setelem': if (!buffers(av(0)) || !number(av(1)) || !number(av(2))) r = 'no'; continue;
+      case 'setelem': if (!buffers(av(0)) || !number(av(1)) || !keeps(buffers(av(0)), av(2))) r = 'no'; continue;
       case 'getprop': if (!(/^(byteL|l)ength$|^byteOffset$/.test(i.x) && !(av(0).f & ~NIL) && av(0).o.length && av(0).o.every(x => x.kind === 'host' && (x.type in ELEMENTS || x.type === 'DataView')))) r = 'no'; continue;
       case 'callm': if (!reckons(a, t, i, primitive)) r = 'no'; continue;
       case 'call': { const of = computes(a, t, i); if (of !== 'yes') r = of; continue; }
@@ -74,7 +75,7 @@ const runs = (b, i) => {
     case 'setprop': return !typed(av(0)) || b.accessible(av(0), i.x) || i.x === 'length' && !primitive(av(1));
     case 'defprop': return !typed(av(0));
     case 'getelem': return !buffers(av(0)) || !number(av(1));
-    case 'setelem': return !number(av(1)) || !(list(av(0)) || buffers(av(0)) && number(av(2)));
+    case 'setelem': return !number(av(1)) || !(list(av(0)) || buffers(av(0)) && keeps(buffers(av(0)), av(2)));
     case 'call': return computes(b.a, b.v, i) !== 'yes';
     case 'callm': return !reckons(b.a, b.v, i, primitive) &&
       !(list(av(0)) && av(0).o.every(c => { const f = b.a.lookup(c, i.x.key); return !f.f && f.o.every(x => x.kind === 'native' && /^Array\.prototype\.(push|pop)$/.test(x.native)); }));
@@ -85,7 +86,7 @@ const runs = (b, i) => {
 const OTHERS = 'others', SETS = 'sets';
 
 export default B => {
-  B.computes = function (i) { return i.op === 'call' ? computes(this.a, this.v, i) : reckons(this.a, this.v, i, simple) ? 'yes' : 'no'; };
+  B.computes = function (i) { return i.op === 'call' ? computes(this.a, this.v, i) : reckons(this.a, this.v, i, x => simple(x) || onlyBig(x)) ? 'yes' : 'no'; };
 
   // what gives each variable a value
   const setsOf = b => {

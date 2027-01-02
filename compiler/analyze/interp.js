@@ -3,7 +3,7 @@
 import { SHARED, makesFunctions, isFunc, isClass, isRaw } from '../syntax/scope.js';
 import { children } from '../syntax/walk.js';
 import { Later } from './later.js';
-import { symbolName, isSymbolName, isPrivate, nameOf, keyText, fold, foldBig } from './value.js';
+import { symbolName, isSymbolName, isPrivate, nameOf, keyText, fold, foldBig, holdsBigs } from './value.js';
 import { kindOf } from '../library/names.js';
 
 const NO_CONSTRUCTOR = /\.prototype\b|^(Math|JSON|Reflect|Object|Array|Number|String|Symbol|Date|Promise)\.|^(Symbol|BigInt|parseInt|parseFloat|isNaN|isFinite)$/;
@@ -262,7 +262,7 @@ export class Interp {
       if (key === 'source' || key === 'flags') return o[key];
       if (FLAGS[key]) return o.flags.includes(FLAGS[key]);
     }
-    if (o.kind === 'host' && key === 'size' && (o.type === 'Map' || o.type === 'Set')) return this.data(o).size;
+    if (o.kind === 'host' && key === 'size' && (o.type === 'Map' || o.type === 'Set') && this.countsEntries(o)) return this.data(o).size;
     if (o.list) {
       if (typeof key === 'number' && ArrayBuffer.isView(o.list)) return this.bytes(o)[key];
       if ((key === 'length' || key === 'byteLength') && o.list[key] !== undefined) return o.list[key];
@@ -272,6 +272,15 @@ export class Interp {
     if (!p) return undefined;
     if (p.get || p.set) return p.get ? this.call(p.get, o, []) : undefined;
     return p.v;
+  }
+  // whether the size of a map or set is that of the language
+  countsEntries(o) {
+    for (let p = o; p; p = p.proto) {
+      if (this.later?.readsProp(p, 'size')) stop('changed later: size');
+      if (p.props.has('size')) return false;
+      if (p === this.realm[o.type + 'Prototype']) return true;
+    }
+    return false;
   }
   // how V8 shows it in the texts of errors, null when that takes more than this
   shown(o) {
@@ -310,7 +319,7 @@ export class Interp {
       }
     }
     if (o.list && typeof key === 'number' && ArrayBuffer.isView(o.list)) {
-      v = this.toNum(v);
+      v = this.element(o.type, v);
       const list = this.bytes(o), old = list[key];
       if (old === undefined) return;
       this.record(o, () => { list[key] = old; });
@@ -450,6 +459,8 @@ export class Interp {
   }
   toStr(v) { v = this.toPrim(v, 'string'); if (typeof v === 'symbol') stop('symbol to string'); if (v instanceof Moment) stop('time to string'); return String(v); }
   toNum(v) { v = this.toPrim(v, 'number'); if (typeof v === 'symbol' || typeof v === 'bigint') stop(typeof v + ' to number'); if (v instanceof Moment) stop('time to number'); return Number(v); }
+  // what a typed array keeps of it
+  element(type, v) { if (!holdsBigs(type)) return this.toNum(v); if (typeof v !== 'bigint') stop('to a big integer'); return v; }
   moment(k, c) {
     if (k === 0) return c;
     if (Math.abs(k) > 1 || !Number.isInteger(c) || Math.abs(c) > EARLIEST / 2) stop('time');

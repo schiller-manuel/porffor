@@ -292,6 +292,8 @@ const promise = (a, i, v = BOT, why = BOT) => {
 };
 // null when not known to be a promise
 const settled = (a, t) => t.f || !t.o.length || !t.o.every(x => x.type === 'Promise') || a.customizes(t, 'species') ? null : t.o.reduce((r, x) => join(r, x.value && !x.leaked ? a.settle(a.read(x.value)) : ANY), BOT);
+// whether catch and finally call a then of the program
+export const ownThen = (a, t) => t.o.some(x => x.type === 'Promise' && a.follows(x));
 // run by a promise, what it throws rejects p
 const later = (a, p, f, args) => {
   const was = a.rejecting;
@@ -330,9 +332,9 @@ export const OTHERS = {
     if (g && g.f !== U) a.write(p.value, later(a, p, g, [ join(why, a.read(a.thrown)) ]));
     return objOf(p);
   },
-  'Promise.prototype.catch': (a, c, i, t, [ g ]) => OTHERS['Promise.prototype.then'](a, c, i, t, [ UNDEF, g ?? UNDEF ]),
+  'Promise.prototype.catch': (a, c, i, t, [ g ]) => ownThen(a, t) ? null : OTHERS['Promise.prototype.then'](a, c, i, t, [ UNDEF, g ?? UNDEF ]),
   'Promise.prototype.finally': (a, c, i, t, [ f ]) => {
-    const v = settled(a, t);
+    const v = ownThen(a, t) ? null : settled(a, t);
     if (!v) return null;
     const p = promise(a, i, v, a.whys(t)), r = f ? later(a, p, f, []) : BOT;
     a.settle(r);
@@ -781,16 +783,17 @@ OTHERS.Array = (a, c, i, t, args) => {
   return list(a, i, args.length === 1 ? join(x.f & (V.NUM | O) ? UNDEF : BOT, withFlags(x, ~(V.NUM | V.NZ))) : args.reduce((r, y) => join(r, y), UNDEF), 'made');
 };
 // a length, numbers from a list or from another one, the bytes of a buffer
-for (const x in V.ELEMENTS) OTHERS[x] = (a, c, i, t, args, isNew) => {
+for (const x of V.TYPED) OTHERS[x] = (a, c, i, t, args, isNew) => {
   const [ v = UNDEF, ...more ] = args, lists = withFlags(v, 0, v.o.filter(y => y.kind === 'array'));
-  if (!isNew || !lists.o.every(known) || !v.o.every(y => y.kind === 'array' || y.kind === 'host' && (y.type in V.ELEMENTS || /^(Shared)?ArrayBuffer$/.test(y.type)))) return null;
+  if (!isNew || !(x in V.ELEMENTS) || !lists.o.every(y => known(y) && !a.goneOver(y)) || !v.o.every(y => y.kind === 'array' || y.kind === 'host' && (y.type in V.ELEMENTS || /^(Shared)?ArrayBuffer$/.test(y.type)))) return null;
   if (v.f & O) a.unknown();
   if (v.f & ~NIL || v.o.length > lists.o.length) { a.throws('RangeError'); a.throws('TypeError'); }
   if (v.f & O || v.o.length > lists.o.length) plain(a, more);
   if (lists.o.length) {
     const e = elements(a, lists);
     a.sees();
-    if (e.f & (V.BIG | V.SYM)) a.throws('TypeError');
+    if (e.f & (V.holdsBigs(x) ? ~V.BIG : V.BIG | V.SYM)) a.throws('TypeError');
+    if (V.holdsBigs(x) && e.f & V.S) a.throws('SyntaxError');
     expose(a, lists);
     converts(a, e);
   }

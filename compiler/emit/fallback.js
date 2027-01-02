@@ -486,8 +486,22 @@ export default (Body, Emitter) => {
       if (fns.length) this.dispatch(fns, f.code, c => ({ text: String(c.id), v: c }), c => this.callTarget(i, c, { ...f, av: objOf(c, c.single) }, thisv, args, done, opts));
     }, f => {
       if (!(f.av.f & O) && !f.av.o.length) return this.line(this.throwText('TypeError', 'value is not a function'));
-      this.finishCall(i, callOf(this.operand(f), opts?.list ? this.spreadOf(opts.list) : this.operands(args), this.operand(thisv)), done);
+      const call = f => this.finishCall(i, callOf(this.operand(f), opts?.list ? this.spreadOf(opts.list) : this.operands(args), this.operand(thisv)), done), how = opts?.list ? null : this.settles(f.av);
+      if (how === null) return call(f);
+      const v = args[0] ?? this.em.constV(undefined), b = this.temp('u64', this.em.conv(f, 'box'));
+      if (f.av.f) this.line(`if (LIKELY(ISFUNC(${b}))) {`);
+      this.line(`porf_promise_${how ? this.a.thenless(v.av) ? 'fulfill' : 'resolve' : 'reject'}_by((u32)${b}, ${this.em.conv(v, 'box')});`);
+      done(this.em.constV(undefined));
+      if (!f.av.f) return;
+      this.line('} else {');
+      call({ ...f, rep: 'box', code: b });
+      this.line('}');
     });
+  };
+  // whether the function f can be resolves promises made here, or rejects them. null: both or something else
+  B.settles = function (f) {
+    const own = f.f & O ? [] : f.o.map(x => x.bound?.takes ? x.bound.settles : null);
+    return own.length && own.every(x => x === own[0]) ? own[0] : null;
   };
   // what the call i spreads. lead: the arguments before the list, over: it still has to be iterated, made: for this call, e: what it can hold
   // copy: something of the program can run before the call reads it, a trap for the prototype

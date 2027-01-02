@@ -940,6 +940,21 @@ export const __Porffor_object_icFlagProto = (obj: any): void => {
   }
 };
 
+// slot of a method that only a write can change without moving the epoch, 0 for none
+export const __Porffor_object_methodSlot = (own: any, key: any): i32 => {
+  __Porffor_object_icFlagProto(own);
+  const slot: i32 = __Porffor_object_find(own, key, __Porffor_object_hash(key));
+  if (Porffor.fastOr(slot == 0, Porffor.IR.loadU16(own, 6) == 0)) return 0;
+  return (__Porffor_object_slotFlags(own, slot - 1) & 0b0001) != 0 ? 0 : slot;
+};
+
+// remembers where a method of the language is for porf_method_is: in a slot of own, 0 for one that was replaced, -1 when it's fine that there is none
+export const __Porffor_object_keep = (row: i32, k: i32, own: any, slot: i32, method: any): void => {
+  const at: i32 = slot > 0 ? __Porffor_object_valueAt(Porffor.IR.loadI32(own, 12), slot - 1) : 0;
+  const f: i32 = slot > 0 ? Porffor.IR.ptr(method) : slot < 0 ? 1 : 0;
+  Porffor.c`{ u32* const e = porf_methods[${row}] + ${k}; e[0] = (u32)${at}; e[1] = (u32)${f}; }`;
+};
+
 // flags every prototype of a plain object, false if the chain has anything but objects
 export const __Porffor_object_icFlagChain = (obj: any): boolean => {
   const protoType: i32 = Porffor.IR.loadU8(obj, 5);

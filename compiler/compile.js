@@ -13,7 +13,7 @@ import { Emitter } from './emit/index.js';
 import { copyOf } from './syntax/walk.js';
 import { names, open, forget } from './library/index.js';
 import { doubles } from './library/annotations.js';
-import { hooks } from './analyze/value.js';
+import { hooks, setBigints } from './analyze/value.js';
 import { release } from './emit/fallback.js';
 import './prefs.js';
 
@@ -59,7 +59,7 @@ export default program => {
   program = prepare(program);
   const link = new Linker(understandNames(program, new Set(names())), { entryName, modular: !!units });
   if (Prefs.p) printLast(program);
-  hooks.bigints = link.bigints();
+  setBigints(link.bigints());
   hooks.proxies = link.proxies();
   const em = emit(program, { module: Prefs.module }, link);
   link.finish(em);

@@ -109,7 +109,7 @@ export const __Array_from = function (this: any, items: any, mapper: any = undef
   if (mapping) if (typeof mapper != 'function') throw new TypeError('Called Array.from with a non-function mapper');
   if (items == null) throw new TypeError(items === undefined ? 'undefined is not iterable (cannot read property Symbol(Symbol.iterator))' : 'object null is not iterable (cannot read property Symbol(Symbol.iterator))');
 
-  if (!custom) if (__Porffor_iterator_inPlace(Porffor.type(items))) {
+  if (!custom) if (__Porffor_iterator_inPlace(items)) {
     const out: any[] = Porffor.array.new(4);
     let i: i32 = 0;
     if (mapping) {
@@ -786,6 +786,8 @@ export const __Array_prototype_push = function (this: any, ...items: any[]): i64
 };
 
 export const __Porffor_array_spread = (arr: any[], src: any) => {
+  // texts are code points
+  if (Porffor.fastOr(Porffor.type(src) == Porffor.TYPES.string, !__Porffor_iterator_inPlace(src))) src = __Porffor_iterator_rest(__Porffor_iterator_get(src));
   let len: i32 = arr.length;
 
   if (Porffor.type(src) != Porffor.TYPES.array) switch (Porffor.type(src)) {
@@ -817,18 +819,6 @@ export const __Porffor_array_spread = (arr: any[], src: any) => {
       }
 
       return len;
-
-    // strings iterate code points
-    case Porffor.TYPES.string:
-      return __Porffor_array_spread(arr, __Porffor_iterator_rest(__Porffor_iterator_get(src)));
-
-    case Porffor.TYPES.bytestring:
-      break;
-
-    default:
-      const t: i32 = Porffor.type(src);
-      if (Porffor.fastOr(t < Porffor.TYPES.uint8clampedarray, t > Porffor.TYPES.float64array))
-        return __Porffor_array_spread(arr, __Porffor_iterator_rest(__Porffor_iterator_get(src)));
   }
 
   const srcLen: i32 = src.length;

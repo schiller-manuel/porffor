@@ -1,6 +1,6 @@
 // m.set(k, (m.get(k) || 0) + 1), if (!s.has(k)) s.add(k): the entry one call on a map or set finds is still the one of
 // that key for the next. kept as 0 when unknown, 1 when there's none, otherwise 2 more than its number
-import { AV, ARGS, NIL, NUM, NZ, O, buffers, constOf, isTyped, withFlags } from '../analyze/value.js';
+import { AV, ARGS, NIL, NUM, NZ, O, buffers, constOf, isTyped, keeps, withFlags } from '../analyze/value.js';
 import { origin } from './fallback.js';
 
 const CALLS = /^(get|has|set|add|delete|clear)$/, KINDS = /^(Map|Set)$/;
@@ -49,7 +49,7 @@ export default B => {
       case 'un': return primitive(av(0)) ? NOTHING : ANYTHING;
       case 'bin': return primitive(av(0)) && primitive(av(1)) || /^[!=]=$/.test(i.x) && (nil(av(0)) || nil(av(1))) ? NOTHING : ANYTHING;
       case 'setprop': return typed(av(0)) && !b.accessible(av(0), i.x) ? STORES : ANYTHING;
-      case 'setelem': return number(av(1)) && (buffers(av(0)) ? number(av(2)) : typed(av(0))) ? STORES : ANYTHING;
+      case 'setelem': return number(av(1)) && (buffers(av(0)) ? keeps(buffers(av(0)), av(2)) : typed(av(0))) ? STORES : ANYTHING;
       case 'call': case 'new': {
         const f = av(0);
         return !(f.f & ~NIL) && f.o.length && f.o.every(x => (x.kind === 'func' || i.op === 'new' && i.a.length === 1) && isCalm(b, x)) ? STORES : ANYTHING;

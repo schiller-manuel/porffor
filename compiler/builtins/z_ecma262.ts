@@ -276,7 +276,7 @@ export const __ecma262_ToIndex = (value: unknown): number => {
   if (Porffor.fastOr(
     integer < 0,
     integer > 9007199254740991
-  )) throw new RangeError('Invalid index');
+  )) throw new RangeError('Invalid value: not (convertible to) a safe integer');
 
   // 3. Return integer.
   return integer;

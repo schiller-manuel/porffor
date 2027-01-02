@@ -84,5 +84,30 @@ for (const a of all) for (const b of all) {
   check(`bound ${name}`, bound(a * b), want + 1n);
   check(`other ${name}`, other(a * b), want + 1n);
 }
+
+// what is loaded: elements, fields and captured variables, beyond the end too
+class Holder { constructor(x) { this.x = x; } low(y) { return U(this.x * y); } both(y) { return `${U(this.x * y)} ${this.x}`; } next(y) { this.x = this.x * y + 1n; return this.x & M; } }
+const lows = (l, i, y) => (l[i] ^ y) * 31n & M, lowSum = (l, y) => { let r = y; for (let i = 0; i < l.length; i++) r = S(r * 31n + l[i]); return r; }, lowBoth = (l, i, y) => `${U(l[i] + y)} ${l[i]}`;
+const beyond = (l, i, y) => { try { return `${U(l[i] + y)}`; } catch (e) { return e.constructor.name; } };
+// the slow version may need all of it
+let captured = any(5);
+const gone = x => x === undefined, few = [ 1n, 2n, 5n ], late = (l, i, j, y) => { const x = l[i]; captured = y; const z = few[j]; return gone(z) ? x + 1n : U(x * y + z); };
+const hold = x => { captured = x; }, lowCaptured = y => U(captured * y), then = y => { captured = captured * y + 1n; return captured & M; };
+all.forEach((x, i) => {
+  for (const y of [ 1n, -3n, 0x9e3779b97f4a7c15n, W + 7n ]) {
+    const name = `loaded ${x} with ${y}`, z = any(x) * any(y), o = new Holder(x);
+    check(name, `${lows(all, i, y)} ${lowBoth(all, i, y)}`, `${cut((any(x) ^ any(y)) * any(31))} ${cut(any(x) + any(y))} ${x}`);
+    check(`late ${name}`, `${late(all, i, 1, y)} ${late(all, i, 3, y)}`, `${cut(z + any(2))} ${any(x) + any(1)}`);
+    check(`field ${name}`, `${o.low(y)} ${o.both(y)} ${o.next(y)} ${o.next(y)}`, `${cut(z)} ${cut(z)} ${x} ${cut(z + any(1))} ${cut((z + any(1)) * any(y) + any(1))}`);
+    hold(x);
+    check(`captured ${name}`, `${lowCaptured(y)} ${then(y)} ${then(y)} ${captured}`, `${cut(z)} ${cut(z + any(1))} ${cut((z + any(1)) * any(y) + any(1))} ${(z + any(1)) * any(y) + any(1)}`);
+  }
+});
+check('beyond', `${beyond(all, 3, 5n)} ${beyond(all, 99, 5n)}`, `${cut(any(all[3]) + any(5))} TypeError`);
+{
+  let r = any(7);
+  for (const x of all) r = cutSigned(r * any(31) + any(x));
+  check('sum of all', lowSum(all, 7n), r);
+}
 console.log(failed ? `${failed} failed` : 'ok');
 if (failed) throw new Error(failed + ' failed');

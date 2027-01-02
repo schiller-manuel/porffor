@@ -60,6 +60,41 @@ export const __Porffor_hashtableCopy = (container: any, from: any): void => {
   Porffor.c`porf_table_copy(${table}, ${other});`;
 };
 
+// a new set of what two sets or maps hold: 0 all of it, 1 what both have, 2 what only the first has, 3 what only one of them has
+export const __Porffor_hashtableJoin = (container: any, other: any, how: i32): Set => {
+  const a: i32 = Porffor.IR.ptr(container);
+  const b: i32 = Porffor.IR.ptr(other);
+  let table: i32 = 0;
+  Porffor.c`${table} = ${how} == 0 ? porf_set_union(${a}, ${b}) : ${how} == 1 ? porf_set_intersection(${a}, ${b}) : ${how} == 2 ? porf_set_difference(${a}, ${b}) : porf_set_symmetric(${a}, ${b});`;
+  return table;
+};
+
+// whether another one has all it holds, or for has = 0 nothing of it
+export const __Porffor_hashtableCovers = (container: any, other: any, has: i32): boolean => {
+  const a: i32 = Porffor.IR.ptr(container);
+  const b: i32 = Porffor.IR.ptr(other);
+  let all: i32 = 0;
+  Porffor.c`${all} = ${has} ? porf_set_subset(${a}, ${b}) : porf_set_disjoint(${a}, ${b});`;
+  return all;
+};
+
+// whether new maps or sets have the language's own set or add, that is looked up only once at every epoch
+export const __Porffor_hashtableAdds = (type: i32, key: any, own: any): boolean => {
+  const set: i32 = type == Porffor.TYPES.set ? 1 : 0;
+  const f: i32 = Porffor.IR.ptr(own);
+  let epoch: i32 = __Porffor_object_icEpoch() + 1;
+  let is: i32 = 0;
+  Porffor.c`${is} = porf_adds(${set}, (u32)${epoch}, ${f});`;
+  if (is >= 0) return is;
+
+  const proto: any = __Porffor_object_getHiddenPrototype(type);
+  const slot: i32 = __Porffor_object_methodSlot(proto, key);
+  const at: i32 = slot == 0 ? 0 : __Porffor_object_valueAt(Porffor.IR.loadI32(proto, 12), slot - 1);
+  epoch = __Porffor_object_icEpoch() + 1;
+  Porffor.c`{ u32* const e = porf_adders[${set}]; e[0] = (u32)${at}; e[1] = (u32)${epoch}; } ${is} = porf_adds(${set}, (u32)${epoch}, ${f});`;
+  return is;
+};
+
 // adds what an array holds from an index on, gives where it stopped: the end or an element that isn't simply there
 export const __Porffor_hashtableFill = (container: any, from: any[], index: i32): i32 => {
   const table: i32 = Porffor.IR.ptr(container);

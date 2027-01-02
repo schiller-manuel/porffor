@@ -1,7 +1,7 @@
 // big integers that fit 64 bits are plain ones: bi signed, bu unsigned. bu is also what only its lowest 64 bits are asked of:
 // in BigInt.asUintN(64, (h ^ x) * p) or (h * 31n + x) & 0xffffffffffffffffn nothing needs the rest of the product
 import { NoClone, litOf } from '../analyze/index.js';
-import { O, constAV, constOf, endsOf, mayFalse, onlyBig } from '../analyze/value.js';
+import { O, NUM, NZ, buffers, constAV, constOf, endsOf, holdsBigs, mayFalse, onlyBig } from '../analyze/value.js';
 import { wordOf } from '../bigint.js';
 import { native } from './spots.js';
 import { valueRep, isWord, CTYPE } from './layout.js';
@@ -81,7 +81,7 @@ export default (B, E) => {
       const { instrs } = this.c.ssa;
       this.words = new Set();
       // what uses a value comes after it
-      for (let n = instrs.length; n--;) if (this.used.has(instrs[n]) && even(this, instrs[n], null) && this.fullRep(instrs[n]) === 'big' && !this.isConst(instrs[n]) && this.isCut(instrs[n])) this.words.add(instrs[n]);
+      for (let n = instrs.length; n--;) if (this.used.has(instrs[n]) && (even(this, instrs[n], null) || /^get(elem|prop|var)$/.test(instrs[n].op)) && this.fullRep(instrs[n]) === 'big' && !this.isConst(instrs[n]) && this.isCut(instrs[n])) this.words.add(instrs[n]);
     }
     return this.words.has(i);
   };
@@ -91,8 +91,12 @@ export default (B, E) => {
     return i.uses.every(u => {
       if (!this.used.has(u)) return true;
       if (isCopy(u)) return u.a[0] === i && !this.v.checks?.has(u) && (fits(this.av(u)) || this.isCut(u));
+      // with a text as its key it would be a property
+      if (u.op === 'setelem') return u.a.indexOf(i) === 2 && !!buffers(this.av(u.a[0]))?.every(holdsBigs) && (k => !(k.f & ~(NUM | NZ)) && !k.o.length)(this.av(u.a[1]));
       if (u.op !== 'call' && u.op !== 'callm') return even(this, u, i) && (fits(this.av(u)) || this.isLow(u));
-      const { key } = u.x ?? {}, bits = u.a.indexOf(i) === 2 && /^as(Ui|I)ntN$/.test(key) && constOf(this.av(u.a[1]))?.v;
+      const { key } = u.x ?? {};
+      if (u.a.indexOf(i) === 2 && /^setBig(Ui|I)nt64$/.test(key) && native(this, u, this.av(u.a[0]), key, `DataView.prototype.${key}`)) return true;
+      const bits = u.a.indexOf(i) === 2 && /^as(Ui|I)ntN$/.test(key) && constOf(this.av(u.a[1]))?.v;
       if (typeof bits !== 'number' || !native(this, u, this.av(u.a[0]), key, `BigInt.${key}`)) return this.givesCut(u, i);
       return bits >= 0 && bits < 65;
     });

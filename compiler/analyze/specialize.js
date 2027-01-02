@@ -1,7 +1,7 @@
 // a second version of a function that assumes the likely: integers stay integers, indexes are in bounds
 // where that fails it carries on in the general version
 import { Clone, NoClone, added, tested, isTyped, general } from './index.js';
-import { buffers, ELEMENTS, AV, U, S, O, T, F, I, D, NAN, NZ, NUM, TDZ, BIG, NUMBER, STRING, TIME, UNDEF, MAX_INT, constOf, join, unsigned, without } from './value.js';
+import { buffers, ELEMENTS, holdsBigs, AV, U, S, O, T, F, I, D, NAN, NZ, NUM, TDZ, BIG, NUMBER, STRING, TIME, UNDEF, MAX_INT, constOf, join, unsigned, without } from './value.js';
 
 const LOADS = new Set([ 'getprop', 'getelem', 'getvar', 'param', 'call', 'callm' ]), loads = i => LOADS.has(i.op) || i.op === 'rt' && (i.x.name === 'itervalue' || i.x.name === 'iternext');
 const MIN32 = -(2 ** 31), MAX32 = 2 ** 31 - 1;
@@ -96,6 +96,7 @@ const assume = a => (c, i, av) => {
     if (av.f & I && (av.f & ~I || av.o.length) && !(av.f & (T | F)) && !(av.f & U && asked(c, i)) && c.general && wantsInt(c.general, i, av)) return new AV(I, Math.max(av.lo, MIN32), Math.min(av.hi, MAX32));
     if (c.general && wantsNumber(c.general, i, av)) {
       const kinds = i.op === 'getelem' ? c.vals[i.a[0].id].o.filter(x => x.kind === 'host' && x.type in ELEMENTS) : [];
+      if (kinds.some(x => holdsBigs(x.type))) return av;
       return kinds.length && kinds.every(x => intish(ELEMENTS[x.type].av) && ELEMENTS[x.type].av.hi <= MAX32) ? new AV(I, MIN32, MAX32) : av.f & U && optional(i) ? join(NUMBER, UNDEF) : NUMBER;
     }
     if (i.op === 'getelem' && av.f & S && added(i)) return av;

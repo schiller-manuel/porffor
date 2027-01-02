@@ -491,6 +491,112 @@ export const __Porffor_iterator_inPlaceRecord = (iter: any, kind: i32): any[] =>
   return Porffor.as(rec, Porffor.TYPES.array);
 };
 
+// how maps and sets are gone over: 0 by Symbol.iterator, 1 keys, 2 values, 3 entries
+
+// whether nothing of the program has a part in going over one
+export const __Porffor_iterator_plain = (obj: any, how: i32): i32 => {
+  const map: i32 = Porffor.type(obj) == Porffor.TYPES.map ? 1 : 0;
+  const own: i32 = __Porffor_object_hasUnderlying(obj);
+  if (own != 0) if (__Porffor_iterator_hasOwn(own, Porffor.type(obj), how) != 0) return 0;
+  return __Porffor_iterator_walks(map, how);
+};
+
+// whether that one or its class has a method of its own for it
+export const __Porffor_iterator_hasOwn = (own: i32, type: i32, how: i32): i32 => {
+  const epoch: i32 = __Porffor_object_icEpoch() + 1;
+  let ways: i32 = 0;
+  Porffor.c`${ways} = porf_own_ways((u32)${own}, (u32)${epoch});`;
+  if (ways < 0) ways = __Porffor_iterator_learnOwn(own, type, how);
+  return ways >> how & 1;
+};
+
+// a bit for each way
+export const __Porffor_iterator_learnOwn = (own: i32, type: i32, how: i32): i32 => {
+  // a dictionary can get others without another shape: nothing to remember
+  const kept: boolean = Porffor.IR.loadU16(own, 6) != 0;
+  const asked: i32 = kept ? 15 : 1 << how;
+  const last: any = __Porffor_object_getHiddenPrototype(type);
+  let ways: i32 = 0;
+  let at: any = own as object;
+  while (true) {
+    if ((asked & 1) != 0) if (__Porffor_object_find(at, Symbol.iterator, __Porffor_object_hash(Symbol.iterator)) != 0) ways |= 1;
+    if ((asked & 2) != 0) if (__Porffor_object_find(at, 'keys', __Porffor_object_hash('keys')) != 0) ways |= 2;
+    if ((asked & 4) != 0) if (__Porffor_object_find(at, 'values', __Porffor_object_hash('values')) != 0) ways |= 4;
+    if ((asked & 8) != 0) if (__Porffor_object_find(at, 'entries', __Porffor_object_hash('entries')) != 0) ways |= 8;
+
+    const up: any = __Porffor_object_getPrototype(at);
+    // none is noted for what isn't of a class
+    if (Porffor.fastAnd(Porffor.IR.ptr(at) == own, Porffor.type(up) == Porffor.TYPES.undefined)) break;
+    if (Porffor.fastOr(Porffor.type(up) != Porffor.TYPES.object, Porffor.IR.ptr(up) == 0)) {
+      ways = 15;
+      break;
+    }
+    __Porffor_object_icFlagProto(up);
+    if (Porffor.IR.ptr(up) == Porffor.IR.ptr(last)) break;
+    at = up;
+  }
+
+  if (kept) {
+    const epoch: i32 = __Porffor_object_icEpoch() + 1;
+    Porffor.c`porf_ways_learnt((u32)${own}, (u32)${epoch}, (u32)${ways});`;
+  }
+  return ways;
+};
+
+// the same for those without anything of their own
+export const __Porffor_iterator_walks = (map: i32, how: i32): i32 => {
+  const epoch: i32 = __Porffor_object_icEpoch() + 1;
+  let plain: i32 = 0;
+  Porffor.c`${plain} = porf_walks(${map}, (u32)${epoch}, ${how});`;
+  return plain < 0 ? __Porffor_iterator_learn(map, how) : plain;
+};
+
+export const __Porffor_iterator_learn = (map: i32, how: i32): i32 => {
+  let type: i32 = Porffor.TYPES.set;
+  let iterated: i32 = Porffor.TYPES.__porffor_setiterator;
+  // what the program can't get at isn't there
+  let next: any = undefined;
+  let keys: any = undefined;
+  let values: any = undefined;
+  let entries: any = undefined;
+  if (Porffor.comptime.flag`hasFunc.__Porffor_SetIterator_prototype_next`) next = __Porffor_SetIterator_prototype_next;
+  if (Porffor.comptime.flag`hasFunc.__Set_prototype_values`) keys = values = __Set_prototype_values;
+  if (Porffor.comptime.flag`hasFunc.__Set_prototype_entries`) entries = __Set_prototype_entries;
+  if (Porffor.comptime.flag`hasType.map`) {
+    if (map != 0) {
+      type = Porffor.TYPES.map;
+      iterated = Porffor.TYPES.__porffor_mapiterator;
+      next = keys = values = entries = undefined;
+      if (Porffor.comptime.flag`hasFunc.__Porffor_MapIterator_prototype_next`) next = __Porffor_MapIterator_prototype_next;
+      if (Porffor.comptime.flag`hasFunc.__Map_prototype_keys`) keys = __Map_prototype_keys;
+      if (Porffor.comptime.flag`hasFunc.__Map_prototype_values`) values = __Map_prototype_values;
+      if (Porffor.comptime.flag`hasFunc.__Map_prototype_entries`) entries = __Map_prototype_entries;
+    }
+  }
+
+  const row: i32 = map + 2;
+  const proto: any = __Porffor_object_getHiddenPrototype(type);
+  const iterators: any = __Porffor_object_getHiddenPrototype(iterated);
+  __Porffor_iterator_keep(row, 3, proto, Symbol.iterator, map != 0 ? entries : values);
+  __Porffor_iterator_keep(row, 5, proto, 'keys', keys);
+  __Porffor_iterator_keep(row, 7, proto, 'values', values);
+  __Porffor_iterator_keep(row, 9, proto, 'entries', entries);
+  // one that is left early has its return called
+  if (!__Porffor_object_icFlagChain(iterators) || 'return' in iterators) __Porffor_object_keep(row, 1, iterators, 0, next);
+    else __Porffor_iterator_keep(row, 1, iterators, 'next', next);
+
+  const epoch: i32 = __Porffor_object_icEpoch() + 1;
+  let plain: i32 = 0;
+  Porffor.c`porf_methods[${row}][0] = (u32)${epoch}; ${plain} = porf_walks(${map}, (u32)${epoch}, ${how});`;
+  return plain;
+};
+
+export const __Porffor_iterator_keep = (row: i32, k: i32, own: any, key: any, method: any): void => {
+  let slot: i32 = __Porffor_object_methodSlot(own, key);
+  if (method === undefined) slot = __Porffor_object_find(own, key, __Porffor_object_hash(key)) == 0 ? -1 : 0;
+  __Porffor_object_keep(row, k, own, slot, method);
+};
+
 // CreateArrayIterator works on any object, array-likes are not copied
 export const __Porffor_ArrayIterator_new = (iter: any, kind: i32): __Porffor_ArrayIterator => {
   if (iter == null) throw new TypeError('Array iterator called on null or undefined');
@@ -518,7 +624,7 @@ export const __Porffor_iterator_inPlaceValue = (rec: any[]): any => {
     return index;
   }
 
-  if (__Porffor_iterator_inPlace(t)) {
+  if (Porffor.fastOr(t == Porffor.TYPES.array, t == Porffor.TYPES.set, t == Porffor.TYPES.map, t == Porffor.TYPES.string, t == Porffor.TYPES.bytestring, Porffor.fastAnd(t >= Porffor.TYPES.uint8clampedarray, t <= Porffor.TYPES.float64array))) {
     if (Porffor.fastAnd(t >= Porffor.TYPES.uint8clampedarray, t <= Porffor.TYPES.float64array, !rec[2]))
       if (__Porffor_typedArray_detached(src)) throw new TypeError('Typed array is detached');
     value = __Porffor_iterator_step(rec);

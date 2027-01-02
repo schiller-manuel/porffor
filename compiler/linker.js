@@ -205,7 +205,7 @@ export class Linker {
     if (f) return f;
     if (!this.functions.has(name)) throw new Error(`the library has no ${name}`);
     const d = definition(name);
-    f = this.newFunc({ name, params: d.params.map(([ name, type ]) => ({ name, type })), retType: d.retType, internal: true, strict: true, constr: !!d.constr, async: !!d.async, hasAwait: !!d.async, jsLength: d.jsLength, bound: /^__Porffor_function_bound(Call|Construct)$/.test(name) });
+    f = this.newFunc({ name, params: d.params.map(([ name, type ]) => ({ name, type })), retType: d.retType, internal: true, strict: true, constr: !!d.constr, async: !!d.async, hasAwait: !!d.async, jsLength: d.jsLength, jsName: /^__Porffor_promise_own/.test(name) ? '' : undefined, bound: /^__Porffor_function_bound(Call|Construct)$/.test(name) });
     if (f.bound) this.include('__Porffor_function_isBound');
     f.returnType = d.returnType;
     this.included.set(name, f);
@@ -403,6 +403,7 @@ export class Linker {
     if (!flag) FLAGS.set(text, flag = text.split('.'));
     const [ kind, name ] = flag;
     if (kind === 'hasType') return name === 'typedarray' ? TYPED_ARRAY_TYPES.some(t => this.types.has(t)) : this.types.has(/^\d/.test(name) ? +name : TYPES[name]);
+    if (kind === 'hasKey') return this.definesKey(name);
     if (kind === 'plainDates') return this.emitter.a.plainDates();
     if (kind === 'blandTexts') return this.emitter.a.bland;
     return kind === 'hasObject' ? this.hasObject(name) : this.has(name);
@@ -445,7 +446,7 @@ export class Linker {
     this.entry.body.unshift({ text: this.setup.flat().join('\n') });
   }
 
-  hasPromises() { return this.funcs.some(f => f.async || f.tried) || [ 'Promise', '__Porffor_promise_create', '__Porffor_promise_microtask', '__Promise_resolve', '__Promise_reject' ].some(x => this.included.has(x)); }
+  hasPromises() { return this.funcs.some(f => f.async || f.tried) || [ 'Promise', '__Porffor_promise_create', '__Porffor_promise_microtask', '__Porffor_promise_resolve', '__Promise_resolve', '__Promise_reject' ].some(x => this.included.has(x)); }
   errorType(name) { const t = TYPES[name.toLowerCase()]; this.uses(t); return t; }
   bigints() { return this.mentions.bigints; }
   ownArrayIterator() { return this.mentions.arrayIterator; }

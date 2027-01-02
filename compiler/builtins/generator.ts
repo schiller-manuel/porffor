@@ -37,27 +37,35 @@ export const __Porffor_iterator_new = (iter: any, next: any, kind: i32): any[] =
 
 export const __Porffor_array_iteratorPatched = (): void => {};
 
-export const __Porffor_iterator_inPlace = (t: i32): boolean => {
-  if (Porffor.comptime.flag`hasFunc.__Porffor_array_iteratorPatched`) {
-    if (t == Porffor.TYPES.array) return false;
+// whether one is gone over without asking it: nothing the program made has a part in that
+export const __Porffor_iterator_inPlace = (obj: any): boolean => {
+  const t: i32 = Porffor.type(obj);
+  if (Porffor.comptime.flag`hasType.set`) {
+    if (t == Porffor.TYPES.set) return __Porffor_iterator_plain(obj, 0) != 0;
+  }
+  if (Porffor.comptime.flag`hasType.map`) {
+    if (t == Porffor.TYPES.map) return __Porffor_iterator_plain(obj, 0) != 0;
+  }
+  if (Porffor.fastOr(t == Porffor.TYPES.array, Porffor.fastAnd(t >= Porffor.TYPES.uint8clampedarray, t <= Porffor.TYPES.float64array))) {
+    if (Porffor.comptime.flag`hasFunc.__Porffor_array_iteratorPatched`) return false;
+    if (Porffor.comptime.flag`hasKey.iterator`) {
+      const own: i32 = Porffor.IR.loadI32(obj, 12);
+      if (own != 0) return __Porffor_iterator_hasOwn(own, t, 0) == 0;
+    }
+    return true;
   }
 
-  return Porffor.fastOr(t == Porffor.TYPES.array, t == Porffor.TYPES.set, t == Porffor.TYPES.map,
-    t == Porffor.TYPES.string, t == Porffor.TYPES.bytestring, t == Porffor.TYPES.__porffor_generator,
-    Porffor.fastAnd(t >= Porffor.TYPES.uint8clampedarray, t <= Porffor.TYPES.float64array));
+  return Porffor.fastOr(t == Porffor.TYPES.string, t == Porffor.TYPES.bytestring, t == Porffor.TYPES.__porffor_generator);
 };
 
 export const __Porffor_iterator_get = (obj: any): any[] => {
-  const t: i32 = Porffor.type(obj);
-  if (!__Porffor_iterator_inPlace(t)) {
-    const method: any = obj[Symbol.iterator];
-    if (typeof method != 'function') throw new TypeError('Object is not iterable');
-    const iter: any = method.call(obj);
-    if (!Porffor.object.isObject(iter)) throw new TypeError('Iterator is not an object');
-    return __Porffor_iterator_new(iter, iter.next, 1);
-  }
+  if (__Porffor_iterator_inPlace(obj)) return __Porffor_iterator_inPlaceRecord(obj, 0);
 
-  return __Porffor_iterator_inPlaceRecord(obj, 0);
+  const method: any = obj[Symbol.iterator];
+  if (typeof method != 'function') throw new TypeError('Object is not iterable');
+  const iter: any = method.call(obj);
+  if (!Porffor.object.isObject(iter)) throw new TypeError('Iterator is not an object');
+  return __Porffor_iterator_new(iter, iter.next, 1);
 };
 
 // async generators with an underlying object may have own next/return/throw

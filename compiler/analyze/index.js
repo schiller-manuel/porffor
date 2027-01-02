@@ -2714,6 +2714,15 @@ export class Analysis {
   }
   // one of the language's objects that has nothing but what these have. f: what is asked for
   plainHost(o, f) { return o.kind === 'host' && o.proto?.realm && !o.protoSlot && !o.moved && !f.exists && !this.givenTo(f.name); }
+  // whether a map or set can have another size than the number of its entries
+  ownSize(o) {
+    this.asking(o);
+    return this.chain(o).some(p => {
+      const f = this.field(p, 'size');
+      this.read(f);
+      return f.exists || p.anything || this.wild(p, 'size') || this.protosOf(p) === null;
+    }) || o.leaked && this.givenTo('size');
+  }
   // null when it depends
   contains(o, key) {
     const f = this.field(o, key);
@@ -2951,7 +2960,7 @@ export class Analysis {
       if (o.maker) return join(this.find(o, o.proto, key, c, i, recv), this.lookup(this.clsOf(o.maker), key, c, i));
       if (STATICS.has(key) && !this.isMethod(o)) { this.unknown(); return ANY; }
     }
-    if (key === 'size' && p === o && !p.moved && p.kind === 'host' && (p.type === 'Map' || p.type === 'Set')) return LENGTH;
+    if (key === 'size' && p === o && p.kind === 'host' && (p.type === 'Map' || p.type === 'Set') && !this.ownSize(p)) return LENGTH;
     if (p !== o && elemented(p, key)) this.loosen(p);
     const f = this.field(p, key);
     let r = this.read(f);
@@ -3773,7 +3782,7 @@ export class Analysis {
         x.stored = true;
         continue;
       }
-      if (x.kind === 'host' && x.type in V.ELEMENTS && !(k.f & ~(NUM | NZ | U)) && !k.o.length && !(v.f & (O | BIG | SYM)) && !v.o.length) continue;
+      if (x.kind === 'host' && x.type in V.ELEMENTS && !(k.f & ~(NUM | NZ | U)) && !k.o.length && !(v.f & (V.holdsBigs(x.type) ? ~BIG : O | BIG | SYM)) && !v.o.length) continue;
       const names = x.loose && !x.realm && !known(x) ? null : this.keyStrings(k);
       if (names === null) {
         this.stray(x, k);
@@ -3889,7 +3898,7 @@ export class Analysis {
     if (v.f & S) r = join(r, STRING);
     if (v.f & ~(S | O)) this.throws('TypeError');
     for (const o of v.o) {
-      if (o.kind === 'array' && this.goneOver(o)) { this.loosen(o); this.unknown(); r = join(r, ANY); }
+      if (V.isWalked(o) && this.goneOver(o)) { this.loosen(o); this.unknown(); r = join(r, ANY); }
         else if (V.isWalked(o)) r = join(r, this.stepped(o));
         else if (o.gives && !o.leaked && this.plainIterators()) { this.resumes(o); r = join(r, this.read(o.gives)); }
         else if (!this.iterates(o)) { if (o.kind !== 'native') this.expose(o); this.throws('TypeError'); }
@@ -3914,6 +3923,10 @@ export class Analysis {
         node = o.pairsAt ??= { _site: undefined };
       }
     return how === 'entries' ? pairs(this, node, key, value) : how === 'keys' ? key : value;
+  }
+  // whether an object is one of these when its class extends one
+  isOneOf(x, ...types) {
+    return x.kind === 'object' && x.leaked && this.chain(x).some(p => this.protosOf(p) === null || p.single && types.some(t => p.single === this.realm[t + 'Prototype']));
   }
   // whether only one loop, pattern, spread or Array.from goes over what a call gives, soon: the one right after it
   onlyWalked(c, i, soon = true) {
@@ -3959,12 +3972,19 @@ export class Analysis {
     return { own, all, av: all ? made : join(V.withFlags(v, ~0, v.o.filter(x => !own.includes(x))), made) };
   }
   goneOver(o) {
+    if (o?.kind === 'host') return this.has(o, this.ITERATOR) || this.chain(o).some(p => p.realm && this.iteratorChanged(p));
     const all = this.field(this.clsOf(this.realm.ArrayPrototype), this.ITERATOR);
     this.read(all);
-    if (!(o && this.has(o, this.ITERATOR)) && !all.exists && !this.noIterator) return false;
-    this.ownIterators = true;
+    if (all.exists || this.noIterator) this.ownIterators = true;
+      else if (!o || !this.has(o, this.ITERATOR)) return false;
     this.escape(all.av);
     return true;
+  }
+  iteratorChanged(p) {
+    const f = this.field(p, this.ITERATOR);
+    this.read(f);
+    this.escape(f.av);
+    return f.exists || p.deleted?.has(this.ITERATOR) === true;
   }
   asking(o) { if (this.now && (!this.frozen || this.quiet === 1)) (o.askers ??= new Set()).add(this.now); }
   helper(c, i, v) {

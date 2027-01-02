@@ -42,7 +42,7 @@ const SPLIT_BYTES = 128 * 1024;
 // programs with this many functions compile while they render
 export const STREAM_FUNCS = 2000;
 const INLINE_BYTES = 2048;
-const CALLS = [ 'porf_call_dynamic', 'porf_call_dynamic_arr', 'porf_call_args', 'porf_call_lead', 'porf_invoke', 'porf_async_call_sync', 'porf_coro_start', 'porf_coro_dispatch', 'porf_coro_frame_bytes', 'porf_promise_resolve', 'porf_promise_of', 'porf_promise_of_error', 'porf_promise_run', 'porf_promise_element', 'porf_promise_combine', 'porf_thk_rel', 'porf_thk_ptr', 'porf_thk_count', 'porf_thk_slow',
+const CALLS = [ 'porf_call_dynamic', 'porf_call_dynamic_arr', 'porf_call_args', 'porf_call_lead', 'porf_invoke', 'porf_async_call_sync', 'porf_coro_start', 'porf_coro_dispatch', 'porf_coro_frame_bytes', 'porf_promise_resolve', 'porf_promise_made', 'porf_promise_of', 'porf_promise_of_error', 'porf_promise_then_of', 'porf_promise_catch_of', 'porf_promise_run', 'porf_promise_element', 'porf_promise_combine', 'porf_thk_rel', 'porf_thk_ptr', 'porf_thk_count', 'porf_thk_slow',
   '__Porffor_coroutine_resume', '__Porffor_coroutine_value', '__Porffor_coroutine_raw', '__Porffor_coroutine_awaiting', '__Porffor_coroutine_setRaw', '__Porffor_coroutine_callee',
   ...Array.from({ length: REGISTERS + 1 }, (_, n) => [ `porf_call${n}`, `porf_call_nonfn${n}` ]).flat() ];
 // matchers of regular expressions take four times as long to compile as other C
@@ -59,7 +59,7 @@ export const PROMISE_CALLS = [ '__Porffor_promise_resolve', '__Porffor_promise_i
 // what each read of a site looks at, and that many sites on what else it knows. see porf_ic_word
 export const SITE = 64, SITES = 240;
 export const COMBINE_CALLS = [ '__Porffor_promise_outcome', '__Porffor_promise_allRejected', '__Porffor_promise_isThenless', '__Porffor_object_underlyingPtr' ];
-const RUNTIME_BUILTINS = { bigError: BIGINT_ERROR, toStr: '__ecma262_ToString', iterClose: '__Porffor_iterator_close', fatal: '__Porffor_fatal', compare: '__Porffor_compare', getIc: '__Porffor_object_get_ic', getIcOther: '__Porffor_object_get_icOther', setIc: '__Porffor_object_set_ic', proxyGet: '__Porffor_proxy_get', getAt: '__Porffor_get_at', setAt: '__Porffor_set_at', isIn: '__Porffor_object_in', setAtStrict: '__Porffor_set_atStrict' };
+const RUNTIME_BUILTINS = { bigError: BIGINT_ERROR, toStr: '__ecma262_ToString', iterClose: '__Porffor_iterator_close', fatal: '__Porffor_fatal', compare: '__Porffor_compare', getIc: '__Porffor_object_get_ic', getIcOther: '__Porffor_object_get_icOther', setIc: '__Porffor_object_set_ic', proxyGet: '__Porffor_proxy_get', getAt: '__Porffor_get_at', setAt: '__Porffor_set_at', isIn: '__Porffor_object_in', setAtStrict: '__Porffor_set_atStrict', walkPlain: '__Porffor_iterator_plain' };
 // each once, with how often
 const runs = list => list.reduce((out, x) => { if (out.at(-1)?.[0] === x) out.at(-1)[1]++; else out.push([ x, 1 ]); return out; }, []);
 const uniqueName = (name, used) => {
@@ -323,6 +323,27 @@ ${st}void porf_promise_resolve(u32 p, jsval v) {
     else ${resolve('v', `porf_box((f64)p, ${TYPES.promise})`)}
 }
 
+${making ? `// new Promise(fn) when fn can be called. resolve and reject: what it gets
+${st}PORF_NOINLINE jsval porf_promise_made(jsval fn, u32 resolve, u32 reject) {
+  const u32 p = porf_promise_new(JV_UNDEFINED_BITS, 0);
+  const i32 depth = porf_try_depth++;
+  if (porf_try_save(porf_try_ensure()[depth]) == 0) {
+    const jsval first = porf_box((f64)porf_fn_new(resolve, p), ${TYPES.function});
+    // most only look at the first
+    const i32 one = porf_jv_type(fn) == ${TYPES.function} && porf_fntakes[*(u32*)(MEM + porf_jv_ptr(fn))] < 2u;
+    porf_call2(fn, JV_UNDEFINED, first, one ? JV_UNDEFINED : porf_box((f64)porf_fn_new(reject, p), ${TYPES.function}));
+    porf_try_depth = depth;
+  } else {
+    porf_try_depth = depth;
+    if (!PORF_PROMISE(p)->resolved) {
+      PORF_PROMISE(p)->resolved = 1;
+      porf_promise_reject(p, porf_pack(porf_exception));
+    }
+  }
+  return porf_box((f64)p, ${TYPES.promise});
+}
+
+` : ''}\
 // what an async function gives back
 ${st}jsval porf_promise_of(jsval v) {
   const i32 simple = ${simpleValue('v')};
@@ -337,6 +358,13 @@ ${st}jsval porf_promise_of_error(jsval reason) {
   return porf_box((f64)p, ${TYPES.promise});
 }
 
+// p.then(ok, error) and p.catch(error) of known promises. ok is 0 for what is no function
+${[ [ 'then', 'isPlain', 'u32 ok, u32 error', 'ok, error', 'porf_promise_given(ok), porf_promise_given(error)' ], [ 'catch', 'isStandard', 'jsbits error', '0, porf_promise_handler(porf_unpack(error))', 'porf_unpack(error)' ] ].map(([ name, asked, params, known, given ]) => { const all = funcByName.get('__Promise_prototype_' + name); return all ? `${st}PORF_NOINLINE jsbits porf_promise_${name}_of(u32 p, ${params}) {
+  const jsval self = porf_box_ptr(p, ${TYPES.promise});
+  if (__builtin_expect(${promiseFunc(asked)}(self) != 0, 1)) return porf_pack(porf_box_ptr(porf_promise_after(p, ${known}, PORF_JOB_THEN), ${TYPES.promise}));
+  return porf_pack(${fnSym(all)}(self, ${given}));
+}
+` : ''; }).join('')}
 ${combining ? `// an element of what Promise.all and the like combine was settled. the last one, or one that decides, queues the promise for them
 ${st}void porf_promise_element(u32 p, u32 i, jsbits value, u32 state, u32 decides) {
   porf_promise* const a = PORF_PROMISE(p);
@@ -353,7 +381,6 @@ ${st}void porf_promise_element(u32 p, u32 i, jsbits value, u32 state, u32 decide
   a->resolved = 1;
   a->job = state == 2u ? PORF_JOB_REJECT : PORF_JOB_THEN;
   a->result = value;
-  porf_gc_card_fast(p);
   porf_promise_enqueue(p);
 }
 
@@ -420,36 +447,45 @@ ${usesCoro ? `    if (a->job == PORF_JOB_CORO) {
     } else porf_promise_reject(p, porf_pack(porf_exception));
   }
 
-  while (left == 0 && porf_promise_job_len != 0 && *settled == 0) {
-    const u32 p = porf_promise_job_queue[porf_promise_job_head];
-    porf_promise_job_head = (porf_promise_job_head + 1u) & (porf_promise_job_cap - 1u);
-    porf_promise_job_len--;
-
+  while (left == 0 && porf_jobs.next != porf_jobs.end && *settled == 0) {
+    const u32 p = *porf_jobs.next++;
     porf_promise* const a = PORF_PROMISE(p);
     const u32 job = a->job, handler = a->handler;
+    const jsbits value = a->result;
     porf_async_context = a->context;
     running = p;
+    if (__builtin_expect(job == PORF_JOB_THEN, 1)) {
+      // without a card it can't keep that any longer
+      a->result = 0;
+      a->job = 0;
+      porf_promise_resolve(p, handler == 0 ? porf_unpack(value) : porf_call1(porf_box((f64)handler, ${TYPES.function}), JV_UNDEFINED, porf_unpack(value)));
+      continue;
+    }
     if (job == PORF_JOB_MICROTASK) {
       porf_call0(porf_box((f64)handler, ${TYPES.function}), JV_UNDEFINED);
       continue;
     }
     if (job >= PORF_JOB_THENABLE) {
-      if (job == PORF_JOB_CALL || handler != 0 || !${promiseFunc('isPlain')}(porf_unpack(a->result))) { left = p; break; }
-      porf_promise_follow(p, (u32)a->result);
+      if (job == PORF_JOB_CALL || handler != 0 || !${promiseFunc('isPlain')}(porf_unpack(value))) {
+        porf_gc_card_fast(p);
+        left = p;
+        break;
+      }
+      porf_promise_follow(p, (u32)value);
       continue;
     }
 ${usesCoro ? `    if (job == PORF_JOB_CORO) {
       porf_coro_call* const c = (porf_coro_call*)a;
+      a->result = 0;
       porf_direct = settled;
-      if (porf_coro_call_step(c, porf_unpack(a->result), a->state == 2u)) porf_promise_resolve(c->job.waiting, c->result);
+      if (porf_coro_call_step(c, porf_unpack(value), a->state == 2u)) porf_promise_resolve(c->job.waiting, c->result);
         else porf_coro_await(c);
       continue;
     }
 ` : ''}\
     a->job = 0;
-    if (job == PORF_JOB_REJECT) porf_promise_reject(p, a->result);
-    else if (job == PORF_JOB_SETTLE) porf_promise_settle(p, a->result, 1);
-    else porf_promise_resolve(p, handler == 0 ? porf_unpack(a->result) : porf_call1(porf_box((f64)handler, ${TYPES.function}), JV_UNDEFINED, porf_unpack(a->result)));
+    if (job == PORF_JOB_REJECT) porf_promise_reject(p, value);
+      else porf_promise_settle(p, value, 1);
   }
 
   porf_try_depth = depth;
@@ -467,7 +503,8 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
     if (needsCoro(f)) usesCoro = true;
     if (isSyncAsync(f)) usesSyncAsync = true;
   }
-  const promiseResolveFunc = funcByName.get('__Porffor_promise_resolve'), combining = funcByName.has('__Porffor_promise_combinator');
+  const promiseResolveFunc = funcByName.get('__Porffor_promise_resolve'), combining = funcByName.has('__Porffor_promise_combinator'), making = funcByName.has('__Porffor_promise_ownResolve');
+  const asksTakes = making || funcByName.has('__Porffor_funcLut_takes');
   // what it does after an await must not get to the caller
   const movesContext = funcByName.has('__Porffor_AsyncLocalStorage_prototype_enterWith');
 
@@ -782,6 +819,9 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
     runtimeSyms[key] = fnSym(f);
   }
   runtimeSyms.tables = funcs.some(f => /^__Porffor_hashtable(?!Forward)/.test(f.name));
+  runtimeSyms.joins = funcs.some(f => /^__Porffor_hashtable(Join|Covers)$/.test(f.name));
+  runtimeSyms.walks = funcByName.has('__Porffor_iterator_walks');
+  runtimeSyms.ways = funcByName.has('__Porffor_iterator_hasOwn');
   runtimeSyms.promises = !!promiseResolveFunc || funcs.some(f => /^(__Porffor_promise_|__Promise_|Promise$)/.test(f.name));
   runtimeSyms.proxies = funcs.some(f => f.name.startsWith('__Porffor_proxy_'));
   runtimeSyms.dates = funcs.some(f => /^(Date$|__Date_|__Porffor_date_)/.test(f.name));
@@ -789,7 +829,7 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
   const preludeOf = () => {
     const prelude = [ RUNTIME_HEAD(prefs, bigints, runtimeSyms, typed) ];
     prelude.push('#include <math.h>\n');
-    if (runtimeSyms.promises) prelude.push(PROMISE_RUNTIME(combining));
+    if (runtimeSyms.promises) prelude.push(PROMISE_RUNTIME(combining, making));
     if (usesCoro) prelude.push(CORO_RUNTIME(runtimeSyms.promises));
     if (runtimeSyms.dates) prelude.push(DATE_RUNTIME);
     if (searches) prelude.push(MATCHER_RUNTIME(x => fnSym(funcByName.get(x))));
@@ -1042,7 +1082,7 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `    ${n < DYN_REGS ? `case ${n
     if (users) parts = rt.keep([ ...outside, ...users.map(x => x.c), ...matching.map(x => x.header + x.impl), ...heavy.map(f => f.header + f.impl) ], parts);
     // hidden: addressed without going through the GOT
     const header = `#ifdef __clang__\n#pragma clang diagnostic ignored "-Wstatic-in-inline"\n#endif\n#ifdef __TINYC__\n#define PORF_HIDDEN\n#else\n#define PORF_HIDDEN __attribute__((visibility("hidden")))\n#endif\n` + rt.header +
-      `PORF_HIDDEN extern const u8 porf_fnflags[];\n${usesSyncAsync ? 'PORF_HIDDEN extern const u8 porf_fnneeds_coro[];\n' : ''}PORF_HIDDEN extern const u16 porf_fnlen[];\n${funcByName.has('__Porffor_funcLut_takes') ? 'PORF_HIDDEN extern const u8 porf_fntakes[];\n' : ''}${funcByName.has('__Porffor_funcLut_makes') ? 'PORF_HIDDEN extern const u8 porf_fnmakes[];\n' : ''}PORF_HIDDEN extern const u32 porf_fnname[];\n` +
+      `PORF_HIDDEN extern const u8 porf_fnflags[];\n${usesSyncAsync ? 'PORF_HIDDEN extern const u8 porf_fnneeds_coro[];\n' : ''}PORF_HIDDEN extern const u16 porf_fnlen[];\n${asksTakes ? 'PORF_HIDDEN extern const u8 porf_fntakes[];\n' : ''}${funcByName.has('__Porffor_funcLut_makes') ? 'PORF_HIDDEN extern const u8 porf_fnmakes[];\n' : ''}PORF_HIDDEN extern const u32 porf_fnname[];\n` +
       linkProtos.join('');
     // take long to compile, so they get files of their own
     const matchers = [];
@@ -1348,7 +1388,7 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `    ${n < DYN_REGS ? `case ${n
   if (usesSyncAsync) link.push(`${st}const u8 porf_fnneeds_coro[] = { ${linkFuncs.map(f => needsCoro(f) ? 1 : 0).join(', ') || '0'} };\n`);
   link.push(`${st}const u16 porf_fnlen[] = { ${linkFuncs.map(f => f.jsLength ?? 0).join(', ') || '0'} };\n`);
   // how many arguments a function can look at
-  if (funcByName.has('__Porffor_funcLut_takes')) link.push(`${st}const u8 porf_fntakes[] = { ${linkFuncs.map(f => dynRegThunk(f) && !hasParam(f, '#argv') ? Math.min(f.params.filter(p => p.name[0] !== '#').length, 255) : 255).join(', ')} };\n`);
+  if (asksTakes) link.push(`${st}const u8 porf_fntakes[] = { ${linkFuncs.map(f => dynRegThunk(f) && !hasParam(f, '#argv') ? Math.min(f.params.filter(p => p.name[0] !== '#').length, 255) : 255).join(', ')} };\n`);
   // constructors that make their object themselves
   if (funcByName.has('__Porffor_funcLut_makes')) link.push(`${st}const u8 porf_fnmakes[] = { ${linkFuncs.map(f => f?.constr && (f.internal || f.bound) ? 1 : 0).join(', ')} };\n`);
   link.push(`${st}const u32 porf_fnname[] = { ${fnNameOff.join(', ') || '0'} };\n`);
@@ -3080,7 +3120,10 @@ ${promises ? `static void porf_gc_mark_promise_job(u32 job) {
 
 static void porf_gc_mark_promise_jobs(void) {
   porf_gc_mark_jsbits(porf_async_context);
-  for (u32 i = 0; i < porf_promise_job_len; i++) porf_gc_mark_promise_job(porf_promise_job_queue[(porf_promise_job_head + i) & (porf_promise_job_cap - 1u)]);
+  for (const u32* job = porf_jobs.next; job != porf_jobs.end; job++) {
+    porf_gc_mark_promise_job(*job);
+    porf_gc_mark_jsbits(PORF_PROMISE(*job)->result);
+  }
   for (u32 i = porf_promise_unhandled_head; i < porf_promise_unhandled_len; i++) porf_gc_mark_js((f64)porf_promise_unhandled[i], ${TYPES.promise});
 }
 
@@ -3298,6 +3341,9 @@ static void porf_gc_mark_js_now(f64 value, i32 type) {
   }
   const i32 body = porf_gc_value_body(value, type);
   if (body == 0) return;
+${promises ? `  // what functions have there can be the promise they settle
+  if (type == ${TYPES.__porffor_closureenv} && (u32)body >= porf_heap_base && porf_gc_kinds[porf_gc_gran(body)] == ${TYPES.promise}) type = ${TYPES.promise};
+` : ''}\
   // everything static with a layout is a root
   if (type == ${TYPES.__porffor_typed} || type == ${TYPES.__porffor_closureenv} && (u32)body >= porf_heap_base && porf_gc_kinds[porf_gc_gran(body)] == ${TYPES.__porffor_typed}) {
     if (porf_gc_mark_body(body)) porf_gc_enqueue_mark(body, ${TYPES.__porffor_typed});
@@ -4383,7 +4429,7 @@ ${parses ? '  parse_forget();\n' : ''}
 
 // jsval encoding: f64 numbers are themselves, else 0xFFF8 (sign + quiet-NaN) << 48 |
 // type:8 << 43 | payload:32
-const RUNTIME_HEAD = (prefs, bigints, { toStr, iterClose, fatal, compare, getIc, getIcOther, setIc, proxyGet, tables, dates, promises, proxies, parses, asksFrozen, getAt, isIn, setAt, setAtStrict, bigError }, { shifts, frames, slices }) => {
+const RUNTIME_HEAD = (prefs, bigints, { toStr, iterClose, fatal, compare, getIc, getIcOther, setIc, proxyGet, tables, joins, walks, ways, walkPlain, dates, promises, proxies, parses, asksFrozen, getAt, isIn, setAt, setAtStrict, bigError }, { shifts, frames, slices, walking }) => {
   const st = 'static ';
   const sti = 'static inline ';
   return `// generated by porffor ${globalThis.version}
@@ -4692,11 +4738,9 @@ static inline PORF_ALWAYS_INLINE jsval porf_unpack(jsbits b) { return (jsval){ b
 
 ${promises ? `// of the running job
 static jsbits porf_async_context = JV_UNDEFINED_BITS;
-// a ring
-static u32* porf_promise_job_queue = NULL;
-static u32 porf_promise_job_head = 0;
-static u32 porf_promise_job_len = 0;
-static u32 porf_promise_job_cap = 0;
+// what runs next, up to the end. the collector looks into them whatever their age: a value put there needs no card
+struct porf_job_list { u32* next; u32* end; u32* limit; u32* start; };
+static struct porf_job_list porf_jobs = { 0 };
 // rejected ones nobody handled so far
 static u32* porf_promise_unhandled = NULL;
 static u32 porf_promise_unhandled_head = 0;
@@ -5313,9 +5357,12 @@ ${st}PORF_NOINLINE u32 porf_obj_small_slow(u32 head, u32 bytes) { return porf_ob
 #if PORF_GC_ENABLED
 #define PORF_ROOM(bytes) __builtin_expect(porf_gc_active[((bytes) >> 4) - 1u].cur < porf_gc_active[((bytes) >> 4) - 1u].end, 1)
 #define PORF_SMALL(bytes, typeId) porf_alloc_window(((bytes) >> 4) - 1u, bytes, typeId)
+// in place whatever the size, which is known mostly
+#define PORF_PLACED(bytes, typeId) (__builtin_constant_p(bytes) ? porf_alloc_window(porf_gc_cls_lut[((bytes) + 7u) >> 3], porf_gc_cls_size[porf_gc_cls_lut[((bytes) + 7u) >> 3]], typeId) : porf_alloc(bytes, typeId))
 #else
 #define PORF_ROOM(bytes) 1
 #define PORF_SMALL(bytes, typeId) porf_alloc(bytes, typeId)
+#define PORF_PLACED(bytes, typeId) porf_alloc(bytes, typeId)
 #endif
 ${st}PORF_NOINLINE u32 porf_arr_small(i32 len) { return PORF_ROOM(48u) ? porf_arr_start(PORF_SMALL(48u, ${TYPES.array}), len) : porf_arr_small_slow(len); }
 // head: how many properties it has and has room for, up to eight. their values and its shape are still to be set
@@ -6463,7 +6510,7 @@ ${sti}f64 porf_to_num(jsval v) {
   return porf_bits_to_f64(0x7FF8000000000000ull); // NaN
 }
 
-${bigints ? BIGINT_RUNTIME(bigError) : ''}${sti}int porf_is_strlike(jsval v) {
+${bigints ? BIGINT_RUNTIME(bigError, prefs.gc !== false) : ''}${sti}int porf_is_strlike(jsval v) {
   if (porf_jv_is_num(v)) return 0;
   const i32 t = porf_jv_type(v);
   return t == ${TYPES.bytestring} || t == ${TYPES.string} ||
@@ -6677,7 +6724,63 @@ static __attribute__((noinline, cold, pure)) u32 porf_table_forward(u32 table, u
   }
   return at;
 }
-${tables ? `// entries that fit: three quarters of the slots
+${joins || walks ? `// where methods of the language are, see __Porffor_object_keep: first the epoch that was true at, then two numbers for each
+static u32 porf_methods[4][11];
+${sti}i32 porf_method_is(const u32* e) { return e[0] == 0 ? (i32)e[1] : *(const jsbits*)(MEM + e[0]) == porf_pack(porf_box_ptr(e[1], ${TYPES.function})); }
+` : ''}${walks ? `// see __Porffor_iterator_plain, -1 when that isn't known at this epoch
+${sti}i32 porf_walks(i32 map, u32 epoch, i32 how) {
+  const u32* const e = porf_methods[2 + map];
+  return e[0] != epoch ? -1 : porf_method_is(e + 1) && porf_method_is(e + 3 + 2 * how);
+}
+` : ''}${ways ? `// see __Porffor_iterator_hasOwn: epoch, shape and what was found. shapes stand for the place of a prototype, another one there isn't flagged yet
+static u32 porf_ways[8][3];
+${sti}i32 porf_own_ways(u32 own, u32 epoch) {
+  const u32 shape = *(const u16*)(MEM + own + 6), proto = *(const u32*)(MEM + own + 8);
+  const u32* const e = porf_ways[shape & 7u];
+  return e[0] == epoch && e[1] == shape && (proto == 0 || MEM[proto + 4u] & 16u) ? (i32)e[2] : -1;
+}
+${sti}void porf_ways_learnt(u32 own, u32 epoch, u32 ways) {
+  const u32 shape = *(const u16*)(MEM + own + 6);
+  u32* const e = porf_ways[shape & 7u];
+  e[0] = epoch;
+  e[1] = shape;
+  e[2] = ways;
+}
+` : ''}${walking ? `// loops over what can be a map or set. how as in __Porffor_iterator_plain, list and at: the keys it reads and how far it is
+#define PORF_TABLES ${walkPlain ? 1 : 0}
+` : ''}${walkPlain ? `PORF_CC i32 ${walkPlain}(jsval, i32);
+static inline PORF_ALWAYS_INLINE i32 porf_walk_start(jsbits of, i32 how, u32* list, u32* at) {
+  if ((u32)(of >> 43) - ((u32)(JV_PATTERN >> 43) | ${TYPES.set}u) > 1u || !${walkPlain}(porf_unpack(of), how)) return 0;
+  *list = PORF_TABLE((u32)of)->keys;
+  *at = PORF_TABLE((u32)of)->first;
+  return 1;
+}
+// whether there are no more. with a value the key is that of an entry, which for sets is just the key
+static inline PORF_ALWAYS_INLINE i32 porf_walk_step(jsbits of, i32 how, u32* list, u32* at, jsbits* key, jsbits* value) {
+  const porf_table* const t = PORF_TABLE((u32)of);
+  const u32 keys = t->keys, n = (u32)PORF_ARR_LEN(keys);
+  const jsbits* const k = (const jsbits*)(MEM + PORF_ARR_ENT(keys));
+  if (__builtin_expect(keys != *list, 0)) { *at = porf_table_forward((u32)of, *list, *at); *list = keys; }
+  u32 i = *at;
+  while (i < n && k[i] == ~0ull) i++;
+  if (i >= n) return 1;
+  *at = i + 1;
+  const u32 vals = how == 1 ? 0 : t->vals;
+  const jsbits v = vals ? ((const jsbits*)(MEM + PORF_ARR_ENT(vals)))[i] : how == 3 ? k[i] : 0;
+  *key = how == 2 && vals ? v : k[i];
+  if (how == 0 || how == 3) *value = v;
+  return 0;
+}
+${st}jsbits porf_pair(jsbits key, jsbits value) {
+  const u32 a = porf_arr_small(2);
+  ((jsbits*)(MEM + a + 16))[0] = key;
+  ((jsbits*)(MEM + a + 16))[1] = value;
+  return JV_PATTERN | (u64)${TYPES.array} << 43 | a;
+}
+` : walking ? `#define porf_walk_start(of, how, list, at) 0
+#define porf_walk_step(of, how, list, at, key, value) 1
+#define porf_pair(key, value) 0
+` : ''}${tables ? `// entries that fit: three quarters of the slots
 #define PORF_TABLE_ROOM(mask) ((mask) - ((mask) >> 2) + 6)
 #define PORF_TABLE_CARD(at) ${prefs.gc === false ? '(void)0' : 'porf_gc_cards[(at) >> 9] = 1'}
 // the top bit is always set, a slot's byte of 0 is a free one
@@ -6703,6 +6806,7 @@ ${sti}i32 porf_key_eq(jsbits had, jsbits key) {
   return *(u32*)p == n && memcmp(p + 4, q + 4, key >> 50 & 1 ? n : (size_t)n * 2) == 0;
 }
 // the entry or -1, eight slots at a time. those in use come first, so the subtraction never borrows for a lower free one
+// and all are in use when the last one is
 // deep: 1 for strings${bigints ? ', 2 for BigInts, 3 for those with one digit, 4 below 0' : ''}
 ${sti}PORF_ALWAYS_INLINE i32 porf_table_look(u32 table, jsbits key, u32 hash, const int deep) {
   const porf_table* const t = PORF_TABLE(table);
@@ -6722,7 +6826,7 @@ ${bigints ? `      if (deep > 1 && PORF_BIG_BOXED(had)) {
         if (deep == 2 ? porf_big_eq(PORF_BIG_AT((u32)had), PORF_BIG_AT((u32)key)) : b->d[0] == key && b->len == 1 && (b->neg != 0) == (deep == 4)) return (i32)i;
       }
 ` : ''}    }
-    if ((~w & 0x8080808080808080ull) != 0) return -1;
+    if ((i64)w >= 0) return -1;
   }
 }
 ${sti}i32 porf_table_find(u32 table, jsbits key, u32 hash) { return porf_table_look(table, key, hash, 0); }
@@ -6769,7 +6873,7 @@ ${sti}PORF_ALWAYS_INLINE i32 porf_table_seek(u32 table, jsbits key, u32 hash, u3
       if (i >> 31) __builtin_unreachable();
       return (i32)i;
     }
-    if ((~w & 0x8080808080808080ull) == 0) continue;
+    if ((i64)w < 0) continue;
     if (!set) return -1;
     const u32 i = (u32)PORF_ARR_LEN(t->keys);
     if (i == PORF_TABLE_ROOM(mask)) return -2;
@@ -6854,8 +6958,15 @@ ${st}i32 porf_table_find_any(u32 table, jsbits key) {
 ${sti}void porf_table_slot(u8* slots, u32 mask, u32 hash, u32 entry) {
   u32 at = hash & mask;
   u64 w;
-  while ((~(w = porf_load8(slots + at)) & 0x8080808080808080ull) == 0) at = (at + 8) & mask;
+  while ((i64)(w = porf_load8(slots + at)) < 0) at = (at + 8) & mask;
   porf_table_take(slots, mask, at, w, hash, entry);
+}
+// a list for keys or values. nobody looks behind its length but at the first one, so only that is zeroed
+${sti}PORF_ALWAYS_INLINE u32 porf_table_list(u32 cap) {
+  const u32 a = PORF_PLACED(16 + (cap << 3), ${TYPES.array});
+  PORF_ARR_LEN(a) = 0; PORF_ARR_ENT(a) = a + 16; PORF_ARR_CAP(a) = (i32)cap; PORF_ARR_UNDERLYING(a) = 0;
+  *(jsbits*)(MEM + a + 16) = 0;
+  return a;
 }
 // for those who are still going over them: which were deleted, and the new ones as capacity
 static void porf_table_replaced(u32 old, u32 keys) {
@@ -7046,7 +7157,7 @@ ${st}void porf_table_clear(u32 table) {
   porf_table* const t = PORF_TABLE(table);
   const u32 old = t->keys, before = t->slots;
   if (PORF_ARR_LEN(old) == 0) return;
-  const u32 keys = porf_arr_new(0, 6);
+  const u32 keys = porf_table_list(6);
   PORF_ARR_LEN(old) = 0;
   porf_table_replaced(old, keys);
   if (t->vals != 0) porf_arr_set_len(t->vals, 0);
@@ -7056,28 +7167,27 @@ ${st}void porf_table_clear(u32 table) {
   porf_gc_card_fast(table);
   porf_gc_free_large(before);
 }
-${st}u32 porf_table_new(u32 type) {
-  const u32 keys = porf_arr_new(0, 6), vals = type == ${TYPES.map} || type == ${TYPES.weakmap} ? porf_arr_new(0, 6) : 0u;
-  const u32 table = porf_alloc(96, type);
-  *PORF_TABLE(table) = (porf_table){ keys, vals, table + 32, 0, 0, 0, keys + 16, vals + 16 };
-  memset(MEM + table + 32, 0, 8);
+// one with up to 48 entries, all but the lists in one block
+${sti}PORF_ALWAYS_INLINE u32 porf_table_near(u32 type, u32 mask) {
+  const u32 cap = PORF_TABLE_ROOM(mask), keys = porf_table_list(cap), vals = type == ${TYPES.map} || type == ${TYPES.weakmap} ? porf_table_list(cap) : 0u;
+  const u32 table = PORF_PLACED(32 + 8 * (mask + 8), type);
+  *PORF_TABLE(table) = (porf_table){ keys, vals, table + 32, mask, 0, 0, keys + 16, vals + 16 };
+  // the slots, and more behind few of them
+  memset(MEM + table + 32, 0, 64);
   return table;
 }
-// with room for n entries, up to 48 of them in its own blocks
+${st}PORF_NOINLINE u32 porf_table_new(u32 type) { return porf_table_near(type, 0); }
+// with room for n entries
 ${st}PORF_NOINLINE u32 porf_table_new_for(u32 type, u32 n) {
   if (n <= 6) return porf_table_new(type);
-  u32 mask = 8;
-  while (PORF_TABLE_ROOM(mask) < n) mask = mask * 2 + 8;
-  const u32 room = PORF_TABLE_ROOM(mask), near = mask <= 56 ? mask : 0, own = PORF_TABLE_ROOM(near);
-  const u32 keys = porf_arr_new(0, own), vals = type == ${TYPES.map} || type == ${TYPES.weakmap} ? porf_arr_new(0, own) : 0u;
-  const u32 table = porf_alloc(32 + 8 * (near + 8), type);
+  if (n <= 12) return porf_table_near(type, 8);
+  if (n <= 24) return porf_table_near(type, 24);
+  if (n <= 48) return porf_table_near(type, 56);
+  const u32 mask = (8u << (32 - __builtin_clz((n - 1) / 6))) - 8, room = PORF_TABLE_ROOM(mask), table = porf_table_new(type);
   porf_table* const t = PORF_TABLE(table);
-  *t = (porf_table){ keys, vals, table + 32, near, 0, 0, keys + 16, vals + 16 };
-  porf_zero(MEM + table + 32, near + 8);
-  if (near == mask) return table;
-  porf_table_room(keys, room);
-  t->key = PORF_ARR_ENT(keys);
-  if (vals != 0) { porf_table_room(vals, room); t->val = PORF_ARR_ENT(vals); }
+  porf_table_room(t->keys, room);
+  t->key = PORF_ARR_ENT(t->keys);
+  if (t->vals != 0) { porf_table_room(t->vals, room); t->val = PORF_ARR_ENT(t->vals); }
   const u32 slots = porf_alloc(8 * (mask + 8), ${TYPES.bytestring});
   porf_zero(MEM + slots, mask + 8);
   t->slots = slots; t->mask = mask;
@@ -7091,6 +7201,47 @@ ${prefs.gc === false ? '' : `  const u32 ent = PORF_ARR_ENT(a);
   if (ent == a + 16u) porf_gc_card_fast(a);
     else if (porf_gc_old_block(ent)) for (u32 c = ent >> 9; c << 9 < ent + (n << 3); c++) porf_gc_cards[c] = 1;
 `}}
+// n entries for a new table with room for at most 48, which has k already. used: how many slots of a group are taken is the byte at its place
+${sti}PORF_ALWAYS_INLINE u64 porf_table_lay(const porf_table* t, u32 k, u64 used, const jsbits* from, const u32* hashes, u32 n) {
+  const u32 mask = t->mask;
+  u8* const slots = MEM + t->slots;
+  jsbits* const to = (jsbits*)(MEM + t->key);
+  u32 *const entries = (u32*)(slots + mask + 8), *const had = (u32*)(slots + 5 * (mask + 8));
+  // so that one number tells where to read and where to write
+  const jsbits* const keys = (const jsbits*)((uintptr_t)from - (uintptr_t)k * 8);
+  hashes = (const u32*)((uintptr_t)hashes - (uintptr_t)k * 4);
+  for (const u32 end = k + n; k < end; k++) {
+    const u32 hash = hashes[k];
+    to[k] = keys[k];
+    had[k] = hash;
+    u32 at = hash & mask, c = (u32)(used >> at) & 15;
+    if (__builtin_expect(c == 8, 0)) do c = (u32)(used >> (at = (at + 8) & mask)) & 15; while (c == 8);
+    used += 1ull << at;
+    slots[at + c] = (u8)(hash >> 24);
+    entries[at + c] = k;
+  }
+  return used;
+}
+// n entries that aren't in a table, for which it has to have room. deleted ones are left out
+${st}PORF_NOINLINE void porf_table_join(u32 table, const jsbits* keys, const jsbits* vals, const u32* hashes, u32 n) {
+  const porf_table* const t = PORF_TABLE(table);
+  const u32 mask = t->mask;
+  u8* const slots = MEM + t->slots;
+  jsbits *const to = (jsbits*)(MEM + t->key), *const values = (jsbits*)(MEM + t->val);
+  u32* const had = (u32*)(slots + 5 * (mask + 8));
+  const int both = t->vals != 0;
+  u32 k = (u32)PORF_ARR_LEN(t->keys);
+  for (u32 i = 0; i < n; i++) {
+    const jsbits key = keys[i];
+    if (key == ~0ull) continue;
+    to[k] = key;
+    if (both) values[k] = vals[i];
+    porf_table_slot(slots, mask, had[k] = hashes[i], k);
+    k++;
+  }
+  porf_table_filled(t->keys, k);
+  if (both) porf_table_filled(t->vals, k);
+}
 // all that another one holds, together with its slots when it has as many
 ${st}PORF_NOINLINE void porf_table_copy(u32 table, u32 from) {
   porf_table *const t = PORF_TABLE(table), *const f = PORF_TABLE(from);
@@ -7100,6 +7251,11 @@ ${st}PORF_NOINLINE void porf_table_copy(u32 table, u32 from) {
     if (t->vals != 0) { memcpy(MEM + t->val, MEM + f->val, n << 3); porf_table_filled(t->vals, n); }
     memcpy(MEM + t->slots, MEM + f->slots, 5 * (mask + 8) + (n << 2));
     porf_table_filled(t->keys, n);
+    return;
+  }
+  if (empty && PORF_TABLE_ROOM(t->mask) >= n - f->gone) {
+    const jsbits *const keys = (const jsbits*)(MEM + f->key), *const vals = (const jsbits*)(MEM + f->val);
+    porf_table_join(table, keys + f->first, vals + f->first, (const u32*)(MEM + f->slots + 5 * (mask + 8)) + f->first, n - f->first);
     return;
   }
   for (u32 i = f->first; i < n; i++) {
@@ -7126,19 +7282,164 @@ ${st}u32 porf_table_copied(u32 type, u32 from) {
 // adds the elements of an array, for maps its pairs, up to one that has to be looked at: gives which
 ${st}PORF_NOINLINE u32 porf_table_fill(u32 table, u32 a, u32 i) {
   const int pairs = PORF_TABLE(table)->vals != 0;
-  for (; porf_arr_has_own(a, i); i++) {
-    jsbits key = *(const jsbits*)(MEM + PORF_ARR_ENT(a) + ((u64)i << 3)), value = JV_UNDEFINED_BITS;
+  const u32 len = (u32)PORF_ARR_LEN(a), cap = (u32)PORF_ARR_CAP(a), n = len < cap ? len : cap;
+  const jsbits* const from = (const jsbits*)(MEM + PORF_ARR_ENT(a));
+  for (; i < n && from[i] != 0; i++) {
+    u32 of = a, at = i;
+    jsbits key = from[i], value = JV_UNDEFINED_BITS;
     if (pairs) {
-      const u32 pair = (u32)key;
-      if (key >> 43 != (JV_PATTERN >> 43 | ${TYPES.array}) || !porf_arr_has_own(pair, 0) || !porf_arr_has_own(pair, 1)) break;
-      key = porf_pack(porf_arr_get(pair, 0));
-      value = porf_arr_pack(porf_arr_get(pair, 1));
-    } else if ((key & PORF_ROPE_BITS) == PORF_ROPE_BITS) key = porf_pack(porf_arr_get(a, i));
+      of = (u32)key; at = 0;
+      if (key >> 43 != (JV_PATTERN >> 43 | ${TYPES.array}) || PORF_ARR_LEN(of) < 2 || PORF_ARR_CAP(of) < 2) break;
+      const jsbits* const pair = (const jsbits*)(MEM + PORF_ARR_ENT(of));
+      key = pair[0]; value = pair[1];
+      if (key == 0 || value == 0) break;
+      if ((value & PORF_ROPE_BITS) == PORF_ROPE_BITS) value = porf_arr_pack(porf_arr_get(of, 1));
+    }
+    if (PORF_KEY_TEXT(key)) { porf_table_set_string(table, key, value); continue; }
+    if (PORF_KEY_NUM(key) || (key & 1ull << 42) == 0) {
+      const u32 hash = PORF_KEY_NUM(key) ? porf_hash_num(porf_bits_to_f64(key)) : porf_hash_word((u32)key);
+      if (porf_table_seek(table, porf_key_any(key), hash, ~0u, 1, value) != -2) continue;
+    } else if ((key & PORF_ROPE_BITS) == PORF_ROPE_BITS) key = porf_pack(porf_arr_get(of, at));
     porf_table_set_any(table, key, value);
   }
   return i;
 }
-
+// where set of Map.prototype and add of Set.prototype were found, and at which epoch
+static u32 porf_adders[2][2];
+// whether it still is f, -1 when that isn't known at this epoch
+${sti}i32 porf_adds(i32 set, u32 epoch, i32 f) {
+  const u32* const e = porf_adders[set];
+  return e[1] != epoch ? -1 : *(const jsbits*)(MEM + e[0]) == porf_pack(porf_box_ptr((u32)f, ${TYPES.function}));
+}
+${joins ? `// how one can be looked into: 2 directly, 1 after its own has, keys and size were read, 0 not at all, -1 not known at this epoch
+${sti}i32 porf_set_how(i32 map, u32 epoch, i32 own) {
+  const u32* const e = porf_methods[map];
+  return e[0] != epoch ? -1 : !porf_method_is(e + 5) ? 0 : own == 0 && porf_method_is(e + 1) && porf_method_is(e + 3) ? 2 : 1;
+}
+${sti}u32 porf_table_live(u32 table) { return (u32)PORF_ARR_LEN(PORF_TABLE(table)->keys) - PORF_TABLE(table)->gone; }
+// whether a table has the key. nearly always known without a branch that depends on it, for strings when they are the same object
+${sti}PORF_ALWAYS_INLINE u32 porf_table_has(u32 table, const jsbits* keys, const u8* slots, u32 mask, jsbits key, u32 hash) {
+  const u32 at = hash & mask;
+  const u64 w = porf_load8(slots + at), x = w ^ (u64)(hash >> 24) * 0x0101010101010101ull, m = (0x8080808080808080ull - x) & ~x & 0x8080808080808080ull;
+  const u32 some = m != 0, i = ((const u32*)(slots + mask + 8))[at + ((some ? (u32)__builtin_ctzll(m) : 64u) >> 3)] & (0u - some);
+  const jsbits had = keys[i];
+  const u32 found = (u32)(had == key);
+  if (__builtin_expect(found | (u32)((m | w >> 63) == 0), 1)) return found;
+  if (some && PORF_KEY_TEXT(key) && (had ^ key) >> 32 == 0) {
+    const u8 *const p = MEM + (u32)had, *const q = MEM + (u32)key;
+    const u32 n = porf_text_bytes(key);
+    if (n > 12 ? porf_long_eq(p, q, n) : porf_short_eq(p, q, n)) return 1;
+  }
+  return porf_table_find_hashed(table, key, hash) >= 0;
+}
+// the keys of a table that another one has, or that it lacks, with their hashes
+${st}PORF_NOINLINE u32 porf_table_pick(u32 from, u32 other, u32 lacks, jsbits* to, u32* picked) {
+  const porf_table *const f = PORF_TABLE(from), *const t = PORF_TABLE(other);
+  const jsbits *const keys = (const jsbits*)(MEM + f->key), *const had = (const jsbits*)(MEM + t->key);
+  const u32* const hashes = (const u32*)(MEM + f->slots + 5 * (f->mask + 8));
+  const u8* const slots = MEM + t->slots;
+  const u32 n = (u32)PORF_ARR_LEN(f->keys), mask = t->mask, gone = f->gone;
+  u32 k = 0;
+  for (u32 i = f->first; i < n; i++) {
+    const jsbits key = keys[i];
+    if (gone != 0 && key == ~0ull) continue;
+    const u32 hash = hashes[i];
+    to[k] = key;
+    picked[k] = hash;
+    k += porf_table_has(other, had, slots, mask, key, hash) ^ lacks;
+  }
+  return k;
+}
+// whether another table has every key of one, or none of them
+${st}PORF_NOINLINE i32 porf_table_covers(u32 from, u32 other, u32 has) {
+  const porf_table *const f = PORF_TABLE(from), *const t = PORF_TABLE(other);
+  const jsbits *const keys = (const jsbits*)(MEM + f->key), *const had = (const jsbits*)(MEM + t->key);
+  const u32* const hashes = (const u32*)(MEM + f->slots + 5 * (f->mask + 8));
+  const u8* const slots = MEM + t->slots;
+  const u32 n = (u32)PORF_ARR_LEN(f->keys), mask = t->mask;
+  for (u32 i = f->first; i < n; i++) {
+    const jsbits key = keys[i];
+    if (key != ~0ull && porf_table_has(other, had, slots, mask, key, hashes[i]) != has) return 0;
+  }
+  return 1;
+}
+// deletes what another one has
+${st}void porf_table_drop_all(u32 table, u32 other) {
+  const porf_table* const t = PORF_TABLE(other);
+  const u32 n = (u32)PORF_ARR_LEN(t->keys);
+  for (u32 i = t->first; i < n; i++) {
+    const jsbits key = ((const jsbits*)(MEM + t->key))[i];
+    const i32 at = key == ~0ull ? -1 : porf_table_find_hashed(table, key, ((const u32*)(MEM + t->slots + 5 * (t->mask + 8)))[i]);
+    if (at >= 0) porf_table_drop(table, (u32)at);
+  }
+}
+// room for n keys of the sets a and b with their hashes. the collector doesn't look there when they are many, so the sets have to stay
+#define PORF_PICKED(n) volatile u32 keep_a = a, keep_b = b; const u32 most = n; jsbits few[96], *const keys = most <= 64 ? few : malloc((size_t)most * 12); u32* const hashes = (u32*)(keys + most)
+#define PORF_PICKED_END do { (void)keep_a; (void)keep_b; if (keys != few) free(keys); } while (0)
+#define PORF_TABLE_ALL(table) ((u32)PORF_ARR_LEN(PORF_TABLE(table)->keys))
+${st}PORF_NOINLINE u32 porf_set_of(const jsbits* keys, const u32* hashes, u32 n) {
+  const u32 out = porf_table_new_for(${TYPES.set}, n);
+  if (n > 48) porf_table_join(out, keys, NULL, hashes, n);
+  else {
+    (void)porf_table_lay(PORF_TABLE(out), 0, 0, keys, hashes, n);
+    PORF_ARR_LEN(PORF_TABLE(out)->keys) = (i32)n;
+  }
+  return out;
+}
+// the methods of sets that give another one, in the order the language wants
+${st}PORF_NOINLINE u32 porf_set_union(u32 a, u32 b) {
+  PORF_PICKED(PORF_TABLE_ALL(b));
+  const porf_table* const t = PORF_TABLE(a);
+  const u32 more = porf_table_pick(b, a, 1, keys, hashes), had = porf_table_live(a), n = had + more, out = porf_table_new_for(${TYPES.set}, n);
+  if (n > 48 || t->gone != 0) {
+    porf_table_copy(out, a);
+    porf_table_join(out, keys, NULL, hashes, more);
+  } else {
+    const u64 used = porf_table_lay(PORF_TABLE(out), 0, 0, (const jsbits*)(MEM + t->key), (const u32*)(MEM + t->slots + 5 * (t->mask + 8)), had);
+    (void)porf_table_lay(PORF_TABLE(out), had, used, keys, hashes, more);
+    PORF_ARR_LEN(PORF_TABLE(out)->keys) = (i32)n;
+  }
+  PORF_PICKED_END;
+  return out;
+}
+${st}PORF_NOINLINE u32 porf_set_intersection(u32 a, u32 b) {
+  if (porf_table_live(a) > porf_table_live(b)) { const u32 x = a; a = b; b = x; }
+  PORF_PICKED(PORF_TABLE_ALL(a));
+  const u32 out = porf_set_of(keys, hashes, porf_table_pick(a, b, 0, keys, hashes));
+  PORF_PICKED_END;
+  return out;
+}
+// a much smaller one is taken out of a copy
+#define PORF_TABLE_LITTLE(a, b) (porf_table_live(b) < porf_table_live(a) >> 3)
+${st}PORF_NOINLINE u32 porf_set_difference(u32 a, u32 b) {
+  if (PORF_TABLE_LITTLE(a, b)) {
+    const u32 out = porf_table_copied(${TYPES.set}, a);
+    porf_table_drop_all(out, b);
+    return out;
+  }
+  PORF_PICKED(PORF_TABLE_ALL(a));
+  const u32 out = porf_set_of(keys, hashes, porf_table_pick(a, b, 1, keys, hashes));
+  PORF_PICKED_END;
+  return out;
+}
+${st}PORF_NOINLINE u32 porf_set_symmetric(u32 a, u32 b) {
+  const int little = PORF_TABLE_LITTLE(a, b);
+  PORF_PICKED((little ? 0 : PORF_TABLE_ALL(a)) + PORF_TABLE_ALL(b));
+  u32 n = little ? 0 : porf_table_pick(a, b, 1, keys, hashes), out;
+  n += porf_table_pick(b, a, 1, keys + n, hashes + n);
+  if (!little) out = porf_set_of(keys, hashes, n);
+  else {
+    out = porf_table_new_for(${TYPES.set}, porf_table_live(a) + n);
+    porf_table_copy(out, a);
+    porf_table_drop_all(out, b);
+    porf_table_join(out, keys, NULL, hashes, n);
+  }
+  PORF_PICKED_END;
+  return out;
+}
+${sti}i32 porf_set_subset(u32 a, u32 b) { return porf_table_live(a) <= porf_table_live(b) && porf_table_covers(a, b, 1); }
+${sti}i32 porf_set_disjoint(u32 a, u32 b) { return porf_table_live(a) <= porf_table_live(b) ? porf_table_covers(a, b, 0) : porf_table_covers(b, a, 0); }
+` : ''}
 ` : ''}${getIc || setIc ? `// what a site keeps of own data at shape & 15: shape >> 2 inverted, so an empty word fits no object, then which value it is.
 // The place fixes the two lowest bits of shape >> 2: nothing has the key when the first is as it is, and the prototype has it
 // there when the second is
@@ -8880,16 +9181,19 @@ static i32 porf_local_zone_id(char* out, i32 cap) {
 `;
 
 // what runs user code or built-ins is in promiseCalls
-const PROMISE_RUNTIME = combining => `static void porf_promise_resolve(u32 p, jsval v);
+const PROMISE_RUNTIME = (combining, making) => `static void porf_promise_resolve(u32 p, jsval v);
 static jsval porf_promise_of(jsval v);
 static jsval porf_promise_of_error(jsval reason);
+static jsbits porf_promise_then_of(u32 p, u32 ok, u32 error);
+static jsbits porf_promise_catch_of(u32 p, jsbits error);
 static u32 porf_promise_run(u32 until);
 ${combining ? `static void porf_promise_element(u32 p, u32 i, jsbits value, u32 state, u32 decides);
 static jsval porf_promise_combine(u32 from, u32 decides);
 ` : ''}\
+${making ? 'static jsval porf_promise_made(jsval fn, u32 resolve, u32 reject);\n' : ''}\
 
 static inline u32 porf_promise_new(jsbits result, u32 state) {
-  const u32 p = porf_alloc(sizeof(porf_promise), ${TYPES.promise});
+  const u32 p = PORF_SMALL(32u, ${TYPES.promise});
   porf_promise* const a = PORF_PROMISE(p);
   a->result = result;
   a->waiting = 0;
@@ -8900,54 +9204,58 @@ static inline u32 porf_promise_new(jsbits result, u32 state) {
   return p;
 }
 
-static PORF_NOINLINE void porf_promise_grow_jobs(void) {
-  const u32 cap = porf_promise_job_cap == 0 ? 64u : porf_promise_job_cap * 2u;
-  u32* const to = (u32*)malloc((size_t)cap * sizeof(u32));
+// at the end: what ran makes room when that is half of it
+static PORF_NOINLINE void porf_promise_make_room(void) {
+  const size_t n = (size_t)(porf_jobs.end - porf_jobs.next), had = (size_t)(porf_jobs.limit - porf_jobs.start), cap = had == 0 ? 64 : n * 2 > had ? had * 2 : had;
+  u32* const to = cap == had ? porf_jobs.start : (u32*)malloc(cap * sizeof(u32));
   if (!to) abort();
-  for (u32 i = 0; i < porf_promise_job_len; i++) to[i] = porf_promise_job_queue[(porf_promise_job_head + i) & (porf_promise_job_cap - 1u)];
-  free(porf_promise_job_queue);
-  porf_promise_job_queue = to;
-  porf_promise_job_cap = cap;
-  porf_promise_job_head = 0;
+  if (n != 0) memmove(to, porf_jobs.next, n * sizeof(u32));
+  if (cap != had) free(porf_jobs.start);
+  porf_jobs.start = porf_jobs.next = to;
+  porf_jobs.end = to + n;
+  porf_jobs.limit = to + cap;
 }
+// clang for ARM saves registers below the stack when such a function needs many itself
+static PORF_RARE void porf_promise_more_jobs(void) { porf_promise_make_room(); }
 static inline void porf_promise_enqueue(u32 job) {
-  if (__builtin_expect(porf_promise_job_len == porf_promise_job_cap, 0)) porf_promise_grow_jobs();
-  porf_promise_job_queue[(porf_promise_job_head + porf_promise_job_len++) & (porf_promise_job_cap - 1u)] = job;
+  if (__builtin_expect(porf_jobs.end == porf_jobs.limit, 0)) porf_promise_more_jobs();
+  *porf_jobs.end++ = job;
 }
 
 // what the job waited for was settled
-static void porf_promise_queue(u32 job, jsbits value, u32 state) {
+static inline void porf_promise_queue(u32 job, jsbits value, u32 state) {
   porf_promise* const a = PORF_PROMISE(job);
-  if (a->job == PORF_JOB_CORO) a->state = (u8)state;
-${combining ? `  else if (a->job >= PORF_JOB_ELEMENT) {
+${combining ? `  if (a->job >= PORF_JOB_ELEMENT) {
     porf_promise_element(a->handler, (u32)a->result, value, state, a->job & 3u);
     return;
   }
 ` : ''}\
+  if (a->job == PORF_JOB_CORO) a->state = (u8)state;
   else if (state == 2u) {
     a->handler = (u32)a->result;
     if (a->handler == 0) a->job = PORF_JOB_REJECT;
   }
   a->result = value;
-  porf_gc_card_fast(job);
   porf_promise_enqueue(job);
 }
 
-static void porf_promise_settle(u32 p, jsbits value, u32 state) {
-  porf_promise* const a = PORF_PROMISE(p);
-  const u32 last = a->waiting;
-  a->result = value;
-  a->state = (u8)state;
-  porf_gc_card_fast(p);
-  if (last == 0) return;
-  // they stay its own meanwhile: what allSettled makes for one can collect
+// they stay the promise's own until all know: what allSettled makes for one can collect
+static PORF_NOINLINE void porf_promise_tell(u32 p, u32 last, jsbits value, u32 state) {
   for (u32 job = PORF_PROMISE(last)->next;;) {
     const u32 next = PORF_PROMISE(job)->next;
     porf_promise_queue(job, value, state);
     if (job == last) break;
     job = next;
   }
-  a->waiting = 0;
+  PORF_PROMISE(p)->waiting = 0;
+}
+static inline void porf_promise_settle(u32 p, jsbits value, u32 state) {
+  porf_promise* const a = PORF_PROMISE(p);
+  const u32 last = a->waiting;
+  a->result = value;
+  a->state = (u8)state;
+  if ((u32)value >= porf_heap_base) porf_gc_card_fast(p);
+  if (last != 0) porf_promise_tell(p, last, value, state);
 }
 
 static PORF_NOINLINE void porf_promise_grow_unhandled(void) {
@@ -8966,6 +9274,25 @@ static void porf_promise_reject(u32 p, jsbits reason) {
     porf_promise_unhandled[porf_promise_unhandled_len++] = p;
   }
   porf_promise_settle(p, reason, 2);
+}
+// calls of the functions new Promise hands out where f is known to be one. v: no thenable for fulfill
+static inline u32 porf_promise_unused(u32 f) {
+  const u32 p = *(u32*)(MEM + f + 4);
+  if (PORF_PROMISE(p)->resolved) return 0;
+  PORF_PROMISE(p)->resolved = 1;
+  return p;
+}
+static void porf_promise_fulfill_by(u32 f, jsbits v) {
+  const u32 p = porf_promise_unused(f);
+  if (p != 0) porf_promise_settle(p, v, 1);
+}
+static void porf_promise_resolve_by(u32 f, jsbits v) {
+  const u32 p = porf_promise_unused(f);
+  if (p != 0) porf_promise_resolve(p, porf_unpack(v));
+}
+static void porf_promise_reject_by(u32 f, jsbits v) {
+  const u32 p = porf_promise_unused(f);
+  if (p != 0) porf_promise_reject(p, v);
 }
 // the oldest rejected promise nobody handled, 0 when there is none left
 static u32 porf_promise_take_unhandled(void) {
@@ -8987,7 +9314,7 @@ static void porf_promise_handle(u32 p) {
 static const u8 porf_always = 0;
 static const u8 porf_never = 1;
 static const u8* porf_direct = &porf_never;
-static inline i32 porf_goes_on(const u8* direct) { return *direct == 0 && porf_promise_job_len == 0; }
+static inline i32 porf_goes_on(const u8* direct) { return *direct == 0 && porf_jobs.next == porf_jobs.end; }
 // what is awaited turned into its value, 0 while it has none
 static inline i32 porf_promise_ready(jsbits* value) {
   if (*value >> 43 != (JV_PATTERN >> 43 | ${TYPES.promise}u)) return 1;
@@ -8999,13 +9326,14 @@ static inline i32 porf_promise_ready(jsbits* value) {
   return 1;
 }
 
-static void porf_promise_attach(u32 p, u32 job) {
+static inline void porf_promise_attach(u32 p, u32 job) {
   porf_promise* const a = PORF_PROMISE(p);
-  porf_promise_handle(p);
   if (a->state != 0) {
+    porf_promise_handle(p);
     porf_promise_queue(job, a->result, a->state);
     return;
   }
+  a->handled = 1;
   if (a->waiting == 0) PORF_PROMISE(job)->next = job;
   else {
     porf_promise* const last = PORF_PROMISE(a->waiting);
@@ -9016,17 +9344,24 @@ static void porf_promise_attach(u32 p, u32 job) {
   porf_gc_card_fast(p);
 }
 
-// the job waits for a promise, any other value is as good as fulfilled
-static jsval porf_promise_then(jsval value, jsval ok, jsval error, u32 job) {
-  const jsbits other = porf_jv_is(error, ${TYPES.function}) ? porf_pack(error) : 0, bits = porf_jv_is(value, ${TYPES.promise}) ? 0 : porf_pack(value);
-  const u32 p = porf_promise_new(other, 0);
+// a job for when a promise is settled. ok, error: functions, 0 for none
+static inline u32 porf_promise_after(u32 of, u32 ok, u32 error, u32 job) {
+  const i32 ready = PORF_PROMISE(of)->state == 1u;
+  const u32 p = porf_promise_new(ready ? PORF_PROMISE(of)->result : error == 0 ? 0 : porf_pack(porf_box_ptr(error, ${TYPES.function})), 0);
   porf_promise* const a = PORF_PROMISE(p);
   a->job = (u8)job;
   a->context = porf_async_context;
-  a->handler = porf_jv_is(ok, ${TYPES.function}) ? porf_jv_ptr(ok) : 0;
-  if (porf_jv_is(value, ${TYPES.promise})) porf_promise_attach(porf_jv_ptr(value), p);
-    else porf_promise_queue(p, bits, 1);
-  return porf_box((f64)p, ${TYPES.promise});
+  a->handler = ok;
+  if (ready) porf_promise_enqueue(p);
+    else porf_promise_attach(of, p);
+  return p;
+}
+static inline u32 porf_promise_handler(jsval f) { return porf_jv_is(f, ${TYPES.function}) ? porf_jv_ptr(f) : 0; }
+static inline jsval porf_promise_given(u32 f) { return f == 0 ? JV_UNDEFINED : porf_box_ptr(f, ${TYPES.function}); }
+// any other value is as good as fulfilled
+static jsval porf_promise_then(jsval value, jsval ok, jsval error, u32 job) {
+  const u32 of = porf_jv_is(value, ${TYPES.promise}) ? porf_jv_ptr(value) : porf_promise_new(porf_pack(value), 1);
+  return porf_box((f64)porf_promise_after(of, porf_promise_handler(ok), porf_promise_handler(error), job), ${TYPES.promise});
 }
 static void porf_promise_microtask(jsval callback, jsval error) {
   const jsbits bits = porf_pack(error);

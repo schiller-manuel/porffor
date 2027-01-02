@@ -1,4 +1,4 @@
-import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, BOOL, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, BIGINT, LENGTH, TIME, ELEMENTS, join, constOf, onlyBig, isBot, isTyped, int, withFlags, objOf, bigint, endsOf } from '../analyze/value.js';
+import { AV, U, N, T, F, S, I, D, NAN, NZ, NUM, BOOL, ARGS, O, SYM, BIG, NIL, UNDEF, STRING, NUMBER, BOOLEAN, BIGINT, LENGTH, TIME, ELEMENTS, TYPED, join, constOf, onlyBig, isBot, isTyped, int, withFlags, objOf, bigint, endsOf } from '../analyze/value.js';
 import { hintOf, turns, regexOf, groupsAt, isDate, isPoint, asked, ASKS } from '../analyze/natives.js';
 import { valueRep, isWord, SIZE, CTYPE } from './layout.js';
 import { hex, boxBits } from './heap.js';
@@ -1050,7 +1050,8 @@ table.Date = (b, i, t, args, isNew) => {
 for (const [ x, f ] of [ [ 'String.prototype.toString', S ], [ 'String.prototype.valueOf', S ], [ 'Number.prototype.valueOf', I | D | NAN | NZ ], [ 'Boolean.prototype.valueOf', T | F ] ]) table[x] = (b, i, t) => t.av.o.length || t.av.f & ~f ? none() : t;
 for (const x of [ 'error', 'warn', 'info', 'debug' ]) table['console.' + x] = table['console.log'];
 // made by the library, filled here
-for (const x in ELEMENTS) table[x] = (b, i, t, [ list ]) => {
+for (const x of TYPED) table[x] = (b, i, t, [ list ]) => {
+  if (!(x in ELEMENTS) || list.av.o.some(y => b.a.goneOver(y))) none();
   const a = arr(b, list), { c, size } = ELEMENTS[x], n = b.temp('u32', `LEN(${a.code})`), k = 'x' + b.temps++;
   let r = b.em.constV(undefined);
   b.genericNative(i, x, r, [ i32(n) ], true, v => { r = box(v.av, b.temp('u64', b.em.conv(v, 'box'))); });
@@ -1061,6 +1062,39 @@ for (const x in ELEMENTS) table[x] = (b, i, t, [ list ]) => {
   b.line('}');
   return r;
 };
+
+// what the runtime does for promises when their functions are known, whatever the analysis says about the call
+const promises = { __proto__: null }, PROMISE = hex(boxBits(TYPES.promise));
+const onPromise = (name, given) => {
+  promises['Promise.prototype.' + name] = (b, i, t, args) => {
+    if (t.av.f || !t.av.o.length || t.av.o.some(x => x.type !== 'Promise')) none();
+    for (const { av: { f, o } } of args) if (f & O && b.link.definesKey('Proxy') || o.some(x => isTyped(x) || x.kind !== 'func' && x.kind !== 'native' && x.type !== 'bound')) none();
+    const all = given(b, args);
+    b.link.include('__Promise_prototype_' + name);
+    return box(b.av(i), `porf_promise_${name}_of((u32)${b.em.conv(t, 'box')}, ${all.join(', ')})`);
+  };
+};
+// the function a promise will call, 0 for none
+const handler = (b, v) => {
+  if (!v || !(v.av.f & ~NIL) && !v.av.o.length) return '0';
+  const x = b.temp('u64', b.em.conv(v, 'box'));
+  return v.av.f ? `(ISFUNC(${x}) ? (u32)${x} : 0)` : `(u32)${x}`;
+};
+promises.Promise = (b, i, t, [ f ]) => {
+  if (!f || f.av.f || !f.av.o.length || f.av.o.some(x => x.kind !== 'func' && x.kind !== 'native' && x.type !== 'bound')) none();
+  const own = name => `\x01I${b.link.include('__Porffor_promise_own' + name).index}\x01`;
+  b.link.include('Promise');
+  return box(b.av(i), `porf_pack(porf_promise_made(${b.em.conv(f, 'jv')}, ${own('Resolve')}, ${own('Reject')}))`);
+};
+onPromise('then', (b, [ ok, error ]) => [ handler(b, ok), handler(b, error) ]);
+onPromise('catch', (b, args) => [ b.em.conv(arg(b, args, 0), 'box') ]); // a then of the program gets it as it is
+const ofPromise = f => (b, i, t, args) => {
+  if (t.av.f || !t.av.o.length || t.av.o.some(x => x.native !== 'Promise')) none();
+  b.link.include('__Porffor_promise_resolve');
+  return box(b.av(i), f(b, arg(b, args, 0)));
+};
+promises['Promise.resolve'] = ofPromise((b, v) => b.a.thenless(v.av) ? `(${PROMISE} | porf_promise_new(${b.em.conv(v, 'box')}, 1))` : none());
+promises['Promise.reject'] = ofPromise((b, v) => `pk_obj(porf_promise_of_error(porf_unpack(${b.em.conv(v, 'box')})))`);
 
 // see __Math_hypot
 const HYPOT = `
@@ -1140,6 +1174,7 @@ export const emitNative = (b, i, name, thisv, args, isNew) => {
   if (f && how.apart && name in ASKS && !isNew) return apart(b, i, name, f, thisv, args);
   const mapped = f ? forTyped(b, i, name, args) : args;
   if (mapped.some(x => isBot(x.av))) { b.line('__builtin_unreachable();'); return b.em.constV(undefined); }
+  if (name in promises && isNew === (name === 'Promise')) try { return promises[name](b, i, thisv, args); } catch (e) { if (e !== NONE) throw e; }
   if (name === 'Array' && how.general) return box(b.full(i), anyArray(b, args));
   if (f) {
     try { return f(b, i, thisv, mapped, isNew, name); } catch (e) { if (e !== NONE) throw e; }
