@@ -4,7 +4,7 @@ import { Buffer } from './buffer.js';
 import { Transform } from './stream.js';
 import { DOMException } from './internal/domexception.js';
 import { codedError, errInvalidArgType, errInvalidArgValue, errOutOfRange } from './internal/errors.js';
-import { validateString, validateFunction, validateObject, validateInteger, validateInt32, validateUint32, validateOneOf } from './internal/validators.js';
+import { validateString, validateFunction, validateObject, validateBoolean, validateInteger, validateInt32, validateUint32, validateOneOf } from './internal/validators.js';
 import { queueWork } from './internal/uv.js';
 import { nextTick } from './internal/loop.js';
 import { adoptBytes, roomOf } from './internal/bytes.js';
@@ -30,6 +30,64 @@ Porffor.c`
 static inline const unsigned char *porf_crypto_in(jsval v) {
   static const unsigned char empty[1];
   return porf_jv_type(v) != 0 && porf_node_length(v) > 0 ? (const unsigned char*)porf_node_u8(v) : empty;
+}
+
+static void porf_crypto_random(u8 *to, size_t n) {
+  if (RAND_bytes_ex(NULL, to, n, 0) <= 0) abort();
+}
+
+// a few from a stock, asking openssl takes long. like node only for UUIDs and randomInt
+static u8 porf_crypto_stock[2048];
+static u32 porf_crypto_left;
+static void porf_crypto_few(u8 *to, u32 n) {
+  if (porf_crypto_left < n) porf_crypto_random(porf_crypto_stock, porf_crypto_left = sizeof(porf_crypto_stock));
+  porf_crypto_left -= n;
+  memcpy(to, porf_crypto_stock + porf_crypto_left, n);
+  memset(porf_crypto_stock + porf_crypto_left, 0, n);
+}
+
+// the eight hex digits of four bytes
+static inline void porf_crypto_hex(u8 *to, const u8 *from) {
+  u32 bytes;
+  memcpy(&bytes, from, 4);
+  u64 x = bytes;
+  x = (x | x << 16) & 0xffff0000ffffull;
+  x = (x | x << 8) & 0xff00ff00ff00ffull;
+  x = (x >> 4 | x << 8) & 0xf0f0f0f0f0f0f0full;
+  x += 0x3030303030303030ull + ((x + 0x606060606060606ull) >> 4 & 0x101010101010101ull) * 39;
+  memcpy(to, &x, 8);
+}
+
+// version 7 has the time in front. fresh: not from the stock
+static jsval porf_crypto_uuid(u32 version, i32 fresh, f64 ms) {
+  u8 b[16];
+  char text[36];
+  u8 *const p = (u8*)text;
+  if (fresh) porf_crypto_random(b, 16);
+    else porf_crypto_few(b, 16);
+  if (version == 7) for (u32 i = 0; i < 6; i++) b[i] = (u8)((u64)ms >> (40 - i * 8));
+  b[6] = (b[6] & 15) | version << 4;
+  b[8] = (b[8] & 63) | 128;
+  porf_crypto_hex(p, b);
+  // these write into the next group too
+  porf_crypto_hex(p + 9, b + 4);
+  porf_crypto_hex(p + 14, b + 6);
+  porf_crypto_hex(p + 19, b + 8);
+  porf_crypto_hex(p + 24, b + 10);
+  porf_crypto_hex(p + 28, b + 12);
+  text[8] = text[13] = text[18] = text[23] = '-';
+  return porf_bstr_of(text, 36);
+}
+
+// a whole number from 0 to below range, what would make some of them likelier is left out
+static f64 porf_crypto_below(f64 range) {
+  const u64 most = 0xffffffffffffull, n = (u64)range, end = most - most % n;
+  u64 x;
+  do {
+    x = 0;
+    porf_crypto_few((u8*)&x, 6);
+  } while (x >= end);
+  return (f64)(x % n);
 }
 
 // legacy names and aliases (RSA-SHA256, sha256WithRSAEncryption) resolve through the old tables first
@@ -698,49 +756,42 @@ export const randomBytes = (size, callback) => {
 const RAND_MAX = 0xffffffffffff;
 
 export const randomInt = (min, max, callback) => {
+  let limited = 'max - min';
   if (max === undefined || typeof max === 'function') {
     callback = max;
     max = min;
     min = 0;
+    limited = 'max';
   }
   if (callback !== undefined) validateFunction(callback, 'callback');
   if (!Number.isSafeInteger(min)) throw errInvalidArgType('min', 'a safe integer', min);
   if (!Number.isSafeInteger(max)) throw errInvalidArgType('max', 'a safe integer', max);
   if (max <= min) throw errOutOfRange('max', `greater than the value of "min" (${min})`, max);
   const range = max - min;
-  if (range > RAND_MAX) throw errOutOfRange('max - min', `<= ${RAND_MAX}`, range);
-  // rejection sampling keeps every value equally likely
-  const limit = RAND_MAX - RAND_MAX % range, b = Buffer.alloc(6);
-  let x;
-  do x = fillRandom(b).readUIntBE(0, 6);
-  while (x >= limit);
-  if (callback === undefined) return min + x % range;
-  nextTick(callback, undefined, min + x % range);
+  if (range > RAND_MAX) throw errOutOfRange(limited, `<= ${RAND_MAX}`, range);
+  let x = 0;
+  Porffor.c`${x} = porf_crypto_below(${range});`;
+  const out = min + x;
+  if (callback === undefined) return out;
+  nextTick(callback, undefined, out);
 };
 
-const formatUUID = b => {
-  let out = '';
-  for (let i = 0; i < 16; i++) out += (i === 4 || i === 6 || i === 8 || i === 10 ? '-' : '') + (b[i] < 16 ? '0' : '') + b[i].toString(16);
+const uuid = (version, options, now) => {
+  let fresh = false, out;
+  if (options !== undefined) {
+    validateObject(options, 'options');
+    const { disableEntropyCache = false } = options;
+    validateBoolean(disableEntropyCache, 'options.disableEntropyCache');
+    fresh = disableEntropyCache;
+  }
+  Porffor.c`${out} = porf_crypto_uuid((u32)porf_jv_val(${version}), porf_jv_val(${fresh}) != 0, porf_jv_val(${now}));`;
   return out;
 };
 
-export const randomUUID = () => {
-  const b = fillRandom(new Uint8Array(16));
-  b[6] = b[6] & 0x0f | 0x40;
-  b[8] = b[8] & 0x3f | 0x80;
-  return formatUUID(b);
-};
+export const randomUUID = options => uuid(4, options, 0);
 
 // unix ms in the first 6 bytes
-export const randomUUIDv7 = options => {
-  if (options !== undefined) validateObject(options, 'options');
-  const b = fillRandom(new Uint8Array(16));
-  const now = Date.now();
-  for (let i = 0; i < 6; i++) b[i] = Math.floor(now / 2 ** (40 - i * 8)) & 0xff;
-  b[6] = b[6] & 0x0f | 0x70;
-  b[8] = b[8] & 0x3f | 0x80;
-  return formatUUID(b);
-};
+export const randomUUIDv7 = options => uuid(7, options, Date.now());
 
 export const getRandomValues = array => {
   if (!ArrayBuffer.isView(array) || array instanceof DataView || array instanceof Float32Array || array instanceof Float64Array) {
@@ -1972,7 +2023,7 @@ export const subtle = {
   }
 };
 
-export const webcrypto = { subtle, getRandomValues, randomUUID };
+export const webcrypto = { subtle, getRandomValues, randomUUID: () => uuid(4, undefined, 0) };
 
 const opensslVersion = () => {
   let version = 0;
