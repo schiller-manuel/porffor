@@ -15,7 +15,7 @@ import { SHARED, strings } from '../syntax/scope.js';
 import { MEMBERS } from '../library/names.js';
 import './groups.js';
 import { known as knownAs, found } from '../emit/intrinsics.js';
-import { told } from './tests.js';
+import { answers, outcomes, passing, told } from './tests.js';
 
 let nextSlot = 0, nextSite = 0;
 const EMPTY = [];
@@ -177,6 +177,7 @@ export class Clone {
     this.rest = null; // arguments past the parameters
     this.merged = false;
     this.within = null; // see context
+    this.home = null; // see homeOf
     this.thisv = new Slot('this');
     this.thisv.given = true;
     this.args = [];
@@ -196,10 +197,12 @@ export class Clone {
     this.mem = new Map(); // binding -> slot, for variables kept in memory
     // all are set here so objects have one shape
     this.sees = null; // see signedZeros
-    this.nz = this.fast = this.sig = this.custom = this.generic = this.slowFunc = this.sums = this.restCls = this.appends = this.wraps = this.general = this.checks = this.given = this.adds = undefined;
+    this.nz = this.fast = this.sig = this.custom = this.generic = this.slowFunc = this.sums = this.restCls = this.appends = this.general = this.checks = this.given = this.adds = undefined;
     this.locals = this.lents = this.lent = this.filled = this.whole = undefined; // see emit/local.js
     this.narrowed = this.kinds = this.suffix = undefined; // see emit/narrow.js
-    this.open = this.awake = this.all = this.sloppy = this.argcs = this.large = this.often = this.adopts = false;
+    this.open = this.awake = this.all = this.argcs = this.large = this.often = this.adopts = false;
+    this.sloppy = !fn.strict && fn.usesThis && !fn.arrow; // see givenThis
+    this.wraps = this.sloppy && fn.wholeThis;
   }
   // what the arguments object or the rest array has, when it isn't made
   get list() { return this.args.slice(+(this.fn.rest ?? 0), this.argc); }
@@ -373,7 +376,7 @@ const CHECKED = new Set([ 'delete', 'in', 'bin', 'getprop', 'callm', 'getelem', 
 export class Analysis {
   constructor(it, root, rest, split) {
     // all are set here so objects have one shape
-    this.standIns = this.now = this.root_ = this.natives = this.joining = this.settling = this.uncaught = this.steps = this.frozen = this.only = this.assume = this.hidden = this.at = this.crowd = undefined;
+    this.standIns = this.now = this.root_ = this.natives = this.joining = this.settling = this.uncaught = this.steps = this.frozen = this.quiet = this.only = this.assume = this.hidden = this.at = this.crowd = undefined;
     slots = [];
     this.split = split; // constructors whose objects are told apart by where they are made
     this.contexts = new Map(); // how many places each has
@@ -408,6 +411,7 @@ export class Analysis {
     this.envs = new Map();
     this.newEnvs = []; // without a layout yet
     this.clones = new Map();
+    this.trials = new Map(); // see tests.js
     this.nextClone = 0;
     this.ssas = new Map();
     this.thrown = new Slot('thrown'); // by the runtime
@@ -1381,8 +1385,8 @@ export class Analysis {
       return this.clones.get(cls.id + 'g');
     }
     if (mode === 'shared') {
-      const per = this.perFn.get(fn);
-      if (per?.shared) return this.frozen ? per.shared : this.join(per.shared, cls, argc);
+      const c = this.sharedOf(cls);
+      if (c) return this.frozen ? c : this.join(c, cls, argc);
     }
     const counted = this.counted(fn, argc, generic);
     let key = String(cls.id), custom = null;
@@ -1399,17 +1403,22 @@ export class Analysis {
     if (this.frozen && !(c && (generic || this.takes(c, thisv, args)))) {
       // a fast version knows more about the values than the analysis did, so the key can be that of a version made for other calls
       const per = this.perFn.get(fn), fits = x => x.cls === cls && !x.generic && (x.argc ?? argc) === argc && (!x.custom || x.custom === custom);
-      c = (generic ? this.clones.get(String(cls.id)) : per && [ ...per.list.filter(fits), per.shared ].find(x => x && this.takes(x, thisv, args))) ?? (this.only ? null : c);
+      c = (generic ? this.clones.get(String(cls.id)) : per && [ ...per.list.filter(fits), this.sharedOf(cls) ].find(x => x && this.takes(x, thisv, args))) ?? (this.only ? null : c);
       if (!c) throw new NoClone('no clone for ' + key);
     }
-    const shared = c || generic ? null : this.perFn.get(fn)?.shared;
+    const shared = c || generic ? null : this.sharedOf(cls);
     if (shared) return this.join(shared, cls, argc);
     if (!c) {
       const ssa = this.ssaOf(fn);
       let per = this.perFn.get(fn);
-      if (!per) this.perFn.set(fn, per = { list: [], shared: null });
+      if (!per) this.perFn.set(fn, per = { list: [], shared: [] });
       // those with a rest parameter share one that gets an array
-      const all = () => this.join(per.shared = this.make(`s${fn.id}`, cls, ssa, null, counted && fn.rest === null ? argc : null, false), cls, argc);
+      const all = () => {
+        const home = this.homeOf(cls), t = this.make(`s${fn.id} ${home?.id}`, cls, ssa, null, counted && fn.rest === null ? argc : null, false);
+        t.home = home;
+        per.shared.push(t);
+        return this.join(t, cls, argc);
+      };
       if (mode === 'shared') return all();
       // past this much code or this many versions, one takes the rest
       if (per.list.length && (per.list.length >= MAX_VERSIONS && per.list.length * ssa.instrs.length > MOST || this.cloned + ssa.instrs.length > this.programSize * 3 + 200000)) {
@@ -1422,6 +1431,20 @@ export class Analysis {
       if (generic) per.generic ??= c;
     }
     return c;
+  }
+  // the environment of the module or other big function a closure is made in
+  homeOf(cls) {
+    let e = cls.env;
+    while (e && !isWide(e.scope.func)) e = e.parent;
+    while (e?.parent?.scope.func === e?.scope.func && e) e = e.parent;
+    return this.rootEnv(e);
+  }
+  // the version that takes all calls. a big function that ran twice has two of each in it
+  sharedOf(cls) {
+    const l = this.perFn.get(cls.fn)?.shared;
+    if (!l?.length) return null;
+    const home = this.homeOf(cls);
+    return l.find(c => this.rootEnv(c.home) === home) ?? null;
   }
   argsObject(fn) {
     fn.argsObject = true;
@@ -1447,7 +1470,6 @@ export class Analysis {
       c.all = true;
       for (const s of c.args) this.looseSlot(s, true);
     }
-    if (!fn.strict && fn.usesThis && !fn.arrow) { c.sloppy = true; c.wraps = fn.wholeThis; }
     if (fn.generator && fn.async) { this.looseSlot(c.ret, true); this.looseSlot(c.thrown, true); }
     if (!generic || fn.generator || fn.async) this.awake(c);
     return c;
@@ -1534,7 +1556,7 @@ export class Analysis {
 
   read(slot) {
     const { now } = this;
-    if (now && now.last !== slot && !this.frozen) {
+    if (now && now.last !== slot && (!this.frozen || this.quiet === 1)) {
       addReader(slot, now);
       now.last = slot;
     }
@@ -1940,6 +1962,7 @@ export class Analysis {
         }
         return t && no ? BOOLEAN : t ? V.TRUE : V.FALSE;
       }
+      case 'answer': i.x(); return null;
       case 'refine': {
         const v = val(0);
         if (i.x === 'index') return V.int(0, Math.min(this.read(this.lengths).hi, 2 ** 31 - 1) - 1);
@@ -1955,7 +1978,7 @@ export class Analysis {
         if (i.x.yes !== undefined) {
           let by = val(1);
           if (i.x.key !== null) by = by.f & ~NIL ? ANY : by.o.reduce((r, o) => join(r, this.lookup(o, i.x.key)), BOT);
-          r = by.f & O || !by.o.length ? v : by.o.reduce((r, o) => join(r, told(o, i.x, v)), BOT);
+          r = by.f & O || !by.o.length ? v : by.o.reduce((r, o) => join(r, passing(this, o, i.x, told(o, i.x, v))), BOT);
         } else r = V.refine(i.x, v, i.a.length > 1 ? val(1) : null);
         if (r.s?.length > 1 && !v.s) for (const x of r.s) this.built.add(x);
         return r;
@@ -2182,7 +2205,7 @@ export class Analysis {
         const args = i.a.slice(1).map(x => c.vals[x.id]);
         if (args.some(isBot)) return BOT;
         let r = BOT;
-        if (i.x.key === 'next' && args.length < 2 && !(o.f & ~NIL) && o.o.length && o.o.every(x => x.gives && !x.leaked && (x.sent || !args.length))) {
+        if (i.x.key === 'next' && args.length < 2 && !(o.f & ~NIL) && o.o.length && o.o.every(x => x.gives && !x.leaked && (x.sent || !args.length)) && this.plainIterators()) {
           this.node(c, i).outside = true;
           const x = this.siteCls('object', i.x.node, this.realm.ObjectPrototype, 'step');
           this.expose(x);
@@ -2617,6 +2640,7 @@ export class Analysis {
       if (key === 'indices' || key === 'groups' && !o.named) return UNDEF;
       if (key === 'groups') this.expose(o);
     }
+    if (o.gives && !o.sent && !o.leaked && key === 'return' && this.plainIterators() && isBot(this.strewnAs(key))) { this.asking(o); return UNDEF; }
     if (o.gives) { this.loosen(o); this.unknown(); return ANY; }
     if (key === this.SPECIES && !o.moved && this.givesSelf(o)) return objOf(o, o.single);
     if (o.kind === 'regexp') this.asking(o);
@@ -2676,14 +2700,20 @@ export class Analysis {
       if (g.has(key)) return this.avOf(g.get(key));
       if (this.realm.lacks(key)) return ANY;
     }
-    if (p.realm && !f.exists && isSymbolName(key) && (!p.single?.ownSymbols || p.single.ownSymbols.has(key))) return ANY;
+    if (p.realm && !f.exists && isSymbolName(key) && (!p.single?.ownSymbols || p.single.ownSymbols.has(key))) {
+      const own = key === this.ITERATOR && !p.deleted && isBot(this.strewnAs(key)) && this.realm.iterators.get(p.single);
+      return own ? join(r, this.avOf(own)) : ANY;
+    }
     if (p.single?.unknown?.has(key)) return f.exists && !f.accessor ? join(ANY, r) : ANY;
     if (f.exists) {
       if (f.accessor) {
         const g = this.read(f.getter);
         const all = recv.loose && known(recv);
         if (!c && !all) r = ANY;
-          else r = join(r, isBot(g) ? UNDEF : all ? this.callBack(g, receiver(recv), []) : this.invoke(c, i, g, receiver(recv), []));
+          else {
+            const self = receiver(recv), v = isBot(g) ? UNDEF : all ? this.callBack(g, self, []) : this.quiet ? ANY : this.invoke(c, i, g, self, []);
+            r = join(r, v.f & O || v.o.length > 1 ? outcomes(this, g, self) ?? v : v);
+          }
       }
     } else r = p.realm && (p.loose || p.anyName) ? r : this.wild(p, key) ? this.read(p.extra) : BOT;
     if (p.anyAccess && this.wild(p, key)) { const g = this.read(p.anyAccess.getter); if (!isBot(g)) r = join(r, this.callBack(g, receiver(recv), [])); }
@@ -3460,7 +3490,7 @@ export class Analysis {
     for (const o of v.o) {
       if (o.kind === 'array' && this.goneOver(o)) { this.loosen(o); this.unknown(); r = join(r, ANY); }
         else if (V.isWalked(o)) r = join(r, this.stepped(o));
-        else if (o.gives && !o.leaked) { this.resumes(o); if (!this.plainIterators()) { this.unknown(); if (o.sent) { this.loosen(o); r = ANY; } } r = join(r, this.read(o.gives)); }
+        else if (o.gives && !o.leaked && this.plainIterators()) { this.resumes(o); r = join(r, this.read(o.gives)); }
         else if (known(o) && this.contains(o, this.ITERATOR) === false) { this.expose(o); this.throws('TypeError'); }
         else if (o.kind === 'native' && !this.field(o, this.ITERATOR).exists && isBot(this.wildAt(this.ITERATOR)) && V.constOf(this.lookup(this.clsOf(this.realm.FunctionPrototype), this.ITERATOR))) this.throws('TypeError');
         else { this.loosen(o); this.unknown(); r = join(r, ANY); }
@@ -3526,7 +3556,7 @@ export class Analysis {
     this.escape(all.av);
     return true;
   }
-  asking(o) { if (this.now && !this.frozen) (o.askers ??= new Set()).add(this.now); }
+  asking(o) { if (this.now && (!this.frozen || this.quiet === 1)) (o.askers ??= new Set()).add(this.now); }
   helper(c, i, v) {
     const { name } = i.x;
     if (v.some(x => x instanceof AV && isBot(x))) return BOT;
@@ -3855,7 +3885,7 @@ export class Analysis {
       if (any && !isTyped(x)) continue;
       if (newt === UNDEF && x.fn.cls && (x.fn.kind === 'constructor' || x.fn.kind === 'derived')) { this.throws('TypeError'); continue; }
       const t = this.cloneFor(x, thisv, argc, lits, false, args);
-      r = join(r, this.calledWith(t, thisv, args, newt, +(x.fn.rest ?? t.args.length)));
+      r = join(r, answers(x.fn, args, this.calledWith(t, thisv, args, newt, +(x.fn.rest ?? t.args.length))));
     }
     return r;
   }
@@ -3879,6 +3909,7 @@ export class Analysis {
     return t.wraps && v.f & WRAPPED ? join(V.without(v, WRAPPED), OBJECT) : v;
   }
   callBack(f, thisv, args) {
+    if (this.quiet) return ANY;
     if (f.f & O || f.o.some(x => x.kind !== 'func' && x.kind !== 'native' && !(x.bound && !x.leaked))) { this.escape(f); return this.callUnknown([ thisv, ...args ]); }
     const own = f.o.filter(x => x.kind === 'func'), at = this.now;
     for (const x of own) this.expose(x);
@@ -3923,7 +3954,7 @@ export class Analysis {
       const per = this.perFn.get(fn);
       for (const c of per.list) if (!c.generic) c.dropped = true;
       // the one past the most versions a function gets
-      if (per.shared && this.modes.get(fn) === 'general') { per.shared.dropped = true; per.shared = null; }
+      if (this.modes.get(fn) === 'general') for (const c of per.shared.splice(0)) c.dropped = true;
       per.list = per.list.filter(c => c.generic);
     }
     const gone = [ ...new Set(this.clones.values()) ].filter(c => c.dropped);
@@ -4083,6 +4114,7 @@ export class Analysis {
     for (const c of this.classes) c.fields.clear();
     this.clones.clear();
     this.perFn.clear();
+    this.trials.clear();
     this.byKey.clear();
     this.classes = [];
   }
@@ -4104,7 +4136,7 @@ export class Analysis {
     for (const [ k, c ] of this.clones) if (c.dropped) { this.clones.delete(k); this.cloned -= c.ssa.instrs.length; }
     for (const per of this.perFn.values()) {
       per.list = per.list.filter(c => !c.dropped);
-      if (per.shared?.dropped) per.shared = null;
+      per.shared = per.shared.filter(c => !c.dropped);
       if (per.generic?.dropped) per.generic = null;
     }
     if (!dead.size) return;
@@ -4417,7 +4449,7 @@ const checkInit = a => {
     if (fn.bound) return true;
     for (let f = fn.parent; f; f = f.parent) if (!f.arrow && (f.usesThis || f.kind === 'derived')) {
       const per = a.perFn.get(f);
-      if (per && (per.list.some(t => has(t, cls)) || per.shared && has(per.shared, cls))) return true;
+      if (per && (per.list.some(t => has(t, cls)) || per.shared.some(t => has(t, cls)))) return true;
     }
     return false;
   };
@@ -4745,6 +4777,7 @@ const checkVars = (a, found) => {
 
 // versions are for known arguments, larger functions get fewer
 const SMALL = 60, MUCH = 2000, WIDE = 20000;
+const isWide = fn => fn.node.end - fn.node.start > WIDE;
 const oneVersion = (a, modes) => {
   const knows = av => av instanceof AV && av.o.some(x => isTyped(x) || x.kind === 'native' && x.native in V.ELEMENTS), tells = av => av instanceof AV && !(av.f & O) && ((av.f & ~NIL) !== 0 || av.o.length > 0);
   const given = c => c.fn.usesThis && !c.fn.arrow ? [ c.thisv, ...c.args ] : c.args;
@@ -4754,7 +4787,7 @@ const oneVersion = (a, modes) => {
     const own = new Set(per.list.filter(c => !c.generic)), size = per.list[0].ssa.instrs.length;
     const open = per.list.some(c => c.generic && c.cls.leaked);
     // a version of a function is one of everything in it too
-    const wide = open && fn.node.end - fn.node.start > WIDE;
+    const wide = open && isWide(fn);
     if (!wide && (!own.size || size <= SMALL && own.size < 3)) continue;
     let mode;
     if (wide) mode = 'general';

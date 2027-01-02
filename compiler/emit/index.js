@@ -14,6 +14,7 @@ import { emitNative, finding } from './natives.js';
 import intrinsics, { repOf } from './intrinsics.js';
 import library from '../library/index.js';
 import { takes } from '../analyze/effects.js';
+import { outcomes } from '../analyze/tests.js';
 import { RegexCompiler, REGEX } from './regex.js';
 import fallback from './fallback.js';
 import json from './json.js';
@@ -1534,7 +1535,11 @@ export class Body {
   found(i, v, classes, o, done) {
     if (!v.getter) return done(v);
     if (isBot(v.getter.av)) return done(this.em.constV(undefined));
-    this.callValue(i, v.getter, { av: withFlags(o.av, 0, classes), rep: 'ref', code: o.code }, [], done);
+    const self = withFlags(o.av, 0, classes), av = outcomes(this.a, v.getter.av, self);
+    this.callValue(i, v.getter, { av: self, rep: 'ref', code: o.code }, [], !av ? done : x => {
+      const rep = valueRep(av);
+      done({ ...x, av, rep, code: this.em.conv(x, rep, av) });
+    });
   }
   // a getter or setter found by accessor()
   live(cls, s, obj) {
