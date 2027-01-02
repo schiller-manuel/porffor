@@ -1,5 +1,5 @@
 export default () => {
-  // typedarray layout: length (i32, -1 if dynamic), dataPtr (i32, buffer + 4 + byteOffset), byteOffset (i32), fixed length (i32, -1 if length-tracking)
+  // typedarray layout: length (i32, -1 if length-tracking, -2 - length when it can go out of bounds), dataPtr (i32, buffer + 4 + byteOffset), byteOffset (i32), own object (i32)
 
   const ctors = [ 'Uint8Clamped', 'Uint8', 'Int8', 'Uint16', 'Int16', 'Uint32', 'Int32', 'BigUint64', 'BigInt64', 'Float16', 'Float32', 'Float64' ];
 
@@ -30,12 +30,12 @@ export const __Porffor_typedArray_lengthOrOOB = (ta: any): i32 => {
   if (len >= 0) return len;
 
   const bpe: i32 = __Porffor_typedArray_bpe(Porffor.type(ta));
-  const fixed: i32 = Porffor.IR.loadI32(ta, 12);
-  if (fixed < 0) {
+  if (len == -1) {
     if (offset > bufferLen) return -1;
     return Math.floor((bufferLen - offset) / bpe);
   }
 
+  const fixed: i32 = -2 - len;
   if (offset + fixed * bpe > bufferLen) return -1;
   return fixed;
 };
@@ -78,11 +78,10 @@ export const __Porffor_typedArray_validIndex = (ta: any, n: number): boolean => 
   return Porffor.fastAnd(n >= 0, n < __Porffor_typedArray_length(ta));
 };
 
-// length -1: length-tracking
 export const __Porffor_typedArray_getIndex = (ta: any, n: number): any => {
   const i: i32 = n;
   let len: i32 = Porffor.IR.loadI32(ta, 0);
-  if (len == -1) len = __Porffor_typedArray_length(ta);
+  if (len < 0) len = __Porffor_typedArray_length(ta);
   if (Porffor.fastOr(i < 0, i >= len, n !== i)) return undefined;
   const data: i32 = Porffor.IR.loadI32(ta, 4);
   switch (Porffor.type(ta)) {
@@ -114,7 +113,7 @@ export const __Porffor_typedArray_setIndex = (ta: any, n: number, value: any): a
 
   const i: i32 = n;
   let len: i32 = Porffor.IR.loadI32(ta, 0);
-  if (len == -1) len = __Porffor_typedArray_writeLength(ta);
+  if (len < 0) len = __Porffor_typedArray_writeLength(ta);
   if (Porffor.fastOr(i < 0, i >= len, n !== i)) return value;
   const data: i32 = Porffor.IR.loadI32(ta, 4);
   switch (Porffor.type(ta)) {
@@ -229,7 +228,6 @@ export const __Porffor_typedArray_init = (ta: any, arg: any, byteOffset: any, le
     if (Porffor.fastAnd(!lengthGiven, resizable)) {
       if (offsetNum > bufferLen) throw new RangeError('Start offset is outside the bounds of the buffer');
       Porffor.IR.storeI32(ta, 0, -1);
-      Porffor.IR.storeI32(ta, 12, -1);
     } else {
       let newByteLength: number = 0;
       if (lengthGiven) {
@@ -242,8 +240,7 @@ export const __Porffor_typedArray_init = (ta: any, arg: any, byteOffset: any, le
       }
 
       // views on resizable buffers can go out of bounds so are always dynamic
-      Porffor.IR.storeI32(ta, 0, dynamic ? -1 : newByteLength / bpe);
-      Porffor.IR.storeI32(ta, 12, newByteLength / bpe);
+      Porffor.IR.storeI32(ta, 0, dynamic ? -2 - newByteLength / bpe : newByteLength / bpe);
     }
 
     const offset: i32 = offsetNum;
@@ -279,7 +276,6 @@ export const __Porffor_typedArray_init = (ta: any, arg: any, byteOffset: any, le
 
   Porffor.IR.storeI32(ta, 0, len);
   Porffor.IR.storeI32(ta, 4, bufferPtr + 4);
-  Porffor.IR.storeI32(ta, 12, len);
   // malloc can promote ta and the raw store has no barrier
   Porffor.IR.gcBarrier(ta, t);
 
@@ -335,7 +331,7 @@ export const __Porffor_typedArray_view = (t: i32, bufferPtr: i32, offset: i32, l
   Porffor.IR.storeI32(ta, 0, length);
   Porffor.IR.storeI32(ta, 4, bufferPtr + 4 + offset);
   Porffor.IR.storeI32(ta, 8, offset);
-  Porffor.IR.storeI32(ta, 12, length);
+  Porffor.IR.storeI32(ta, 12, 0);
   return Porffor.as(ta, t);
 };
 
@@ -927,7 +923,7 @@ export const __TypedArray_prototype_subarray = function (this: any, start: any, 
   const buffer: any = Porffor.callThis(__TypedArray_prototype_buffer$get, this);
   const beginByteOffset: i32 = Porffor.IR.loadI32(this, 8) + beginIndex * __Porffor_typedArray_bpe(t);
 
-  const tracking: boolean = Porffor.fastAnd(Porffor.type(end) == Porffor.TYPES.undefined, Porffor.IR.loadI32(this, 0) < 0, Porffor.IR.loadI32(this, 12) < 0);
+  const tracking: boolean = Porffor.fastAnd(Porffor.type(end) == Porffor.TYPES.undefined, Porffor.IR.loadI32(this, 0) == -1);
   return __Porffor_typedArray_speciesCreate(this, buffer, beginByteOffset, tracking ? undefined : newLength);
 };
 

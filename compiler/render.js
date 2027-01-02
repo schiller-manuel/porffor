@@ -1270,7 +1270,7 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `    ${n < DYN_REGS ? `case ${n
     for (const g of variables) {
       const name = g.c;
       if (g.type === C.jsval) roots.push(name);
-      else if (g.type === C.ptr || (g.type === C.i32 && /(?:underlyingStore|underlyingBuckets|shapeTable|shapeHash|icMega|createdFrom|keyCacheHit|__Porffor_regex_cache)$/.test(g.name))) {
+      else if (g.type === C.ptr || (g.type === C.i32 && /(?:underlyingStore|underlyingBuckets|shapeTable|shapeHash|icMega|createdFrom|sharedOwn|keyCacheHit|__Porffor_regex_cache)$/.test(g.name))) {
         if (g.name.endsWith('underlyingStore')) {
           const buckets = variableNamed(g.name.replace(/underlyingStore$/, 'underlyingBuckets'));
           const bucketsCap = variableNamed(g.name.replace(/underlyingStore$/, 'underlyingBucketsCap'));
@@ -1279,6 +1279,7 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `    ${n < DYN_REGS ? `case ${n
         }
         else if (g.name.endsWith('shapeTable')) markGlobalRawLines.push(`  porf_gc_mark_shapes((i32)${name}, (i32)${variableNamed(g.name.replace(/shapeTable$/, 'shapeCount'))}, &${variableNamed(g.name.replace(/shapeTable$/, 'shapeOld'))});`);
         else if (g.name.endsWith('keyCacheHit')) markGlobalRawLines.push('  porf_gc_clean_keys();');
+        else if (g.name.endsWith('sharedOwn')) markGlobalRawLines.push(`  ${name} = 0;`);
         else if (g.name.endsWith('__Porffor_regex_cache')) markGlobalRawLines.push(`  porf_gc_mark_regex_cache((i32)${name});`);
         else if (g.name.startsWith('getptr_')) {
           flushRoots();
@@ -3151,7 +3152,9 @@ ${promises ? `    case ${TYPES.promise}:
     case ${TYPES.bigint64array}:
     case ${TYPES.biguint64array}: {
       const i32 ptr = *(u32*)(MEM + body + 4);
+      const u32 own = *(u32*)(MEM + body + 12);
       if (ptr != 0) porf_gc_mark_body(ptr - *(u32*)(MEM + body + 8) - 4);
+      if (own != 0) porf_gc_mark_js((f64)own, ${TYPES.object});
       break;
     }
   }
@@ -4521,6 +4524,7 @@ static u8 porf_own_props[256];
 static u8 porf_underlying_seen[8192];
 static inline i32 porf_underlying_maybe(jsval v) {
   const u32 p = (u32)v.val;
+  if ((u32)v.type - ${TYPED_ARRAY_TYPES[0]}u < ${TYPED_ARRAY_TYPES.length}u) return *(u32*)(MEM + p + 12) != 0;
   return v.type == ${TYPES.function} || porf_underlying_seen[(p >> 4 ^ p >> 17) & 8191u];
 }
 // -1 when that takes looking at its buffer

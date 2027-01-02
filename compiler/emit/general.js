@@ -215,10 +215,10 @@ export default (Body, Emitter, typeOfAV) => {
     if (k === '__proto__') return;
     this.link.demand(k, !this.em.main && t == null && !!o.maybeGlobal, !this.em.main && (t == null || t === TYPES.proxy || t === TYPES.object || t === TYPES.__porffor_generator), !!this.c?.fn?.library);
   };
-  const REMEMBERED = new Set([ 'object', 'array', 'function', 'promise', 'map', 'set', 'date', 'arraybuffer', 'weakmap', '__porffor_iteratorhelper', '__porffor_asynciterator' ].map(x => TYPES[x]));
+  const hasProperties = t => t == null || t > TYPES.symbol && !isText(t);
   B.getNamed = function (o, k, t = null, av = ANY) {
     const text = typeof k === 'string', key = text ? this.em.constV(k) : k, hash = text ? hashOf(k) : null;
-    const site = (hash !== null || !text) && !this.once() && (t == null || REMEMBERED.has(t)) ? this.link.site(this.f) : null;
+    const site = (hash !== null || !text) && !this.once() && hasProperties(t) ? this.link.site(this.f) : null;
     if (!site) return hash === null ? this.lib('__Porffor_object_get', [ o, key ], av) : this.lib('__Porffor_object_get_withHash', [ o, key, num32(hash) ], av);
     if (this.near && this.em.near-- > 0) return this.getNear(o, this.siteKey(key), site.text, av);
     return this.lib('__Porffor_object_get_ic', [ o, piece(C.i32, this.siteKey(key)), site ], av);
@@ -292,7 +292,7 @@ export default (Body, Emitter, typeOfAV) => {
       this.line(`if (${at} <= 2147483647u) *(u32*)(MEM + (u32)${o.code}.val + 8) = ${at};`);
       this.line('else {');
     }
-    const site = (hash !== null || !text) && !this.once() && (t == null || t === TYPES.object || t === TYPES.array) ? this.link.site(this.f) : null;
+    const site = (hash !== null || !text) && !this.once() && hasProperties(t) && t !== TYPES.function ? this.link.site(this.f) : null;
     if (site) this.lib('__Porffor_object_set_ic', [ o, piece(C.i32, this.siteKey(key)), v, site, num32(strict ? 1 : 0) ]);
       else if (hash === null) this.lib(set, [ o, key, v ]);
       else this.lib(set + '_withHash', [ o, key, v, num32(hash) ]);
@@ -336,7 +336,7 @@ ${cases.map(([ types, f ]) => `    ${types.map(x => `case ${T(x)}:`).join(' ')} 
       fresh.forEach(t => taken.add(t));
       if (!fresh.length) continue;
       const call = x === '__Function_prototype_call' ? `Porffor.invoke(r${args.map(a => ', ' + a).join('') || ', undefined'})` : `Porffor.callThis(${[ x, 'r', ...args ].join(', ')})`;
-      const own = !hides ? '' : owner === 'Array' ? 'Porffor.IR.loadI32(r, 12) == 0' : !PRIMITIVES.has(owner) || other ? '__Porffor_object_hasUnderlying(r) == 0' : '';
+      const own = !hides ? '' : owner === 'Array' || TYPED_ARRAYS.includes(types[0]) ? 'Porffor.IR.loadI32(r, 12) == 0' : !PRIMITIVES.has(owner) || other ? '__Porffor_object_hasUnderlying(r) == 0' : '';
       // functions with properties find it by name
       if (own && x === '__Function_prototype_call') direct = `  if (f === ${x}) return ${call};\n`;
       const plain = fresh.filter(t => t !== other), boxed = hides ? fresh.filter(t => t === other) : [];

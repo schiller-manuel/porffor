@@ -42,10 +42,10 @@ export const __Porffor_arraybuffer_alloc = (byteLength: number, maxByteLength: n
   // past the 32-bit heap, fail like v8 out of memory
   if (capacity > 2147483639) throw new RangeError('Array buffer allocation failed');
 
+  // comes cleared, as it has no type
   const out: i32 = Porffor.malloc(capacity + 8);
   Porffor.IR.storeI32(out, 0, byteLength);
   Porffor.IR.storeI32(out, 4, max | (shared ? 0x80000000 : 0));
-  Porffor.IR.fill(out + 8, 0, capacity);
   return out;
 };
 
