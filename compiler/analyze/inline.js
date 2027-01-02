@@ -23,6 +23,51 @@ const setBack = body => back(`${gap} continue; ${body}`);
 const from = 'let i = s === undefined ? 0 : Math.trunc(s) || 0; if (i < 0) i = Math.max(n + i, 0);';
 
 const callback = make => argc => `(f, t) { ${make(calls(argc))} }`;
+// puts a in order. what is in order at the start stays so, when it goes down it is turned around. the rest is put together from parts of 8, then with the start
+const order = argc => {
+  // asked with the later one first, as V8 does: it matters when f gives no 0 for equal ones
+  const after = argc ? '+f(y, x) < 0' : '(typeof x === \'string\' && typeof y === \'string\' ? x > y : `${x}` > `${y}`)';
+  return `const n = a.length;
+    let r = 1;
+    if (n > 7) {
+      let down = false;
+      for (; r < n; r++) { const x = AT(a, r - 1), y = AT(a, r), c = ${after}; if (r === 1) down = c; else if (c !== down) break; }
+      if (down) for (let i = 0, j = r - 1; i < j; i++, j--) { const x = AT(a, i); PUT(a, i, AT(a, j)); PUT(a, j, x); }
+    }
+    if (r < n) {
+      const o = r > 7 ? r : 0;
+      for (let s = o, k = o ? o + 1 : r; s < n; k = s + 1) {
+        const e = Math.min(s + 8, n);
+        for (; k < e; k++) {
+          const y = AT(a, k); let i = k;
+          for (; i > s; i--) { const x = AT(a, i - 1); if (!(${after})) break; PUT(a, i, x); }
+          PUT(a, i, y);
+        }
+        s = e;
+      }
+      if (n > 8) { const b = ROOM(n); for (let w = 8, s = o, last = false; !last;) {
+        let m = s + w | 0, e = Math.min(m + w | 0, n);
+        if (m >= n) {
+          w = w << 1; s = o;
+          if (w < n - o) continue;
+          if (o === 0) break;
+          s = 0; m = o; e = n; last = true;
+        }
+        // from where on the two parts are mixed
+        let i = s, j = m, k = m - 1 | 0;
+        const y = AT(a, m);
+        do { const x = AT(a, k); if (${after}) j = last ? k : s; else i = k + 1 | 0; k = (i + j) >> 1; } while (i < j);
+        if (i < m) {
+          const t = m - i | 0, z = Math.min(t, b.length);
+          for (k = 0; k < z; k++) PUT(b, k, AT(a, i + k));
+          for (; k < t; k++) ADD(b, AT(a, i + k));
+          for (k = 0, j = m; k < t && j < e; i++) { const x = AT(b, k), y = AT(a, j); if (${after}) { PUT(a, i, y); j++; } else { PUT(a, i, x); k++; } }
+          for (; k < t; k++) { PUT(a, i, AT(b, k)); i++; }
+        }
+        s = e;
+      } }
+    }`;
+};
 const ARRAY = {
   map: callback(f => `const r = ROOM(this.length); ${loop(`${gap} { GAP(r, this); r.length = i + 1; continue; } ADD(r, ${f('x', 'i')});`)} if (r.length < n) r.length = n; return r;`),
   filter: callback(f => `const r = []; ${set(`if (${f('x', 'i')}) ADD(r, x);`)} return r;`),
@@ -56,26 +101,29 @@ const ARRAY = {
       ${k ? `else if (d < ${k}) { for (let i = ${k} - d; i > 0; i--) this.push(x0); for (let i = n - 1; i >= s + d; i--) PUT(this, i - d + ${k}, AT(this, i)); }
       ${list(k, 'x').map((x, i) => `PUT(this, s + ${i}, ${x});`).join(' ')}` : ''} return r; }`;
   },
-  // runs of 8 sorted in copies, then merged. the function can change the array
-  sort: argc => {
-    // asked with the later one first, as V8 does: it matters when f gives no 0 for equal ones
-    const after = argc ? (x, y) => `+f(${y}, ${x}) < 0` : (x, y) => `(typeof ${x} === 'string' && typeof ${y} === 'string' ? ${x} > ${y} : \`\${${x}}\` > \`\${${y}}\`)`;
-    return `(f) { const l = this.length;
-      let a = [], u = 0, h = 0;
-      for (let i = 0; i < l; i++) { const x = AT(this, i); if (x !== undefined) a.push(x); else if (i in this) u++; else h++; }
-      const n = a.length;
-      for (let s = 0; s < n; s += 8) { const e = Math.min(s + 8, n); for (let i = s + 1; i < e; i++) { const x = AT(a, i); let j = i - 1; while (j >= s) { const y = AT(a, j); if (!(${after('y', 'x')})) break; PUT(a, j + 1, y); j--; } PUT(a, j + 1, x); } }
-      if (n > 8) { let b = a.slice(); for (let w = 8; w < n; w *= 2) {
-        for (let s = 0; s < n; s += 2 * w) { const m = Math.min(s + w, n), e = Math.min(m + w, n); let i = s, j = m; for (let k = s; k < e; k++) {
-          if (i < m) { const x = AT(a, i); if (j < e) { const y = AT(a, j); if (${after('x', 'y')}) { PUT(b, k, y); j++; } else { PUT(b, k, x); i++; } } else { PUT(b, k, x); i++; } } else { PUT(b, k, AT(a, j)); j++; } } }
-        const t = a; a = b; b = t;
-      } }
-      for (let i = 0; i < n; i++) if (i < this.length) PUT(this, i, AT(a, i)); else this.push(AT(a, i));
-      if (u) for (let i = n; i < n + u; i++) if (i < this.length) PUT(this, i, undefined); else this.push(undefined);
-      if (h) { this.length = n + u; this.length = l; }
-      return this; }`;
-  },
-  toSorted: argc => `(f) { const r = ROOM(this.length); for (let i = 0; i < this.length; i++) ADD(r, AT(this, i)); return r.sort(${argc ? 'f' : ''}); }`
+  // the function can change the array, so it works on a copy
+  sort: argc => `(f) { const l = this.length, a = ROOM(l);
+    let u = 0, h = 0;
+    for (let i = 0; i < l; i++) { const x = AT(this, i); if (x !== undefined) ADD(a, x); else if (i in this) u++; else h++; }
+    ${order(argc)}
+    const m = Math.min(n, this.length), e = n + u | 0;
+    for (let i = 0; i < m; i++) PUT(this, i, AT(a, i));
+    for (let i = m; i < n; i++) this.push(AT(a, i));
+    if (u) for (let i = n; i < e; i++) if (i < this.length) PUT(this, i, undefined); else this.push(undefined);
+    // gaps go last, what the function added stays behind them
+    if (h) {
+      const k = this.length, b = ROOM(k - l);
+      for (let i = l; i < k; i++) ADD(b, AT(this, i));
+      this.length = e; this.length = k;
+      for (let i = l; i < k; i++) { const x = AT(b, i - l); if (x !== undefined) PUT(this, i, x); }
+    }
+    return this; }`,
+  toSorted: argc => `(f) { const l = this.length, a = ROOM(l);
+    let u = 0;
+    for (let i = 0; i < l; i++) { const x = AT(this, i); if (x !== undefined) ADD(a, x); else u++; }
+    ${order(argc)}
+    for (; u > 0; u--) ADD(a, undefined);
+    return a; }`
 };
 const fill = (type, add) => () => `(x) { const r = new ${type}(); if (x !== undefined && x !== null) for (const v of x) ${add} return r; }`;
 const pair = `{ if ((typeof v !== 'object' || v === null) && typeof v !== 'function') throw new TypeError('Iterator contains non-object'); r.set(v[0], v[1]); }`;
@@ -122,7 +170,7 @@ const given = (a, key, args) => called(a, args[0], key.startsWith('reduce') ? un
 // these only look at the array, the same for arrays of the general form
 const LOOKS = /^(map|filter|forEach|some|every|find\w*|reduce\w*|includes|indexOf|at)$/;
 // the methods these call
-const CALLS = { __proto__: null, concat: [ 'slice', 'push' ], unshift: [ 'push' ], splice: [ 'push', 'pop' ], sort: [ 'push', 'slice' ], toSorted: [ 'sort' ] };
+const CALLS = { __proto__: null, concat: [ 'slice', 'push' ], unshift: [ 'push' ], splice: [ 'push', 'pop' ], sort: [ 'push' ] };
 
 // how to replace
 const replaces = (a, key, thisv, [ by, to ]) => {

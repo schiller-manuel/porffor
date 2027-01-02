@@ -1207,7 +1207,9 @@ export class Body {
       // small loops are written twice, the second copy handles out of bounds
       let size = 0;
       for (const b of set) size += b.ins.length;
-      const region = { header: h, set, own: list, list: around ? new Map([ ...around.list, ...list ]) : list, around, twice: around ? around.twice : size < 400, hope: !!around?.hope || [ ...list.values() ].some(x => x.hope) };
+      const hope = !!around?.hope || [ ...list.values() ].some(x => x.hope);
+      const checks = hope || [ ...set ].some(b => b.ins.some(i => this.v.vals[i.id] && (/^[gs]etelem$/.test(i.op) ? !this.inRange(i) : this.countedOver(i) || i.op === 'callm' && this.bytesOf(i))));
+      const region = { header: h, set, own: list, list: around ? new Map([ ...around.list, ...list ]) : list, around, twice: around ? around.twice : checks && size < 400, hope };
       for (const b of set) this.views.set(b, region);
     }
   }
@@ -1887,8 +1889,10 @@ export class Body {
     }
     this.elementOf(i, view);
   }
+  // whoever wrote the function knows that there is an element
+  inRange(i) { return i.x === 'sure' && !(this.fast && this.v.checks.has(i)) && !this.appendOf(i); }
   elementOf(i, view) {
-    if (i.x === 'sure' && !(this.fast && this.v.checks.has(i)) && !this.appendOf(i)) {
+    if (this.inRange(i)) {
       if (!this.used.has(i) || this.known(i)) return;
       const o = this.receiver(i), arrays = this.arrays(o.av);
       if (arrays.length && arrays.length === o.av.o.length && !o.av.f) {
@@ -2097,15 +2101,15 @@ export class Body {
     if (!view) return this.anysetelem(i);
     if (view.kind) return this.viewed(i, view);
     const arrays = this.arrays(this.av(i.a[0])), slot = arrays[0].elem, g = this.layout.group(slot), rep = this.layout.repOf(g), v = this.val(i.a[2]);
-    const at = this.temp('i64', this.index(this.val(i.a[1])));
-    if (!this.clean) this.line(`if (LIKELY((u64)${at} < ${view.n})) {`);
-      else if (!this.safe.has(i)) this.line(`if (UNLIKELY((u64)${at} >= ${this.most(view)})) ${this.fall(i)}`);
+    const at = this.temp('i64', this.index(this.val(i.a[1]))), given = this.inRange(i);
+    if (!this.clean && !given) this.line(`if (LIKELY((u64)${at} < ${view.n})) {`);
+      else if (!given && !this.safe.has(i)) this.line(`if (UNLIKELY((u64)${at} >= ${this.most(view)})) ${this.fall(i)}`);
     const s = this.temp(CTYPE[rep], this.em.conv(v, rep, told(g)));
     this.line(`((struct G${g.id}*)(${view.p} + ${at} * ${SIZE[rep]}))->v = ${s};`);
     const els = `(u32)(${view.p} - 8 - (char*)MEM)`;
     this.notInts(rep, v, s, els);
     if (this.heapValue(v) && (rep === 'ref' || rep === 'box')) this.line(`${this.unlessNumber(v, rep, s)}WBA(${this.val(i.a[0]).code}, ${els}, 8 + (u32)${at} * ${SIZE[rep]});`);
-    if (this.clean) return;
+    if (this.clean || given) return;
     this.line('} else {');
     this.anysetelem(i);
     this.refresh(i);
@@ -2176,7 +2180,7 @@ export class Body {
     const s = this.temp(CTYPE[rep], this.em.conv(v, rep, told(this.layout.group(slot))));
     const grow = `arr_grow(${obj}, ${KIND[rep]}, ${at});`, longer = `LEN(${obj}) = (u32)${at} + 1;`;
     if (append) this.line(`if (UNLIKELY(${at} >= CAP_ALONE(${obj}))) ${grow}`);
-      else this.line(`if (UNLIKELY((u64)${at} >= LEN(${obj}))) ${i && !this.entries && this.often(i) ? `{ if (LIKELY(${at} == LEN(${obj}) && ${at} < CAP_ALONE(${obj}))) ${longer} else ${grow} }` : grow}`);
+      else if (!i || !this.inRange(i)) this.line(`if (UNLIKELY((u64)${at} >= LEN(${obj}))) ${i && !this.entries && this.often(i) ? `{ if (LIKELY(${at} == LEN(${obj}) && ${at} < CAP_ALONE(${obj}))) ${longer} else ${grow} }` : grow}`);
     const e = this.temp('u32', `ELS(${obj})`);
     this.line(`M(${this.em.struct(slot)}, ${e}, 8 + ${at} * ${SIZE[rep]}) = ${s};`);
     // also after growing: the C compiler sees a counter then, and keeps it in a register
