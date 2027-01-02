@@ -386,7 +386,7 @@ export const __TypedArray_from = function (this: any, source: any, mapFn: any = 
   if (!ecma262.IsConstructor(C)) throw new TypeError('TypedArray.from called on non-constructor');
 
   const mapping: boolean = Porffor.type(mapFn) != Porffor.TYPES.undefined;
-  if (mapping) if (Porffor.type(mapFn) != Porffor.TYPES.function) throw new TypeError('TypedArray.from mapFn is not a function');
+  if (mapping) if (typeof mapFn != 'function') throw new TypeError('TypedArray.from mapFn is not a function');
 
   const values: any[] = __Array_from(source, undefined, undefined);
   const len: i32 = values.length;
@@ -501,7 +501,7 @@ export const __TypedArray_prototype_entries = function (this: any): __Porffor_Ar
 
 export const __TypedArray_prototype_every = function (this: any, callbackFn: any, thisArg: any = undefined): boolean {
   const len: i32 = __Porffor_typedArray_validate(this);
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof callbackFn != 'function') throw new TypeError('Callback must be a function');
 
   for (let k: i32 = 0; k < len; k++) {
     if (!Porffor.callThis(callbackFn, thisArg, this[k], k, this)) return false;
@@ -535,7 +535,7 @@ export const __TypedArray_prototype_fill = function (this: any, value: any, star
 
 export const __TypedArray_prototype_filter = function (this: any, callbackFn: any, thisArg: any = undefined): object {
   const len: i32 = __Porffor_typedArray_validate(this);
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof callbackFn != 'function') throw new TypeError('Callback must be a function');
 
   const kept: any[] = Porffor.array.new(4);
   let captured: i32 = 0;
@@ -551,7 +551,7 @@ export const __TypedArray_prototype_filter = function (this: any, callbackFn: an
 
 export const __TypedArray_prototype_find = function (this: any, callbackFn: any, thisArg: any = undefined): this[number] | undefined {
   const len: i32 = __Porffor_typedArray_validate(this);
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof callbackFn != 'function') throw new TypeError('Callback must be a function');
 
   for (let k: i32 = 0; k < len; k++) {
     const kValue: any = this[k];
@@ -561,7 +561,7 @@ export const __TypedArray_prototype_find = function (this: any, callbackFn: any,
 
 export const __TypedArray_prototype_findIndex = function (this: any, callbackFn: any, thisArg: any = undefined): -1 | u31 {
   const len: i32 = __Porffor_typedArray_validate(this);
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof callbackFn != 'function') throw new TypeError('Callback must be a function');
 
   for (let k: i32 = 0; k < len; k++) {
     if (!!Porffor.callThis(callbackFn, thisArg, this[k], k, this)) return k;
@@ -572,7 +572,7 @@ export const __TypedArray_prototype_findIndex = function (this: any, callbackFn:
 
 export const __TypedArray_prototype_findLast = function (this: any, callbackFn: any, thisArg: any = undefined): this[number] | undefined {
   const len: i32 = __Porffor_typedArray_validate(this);
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof callbackFn != 'function') throw new TypeError('Callback must be a function');
 
   let k: i32 = len;
   while (k > 0) {
@@ -583,7 +583,7 @@ export const __TypedArray_prototype_findLast = function (this: any, callbackFn: 
 
 export const __TypedArray_prototype_findLastIndex = function (this: any, callbackFn: any, thisArg: any = undefined): -1 | u31 {
   const len: i32 = __Porffor_typedArray_validate(this);
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof callbackFn != 'function') throw new TypeError('Callback must be a function');
 
   let k: i32 = len;
   while (k > 0) {
@@ -595,7 +595,7 @@ export const __TypedArray_prototype_findLastIndex = function (this: any, callbac
 
 export const __TypedArray_prototype_forEach = function (this: any, callbackFn: any, thisArg: any = undefined): void {
   const len: i32 = __Porffor_typedArray_validate(this);
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof callbackFn != 'function') throw new TypeError('Callback must be a function');
 
   for (let k: i32 = 0; k < len; k++) Porffor.callThis(callbackFn, thisArg, this[k], k, this);
 };
@@ -685,7 +685,7 @@ export const __TypedArray_prototype_lastIndexOf = function (this: any, _argc: i3
 
 export const __TypedArray_prototype_map = function (this: any, callbackFn: any, thisArg: any = undefined): object {
   const len: i32 = __Porffor_typedArray_validate(this);
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof callbackFn != 'function') throw new TypeError('Callback must be a function');
 
   const t: i32 = Porffor.type(this);
   const A: any = __Porffor_typedArray_speciesCreate(this, len, undefined, undefined);
@@ -700,7 +700,7 @@ export const __TypedArray_prototype_map = function (this: any, callbackFn: any, 
 
 export const __TypedArray_prototype_reduce = function (this: any, _argc: i32, callbackFn: any, initialValue: any = undefined): any {
   const len: i32 = __Porffor_typedArray_validate(this);
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof callbackFn != 'function') throw new TypeError('Callback must be a function');
 
   let k: i32 = 0;
   let acc: any = initialValue;
@@ -716,7 +716,7 @@ export const __TypedArray_prototype_reduce = function (this: any, _argc: i32, ca
 
 export const __TypedArray_prototype_reduceRight = function (this: any, _argc: i32, callbackFn: any, initialValue: any = undefined): any {
   const len: i32 = __Porffor_typedArray_validate(this);
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof callbackFn != 'function') throw new TypeError('Callback must be a function');
 
   let k: i32 = len;
   let acc: any = initialValue;
@@ -861,7 +861,7 @@ export const __TypedArray_prototype_slice = function (this: any, start: any, end
 
 export const __TypedArray_prototype_some = function (this: any, callbackFn: any, thisArg: any = undefined): boolean {
   const len: i32 = __Porffor_typedArray_validate(this);
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof callbackFn != 'function') throw new TypeError('Callback must be a function');
 
   for (let k: i32 = 0; k < len; k++) {
     if (!!Porffor.callThis(callbackFn, thisArg, this[k], k, this)) return true;
@@ -872,7 +872,7 @@ export const __TypedArray_prototype_some = function (this: any, callbackFn: any,
 
 export const __TypedArray_prototype_sort = function (this: any, comparefn: any): this {
   if (Porffor.type(comparefn) != Porffor.TYPES.undefined) {
-    if (Porffor.type(comparefn) != Porffor.TYPES.function) throw new TypeError('Comparator must be a function');
+    if (typeof comparefn != 'function') throw new TypeError('Comparator must be a function');
   } else {
     comparefn = __Porffor_typedArray_compare;
   }
@@ -943,7 +943,7 @@ export const __TypedArray_prototype_toLocaleString = function (this: any): strin
       // Invoke(element, "toLocaleString") so overridden prototype methods are called
       const key: bytestring = 'toLocaleString';
       const fn: any = element[key];
-      if (Porffor.type(fn) != Porffor.TYPES.function) throw new TypeError('toLocaleString is not a function');
+      if (typeof fn != 'function') throw new TypeError('toLocaleString is not a function');
       out[k] = ecma262.ToString(fn.call(element));
     }
   }
@@ -961,7 +961,7 @@ export const __TypedArray_prototype_toReversed = function (this: any): object {
 
 export const __TypedArray_prototype_toSorted = function (this: any, comparefn: any): object {
   if (Porffor.type(comparefn) != Porffor.TYPES.undefined) {
-    if (Porffor.type(comparefn) != Porffor.TYPES.function) throw new TypeError('Comparator must be a function');
+    if (typeof comparefn != 'function') throw new TypeError('Comparator must be a function');
   }
 
   const len: i32 = __Porffor_typedArray_validate(this);

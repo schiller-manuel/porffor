@@ -48,21 +48,17 @@ export const __Porffor_iterator_inPlace = (t: i32): boolean => {
 };
 
 export const __Porffor_iterator_get = (obj: any): any[] => {
-  let iter: any = obj;
-  if (!__Porffor_iterator_inPlace(Porffor.type(obj))) {
+  const t: i32 = Porffor.type(obj);
+  if (!__Porffor_iterator_inPlace(t)) {
     const method: any = obj[Symbol.iterator];
-    if (Porffor.type(method) != Porffor.TYPES.function) throw new TypeError('Object is not iterable');
-    iter = method.call(obj);
+    if (typeof method != 'function') throw new TypeError('Object is not iterable');
+    const iter: any = method.call(obj);
     if (!Porffor.object.isObject(iter)) throw new TypeError('Iterator is not an object');
-
-    // builtin iterators are arrays
-    const next: any = iter.next;
-    if (Porffor.fastOr(Porffor.type(next) == Porffor.TYPES.function, !__Porffor_iterator_inPlace(Porffor.type(iter)))) return __Porffor_iterator_new(iter, next, 1);
+    return __Porffor_iterator_new(iter, iter.next, 1);
   }
 
-  const t: i32 = Porffor.type(iter);
-  if (Porffor.fastOr(t == Porffor.TYPES.set, t == Porffor.TYPES.map)) return __Porffor_iterator_inPlaceRecord(iter, 0);
-  return __Porffor_iterator_new(iter, 0, 0);
+  if (Porffor.fastOr(t == Porffor.TYPES.set, t == Porffor.TYPES.map)) return __Porffor_iterator_inPlaceRecord(obj, 0);
+  return __Porffor_iterator_new(obj, 0, 0);
 };
 
 // async generators with an underlying object may have own next/return/throw
@@ -71,7 +67,7 @@ export const __Porffor_iterator_getAsync = (obj: any): any[] => {
 
   const method: any = obj[Symbol.asyncIterator];
   if (Porffor.fastOr(method === undefined, method === null)) return __Porffor_iterator_get(obj);
-  if (Porffor.type(method) != Porffor.TYPES.function) throw new TypeError('Object is not async iterable');
+  if (typeof method != 'function') throw new TypeError('Object is not async iterable');
   const iter: any = method.call(obj);
   if (!Porffor.object.isObject(iter)) throw new TypeError('Iterator is not an object');
   if (Porffor.fastAnd(Porffor.type(iter) == Porffor.TYPES.__porffor_asyncgenerator, __Porffor_object_underlyingIfAny(iter) == null)) return __Porffor_iterator_new(iter, 0, 2);
@@ -204,7 +200,7 @@ export const __Porffor_iterator_close = (rec: any[]): void => {
 
   const ret: any = iter.return;
   if (Porffor.fastOr(ret === undefined, ret === null)) return;
-  if (Porffor.type(ret) != Porffor.TYPES.function) throw new TypeError('Iterator return is not a function');
+  if (typeof ret != 'function') throw new TypeError('Iterator return is not a function');
   const res: any = ret.call(iter);
 
   // async ones are only closed by throws, which cannot await
@@ -228,7 +224,7 @@ export const __Porffor_iterator_closeAsync = async (rec: any[]) => {
 
   const ret: any = iter.return;
   if (Porffor.fastOr(ret === undefined, ret === null)) return;
-  if (Porffor.type(ret) != Porffor.TYPES.function) throw new TypeError('Iterator return is not a function');
+  if (typeof ret != 'function') throw new TypeError('Iterator return is not a function');
   if (!Porffor.object.isObject(await ret.call(iter))) throw new TypeError('Iterator result is not an object');
 };
 
@@ -437,7 +433,7 @@ export const __Porffor_AsyncIterator_prototype_Symbol_asyncDispose = function (t
     if (Porffor.fastOr(ret === undefined, ret === null)) {
       __Porffor_promise_resolve(undefined, promise);
     } else {
-      if (Porffor.type(ret) != Porffor.TYPES.function) throw new TypeError('Iterator return is not a function');
+      if (typeof ret != 'function') throw new TypeError('Iterator return is not a function');
       const wrapper: Promise = __Porffor_promise_create();
       __Porffor_promise_resolve(ret.call(this, undefined), wrapper);
       __Porffor_then(wrapper,

@@ -105,7 +105,7 @@ export const __Array_from = function (this: any, items: any, mapper: any = undef
   // 2. If mapper is undefined, let mapping be false.
   // 3. Else, if IsCallable(mapper) is false, throw a TypeError exception; else let mapping be true.
   const mapping: boolean = Porffor.type(mapper) != Porffor.TYPES.undefined;
-  if (mapping) if (Porffor.type(mapper) != Porffor.TYPES.function) throw new TypeError('Called Array.from with a non-function mapper');
+  if (mapping) if (typeof mapper != 'function') throw new TypeError('Called Array.from with a non-function mapper');
   if (items == null) throw new TypeError('Argument cannot be nullish');
 
   if (!custom) if (__Porffor_iterator_inPlace(Porffor.type(items))) {
@@ -132,7 +132,7 @@ export const __Array_from = function (this: any, items: any, mapper: any = undef
 
   // 5. If usingIterator is not undefined, then
   if (usingIterator != null) {
-    if (Porffor.type(usingIterator) != Porffor.TYPES.function) throw new TypeError('Symbol.iterator is not a function');
+    if (typeof usingIterator != 'function') throw new TypeError('Symbol.iterator is not a function');
 
     // a. If IsConstructor(C) is true, let A be ? Construct(C); else let A be ! ArrayCreate(0).
     const A: any = custom ? Porffor.call(this, [], null, this) : Porffor.array.new(4);
@@ -212,19 +212,19 @@ export const __Array_fromAsync = async function (this: any, items: any, mapper: 
   // 3.a. If mapper is undefined, let mapping be false.
   // 3.b. Else, if IsCallable(mapper) is false, throw a TypeError exception; else let mapping be true.
   const mapping: boolean = Porffor.type(mapper) != Porffor.TYPES.undefined;
-  if (mapping) if (Porffor.type(mapper) != Porffor.TYPES.function) throw new TypeError('Called Array.fromAsync with a non-function mapper');
+  if (mapping) if (typeof mapper != 'function') throw new TypeError('Called Array.fromAsync with a non-function mapper');
   if (items == null) throw new TypeError('Argument cannot be nullish');
 
   // c. Let usingAsyncIterator be ? GetMethod(asyncItems, %Symbol.asyncIterator%).
   const usingAsyncIterator: any = items[Symbol.asyncIterator];
-  if (usingAsyncIterator != null) if (Porffor.type(usingAsyncIterator) != Porffor.TYPES.function) throw new TypeError('Symbol.asyncIterator is not a function');
+  if (usingAsyncIterator != null) if (typeof usingAsyncIterator != 'function') throw new TypeError('Symbol.asyncIterator is not a function');
 
   // d. If usingAsyncIterator is undefined, then
   //   i. Let usingSyncIterator be ? GetMethod(asyncItems, %Symbol.iterator%).
   let usingSyncIterator: any = undefined;
   if (usingAsyncIterator == null) {
     usingSyncIterator = items[Symbol.iterator];
-    if (usingSyncIterator != null) if (Porffor.type(usingSyncIterator) != Porffor.TYPES.function) throw new TypeError('Symbol.iterator is not a function');
+    if (usingSyncIterator != null) if (typeof usingSyncIterator != 'function') throw new TypeError('Symbol.iterator is not a function');
   }
 
   // f. If iteratorRecord is not undefined, then
@@ -1740,7 +1740,7 @@ export const __Array_prototype_forEach = function (this: any, callbackFn: any, t
   const len: number = __Porffor_array_lengthOf(O);
 
   // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof callbackFn != 'function') throw new TypeError('Callback must be a function');
 
   // 4. Let k be 0.
   // 5. Repeat, while k < len,
@@ -1777,7 +1777,7 @@ export const __Array_prototype_filter = function (this: any, callbackFn: any, th
   const len: number = __Porffor_array_lengthOf(O);
 
   // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof callbackFn != 'function') throw new TypeError('Callback must be a function');
 
   // 4. Let A be ? ArraySpeciesCreate(O, 0).
   const A: any = __Porffor_array_speciesCreate(O, 0);
@@ -1835,7 +1835,7 @@ export const __Array_prototype_map = function (this: any, callbackFn: any, thisA
   const len: number = __Porffor_array_lengthOf(O);
 
   // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof callbackFn != 'function') throw new TypeError('Callback must be a function');
 
   // 4. Let A be ? ArraySpeciesCreate(O, len).
   const A: any = __Porffor_array_speciesCreate(O, len);
@@ -1880,7 +1880,7 @@ export const __Array_prototype_every = function (this: any, callbackFn: any, thi
   const len: number = __Porffor_array_lengthOf(O);
 
   // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof callbackFn != 'function') throw new TypeError('Callback must be a function');
 
   // 4. Let k be 0.
   // 5. Repeat, while k < len,
@@ -1925,7 +1925,7 @@ export const __Array_prototype_some = function (this: any, callbackFn: any, this
   const len: number = __Porffor_array_lengthOf(O);
 
   // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof callbackFn != 'function') throw new TypeError('Callback must be a function');
 
   // 4. Let k be 0.
   // 5. Repeat, while k < len,
@@ -1964,7 +1964,7 @@ export const __Array_prototype_some = function (this: any, callbackFn: any, this
 export const __Porffor_array_findViaPredicate = (O: any, predicate: any, thisArg: any, ascending: boolean, index: boolean): any => {
   const len: number = __Porffor_array_lengthOf(O);
 
-  if (Porffor.type(predicate) != Porffor.TYPES.function) throw new TypeError('Predicate must be a function');
+  if (typeof predicate != 'function') throw new TypeError('Predicate must be a function');
   for (let i: number = 0; i < len; i++) {
     const k: number = ascending ? i : len - 1 - i;
     const kValue: any = __Porffor_array_get(O, k);
@@ -2012,7 +2012,7 @@ export const __Array_prototype_reduce = function (this: any, _argc: i32, callbac
   const len: number = __Porffor_array_lengthOf(O);
 
   // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof callbackFn != 'function') throw new TypeError('Callback must be a function');
 
   // 4. If len = 0 and initialValue is not present, throw a TypeError exception.
   if (Porffor.fastAnd(len == 0, _argc < 2)) throw new TypeError('Reduce of empty array with no initial value');
@@ -2083,7 +2083,7 @@ export const __Array_prototype_reduceRight = function (this: any, _argc: i32, ca
   const len: number = __Porffor_array_lengthOf(O);
 
   // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof callbackFn != 'function') throw new TypeError('Callback must be a function');
 
   // 4. If len = 0 and initialValue is not present, throw a TypeError exception.
   if (Porffor.fastAnd(len == 0, _argc < 2)) throw new TypeError('Reduce of empty array with no initial value');
@@ -2255,7 +2255,7 @@ export const __Porffor_array_defaultCompare = (x: any, y: any): number => {
 export const __Array_prototype_sort = function (this: any, comparefn: any): this {
   // 1. If comparefn is not undefined and IsCallable(comparefn) is false, throw a TypeError exception.
   if (comparefn === undefined) comparefn = __Porffor_array_defaultCompare;
-    else if (Porffor.type(comparefn) != Porffor.TYPES.function) throw new TypeError('Comparator must be a function');
+    else if (typeof comparefn != 'function') throw new TypeError('Comparator must be a function');
 
   // 2. Let obj be ? ToObject(this value).
   const O: any = ecma262.ToObject(this);
@@ -2296,7 +2296,7 @@ export const __Array_prototype_sort = function (this: any, comparefn: any): this
 export const __Array_prototype_toSorted = function (this: any, comparefn: any): any[] {
   // 1. If comparefn is not undefined and IsCallable(comparefn) is false, throw a TypeError exception.
   if (comparefn === undefined) comparefn = __Porffor_array_defaultCompare;
-    else if (Porffor.type(comparefn) != Porffor.TYPES.function) throw new TypeError('Comparator must be a function');
+    else if (typeof comparefn != 'function') throw new TypeError('Comparator must be a function');
 
   // 2. Let O be ? ToObject(this value).
   const O: any = ecma262.ToObject(this);
@@ -2417,7 +2417,7 @@ export const __Porffor_array_flattenInto = (target: any, source: any, sourceLen:
 
       // ii. If mapperFunction is present, then
       //   1. Set element to ? Call(mapperFunction, thisArg, « element, sourceIndex, source »).
-      if (Porffor.type(mapperFunction) == Porffor.TYPES.function) element = mapperFunction.call(thisArg, element, sourceIndex, source);
+      if (typeof mapperFunction == 'function') element = mapperFunction.call(thisArg, element, sourceIndex, source);
 
       // iii. Let shouldFlatten be false.
       // iv. If depth > 0, then
@@ -2489,7 +2489,7 @@ export const __Array_prototype_flatMap = function (this: any, mapperFunction: an
   const sourceLen: number = __Porffor_array_lengthOf(O);
 
   // 3. If IsCallable(mapperFunction) is false, throw a TypeError exception.
-  if (Porffor.type(mapperFunction) != Porffor.TYPES.function) throw new TypeError('Callback must be a function');
+  if (typeof mapperFunction != 'function') throw new TypeError('Callback must be a function');
 
   // 4. Let A be ? ArraySpeciesCreate(O, 0).
   const A: any = __Porffor_array_speciesCreate(O, 0);
@@ -2634,7 +2634,7 @@ export const __Array_prototype_toString = function (this: any): any {
 
   // 3. If IsCallable(func) is false, set func to the intrinsic function %Object.prototype.toString%.
   // 4. Return ? Call(func, array).
-  if (Porffor.type(func) == Porffor.TYPES.function) return func.call(array);
+  if (typeof func == 'function') return func.call(array);
   return Porffor.callThis(__Object_prototype_toString, array);
 };
 
@@ -2666,7 +2666,7 @@ export const __Array_prototype_toLocaleString = function (this: any): string | b
       // ii. Set R to the string-concatenation of R and S.
       if (Porffor.type(nextElement) == Porffor.TYPES.object) {
         const func: any = nextElement['toLocaleString'];
-        if (Porffor.type(func) != Porffor.TYPES.function) throw new TypeError('toLocaleString is not a function');
+        if (typeof func != 'function') throw new TypeError('toLocaleString is not a function');
         R = R + ecma262.ToString(func.call(nextElement));
       } else {
         R = R + ecma262.ToString(nextElement.toLocaleString());

@@ -29,7 +29,7 @@ export const __Porffor_canBeHeldWeakly = (v: any): boolean => {
 // collected targets become -1 bits
 export const FinalizationRegistry = function (cleanupCallback: any): FinalizationRegistry {
   if (!new.target) throw new TypeError("Constructor FinalizationRegistry requires 'new'");
-  if (Porffor.type(cleanupCallback) != Porffor.TYPES.function) throw new TypeError('FinalizationRegistry cleanup callback is not a function');
+  if (typeof cleanupCallback != 'function') throw new TypeError('FinalizationRegistry cleanup callback is not a function');
 
   const cells: any[] = Porffor.array.new(4);
   cells[0] = cleanupCallback;

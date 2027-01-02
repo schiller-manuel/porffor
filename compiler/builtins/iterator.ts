@@ -26,7 +26,7 @@ export const __Porffor_iterator_flattenable = (obj: any, allowStrings: boolean):
   let iter: any = obj;
   const method: any = obj[Symbol.iterator];
   if (Porffor.fastAnd(method !== undefined, method !== null)) {
-    if (Porffor.type(method) != Porffor.TYPES.function) throw new TypeError('Symbol.iterator is not a function');
+    if (typeof method != 'function') throw new TypeError('Symbol.iterator is not a function');
     iter = method.call(obj);
   }
 
@@ -99,7 +99,7 @@ export const __Iterator_prototype_constructor$set = function (this: any, value: 
 export const __Iterator_prototype_Symbol_dispose = function (this: any): void {
   const ret: any = this.return;
   if (Porffor.fastAnd(ret !== undefined, ret !== null)) {
-    if (Porffor.type(ret) != Porffor.TYPES.function) throw new TypeError('Iterator return is not a function');
+    if (typeof ret != 'function') throw new TypeError('Iterator return is not a function');
     ret.call(this);
   }
 };
@@ -310,7 +310,7 @@ export const __Porffor_IteratorHelper_prototype_return = function (this: any): o
 // argument checks close the receiver before GetIteratorDirect
 export const __Porffor_iterator_checkCallable = (obj: any, fn: any): void => {
   if (!Porffor.object.isObject(obj)) throw new TypeError('Iterator helper called on non-object');
-  if (Porffor.type(fn) != Porffor.TYPES.function) {
+  if (typeof fn != 'function') {
     __Porffor_iterator_closeObject(obj);
     throw new TypeError('Iterator helper argument is not a function');
   }
@@ -485,7 +485,7 @@ export const __Porffor_WrapForValidIterator_prototype_return = function (this: a
   const iter: any = w[0];
   const ret: any = iter.return;
   if (Porffor.fastOr(ret === undefined, ret === null)) return __Porffor_iterator_result(undefined, true);
-  if (Porffor.type(ret) != Porffor.TYPES.function) throw new TypeError('Iterator return is not a function');
+  if (typeof ret != 'function') throw new TypeError('Iterator return is not a function');
   return ret.call(iter);
 };
 
@@ -601,7 +601,7 @@ export const __Iterator_concat = (...items: any[]): __Porffor_IteratorHelper => 
     const item: any = items[i];
     if (!Porffor.object.isObject(item)) throw new TypeError('Iterator.concat argument is not an object');
     const method: any = item[Symbol.iterator];
-    if (Porffor.type(method) != Porffor.TYPES.function) throw new TypeError('Iterator.concat argument is not iterable');
+    if (typeof method != 'function') throw new TypeError('Iterator.concat argument is not iterable');
     Porffor.array.fastPush(list, method);
     Porffor.array.fastPush(list, item);
   }
@@ -613,7 +613,7 @@ export const __Iterator_concat = (...items: any[]): __Porffor_IteratorHelper => 
 // https://tc39.es/proposal-joint-iteration/
 export const __Porffor_iterator_getSync = (obj: any): any[] => {
   const method: any = obj[Symbol.iterator];
-  if (Porffor.type(method) != Porffor.TYPES.function) throw new TypeError('Object is not iterable');
+  if (typeof method != 'function') throw new TypeError('Object is not iterable');
   const iter: any = method.call(obj);
   return __Porffor_iterator_direct(iter);
 };

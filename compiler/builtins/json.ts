@@ -18,7 +18,7 @@ export const __Porffor_json_getValue = (holder: any, key: any, value: any, repla
 
   if (Porffor.object.isObject(value) || Porffor.type(value) == Porffor.TYPES.bigint) {
     const toJSON: any = value.toJSON;
-    if (Porffor.type(toJSON) == Porffor.TYPES.function) value = toJSON.call(value, ecma262.ToString(key));
+    if (typeof toJSON == 'function') value = toJSON.call(value, ecma262.ToString(key));
   }
   if (replacer !== undefined) value = replacer.call(holder, ecma262.ToString(key), value);
 
@@ -91,7 +91,7 @@ export const __JSON_stringify = (value: any, replacer: any, space: any): string 
   }
 
   let keys: any = undefined;
-  if (Porffor.type(replacer) != Porffor.TYPES.function) {
+  if (typeof replacer != 'function') {
     if (Array.isArray(replacer)) {
       keys = Porffor.array.new(0);
       const seen: object = {};

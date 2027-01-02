@@ -63,7 +63,12 @@ export default (fn, body, rootScope) => {
 
   const block = () => { const b = new Block(blocks.length); blocks.push(b); return b; };
   const emit = (op, a = NONE, x = null) => {
-    if (lib && op === 'bin') { const v = raw(x, a[0], a[1]); if (v) return v; if (loose(x, a[0], a[1])) op = 'rawdyn'; }
+    if (lib && op === 'bin') {
+      const v = raw(x, a[0], a[1]);
+      if (v) return v;
+      if (/^[!=]=$/.test(x) && a.some(v => v.op === 'typeof') && a.some(v => v.op === 'const' && typeof v.x === 'string')) x += '=';
+      if (loose(x, a[0], a[1])) op = 'rawdyn';
+    }
     const i = new Instr(op, a, x, cur);
     if (lib && (op === 'refine' || op === 'toprim' && a[0].t && a[0].t.ir !== 'jsval')) i.t = a[0].t;
     cur.ins.push(i);

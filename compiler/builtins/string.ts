@@ -783,7 +783,7 @@ export const __Porffor_string_replace = (str: any, searchValue: any, replaceValu
 
   if ((Porffor.type(str) | 0b10000000) != Porffor.TYPES.bytestring) str = ecma262.ToString(str);
   searchValue = ecma262.ToString(searchValue);
-  if (Porffor.type(replaceValue) != Porffor.TYPES.function) return __Porffor_string_replaceText(str, searchValue, ecma262.ToString(replaceValue), 0);
+  if (typeof replaceValue != 'function') return __Porffor_string_replaceText(str, searchValue, ecma262.ToString(replaceValue), 0);
   return __Porffor_string_replaceCalling(str, __Porffor_string_spots(str, searchValue, 1), 0, 0, replaceValue);
 };
 
@@ -813,7 +813,7 @@ export const __Porffor_string_replaceAll = (str: any, searchValue: any, replaceV
 
   if ((Porffor.type(str) | 0b10000000) != Porffor.TYPES.bytestring) str = ecma262.ToString(str);
   searchValue = ecma262.ToString(searchValue);
-  if (Porffor.type(replaceValue) != Porffor.TYPES.function) return __Porffor_string_replaceText(str, searchValue, ecma262.ToString(replaceValue), 1);
+  if (typeof replaceValue != 'function') return __Porffor_string_replaceText(str, searchValue, ecma262.ToString(replaceValue), 1);
   return __Porffor_string_replaceCalling(str, __Porffor_string_spots(str, searchValue, -1), 0, 0, replaceValue);
 };
 

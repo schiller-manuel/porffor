@@ -4782,7 +4782,7 @@ export const __Porffor_regex_getData = (o: any, key: any): any => {
     if (slot == 0) return Porffor.object.get(proto, key);
     if ((__Porffor_object_slotFlags(proto, slot - 1) & 0b0001) == 0) return __Porffor_object_slotValue(proto, slot - 1);
     const get: any = __Porffor_object_slotGetter(proto, slot - 1);
-    if (Porffor.type(get) != Porffor.TYPES.function) return undefined;
+    if (typeof get != 'function') return undefined;
     return Porffor.callThis(get, o);
   }
   return Porffor.object.get(o, key);
@@ -4839,7 +4839,7 @@ export const __Porffor_regex_requireObject = (rx: any): void => {
 
 export const __Porffor_regex_specExec = (rx: any, s: any): any => {
   const exec: any = __Porffor_regex_getData(rx, 'exec');
-  if (Porffor.type(exec) == Porffor.TYPES.function) {
+  if (typeof exec == 'function') {
     const result: any = Porffor.callThis(exec, rx, s);
     if (result !== null && !Porffor.object.isObject(result)) throw new TypeError('RegExp exec method returned something other than an Object or null');
     return result;
@@ -5130,7 +5130,7 @@ export const __Porffor_regex_allSpots = (regexp: RegExp, str: any, groups: i32):
 
 // replace for a regexp without own props, by a text or what a function gives. undefined when the text can refer to groups by name
 export const __Porffor_regex_replaceDirect = (regexp: RegExp, str: any, to: any): any => {
-  if (Porffor.type(to) == Porffor.TYPES.function) {
+  if (typeof to == 'function') {
     const groups: i32 = Porffor.IR.loadU16(regexp, 6);
     const names: i32 = Porffor.IR.loadI32(regexp, 16);
     return __Porffor_string_replaceCalling(str, __Porffor_regex_allSpots(regexp, str, groups), groups, names, to);
@@ -5162,7 +5162,7 @@ export const __RegExp_prototype_Symbol_replace = function (this: any, string: an
   const s: any = ecma262.ToString(string);
   const sType: i32 = Porffor.type(s);
   const lengthS: i32 = s.length;
-  const functional: boolean = Porffor.type(replaceValue) == Porffor.TYPES.function;
+  const functional: boolean = typeof replaceValue == 'function';
   if (!functional) replaceValue = ecma262.ToString(replaceValue);
 
   const pristine: boolean = __Porffor_regex_pristine(this);

@@ -44,6 +44,11 @@ export const __ecma262_RejectPromise = (promise: any, reason: any): void => {
 
 // what then of a promise nobody changed gives back
 export const __Porffor_then = (promise: any, onFulfilled: any, onRejected: any): any => {
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    onFulfilled = __Porffor_proxy_function(onFulfilled);
+    onRejected = __Porffor_proxy_function(onRejected);
+  }
+
   let out: any;
   Porffor.c`${out} = porf_promise_then(${promise}, ${onFulfilled}, ${onRejected}, PORF_JOB_THEN);`;
   return out;
@@ -51,6 +56,7 @@ export const __Porffor_then = (promise: any, onFulfilled: any, onRejected: any):
 
 // calls a function after the jobs queued so far, another one with what it throws
 export const __Porffor_promise_microtask = (callback: any, onError: any): void => {
+  if (Porffor.comptime.flag`hasFunc.Proxy`) callback = __Porffor_proxy_function(callback);
   Porffor.c`porf_promise_microtask(${callback}, ${onError});`;
 };
 
@@ -158,6 +164,7 @@ export const __Porffor_promise_resolve = (value: any, promise: any): void => {
     return;
   }
 
+  if (Porffor.comptime.flag`hasFunc.Proxy`) then = __Porffor_proxy_function(then);
   if (Porffor.type(then) == Porffor.TYPES.function) Porffor.c`porf_promise_queue_thenable((u32)${promise}.val, ${value}, (u32)${then}.val);`;
     else __ecma262_FulfillPromise(promise, value);
 };
@@ -290,7 +297,7 @@ export const __Porffor_promise_ownReject = (promise: any): any => {
 
 export const Promise = function (executor: any): Promise {
   if (!new.target) throw new TypeError("Constructor Promise requires 'new'");
-  if (Porffor.type(executor) != Porffor.TYPES.function) throw new TypeError('Promise executor is not a function');
+  if (typeof executor != 'function') throw new TypeError('Promise executor is not a function');
 
   const obj: Promise = __Porffor_promise_create();
   try {
@@ -422,7 +429,7 @@ export const __Promise_prototype_then = function (this: any, onFulfilled: any, o
 export const __Porffor_promise_capabilityJob = (cap: any[], handler: any, fulfilled: boolean): any => {
   return (value: any): void => {
     let ok: boolean = fulfilled;
-    if (Porffor.type(handler) == Porffor.TYPES.function) {
+    if (typeof handler == 'function') {
       try {
         value = handler(value);
         ok = true;
@@ -441,7 +448,7 @@ export const __Porffor_promise_capabilityJob = (cap: any[], handler: any, fulfil
 export const __Porffor_promise_invokeThen = (promise: any, onFulfilled: any, onRejected: any): any => {
   if (__Porffor_promise_isStandard(promise)) return __Porffor_then(promise, onFulfilled, onRejected);
   const then: any = Porffor.object.get(promise, 'then');
-  if (Porffor.type(then) != Porffor.TYPES.function) throw new TypeError('then is not a function');
+  if (typeof then != 'function') throw new TypeError('then is not a function');
   return Porffor.callThis(then, promise, onFulfilled, onRejected);
 };
 
@@ -469,14 +476,14 @@ export const __Promise_prototype_finally = function (this: any, onFinally: any):
   if (!Porffor.object.isObject(this)) throw new TypeError('Promise.prototype.finally called on non-object');
 
   const C: any = __Porffor_promise_speciesConstructor(this);
-  if (Porffor.type(onFinally) != Porffor.TYPES.function) return __Porffor_promise_invokeThen(this, onFinally, onFinally);
+  if (typeof onFinally != 'function') return __Porffor_promise_invokeThen(this, onFinally, onFinally);
 
   return __Porffor_promise_invokeThen(this, __Porffor_promise_thenFinally(C, onFinally), __Porffor_promise_catchFinally(C, onFinally));
 };
 
 export const __Porffor_promise_getResolve = (C: any): any => {
   const resolve: any = C.resolve;
-  if (Porffor.type(resolve) != Porffor.TYPES.function) throw new TypeError('Promise resolve is not callable');
+  if (typeof resolve != 'function') throw new TypeError('Promise resolve is not callable');
   return resolve;
 };
 

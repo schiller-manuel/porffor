@@ -27,7 +27,7 @@ export const __Set_prototype_clear = function (this: Set): void {
 };
 
 export const __Set_prototype_forEach = function (this: Set, callbackFn: any, thisArg: any = undefined): void {
-  if (Porffor.type(callbackFn) != Porffor.TYPES.function) throw new TypeError('callbackFn is not a function');
+  if (typeof callbackFn != 'function') throw new TypeError('callbackFn is not a function');
 
   for (const x of this) {
     callbackFn.call(thisArg, x, x, this);
@@ -43,7 +43,7 @@ export const Set = function (iterable: any): Set {
     // a subclass's adder is looked up on its prototype
     if (new.target !== Set) __Porffor_object_setPrototypeFromConstructor(out, new.target);
     const adder: any = __Porffor_object_get(out, 'add');
-    if (Porffor.type(adder) != Porffor.TYPES.function) throw new TypeError('Set.prototype.add is not a function');
+    if (typeof adder != 'function') throw new TypeError('Set.prototype.add is not a function');
 
     for (const x of iterable) {
       if (adder === __Set_prototype_add) Porffor.callThis(__Set_prototype_add, out, x);
@@ -68,9 +68,9 @@ export const __Porffor_set_record = (obj: any): any[] => {
   if (intSize < 0) throw new RangeError('Set-like size is negative');
 
   const has: any = obj.has;
-  if (Porffor.type(has) != Porffor.TYPES.function) throw new TypeError('Set-like has is not a function');
+  if (typeof has != 'function') throw new TypeError('Set-like has is not a function');
   const keys: any = obj.keys;
-  if (Porffor.type(keys) != Porffor.TYPES.function) throw new TypeError('Set-like keys is not a function');
+  if (typeof keys != 'function') throw new TypeError('Set-like keys is not a function');
 
   const out: any[] = Porffor.array.new(4);
   out[0] = obj;
