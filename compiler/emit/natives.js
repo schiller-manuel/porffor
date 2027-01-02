@@ -520,7 +520,7 @@ const table = {
   },
 
   'Array': (b, i, t, args) => {
-    const c = b.av(i).o[0], rep = b.em.rep(c.elem), n = args.length;
+    const c = madeAt(b, i), rep = b.em.rep(c.elem), n = args.length;
     if (n === 1 && args[0].av.f & NUM) {
       if (args[0].av.f & ~(NUM | NZ) || args[0].av.o.length) {
         const x = b.temp('u64', b.em.conv(args[0], 'box')), a = b.temp('u32', `ISNUM(${x}) ? arr_sized(${c.cid}, ${c.size}, ${KIND[rep]}, UD(${x})) : arr_new(${c.cid}, ${c.size}, ${KIND[rep]}, 1, 4)`);
@@ -594,8 +594,7 @@ const table = {
     return { av, rep, code: v };
   },
   'Array.prototype.slice': (b, i, t, args) => {
-    const a = arr(b, t), c = b.av(i).o[0];
-    if (!isTyped(c) || c.cid === undefined) none();
+    const a = arr(b, t), c = madeAt(b, i, 'slice');
     const r = b.temp('u32', `arr_slice(${a.code}, ${c.cid}, ${c.size}, ${a.kind}, ${missing(args[0]) ? '0' : b.f64(args[0])}, ${upTo(b, args[1], `LEN(${a.code})`)})`);
     b.initMore(c, r);
     return ref(objOf(c), r);

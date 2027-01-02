@@ -147,6 +147,7 @@ export class Interp {
     this.size = 0; // of all that was made
     this.wasted = 0; // steps of what was undone
     this.limit = 5000000;
+    this.strayed = false; // whether something lost what the language gives its kind
   }
 
   record(owner, fn) {
@@ -374,7 +375,9 @@ export class Interp {
     if (this.later && (this.later.objects.has(o) || this.later.exact.has(o))) stop('prototype seen later');
     if (o.id < this.language) stop('prototype of the language');
     for (let q = p; q; q = q.proto) if (q === o) this.throwError('TypeError', 'Cyclic __proto__ value');
-    const old = o.proto;
+    const old = o.proto, has = q => { for (let x = p; x; x = x.proto) if (x === q) return true; return false; };
+    if (o.fn?.kind === 'derived') this.strayed = true;
+    for (let q = old; q; q = q.proto) if (q.id < this.language && q !== this.realm.ObjectPrototype && !has(q)) this.strayed = true;
     this.record(o, () => { o.proto = old; });
     o.proto = p;
   }

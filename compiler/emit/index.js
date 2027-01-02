@@ -1,5 +1,5 @@
 // writes analyzed functions as C, one per version
-import { litOf, NoClone, suspends, WRAPPED, SOME, slicesArgs, isOwnList } from '../analyze/index.js';
+import { litOf, NoClone, callsNothing, suspends, WRAPPED, SOME, slicesArgs, isOwnList } from '../analyze/index.js';
 import { HObj, HOLE, Moment } from '../analyze/interp.js';
 import { bindsFirst } from './ops.js';
 import { tries } from '../analyze/build.js';
@@ -18,7 +18,7 @@ import library, { takes } from '../library/index.js';
 import { kindOf } from '../library/names.js';
 import { outcomes, watched } from '../analyze/tests.js';
 import { RegexCompiler, REGEX } from './regex.js';
-import fallback from './fallback.js';
+import fallback, { typeOfAV } from './fallback.js';
 import json from './json.js';
 import local, { localOf } from './local.js';
 import strings, { findAppends } from './strings.js';
@@ -518,6 +518,7 @@ export class Emitter {
   run() {
     const { a } = this;
     if (a.ownIterators) this.link.patchArrayIterator();
+    this.link.astray = a.astray();
     findAppends(this);
     decideGiven(this, c => { const b = new Body(this, c, c, null); b.prepare(); return b; });
     // a method can be on several types, added when nothing new can be
@@ -1504,7 +1505,7 @@ export class Body {
       case 'symbol': return `((${x} >> 43) == (${hex(boxBits(TYPES.symbol))} >> 43))`;
       case 'bigint': return `((${x} >> 43) == (${hex(boxBits(TYPES.bigint))} >> 43))`;
     }
-    const callable = `(ISFUNC(${x})${typed.length ? ` || ISTYPED(${x}) && (${cid(funcs)})` : ''}${av.f & O && this.link.definesKey('Proxy') ? ` || (${x} >> 43) == (PROXY_B >> 43) && ${this.em.callable()}(${x})` : ''})`;
+    const callable = `(ISFUNC(${x})${av.f & O || av.o.some(callsNothing) ? ` || CALLSNOTHING(${x})` : ''}${typed.length ? ` || ISTYPED(${x}) && (${cid(funcs)})` : ''}${av.f & O && this.link.definesKey('Proxy') ? ` || (${x} >> 43) == (PROXY_B >> 43) && ${this.em.callable()}(${x})` : ''})`;
     return name === 'function' ? callable : `(${x} == NULL_B || ISOBJECT(${x}) && !${callable})`;
   }
   binary(i) {
@@ -1603,7 +1604,8 @@ export class Body {
     this.line('}');
   }
 
-  receiver(i) {
+  // asks: what comes next asks for the kind of value
+  receiver(i, asks = false) {
     const v = this.val(i.a[0]);
     const likely = this.fast ? this.a.likely(v.av, i, /elem/.test(i.op) ? this.av(i.a[1]) : undefined) : v.av;
     if (likely !== v.av && !likely.o.length) {
@@ -1624,9 +1626,10 @@ export class Body {
       }
       return { av: likely, rep: 'ref', code };
     }
-    // general code checks this itself
-    if (v.av.f & NIL && !(v.av.f & O)) this.throwNil(v, i);
     const av = withFlags(v.av, ~NIL);
+    // general code finds this out itself
+    if (asks && v.rep === 'box' && v.av.f & NIL && av.o.some(x => !isTyped(x)) && typeOfAV(av) === null && !buffers(av)) return v;
+    if (v.av.f & NIL && !(v.av.f & O)) this.throwNil(v, i);
     if (!av.f && av.o.length && av.o.every(isTyped)) return { av, rep: 'ref', code: this.em.conv({ ...v, av }, 'ref') };
     return { ...v, av };
   }
@@ -1681,7 +1684,9 @@ export class Body {
     if (!v.getter) return done(v);
     if (isBot(v.getter.av)) return done(this.em.constV(undefined));
     const self = withFlags(o.av, 0, classes), av = outcomes(this.a, v.getter.av, self);
-    this.callValue(i, v.getter, { av: self, rep: 'ref', code: o.code }, [], !av ? done : x => {
+    this.callValue(i, v.getter, { av: self, rep: 'ref', code: o.code }, [], x => {
+      x = { ...x, done: true };
+      if (!av) return done(x);
       const rep = valueRep(av);
       done({ ...x, av, rep, code: this.em.conv(x, rep, av) });
     });
@@ -1766,7 +1771,7 @@ export class Body {
 
   getprop(i, key = i.x) {
     if (!this.isConst(i.a[0]) && this.hit(i.a[0])) return this.ofHit(i);
-    let o = this.receiver(i);
+    let o = this.receiver(i, !isPrivate(key));
     if (isBot(o.av)) return;
     const view = key === 'length' && this.used.has(i) && !this.known(i) ? this.viewOf(i) : null;
     if (view && !view.bytes && (this.clean || !view.kind && !o.av.f)) {
@@ -1815,7 +1820,7 @@ export class Body {
     const skip = !this.used.has(i) || this.known(i);
     if (plain && skip) return;
     // the fast version takes nothing but whole numbers, and gets them from lists of anything without a double
-    if (key === 'length' && !skip && !o.unlisted && o.av.f & O && this.fast && this.v.checks.has(i) && intish(this.av(i))) {
+    if (key === 'length' && !skip && !o.unlisted && (o.av.f & O || o.av.o.some(x => x.kind === 'array')) && this.fast && this.v.checks.has(i) && intish(this.av(i))) {
       const x = this.em.conv(o, 'box'), b = PACKED.test(x) && !bare(x) ? this.temp('u64', x) : x;
       this.line(`if (LIKELY((${b} >> 43) == (${hex(boxBits(TYPES.array))} >> 43))) {`);
       this.assign(i, { av: UINT32, rep: 'i64', code: `(i64)*(u32*)(MEM + (u32)${b})` });
@@ -1855,7 +1860,7 @@ export class Body {
     if (isBot(f.av)) { if (this.f.strict) this.line(this.throwText('TypeError', `Cannot set property ${keyText(key)} of ${this.inWords(of)} which has only a getter`)); return; }
     this.callValue(i, f, self, [ v ], r => { if (r.effect) this.line(r.code + ';'); });
   }
-  setprop(i, key = i.x, v = this.val(i.a[1]), o = this.receiver(i)) {
+  setprop(i, key = i.x, v = this.val(i.a[1]), o = this.receiver(i, !isPrivate(key))) {
     if (isBot(o.av)) return;
     if (isPrivate(key)) { o = this.ownPrivate(o, key); if (isBot(o.av)) return; }
     const grows = i.op === 'setprop' && this.appendOf(i), rope = grows?.general;
@@ -2012,7 +2017,7 @@ export class Body {
     return k.av.o.some(isTyped) ? this.primitive(i, k, 'string') : k;
   }
   anyelem(i) {
-    const o = this.receiver(i);
+    const o = this.receiver(i, true);
     if (isBot(o.av)) return;
     const k = this.key(i, i.a[1]);
     if (this.appendOf(i)) return this.ropeGet(i, o, k);
@@ -2165,7 +2170,7 @@ export class Body {
     if (rep === 'ti' && !this.whole(v.av)) this.line(`if (${v.av.f & I ? `!ISI(${code}) && ` : ''}ELKIND(${els}) & INTS) ELKIND(${els}) &= ~INTS;`);
   }
   anysetelem(i) {
-    const o = this.receiver(i), v = this.val(i.a[2]);
+    const o = this.receiver(i, true), v = this.val(i.a[2]);
     if (isBot(o.av)) return;
     const k = this.key(i, i.a[1]), grows = this.appendOf(i);
     if (grows) return this.ropeSet(i, o, grows, k);
@@ -2351,7 +2356,7 @@ export class Body {
     const known = f.av.o.filter(x => (x.kind === 'func' || x.kind === 'native') && !x.some);
     const others = f.av.o.filter(x => !known.includes(x));
     if (!known.length) return this.line(this.throwText('TypeError', 'value is not a function'));
-    if (f.av.f || others.some(x => !isTyped(x))) this.line(`if (UNLIKELY(${f.rep === 'ref' ? `${f.code} < 2` : f.rep === 'box' ? known.some(x => !isTyped(x)) ? `(${f.code} >> 43) != (${FUNC_B} >> 43) && !ISTYPED(${f.code})` : `!ISTYPED(${f.code})` : '1'})) ${this.throwText('TypeError', 'value is not a function')}`);
+    if (f.av.f || others.some(x => !isTyped(x))) this.line(`if (UNLIKELY(${f.rep === 'ref' ? `${f.code} < 2` : f.rep === 'box' ? known.some(x => !isTyped(x)) ? `(${f.code} >> 43) != (${FUNC_B} >> 43) && !ISTYPED(${f.code})${known.some(callsNothing) ? ` && !CALLSNOTHING(${f.code})` : ''}` : `!ISTYPED(${f.code})` : '1'})) ${this.throwText('TypeError', 'value is not a function')}`);
     const cids = others.filter(isTyped).map(x => `CID((u32)${f.code}) == ${x.cid}`).join(' || ');
     if (cids) this.line(`if (UNLIKELY(${f.rep === 'box' ? `ISTYPED(${f.code}) && (${cids})` : f.av.f ? `${f.code} > 1 && (${cids})` : cids})) ${this.throwText('TypeError', 'value is not a function')}`);
     this.split({ ...f, av: withFlags(f.av, 0, known) }, f => this.dispatch(f.av.o, f.code, c => ({ text: String(c.id), v: c }), c => this.callTarget(i, c, { ...f, av: objOf(c, c.single) }, thisv, args, done, opts)),
@@ -2380,11 +2385,20 @@ export class Body {
     }
     const { key } = i.x;
     if (key === 'join' && this.folded.has(i.a[0])) return done(rejoin(this, i));
-    const o = this.receiver(i), args = this.args(i, 1);
+    const o = this.callable(this.receiver(i), key), args = this.args(i, 1);
     if (isBot(o.av) || this.readBefore(i) && isBot(this.av(i.x.first))) return;
     const bytes = i.op === 'callm' && this.bytesOf(i);
     if (bytes) return this.bytesCall(i, o, bytes);
     this.split(o, o => this.callMethod(i, o, key, args, done), o => this.callRest(i, o, key, args, done));
+  }
+  // the others throw
+  callable(o, key) {
+    const { av, is, not } = this.a.callees(o.av, key);
+    if (!is) return o;
+    const b = this.temp('u64', this.em.conv(o, 'box')), test = kind => ({ String: `ISSTR(${b})`, Number: `ISNUM(${b})`, Boolean: `ISBOOL(${b})`, BigInt: `(${b} >> 43) == (${hex(boxBits(TYPES.bigint))} >> 43)`,
+      Symbol: `(${b} >> 43) == (${hex(boxBits(TYPES.symbol))} >> 43)`, typed: `ISTYPED(${b})`, array: `(${b} >> 43) == (${ARRAY_B} >> 43)`, function: `(${b} >> 43) == (${FUNC_B} >> 43)` })[kind];
+    this.line(`if (UNLIKELY(${is.includes('object') ? not.map(test).join(' || ') : `!(${is.map(test).join(' || ')})`})) ${this.throwText('TypeError', `${key} is not a function`)}`);
+    return { ...o, av, rep: 'box', code: b };
   }
   callRest(i, o, key, args, done) {
     const over = (this.c.general ?? this.c).nodes[i.id]?.over;

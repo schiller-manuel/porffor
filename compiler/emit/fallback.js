@@ -45,7 +45,7 @@ const callOf = (callee, args, thisv = null) => ({ type: 'CallExpression', callee
 const HOST_TYPES = { __proto__: null, bound: 'function', Date: 'date', Map: 'map', Set: 'set', WeakMap: 'weakmap', WeakSet: 'weakset', Promise: 'promise', ArrayBuffer: 'arraybuffer', DataView: 'dataview', Uint8Array: 'uint8array', Float64Array: 'float64array', Int32Array: 'int32array', Uint32Array: 'uint32array', Uint16Array: 'uint16array', Int8Array: 'int8array', Int16Array: 'int16array', Float32Array: 'float32array', Uint8ClampedArray: 'uint8clampedarray', BigInt64Array: 'bigint64array', BigUint64Array: 'biguint64array' };
 // null when only told apart at runtime
 const hostType = name => Object.hasOwn(HOST_TYPES, name) ? TYPES[HOST_TYPES[name]] : null;
-const typeOfAV = av => {
+export const typeOfAV = av => {
   if (!av.o.length) {
     if (!av.f) return null;
     if (!(av.f & ~(NUM | NZ))) return TYPES.number;
@@ -195,7 +195,7 @@ export default (Body, Emitter) => {
   B.genericElem = function (i, o, k, text = null) {
     const name = nameOf(k);
     if (name !== null) return this.genericGet(i, o, name);
-    if (!(k.av.f & NUM) || !this.used.has(i) || this.known(i) || !this.repeats(i) || isPlain(o.av)) {
+    if (!(k.av.f & NUM) || !this.used.has(i) || this.known(i) || isPlain(o.av) || !this.repeats(i) && !(this.often(i) && this.em.near-- > 0)) {
       if (!text || text.whole && !(k.av.f & ~(NUM | NZ)) && k.rep !== 'box' && !isPlain(o.av)) return this.otherElem(i, o, k, isPlain(o.av));
       this.line(`if (ISSTR(${this.em.conv(o, 'box')}) && ${text.key}) {`);
       text.gives(o);
@@ -260,7 +260,9 @@ export default (Body, Emitter) => {
     if (isPrivate(key) && this.link.proxies()) return this.byProxy(o, o => this.builtinVoid('__Porffor_private_store', [ o, this.em.constV(key), v ]),
       o => this.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(this.operand(o), key), right: this.operand(v) }));
     const at = this.operand(o), base = at.type === 'Value' || at.type === 'Identifier' && at.name === 'globalThis' ? at : { type: 'Value', v: { ...this.gen(at), av: OBJECT, type: typeOfAV(o.av) } };
+    this.near = this.often(i);
     this.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(base, key), right: this.operand(v) });
+    this.near = false;
   };
   B.genericSetElem = function (i, o, k, v) {
     const name = nameOf(k);

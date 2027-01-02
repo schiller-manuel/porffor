@@ -29,4 +29,17 @@ const nothing = unknown(Function.prototype);
 const later = (x, done = Function.prototype) => done(x);
 check('called', [ Function.prototype(), nothing(), nothing(1, 2, 3), nothing.call(1), nothing.apply(1, [ 2, 3 ]), nothing(...[ 1, 2, 3, 4, 5, 6 ]), Reflect.apply(nothing, null, []), later(1), later(1, x => x + 1) ], ',,,,,,,,2');
 check('not with new', (() => { try { return new nothing(); } catch (e) { return e.name; } })(), 'TypeError');
+// what else the value could be doesn't matter
+const some = process.argv.length > 1;
+const orNumber = some ? Function.prototype : 0, orFunction = some ? Function.prototype : () => 5, orObject = some ? Function.prototype : { x: 1 };
+const pick = k => [ Function.prototype, () => 7, { x: 1 }, 3 ][k];
+const tried = f => { try { return String(f()); } catch (e) { return e.name; } };
+for (const [ name, f ] of Object.entries({ orNumber, orFunction, orObject })) check(name, [ tried(() => f()), tried(() => f.call(1)), tried(() => f.apply(1, [ 2 ])), tried(() => f.bind(1)()), typeof f ], 'undefined,undefined,undefined,undefined,function');
+check('or a number', [ tried(() => orNumber()), tried(() => orNumber.call(1)), tried(() => orNumber.apply(1, [ 2 ])), tried(() => orNumber.bind(1)()), tried(() => (orNumber ?? null)?.(3)), typeof orNumber, typeof orNumber === 'function' ], 'undefined,undefined,undefined,undefined,undefined,function,true');
+check('or a function', [ tried(() => orFunction()), tried(() => orFunction.call(1)), tried(() => orFunction.apply(1, [ 2 ])), typeof orFunction, typeof orFunction === 'object' ], 'undefined,undefined,undefined,function,false');
+check('or an object', [ tried(() => orObject()), tried(() => orObject.call(1)), tried(() => orObject.apply(1, [ 2 ])), typeof orObject, typeof orObject !== 'function' ], 'undefined,undefined,undefined,function,false');
+check('any of them', [ 0, 1, 2, 3 ].map(k => { const f = pick(k * +some); return [ tried(() => f()), tried(() => f.call(1)), tried(() => f.apply(1, [])), typeof f ].join(' '); }), 'undefined undefined undefined function,7 7 7 function,TypeError TypeError TypeError object,TypeError TypeError TypeError number');
+check('as a callback', [ [ 1, 2 ].map(orNumber).length, [ 1, 2 ].filter(pick(0)).length, [ 3, 4 ].find(orObject) ], '2,0,');
+const { done = Function.prototype } = some ? {} : { done: 1 };
+check('as a default', [ done(1), typeof done ], ',function');
 console.log('fine');

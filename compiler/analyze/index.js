@@ -115,7 +115,7 @@ export class Cls {
     this.linked = this.symbols = this.listed = this.named = this.input = this.anything = this.symbolRead = this.anyKey = this.anySymbol = this.resized = this.rewritten = this.grows = this.stored = this.printed = this.ranked = this.opened = this.ctor = this.retired = this.match = this.asked = this.accessors = this.whole = this.strung = this.late = this.moved = this.strayed = this.going = this.calling = this.nameRead = this.rewrites = false;
     this.key = this.why = this.up = this.askers = this.cid = this.header = this.taken = this.size = this.keys = this.enumerated = this.digits = this.unnamed = this.deleted = this.marks = undefined;
     this.fieldsOf = this.instsSeen = this.instNames = this.numbered = this.anyAccess = this.added = this.lent = this.held = this.kept = this.over = this.some = this.wraps = undefined;
-    this.how = this.callers = this.callable = this.bound = this.heir = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = undefined;
+    this.how = this.callers = this.callable = this.bound = this.heir = this.source = this.flags = this.type = this.ctx = this.site = this.by = this.crowd = this.gives = this.sent = this.ends = this.pairsAt = this.more = this.live = this.maker = this.value = this.reason = this.from = this.turned = undefined;
   }
 }
 
@@ -133,6 +133,7 @@ export class EnvD {
   }
 }
 
+const KINDS = { __proto__: null, array: 'Array', func: 'Function', native: 'Function', regexp: 'RegExp', error: 'Error' };
 const ABOVE = new Set([ '__proto__', 'constructor', 'Iterator' ]), GET_PROTOTYPE = /^(Object|Reflect)\.getPrototypeOf$/;
 // what can give objects other prototypes, also by giving the setter of __proto__
 const MOVES = /^((Object|Reflect)\.(setPrototypeOf|set|getOwnPropertyDescriptors?)|Object\.prototype\.__lookupSetter__)$/;
@@ -206,7 +207,7 @@ export class Clone {
     this.nz = this.fast = this.sig = this.custom = this.generic = this.slowFunc = this.sums = this.restCls = this.appends = this.general = this.checks = this.given = this.adds = undefined;
     this.locals = this.lents = this.lent = this.filled = this.whole = undefined; // see emit/local.js
     this.narrowed = this.kinds = this.suffix = undefined; // see emit/narrow.js
-    this.open = this.awake = this.argcs = this.large = this.often = this.adopts = false;
+    this.open = this.awake = this.argcs = this.large = this.often = this.adopts = this.eager = false;
     this.all = null; // what is in its arguments object
     this.secrets = null; // arguments that are symbols nobody else sees, by index
     this.sloppy = !fn.strict && fn.usesThis && !fn.arrow; // see givenThis
@@ -227,7 +228,11 @@ const LANGUAGE = new Set([ ...Object.values(MEMBERS).flat().flatMap(x => x.split
 const asCall = i => i.x?.node ? i : i.calls ??= { __proto__: i, x: { node: {} } };
 const isFrom = i => i.op === 'callm' && i.x.key === 'from' && i.a.length === 2;
 export const known = x => !x.leaked && !x.realm && (x.kind === 'object' || x.kind === 'array' || x.kind === 'func' || x.kind === 'regexp' || x.kind === 'error');
-const general = o => (o.f & O) !== 0 || o.o.some(x => !isTyped(x) && !x.realm);
+// the one function that is made like an object
+export const callsNothing = x => x.native === 'Function.prototype';
+// what tells one from the others at runtime
+const groupOf = x => isTyped(x) ? 'typed' : x.kind === 'array' ? 'array' : x.kind === 'func' || x.kind === 'native' && !callsNothing(x) ? 'function' : 'object';
+export const general = o => (o.f & O) !== 0 || o.o.some(x => !isTyped(x) && !x.realm);
 const receiver = x => x instanceof AV ? x : objOf(x, x.single);
 // one of the language's own objects nothing was added to
 const ordinary = (realm, o) => !o.props.size && o.proto === realm[o.type + 'Prototype'];
@@ -444,6 +449,7 @@ export class Analysis {
     this.overNatives = new Set(); // instructions that count on these
     this.strays = new Slot('strays'); // whether unknown objects get other prototypes
     this.strayKeys = new Slot('stray keys'); // whether some are set by names that can be __proto__
+    this.strayed = it.strayed; // whether something else than an ordinary object got one, or was made with it
     this.strewn = new Slot('?[?]'); // given to unknown objects under names only known at runtime
     this.strewnSymbols = new Slot('?[symbol]');
     this.programSize = 0;
@@ -779,6 +785,7 @@ export class Analysis {
     this.loosenings++;
     if (!c.realm) c.leaked = true;
       else if (MOVES.test(c.native)) this.write(this.strays, ANY);
+      else if (c.native === 'Reflect.construct') this.strayed = true;
       else if (/^Proxy/.test(c.native)) this.answersAll();
     if (c.realm && this.secrets !== null) this.secrets.met(this.realm.paths.get(c.single) ?? c.native ?? 'other');
     this.retire(c);
@@ -948,6 +955,37 @@ export class Analysis {
     for (const n of x.askers ?? []) this.push(n);
   }
   mayStray(o) { return o.strayed || o.leaked && !o.realm && !isBot(this.read(this.strayKeys)); }
+  // whether a list, function, map ... can have lost the methods of its kind
+  astray() {
+    const given = this.strewnAs('__proto__');
+    if (this.strayed || !isBot(this.strays.av) || given.f & (O | N) || given.o.length) return true;
+    const { realm } = this, above = x => x.moved ? null : x.protoSlot ? x.protoSlot.av : x.proto ? objOf(x.proto) : NULL;
+    const language = p => p.realm && p !== this.ObjectPrototype && (p.single === realm.FunctionPrototype || realm.paths.get(p.single)?.endsWith('.prototype'));
+    // the prototypes of the language on some way up
+    const all = (list, out, seen = new Set()) => {
+      for (const p of list) if (!seen.has(p)) {
+        seen.add(p);
+        if (language(p)) out.add(p);
+        all(p.protoSlot ? p.protoSlot.av.o : p.proto ? [ p.proto ] : EMPTY, out, seen);
+      }
+      return out;
+    };
+    // whether every way up has it
+    const keeps = (p, top, seen = new Set()) => {
+      if (p === top || seen.has(p)) return true;
+      seen.add(p);
+      const up = above(p);
+      return up !== null && !(up.f & (O | N)) && up.o.every(q => keeps(q, top, seen));
+    };
+    for (const x of this.classes) if (x.moved || x.turned) {
+      // what `super()` makes then can be of any kind
+      if (x.realm || x.fn?.kind === 'derived') return true;
+      const had = all([ x ], new Set());
+      if (x.kind !== 'object') had.add(this.clsOf(realm[(KINDS[x.kind] ?? x.type) + 'Prototype']));
+      if (had.size && (x.moved || x.turned.f & (O | N) || [ ...had ].some(top => !x.turned.o.every(p => keeps(p, top))))) return true;
+    }
+    return false;
+  }
   // one class can be many objects, so it can't inherit from itself
   loops(x, list, seen = new Set()) {
     for (const y of list) {
@@ -969,6 +1007,7 @@ export class Analysis {
         for (const f of x.fields.values()) for (const n of f.readers) this.push(n);
         for (const n of x.askers ?? []) this.push(n);
       }
+      if (!fresh) x.turned = join(x.turned ?? BOT, to);
       this.write(x.protoSlot, to);
       this.expose(x);
       for (const y of to.o) if (!y.realm) this.expose(y);
@@ -2367,7 +2406,7 @@ export class Analysis {
         return l.of ? this.callMany(c, i, f, thisv, l) : this.invoke(c, i, f, thisv, l.args, l.lits);
       }
       case 'callm': {
-        const o = this.recv(val(0), i);
+        let o = this.recv(val(0), i);
         if (isBot(o)) return BOT;
         const args = i.a.slice(1).map(x => c.vals[x.id]);
         if (args.some(isBot)) return BOT;
@@ -2391,6 +2430,7 @@ export class Analysis {
           return objOf(cls);
         }
         if (this.given.has(i.x.key) && general(o)) this.giveOut(i.x.key, null, this.realm.global);
+        o = this.callees(o, i.x.key).av;
         let known = o;
         if (o.f & O) {
           const text = this.onText(c, i, o, args);
@@ -3256,6 +3296,19 @@ export class Analysis {
     return out;
   }
 
+  // those a method can be called on: what has nothing callable of that name only throws. when the others can be told by their kind
+  callees(o, key) {
+    if (o.f & (O | ARGS) || o.o.every(isTyped)) return { av: o, is: null };
+    const kinds = new Map(), add = (kind, can) => kinds.set(kind, kinds.get(kind) || can);
+    const calls = f => (f.f & O) !== 0 || f.o.some(x => !/^(object|array|regexp|error)$/.test(x.kind));
+    for (const [ f, name ] of [ [ S, 'String' ], [ NUM, 'Number' ], [ BOOL, 'Boolean' ], [ BIG, 'BigInt' ], [ SYM, 'Symbol' ] ]) if (o.f & f) add(name, calls(this.lookup(this.clsOf(this.realm[name + 'Prototype']), key)));
+    for (const x of o.o) add(groupOf(x), x.gives || this.gotten(x, key) || calls(this.heldBy(x, o.inst, key) ?? this.lookup(x, key)));
+    const is = [ ...kinds ].filter(([ , can ]) => can).map(([ kind ]) => kind);
+    if (!is.length || is.length === kinds.size) return { av: o, is: null };
+    this.throws('TypeError');
+    const f = [ [ S, 'String' ], [ NUM | NZ, 'Number' ], [ BOOL, 'Boolean' ], [ BIG, 'BigInt' ], [ SYM, 'Symbol' ] ].reduce((r, [ f, name ]) => is.includes(name) ? r | f : r, NIL);
+    return { av: V.withFlags(o, f, o.o.filter(x => is.includes(groupOf(x)))), is, not: [ ...kinds.keys() ].filter(x => !is.includes(x)) };
+  }
   // whether the version this is the fast one of leaves a method of these to general code
   leaves(c, i, o) { return !!c.general && (c.general.nodes[i.id]?.outside || (c.general.vals[i.a[0].id].f & O) !== 0 && !o.o.every(isTyped)); }
   // more than one function for a kind of value is left to general code, and what a getter gives
@@ -3451,6 +3504,7 @@ export class Analysis {
   // `defined`: takes the place of accessors as well
   setAny(x, v, k, defined = false) {
     if (x.closed) this.expose(x);
+    if (!defined && x.kind !== 'object' && (v.f & (O | N) || v.o.length) && V.canBe(V.keyFacts(k), '__proto__')) this.strayed = true;
     if (x.loose) this.throws('TypeError'); else this.asking(x);
     if (x.kind === 'array') {
       const facts = x.facts & V.keyFacts(k);
@@ -3746,11 +3800,15 @@ export class Analysis {
       if (o.kind === 'array' && this.goneOver(o)) { this.loosen(o); this.unknown(); r = join(r, ANY); }
         else if (V.isWalked(o)) r = join(r, this.stepped(o));
         else if (o.gives && !o.leaked && this.plainIterators()) { this.resumes(o); r = join(r, this.read(o.gives)); }
-        else if ((known(o) || isKnownPromise(o)) && this.contains(o, this.ITERATOR) === false) { this.expose(o); this.throws('TypeError'); }
-        else if (o.kind === 'native' && !this.field(o, this.ITERATOR).exists && isBot(this.wildAt(this.ITERATOR)) && V.constOf(this.lookup(this.clsOf(this.realm.FunctionPrototype), this.ITERATOR))) this.throws('TypeError');
+        else if (!this.iterates(o)) { if (o.kind !== 'native') this.expose(o); this.throws('TypeError'); }
         else { this.loosen(o); this.unknown(); r = join(r, ANY); }
     }
     return r;
+  }
+  // whether there can be something to go over it with
+  iterates(o) {
+    if (o.kind === 'native') return this.field(o, this.ITERATOR).exists || !isBot(this.wildAt(this.ITERATOR)) || !V.constOf(this.lookup(this.clsOf(this.realm.FunctionPrototype), this.ITERATOR));
+    return !known(o) && !isKnownPromise(o) || this.contains(o, this.ITERATOR) !== false;
   }
   // what comes from going over it, how: as keys(), values() or entries() do
   stepped(o, how = o.type === 'Map' ? 'entries' : 'values', node = null) {

@@ -191,7 +191,7 @@ static inline __attribute__((always_inline)) u32 clampi(double x, u32 n) { retur
 #define WBS(a, e, off, n) ((void)0)
 #define WBG(a, e, off, n) ((void)0)
 #else
-static NOINLINE u32 alloc_large(u32 size) { return porf_alloc_slow(size, ${TYPES.__porffor_typed}); }
+static PORF_SELDOM u32 alloc_large(u32 size) { return porf_alloc_slow(size, ${TYPES.__porffor_typed}); }
 static inline __attribute__((always_inline)) u32 ALLOC(u32 size) {
   if (size > PORF_GC_MAX_SMALL) return alloc_large(size);
   // the first classes are 16 bytes apart, other files don't see what the tables hold
@@ -335,13 +335,21 @@ static u64 arr_join(u32 a, u64 sep) {
   return STR_B(p, wide);
 }
 static inline __attribute__((always_inline)) u64 str_word(u64 s, u32 i) { u64 x; memcpy(&x, SCHARS(s) + i, 8); return x; }
-static NOINLINE int str_eq_slow(u64 a, u64 b) {
+static PORF_RARE int str_eq_far(u64 a, u64 b) {
   if (SWIDE(a) == SWIDE(b)) return !memcmp(SCHARS(a), SCHARS(b), SWIDE(a) ? SLEN(a) * 2 : SLEN(a));
   const u32 n = SLEN(a);
   for (u32 i = 0; i < n; i++) if (str_unit(a, i) != str_unit(b, i)) return 0;
   return 1;
 }
-static NOINLINE int str_is_wide(u64 s, u32 n, u64 text) {
+// of the same length
+static PORF_LEAF int str_eq_slow(u64 a, u64 b) {
+  const u32 n = SWIDE(a) ? SLEN(a) * 2 : SLEN(a);
+  if (SWIDE(a) != SWIDE(b) || n > 64) return str_eq_far(a, b);
+  if (n < 8) return n == 0 || (str_word(a, 0) ^ str_word(b, 0)) << (64 - n * 8) == 0;
+  for (u32 i = 0; i + 8 < n; i += 8) if (str_word(a, i) != str_word(b, i)) return 0;
+  return str_word(a, n - 8) == str_word(b, n - 8);
+}
+static PORF_LEAF int str_is_wide(u64 s, u32 n, u64 text) {
   for (u32 i = 0; i < n; i++) if (str_unit(s, i) != (u8)(text >> i * 8)) return 0;
   return 1;
 }
@@ -358,6 +366,8 @@ static inline __attribute__((always_inline)) int str_is_long(u64 s, u64 t, u32 n
   return ((str_word(s, 0) ^ first) | (str_word(s, n - 8) ^ last)) == 0;
 }
 static inline __attribute__((always_inline)) int ISFUNC(u64 x) { return (x >> 43) == (FUNC_B >> 43); }
+// Function.prototype, an object at runtime: null doesn't count before it is made
+static inline __attribute__((always_inline)) int CALLSNOTHING(u64 x) { return x == (NULL_B | porf_function_prototype); }
 static inline __attribute__((always_inline)) int str_eq(u64 a, u64 b) {
   if (a == b) return 1;
   const u32 n = SLEN(a);
@@ -383,12 +393,12 @@ static inline __attribute__((always_inline)) int str_cmp_char(u64 s, int c) {
   return d ? d : SLEN(s) > 1;
 }
 static inline __attribute__((always_inline)) int str_code(u64 s, i64 i) { return LIKELY((u64)i < SLEN(s)) ? (int)str_unit(s, (u32)i) : -1; }
-static u64 str_char(u32 c) {
-  if (LIKELY(c < 256)) return STR_B(porf_char_str(c), 0);
+static PORF_SELDOM u64 str_char_wide(u32 c) {
   const u32 p = str_new(1, 1);
   *(u16*)(MEM + p + 4) = c;
   return STR_B(p, 1);
 }
+static inline u64 str_char(u32 c) { return LIKELY(c < 256) ? STR_B(porf_char_str(c), 0) : str_char_wide(c); }
 // a block is a multiple of 16 bytes, and strings can be read past their end
 static u64 str_sub(u64 s, u32 from, u32 to) {
   if (from >= to) return EMPTY_B;
@@ -404,8 +414,8 @@ static u64 str_sub(u64 s, u32 from, u32 to) {
 }
 static u32 str_points(u64 s, u32 i) { return SWIDE(s) && i + 1 < SLEN(s) && (str_unit(s, i) & 0xFC00) == 0xD800 && (str_unit(s, i + 1) & 0xFC00) == 0xDC00 ? 2 : 1; }
 static NOINLINE u64 str_point_at(u64 s, u32 i) { return str_points(s, i) == 1 ? str_char(str_unit(s, i)) : str_sub(s, i, i + 2); }
-static u64 str_at(u64 s, i64 i) { return (u64)i >= SLEN(s) ? JV_UNDEFINED_BITS : str_char(str_unit(s, i)); }
-static u64 str_charAt(u64 s, i64 i) { return (u64)i >= SLEN(s) ? EMPTY_B : str_char(str_unit(s, i)); }
+static inline u64 str_at(u64 s, i64 i) { return (u64)i >= SLEN(s) ? JV_UNDEFINED_BITS : str_char(str_unit(s, i)); }
+static inline u64 str_charAt(u64 s, i64 i) { return (u64)i >= SLEN(s) ? EMPTY_B : str_char(str_unit(s, i)); }
 static inline __attribute__((always_inline)) u32 clampw(i64 x, u32 n) { return x > 0 ? x < n ? (u32)x : n : 0; }
 static u64 str_substring_at(u64 s, i64 a, i64 b) {
   const u32 n = SLEN(s), x = clampw(a, n), y = clampw(b, n);
@@ -552,13 +562,14 @@ static double str_num(u64 s) {
   return a == b ? 0 : porf_str_to_num(porf_unpack(str_sub(s, a, b)), 1);
 }
 static NOINLINE double key_num(u64 x) { return ISNUM(x) ? UD(x) : ISSTR(x) ? str_num(x) : porf_to_num(porf_unpack(x)); }
-static NOINLINE double box_num_slow(u64 x) {
+static PORF_SELDOM double box_num_slow(u64 x) {
   if (!ISSTR(x)) { const i32 t = porf_jv_type(porf_unpack(x)); if (t == ${TYPES.bigint} || t == ${TYPES.symbol}) porf_throw_text(${TYPES.typeerror}, t == ${TYPES.symbol} ? "Cannot convert a Symbol value to a number" : "Cannot convert a BigInt value to a number"); }
   return key_num(x);
 }
 static inline __attribute__((always_inline)) double box_num(u64 x) { return LIKELY(ISNUM(x)) ? UD(x) : box_num_slow(x); }
-static NOINLINE int box_seq_slow(u64 a, u64 b) { return porf_strict_eq(porf_unpack(a), porf_unpack(b)); }
-static NOINLINE int jv_seq_slow(jsval a, jsval b) { return porf_strict_eq(a, b); }
+static PORF_RARE int box_seq_far(u64 a, u64 b) { return porf_strict_eq(porf_unpack(a), porf_unpack(b)); }
+static PORF_LEAF int box_seq_slow(u64 a, u64 b) { return ISSTR(a) ? ISSTR(b) && str_eq(a, b) : box_seq_far(a, b); }
+static PORF_LEAF int jv_seq_slow(jsval a, jsval b) { return box_seq_slow(porf_pack(a), porf_pack(b)); }
 // only texts and BigInts can be equal without being the same
 static inline __attribute__((always_inline)) int jv_seq(jsval a, jsval b) {
   if (a.b == b.b) return a.b != 0x7FF8000000000000ull;
@@ -638,7 +649,7 @@ static inline __attribute__((always_inline)) void arr_append(u32 a, u64 b) {
   if (b >= JV_PATTERN) WBG(a, e, n << 3, 8);
 }
 static NOINLINE int iter_done(u64 r) { return box_true(arr_bits((u32)r, 2)); }
-static NOINLINE u64 box_add_slow(u64 a, u64 b) { return porf_pack(porf_add(porf_unpack(a), porf_unpack(b))); }
+static PORF_SELDOM u64 box_add_slow(u64 a, u64 b) { return porf_pack(porf_add(porf_unpack(a), porf_unpack(b))); }
 static inline __attribute__((always_inline)) u64 box_add(u64 a, u64 b) { return LIKELY(ISNUM(a) && ISNUM(b)) ? BDC(UD(a) + UD(b)) : box_add_slow(a, b); }
 
 // the collector looks at everything there is room for. where it doesn't look, anything can be behind the end
@@ -687,7 +698,7 @@ static void arr_clear(u32 a, u32 kind, u32 from, u32 to) {
     else if (kind == ELBOX) for (u32 i = from; i < to; i++) M(Raw8, e, 8 + i * 8) = JV_UNDEFINED_BITS;
 }
 // the caller writes those from the end to that one before anything else is allocated
-static NOINLINE void arr_more(u32 a, u32 kind, u32 to, u64 cap) {
+static PORF_SELDOM void arr_more(u32 a, u32 kind, u32 to, u64 cap) {
   if (cap > 0x1FFFFFFEu) BAD_LENGTH();
   const u32 w = kind == EL4 || kind == ELREF ? 4 : 8, n = LEN(a), old = ELS(a), size = (8 + (u32)cap * w + 7) & ~7u, e = ALLOC(size);
   M(Raw, e, 0) = M(Raw, old, 0) & ~(ASKED | MOVED | INSIDE);
@@ -702,7 +713,7 @@ static NOINLINE void arr_gaps(u32 a, u32 kind, u32 from, u32 to) {
   if (kind == EL8) for (u32 i = from; i < to; i++) M(Raw8, e, 8 + i * 8) = UNDEF_N;
   M(Raw, e, 0) = (M(Raw, e, 0) & ~INTS) | GAPS;
 }
-${shifts ? 'static int arr_back(u32 a, u32 kind, i64 at);\n' : ''}static NOINLINE void arr_grow(u32 a, u32 kind, i64 at) {
+${shifts ? 'static int arr_back(u32 a, u32 kind, i64 at);\n' : ''}static PORF_SELDOM void arr_grow(u32 a, u32 kind, i64 at) {
   if (UNLIKELY(at < 0 || at > ${MAX_LENGTH})) BAD_LENGTH();
   const u32 n = LEN(a), i = (u32)at;
   if (i >= CAP(a)${shifts ? ' && !arr_back(a, kind, i)' : ''}) arr_more(a, kind, n, i + 1 + (i >> 1) + (i < 32 ? 4 : 16));

@@ -452,6 +452,8 @@ export const generalCall = (a, c, i, name, thisv, args, isNew) => {
   const proxy = isNew && name === 'Proxy' ? proxied(a, args) : null;
   if (proxy) return proxy;
   if (/^Proxy(\.|$)/.test(name)) a.secrets?.openProxies();
+  // what isn't an ordinary object can get any prototype this way
+  if (name === 'Reflect.construct' && args.length > 2 && (args[0].f & O || args[0].o.some(x => x.kind !== 'func' || x.fn.kind === 'derived'))) a.strayed = true;
   const known = !isNew && name === 'Function.prototype.apply' ? a.applyBack(c, i, thisv, args[0] ?? UNDEF, args[1] ?? UNDEF) : !isNew && name === 'Reflect.apply' && args.length > 2 ? a.applyBack(c, i, ...args) :
     !isNew || name === 'RegExp' || name === 'Array' || name === 'Object' || name === 'Promise' || name in V.ELEMENTS || ERRORS.includes(name) ? (isNew ? null : holding(a, c, i, name, thisv, args)) ?? effects(a, c, i, name, thisv, args, isNew) : null;
   if (known) return known;

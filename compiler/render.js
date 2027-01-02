@@ -4,6 +4,7 @@ import { C, REGISTERS, written } from './emit/c.js';
 import JSON_RUNTIME, { JSON_CALLS } from './json.js';
 import JSON_PARSE_RUNTIME, { JSON_PARSE_CALLS, JSON_REVIVE_CALLS } from './json-parse.js';
 import { numbersOf } from './numbers.js';
+import rareCalls from './rare.js';
 import BIGINT_RUNTIME, { BIGINT_WORDS, BIGINT_FORMS, BIGINT_ERROR, BLOCK } from './bigint.js';
 
 // ieee 754 binary64
@@ -55,7 +56,7 @@ const cleanIdentRe = /\W/;
 // builtins the c runtime calls
 export const PROMISE_CALLS = [ '__Porffor_promise_resolve', '__Porffor_promise_isPlain' ];
 export const COMBINE_CALLS = [ '__Porffor_promise_outcome', '__Porffor_promise_allRejected', '__Porffor_promise_isThenless', '__Porffor_object_underlyingPtr' ];
-const RUNTIME_BUILTINS = { bigError: BIGINT_ERROR, toStr: '__ecma262_ToString', iterClose: '__Porffor_iterator_close', fatal: '__Porffor_fatal', compare: '__Porffor_compare', getIc: '__Porffor_object_get_ic', getIcOther: '__Porffor_object_get_icOther', proxyGet: '__Porffor_proxy_get', getAt: '__Porffor_get_at', setAt: '__Porffor_set_at', isIn: '__Porffor_object_in', setAtStrict: '__Porffor_set_atStrict' };
+const RUNTIME_BUILTINS = { bigError: BIGINT_ERROR, toStr: '__ecma262_ToString', iterClose: '__Porffor_iterator_close', fatal: '__Porffor_fatal', compare: '__Porffor_compare', getIc: '__Porffor_object_get_ic', getIcOther: '__Porffor_object_get_icOther', setIc: '__Porffor_object_set_ic', proxyGet: '__Porffor_proxy_get', getAt: '__Porffor_get_at', setAt: '__Porffor_set_at', isIn: '__Porffor_object_in', setAtStrict: '__Porffor_set_atStrict' };
 // each once, with how often
 const runs = list => list.reduce((out, x) => { if (out.at(-1)?.[0] === x) out.at(-1)[1]++; else out.push([ x, 1 ]); return out; }, []);
 const uniqueName = (name, used) => {
@@ -660,8 +661,8 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
     const callees = f => {
       const out = [];
       for (const { text } of f.body) {
-        // a read can call a getter
-        if (/porf_call|porf_ic_(get|miss\w*)\(|porf_(key|num|int)_([gs]et|in\b)/.test(text)) calling.add(f.index);
+        // a read can call a getter, a write a setter
+        if (/porf_call|porf_ic_(get|miss\w*|write_far)\(|porf_(key|num|int)_([gs]et|in\b)/.test(text)) calling.add(f.index);
         if (text.includes('\x01F') || text.includes('\x01T')) for (const [ , n ] of text.matchAll(/\x01[FT](\d+)\x01/g)) out.push(+n);
       }
       if (out.length) calling.add(f.index);
@@ -720,9 +721,24 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
   };
   // split: output per function
   const fnParts = [];
+  // rare: what hardly any call gets to, had: the copies that are written
+  let rare = null;
+  const had = new Set();
+  // the calls of a function when it hardly ever gets to one. nothing is needed after the one of its own slow version
+  const seldom = f => {
+    if (f.huge || f.once || f.cold || f.body.some(x => /\x01[STW]|\bporf_try_/.test(x.text))) return null;
+    const text = f.body.map(x => x.text).join('\n');
+    for (const [ , n ] of text.matchAll(/\x01F(\d+)\x01/g)) if (!funcs[n].cold || funcs[n].name !== `${f.name}_slow`) return null;
+    return (rare ??= rareCalls(preludeOf().join('') + rawHead, typed.makers)).of(text);
+  };
   const renderFunc = f => {
     if (split) cur = fnParts[f.index] = newParts(true);
     if (needsCoro(f)) return renderCoroutine(f);
+    const names = seldom(f);
+    if (names) {
+      if (!split) emit(resolve(rare.copies(names, had)));
+      for (const x of f.body) x.text = rare.renamed(x.text, names);
+    }
     const params = f.params.map(p => `${written(p.type)} ${paramName(p)}`).join(', ');
     const inner = inItself(f) ? `inner_${fnSym(f)}` : null;
     if (inner) {
@@ -852,12 +868,12 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `    ${n < DYN_REGS ? `case ${n
   const typedHead = typed.text(dataOffsets, split);
   const rawHead = (prefs.rawHead ? prefs.rawHead + '\n' : '') + typedHead;
   const kindStructs = ids => ids.map(x => `struct G${x} { ${typed.kinds.get(x)} v; };\n`).join('');
-  const typedParts = body => {
+  const typedParts = (body, copies) => {
     const makers = new Set(), kinds = new Set();
     for (const [ x ] of body.matchAll(/\bnew\d+_\w*(?=\()/g)) if (typed.makers.has(x)) makers.add(x);
     const made = resolve([ ...makers ].sort().map(x => typed.makers.get(x)).join(''));
     for (const x of [ made, body ]) for (const [ , g ] of x.matchAll(/\bG(\d+)\b/g)) kinds.add(+g);
-    return kindStructs([ ...kinds ].filter(x => typed.kinds.has(x)).sort((a, b) => a - b)) + made;
+    return kindStructs([ ...kinds ].filter(x => typed.kinds.has(x)).sort((a, b) => a - b)) + made + copies;
   };
 
   // split builds: raw c including big library headers gets its own header, only for units using it
@@ -911,7 +927,8 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `    ${n < DYN_REGS ? `case ${n
     if (parts.link) text.push(link.join(''));
     const out = text.concat(parts.chunks, parts.out).join('');
     const at = out.indexOf('#include "porf.h"\n') + '#include "porf.h"\n'.length;
-    return out.slice(0, at) + (feats ? featIncludes(parts.raw?.join('\n') ?? '', u) : '') + typedParts(out) + out.slice(at);
+    const names = new Set(Array.from(out.matchAll(/\brare_(\w+)(?=\()/g), x => x[1])), copies = names.size ? resolve(rare.copies(names, new Set())) : '';
+    return out.slice(0, at) + (feats ? featIncludes(parts.raw?.join('\n') ?? '', u) : '') + typedParts(copies + out, copies) + out.slice(at);
   };
 
   const fnSize = f => fnParts[f.index].chunks[0].length;
@@ -2510,7 +2527,7 @@ static int porf_gc_refill_window(i32 ci) {
   return 1;
 }
 
-${st}u32 porf_alloc_slow(u32 bytes, u32 typeId);
+${st}PORF_SELDOM u32 porf_alloc_slow(u32 bytes, u32 typeId);
 ${sti}u32 porf_alloc_window(u32 ci, u32 size, u32 typeId) {
   struct porf_gc_window* w = &porf_gc_active[ci];
   if (w->cur < w->end) {
@@ -2543,7 +2560,7 @@ static void porf_gc_collect_now(i64 minor);
 static i64 porf_gc_budget(void);
 
 static u32 porf_alloc_more(u32 bytes, u32 typeId);
-${st}u32 porf_alloc_slow(u32 bytes, u32 typeId) {
+${st}PORF_SELDOM u32 porf_alloc_slow(u32 bytes, u32 typeId) {
   porf_gc_note();
   const u32 body = porf_alloc_more(bytes, typeId);
   porf_gc_stack_from = NULL;
@@ -4296,7 +4313,7 @@ ${tables ? '  porf_gc_follow_replaced();\n' : ''}
 
 // jsval encoding: f64 numbers are themselves, else 0xFFF8 (sign + quiet-NaN) << 48 |
 // type:8 << 43 | payload:32
-const RUNTIME_HEAD = (prefs, bigints, { toStr, iterClose, fatal, compare, getIc, getIcOther, proxyGet, tables, dates, promises, proxies, parses, getAt, isIn, setAt, setAtStrict, bigError }, { shifts, frames, slices }) => {
+const RUNTIME_HEAD = (prefs, bigints, { toStr, iterClose, fatal, compare, getIc, getIcOther, setIc, proxyGet, tables, dates, promises, proxies, parses, getAt, isIn, setAt, setAtStrict, bigError }, { shifts, frames, slices }) => {
   const st = 'static ';
   const sti = 'static inline ';
   return `// generated by porffor ${globalThis.version}
@@ -4410,6 +4427,10 @@ static u8* porf_mem;
 #define PORF_COLD
 #endif
 #define PORF_NORETURN __attribute__((cold, noinline, noreturn))
+// what hardly any of its calls gets to, see rare.js
+#define PORF_SELDOM PORF_NOINLINE
+// and where they do
+#define PORF_OFTEN(call) call
 #if defined(__x86_64__) && !defined(__SSE4_1__) && !defined(__cplusplus)
 // baseline x86-64 rounds by calling libm
 static inline f64 porf_trunc(f64 d) { return fabs(d) < 4503599627370496.0 ? copysign((f64)(i64)d, d) : d; }
@@ -4528,6 +4549,8 @@ static inline u32 porf_f32_to_bits(f64 d) { f32 f = (f32)d; u32 b; memcpy(&b, &f
 static inline PORF_ALWAYS_INLINE int porf_jv_is_num(jsval v) { return v.b < JV_PATTERN; }
 // not for numbers
 static inline PORF_ALWAYS_INLINE int porf_jv_is(jsval v, u32 type) { return v.b >> 43 == (JV_PATTERN >> 43 | type); }
+// neither a number nor undefined nor a boolean
+static inline PORF_ALWAYS_INLINE int porf_jv_refers(jsval v) { return v.b >= (JV_PATTERN | ${TYPES.boolean + 1}ull << 43); }
 static inline PORF_ALWAYS_INLINE int porf_jv_is_str(jsval v) { return (v.b >> 43 | 128) == (JV_PATTERN >> 43 | ${TYPES.bytestring}); }
 static inline PORF_ALWAYS_INLINE i32 porf_jv_type(jsval v) {
   const u32 t = (u32)((i64)v.b >> 43) + 256u;
@@ -4537,7 +4560,7 @@ static inline PORF_ALWAYS_INLINE i32 porf_jv_type(jsval v) {
 static inline PORF_ALWAYS_INLINE f64 porf_jv_num(jsval v) { return porf_bits_to_f64(v.b); }
 // of anything else
 #ifdef PORF_CHECKED
-static PORF_NOINLINE void porf_jv_wrong(const char* what, u64 b, int line) { fprintf(stderr, "%s of %llx in line %d\\n", what, (unsigned long long)b, line); abort(); }
+PORF_NORETURN static void porf_jv_wrong(const char* what, u64 b, int line) { fprintf(stderr, "%s of %llx in line %d\\n", what, (unsigned long long)b, line); abort(); }
 static inline u32 porf_jv_ptr_at(jsval v, int line) { if (v.b < JV_PATTERN) porf_jv_wrong("address", v.b, line); return (u32)v.b; }
 #define porf_jv_ptr(v) porf_jv_ptr_at(v, __LINE__)
 static inline u32 porf_jv_low(jsval v) { return v.b < JV_PATTERN ? 4294967280u : (u32)v.b; }
@@ -4554,11 +4577,14 @@ static inline PORF_ALWAYS_INLINE jsval porf_box_ptr(u32 p, u32 type) { return (j
 #define PORF_RARE __attribute__((preserve_all, noinline, cold))
 // and that call nothing themselves
 #define PORF_LEAF __attribute__((preserve_all, noinline))
+// what is in place unless the compiler doesn't want it there
+#define PORF_KEEPS __attribute__((preserve_all))
 #endif
 #endif
 #ifndef PORF_RARE
 #define PORF_RARE PORF_NOINLINE
 #define PORF_LEAF PORF_NOINLINE
+#define PORF_KEEPS
 #endif
 ${BIGINT_WORDS}${bigints ? BIGINT_FORMS : ''}// what it is in a double, see porf_box
 static inline PORF_ALWAYS_INLINE f64 porf_jv_val(jsval v) {
@@ -4590,7 +4616,9 @@ static u32 porf_promise_unhandled_head = 0;
 static u32 porf_promise_unhandled_len = 0;
 static u32 porf_promise_unhandled_cap = 0;
 ` : ''}// bloom filter of key hashes some accessor property was defined for
-static u32 porf_accessor_keys[64], porf_function_prototype;
+static u32 porf_accessor_keys[64];
+// nothing is at 1
+static u32 porf_function_prototype = 1;
 // types with values that have an object for properties
 static u8 porf_own_props[256];
 // by address, most are asked in vain
@@ -4747,7 +4775,7 @@ static inline i32 porf_truthy(jsval v) {
 }
 
 // new on an explicit return: an object stands, else the instance
-${st}PORF_CC jsval porf_ctor_ret(jsval ret, jsval thisv) {
+${st}PORF_LEAF jsval porf_ctor_ret(jsval ret, jsval thisv) {
   const i32 t = porf_jv_type(ret);
   return t > ${TYPES.symbol} && (porf_jv_ptr(ret) != 0 || t != ${TYPES.object}) && t != ${TYPES.string} && t != ${TYPES.bytestring} ? ret : thisv;
 }
@@ -4757,11 +4785,11 @@ static inline i32 porf_nullish(jsval v) {
 }
 
 // saturating f64 -> int (JS semantics handled above; this is trunc_sat)
-${st}PORF_NOINLINE i32 porf_sat_i32_call(f64 d) {
+${st}PORF_LEAF i32 porf_sat_i32_call(f64 d) {
   if (d != d) return 0;
   return d < 0.0 ? -2147483648 : 2147483647;
 }
-${st}PORF_NOINLINE u32 porf_sat_u32_call(f64 d) {
+${st}PORF_LEAF u32 porf_sat_u32_call(f64 d) {
   return d == d && d > 0.0 ? 4294967295u : 0;
 }
 // NaN and saturating ends out of line
@@ -4840,7 +4868,7 @@ static inline f64 porf_mod_two(f64 a, f64 b, f64 inverse) {
 }
 
 // ToUint32: in i64 range the cast truncates and wraps exactly
-${st}PORF_NOINLINE u32 porf_to_uint32_call(f64 d) {
+${st}PORF_SELDOM u32 porf_to_uint32_call(f64 d) {
   if (d != d || d == INFINITY || d == -INFINITY) return 0;
   const f64 w = fmod(d, 4294967296.0);
   return (u32)(i64)(w < 0.0 ? w + 4294967296.0 : w);
@@ -5199,6 +5227,11 @@ ${st}PORF_NOINLINE u32 porf_obj_small_slow(u32 head, u32 bytes) { return porf_ob
 ${st}PORF_NOINLINE u32 porf_arr_small(i32 len) { return PORF_ROOM(48u) ? porf_arr_start(PORF_SMALL(48u, ${TYPES.array}), len) : porf_arr_small_slow(len); }
 // head: how many properties it has and has room for, up to eight. their values and its shape are still to be set
 ${st}PORF_NOINLINE u32 porf_obj_small(u32 head, u32 bytes) { return PORF_ROOM(bytes) ? porf_obj_start(PORF_SMALL(bytes, ${TYPES.object}), head) : porf_obj_small_slow(head, bytes); }
+// the same for who keeps its registers, see rare.js
+${st}PORF_RARE u32 porf_arr_small_rare(i32 len) { return porf_arr_small_slow(len); }
+${st}PORF_RARE u32 porf_obj_small_rare(u32 head, u32 bytes) { return porf_obj_small_slow(head, bytes); }
+${st}PORF_LEAF u32 rare_porf_arr_small(i32 len) { return PORF_ROOM(48u) ? porf_arr_start(PORF_SMALL(48u, ${TYPES.array}), len) : porf_arr_small_rare(len); }
+${st}PORF_LEAF u32 rare_porf_obj_small(u32 head, u32 bytes) { return PORF_ROOM(bytes) ? porf_obj_start(PORF_SMALL(bytes, ${TYPES.object}), head) : porf_obj_small_rare(head, bytes); }
 ${st}u32 porf_arr_room(i32 len, i32 cap) {
   if (cap < len) cap = len;
   if (cap < 4) cap = 4;
@@ -5238,7 +5271,7 @@ ${sti}jsval porf_arr_get_raw(u32 a, u32 i) {
   return b == 0 ? JV_UNDEFINED : porf_unpack(b);
 }
 
-${st}PORF_NOINLINE u32 porf_arr_grow(u32 a, u32 need) {
+${st}PORF_SELDOM u32 porf_arr_grow(u32 a, u32 need) {
   u64 cap = (u32)PORF_ARR_CAP(a);
   if (need <= cap) return PORF_ARR_ENT(a);
   const u32 copy = (u32)PORF_ARR_LEN(a) < cap ? (u32)PORF_ARR_LEN(a) : (u32)cap;
@@ -5276,13 +5309,15 @@ ${sti}void porf_arr_set(u32 a, u32 i, jsval v) {
 }
 
 // a function value: [fnIdx u32][env u32][its properties u32, 0 until something asks]
-${st}PORF_NOINLINE u32 porf_fn_new(u32 idx, u32 env) {
-  const u32 rec = porf_alloc(12, ${TYPES.function});
+${sti}u32 porf_fn_start(u32 rec, u32 idx, u32 env) {
   *(u32*)(MEM + rec) = idx;
   *(u32*)(MEM + rec + 4) = env;
   *(u32*)(MEM + rec + 8) = 0;
   return rec;
 }
+${st}PORF_NOINLINE u32 porf_fn_new(u32 idx, u32 env) { return porf_fn_start(porf_alloc(12, ${TYPES.function}), idx, env); }
+${st}PORF_RARE u32 porf_fn_rare(u32 idx, u32 env) { return porf_fn_new(idx, env); }
+${st}PORF_LEAF u32 rare_porf_fn_new(u32 idx, u32 env) { return PORF_ROOM(16u) ? porf_fn_start(PORF_SMALL(16u, ${TYPES.function}), idx, env) : porf_fn_rare(idx, env); }
 
 
 // copy of a static array template, nested ones too
@@ -7035,8 +7070,9 @@ ${st}PORF_NOINLINE u32 porf_table_fill(u32 table, u32 a, u32 i) {
   return i;
 }
 
-` : ''}${getIc ? `// what a site keeps of own data at shape & 7: shape >> 2 inverted, so an empty word fits no object, then which value it is.
-// With the lowest bit of shape >> 2 as it is the prototype has it there, or nothing if all are ones
+` : ''}${getIc || setIc ? `// what a site keeps of own data at shape & 7: shape >> 2 inverted, so an empty word fits no object, then which value it is.
+// Where it reads, with the lowest bit of shape >> 2 as it is the prototype has it there, or nothing if all are ones.
+// Where it writes, only what can be written
 ${sti}u32 porf_ic_word(u32 shape, u32 i) {
   return (shape >> 2u ^ 16383u) << 18u | i;
 }
@@ -7048,7 +7084,7 @@ ${sti}i32 porf_ic_has(u32 o, u32 slot, u32* at) {
   *at = ((const u32*)(MEM + slot))[w >> 16u & 7u];
   return (w ^ *at) >= 0xfffc0000u;
 }
-// nothing on the prototype chain has it either. at is 0 for what is no object
+` : ''}${getIc ? `// nothing on the prototype chain has it either. at is 0 for what is no object
 ${sti}i32 porf_ic_none(u32 o, u32 at) {
   return at != 0 && ((*(const u32*)(MEM + o + 4u) | 0x3ffffu) ^ at) == 0xfff80000u;
 }
@@ -7059,19 +7095,30 @@ PORF_CC jsval ${getIc}(jsval, i32, i32);
 PORF_CC jsval ${getIcOther}(jsval, i32, i32);
 ${proxyGet ? `PORF_CC jsval ${proxyGet}(jsval, jsval, jsval);
 #define PORF_IC_KEY(k) porf_box((f64)((u32)(k) & ~1u), (k) & 1 ? ${TYPES.symbol} : ${TYPES.bytestring})
-` : ''}// where code repeats the site is asked in place, and these are for the rest
+` : ''}// what the site or the table for all sites knows of an object: what the prototype has, that nothing has it, or own data
+${sti}i32 porf_ic_knows(u32 o, i32 key, i32 slot, jsval* v) {
+  const u32 w = *(const u32*)(MEM + o + 4u), shape = w >> 16u;
+  u32* const at = (u32*)(MEM + (u32)slot) + (shape & 7u);
+  if ((w ^ *at) >> 18u == 16382u) {
+    *v = (*at | 0xfffc0000u) == ~0u ? JV_UNDEFINED : porf_ic_own(*(const u32*)(MEM + o + 8u), *at);
+    return 1;
+  }
+  // the site sees more shapes than it has words for. placed as icMegaAt does
+  if (shape != 0 && porf_ic_mega != 0) {
+    const u32* const e = (const u32*)(MEM + porf_ic_mega + ((((u32)key >> 2u) * 0x9e3779b1u ^ shape * 0x85ebca6bu) >> 20u) * 20u);
+    if (e[0] == shape && e[4] == ((u32)key & ~1u) && e[3] == (u32)-3) {
+      *v = porf_ic_own(o, *at = e[1]);
+      return 1;
+    }
+  }
+  return 0;
+}
+// where code repeats the site is asked in place, and these are for the rest
 ${st}PORF_NOINLINE PORF_CC jsval porf_ic_miss(jsval o, i32 key, i32 slot) {
   ${proxyGet ? `if (porf_jv_is(o, ${TYPES.proxy})) return ${proxyGet}(o, PORF_IC_KEY(key), o);
   ` : ''}if (!porf_jv_is(o, ${TYPES.object})) PORF_TAIL(porf_ic_miss, ${getIcOther}(o, key, slot));
-  const u8* const p = MEM + porf_jv_ptr(o);
-  const u32 w = *(const u32*)(p + 4), shape = w >> 16u;
-  u32* const at = (u32*)(MEM + (u32)slot) + (shape & 7u);
-  if ((w ^ *at) >> 18u == 16382u) return (*at | 0xfffc0000u) == ~0u ? JV_UNDEFINED : porf_ic_own(*(const u32*)(p + 8), *at);
-  // own data, but the site sees more shapes than it has words for. placed as icMegaAt does
-  if (shape != 0 && porf_ic_mega != 0) {
-    const u32* const e = (const u32*)(MEM + porf_ic_mega + ((((u32)key >> 2u) * 0x9e3779b1u ^ shape * 0x85ebca6bu) >> 20u) * 20u);
-    if (e[0] == shape && e[4] == ((u32)key & ~1u) && e[3] == (u32)-3) return porf_ic_own((u32)(p - MEM), *at = e[1]);
-  }
+  jsval v;
+  if (porf_ic_knows(porf_jv_ptr(o), key, slot, &v)) return v;
   PORF_TAIL(porf_ic_miss, ${getIc}(o, key, slot));
 }
 // numbers, bigints and ropes, out of line as unpacking them calls
@@ -7086,6 +7133,35 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_ic_get(jsval o, i32 key, i32 slot) {
   if (porf_ic_none(porf_jv_low(o), at)) return JV_UNDEFINED;
   PORF_TAIL(porf_ic_get, porf_ic_miss(o, key, slot));
 }
+// the same for who keeps its registers, see rare.js
+${st}PORF_RARE jsval porf_ic_rest(jsval o, i32 key, i32 slot) { return porf_ic_miss(o, key, slot); }
+${st}PORF_RARE jsval porf_ic_rest_packed(jsbits b, i32 key, i32 slot) { return porf_ic_miss_packed(b, key, slot); }
+${st}PORF_LEAF jsval rare_porf_ic_miss(jsval o, i32 key, i32 slot) {
+  jsval v;
+  return porf_jv_is(o, ${TYPES.object}) && porf_ic_knows(porf_jv_ptr(o), key, slot, &v) ? v : porf_ic_rest(o, key, slot);
+}
+${st}PORF_LEAF jsval rare_porf_ic_miss_packed(jsbits b, i32 key, i32 slot) {
+  jsval v;
+  return b >> 43 == (JV_PATTERN >> 43 | ${TYPES.object}u) && porf_ic_knows((u32)b, key, slot, &v) ? v : porf_ic_rest_packed(b, key, slot);
+}
+${st}PORF_LEAF jsval rare_porf_ic_get(jsval o, i32 key, i32 slot) {
+  u32 at = 0;
+  jsval v;
+  if (porf_jv_is(o, ${TYPES.object})) {
+    if (__builtin_expect(porf_ic_has(porf_jv_ptr(o), (u32)slot, &at), 1)) return porf_ic_own(porf_jv_ptr(o), at);
+    if (porf_ic_knows(porf_jv_ptr(o), key, slot, &v)) return v;
+  }
+  return porf_ic_rest(o, key, slot);
+}
+` : ''}${setIc ? `PORF_CC jsval ${setIc}(jsval, i32, jsval, i32, i32);
+// writes own data the site knows. may: whether v can refer to something
+${sti}void porf_ic_write(u32 o, u32 at, jsval v, i32 may) {
+  ((jsbits*)(MEM + *(const u32*)(MEM + o + 12u)))[at & 0x3ffffu] = porf_pack(v);
+  if (may && porf_jv_refers(v)) porf_gc_card_inline(o);
+}
+${sti}void porf_ic_write_far(jsval o, i32 key, jsval v, i32 slot, i32 strict) { (void)${setIc}(o, key, v, slot, strict); }
+// the same for who keeps its registers, see rare.js
+${st}PORF_RARE void rare_porf_ic_write_far(jsval o, i32 key, jsval v, i32 slot, i32 strict) { porf_ic_write_far(o, key, v, slot, strict); }
 ` : ''}
 // o[k] by the key's address. null has shape 0 and no entries
 #define PORF_IS_OBJECT(b) ((b) >> 43 == (JV_PATTERN >> 43 | ${TYPES.object}u))
@@ -7615,6 +7691,12 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_index_get(jsbits o, i64 i, f64 d) {
     if (n == 0 && (u32)o != 0u && porf_chain_indexless(p)) return JV_UNDEFINED;
   }
   PORF_TAIL(porf_index_get, porf_index_other(o, i, d));
+}
+// the same for who keeps its registers, see rare.js
+${st}PORF_RARE jsval porf_index_rest(jsbits o, i64 i, f64 d) { return porf_index_get(o, i, d); }
+${st}PORF_LEAF jsval rare_porf_index_get(jsbits o, i64 i, f64 d) {
+  const u8* const e = PORF_IS_OBJECT(o) && (u64)i < 2147483647u ? porf_index_guess(MEM + (u32)o, porf_index_hash((u32)i)) : NULL;
+  return e != NULL && PORF_ENTRY_PLAIN(*(const u32*)(e + 16)) ? porf_entry_value(e) : porf_index_rest(o, i, d);
 }
 ${sti}PORF_CC jsval porf_num_get(jsbits o, f64 d) { return porf_index_get(o, porf_index_of(d), d); }
 ${sti}PORF_CC jsval porf_int_get(jsbits o, i64 i) { return porf_index_get(o, i, (f64)i); }
