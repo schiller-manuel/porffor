@@ -534,6 +534,17 @@ export const __Porffor_array_setLengthValue = (arr: any[], value: any, strict: b
   }
 };
 
+// a sealed array with a read-only length would count as frozen, so its elements become properties with flags of their own
+export const __Porffor_array_flagElements = (arr: any[]): void => {
+  const u: any = __Porffor_object_underlying(arr);
+  const len: i32 = arr.length;
+  for (let i: i32 = 0; i < len; i++) if (__Porffor_array_has(arr, i)) {
+    __Porffor_object_fastAdd(u, ecma262.ToPropertyKey(i), arr[i], 0b1100);
+    __Porffor_array_delete(arr, i);
+  }
+  Porffor.IR.storeU8(u, 4, Porffor.IR.loadU8(u, 4) & 0b11111101 | 0b0100);
+};
+
 // https://tc39.es/ecma262/#sec-arraysetlength
 export const __Porffor_array_defineLength = (A: any[], desc: any): void => {
   const hasValue: boolean = 'value' in desc;
@@ -555,17 +566,24 @@ export const __Porffor_array_defineLength = (A: any[], desc: any): void => {
   }
 
   const oldLen: number = A.length;
+  const sealed: boolean = __Porffor_array_fixed(A) == 1;
   if (hasValue) if (newLen != oldLen) {
     if (!oldWritable) throw new TypeError('Cannot redefine property: length');
 
     if (newLen > oldLen) __Porffor_array_setLength(A, newLen);
       else if (__Porffor_array_truncate(A, newLen) != newLen) {
-        if (!newWritable) Porffor.IR.storeU8(__Porffor_array_lengthEntry(A), 16, flags & 0b0111);
+        if (!newWritable) {
+          Porffor.IR.storeU8(__Porffor_array_lengthEntry(A), 16, flags & 0b0111);
+          if (sealed) __Porffor_array_flagElements(A);
+        }
         throw new TypeError('Cannot delete non-configurable array element');
       }
   }
 
-  if (!newWritable) Porffor.IR.storeU8(__Porffor_array_lengthEntry(A), 16, flags & 0b0111);
+  if (!newWritable) {
+    Porffor.IR.storeU8(__Porffor_array_lengthEntry(A), 16, flags & 0b0111);
+    if (sealed) __Porffor_array_flagElements(A);
+  }
 };
 
 export const __Porffor_array_setLengthOf = (O: any, len: number): void => {
@@ -2205,7 +2223,10 @@ export const __Porffor_array_sortItems = (O: any, len: number, comparefn: any, s
     const arr: any[] = O;
     for (let i: i32 = 0; i < len; i++) {
       if (__Porffor_array_has(arr, i)) items[n++] = arr[i];
-        else if (Porffor.fastOr(!skipHoles, __Porffor_array_hasProperty(arr, i))) items[n++] = __Porffor_object_get(arr, i);
+        else {
+          if (skipHoles) if (!__Porffor_array_hasProperty(arr, i)) continue;
+          items[n++] = __Porffor_object_get(arr, i);
+        }
     }
   } else {
     for (let k: number = 0; k < len; k++) {
@@ -2218,7 +2239,8 @@ export const __Porffor_array_sortItems = (O: any, len: number, comparefn: any, s
       //   i. Let kValue be ? Get(obj, Pk).
       //   ii. Append kValue to items.
       // e. Set k to k + 1.
-      if (Porffor.fastOr(!skipHoles, __Porffor_array_hasProperty(O, k))) items[n++] = O[k];
+      if (skipHoles) if (!__Porffor_array_hasProperty(O, k)) continue;
+      items[n++] = O[k];
     }
   }
 

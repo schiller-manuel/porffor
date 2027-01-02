@@ -1,4 +1,7 @@
 export const Object = function (value: any): object | symbol | bigint {
+  // for something that extends it, whatever that got
+  if (new.target !== undefined) if (new.target !== Object) return Porffor.object.new();
+
   if (value == null) {
     // if nullish, return new empty object
     return Porffor.object.new();
@@ -649,6 +652,10 @@ export const __Object_freeze = <T>(obj: T): T => {
     __Porffor_object_freezeOwn(__Porffor_object_underlying(obj));
     return obj;
   }
+  if (Porffor.comptime.flag`hasFunc.Proxy`) if (Porffor.type(obj) == Porffor.TYPES.proxy) {
+    __Porffor_proxy_fix(obj, true);
+    return obj;
+  }
 
   // make inextensible
   Porffor.object.preventExtensions(obj);
@@ -681,6 +688,7 @@ export const __Object_isFrozen = (obj: any): boolean => {
     if (!__Porffor_object_isFrozenOwn(own as object)) return false;
     return __Porffor_array_fixed(obj as any[]) == 2 || !__Porffor_array_anyElement(obj as any[]);
   }
+  if (Porffor.comptime.flag`hasFunc.Proxy`) if (Porffor.type(obj) == Porffor.TYPES.proxy) return __Porffor_proxy_isFixed(obj, true);
 
   if (!Porffor.object.isObject(obj)) {
     return true;
@@ -697,17 +705,26 @@ export const __Object_isFrozen = (obj: any): boolean => {
 
 
 export const __Object_seal = <T>(obj: T): T => {
+  if (Porffor.comptime.flag`hasFunc.Proxy`) if (Porffor.type(obj) == Porffor.TYPES.proxy) {
+    __Porffor_proxy_fix(obj, false);
+    return obj;
+  }
+
   // make inextensible
   Porffor.object.preventExtensions(obj);
 
   // make all properties non-configurable
   Porffor.object.overrideAllFlags(obj, 0b0000, 0b11101);
-  if (Porffor.type(obj) == Porffor.TYPES.array) __Porffor_array_mark(obj, 0b0110);
+  if (Porffor.type(obj) == Porffor.TYPES.array) if (__Porffor_array_fixed(obj as any[]) == 0) {
+    __Porffor_array_mark(obj, 0b0110);
+    if (__Porffor_array_fixed(obj as any[]) == 2) __Porffor_array_flagElements(obj as any[]);
+  }
 
   return obj;
 };
 
 export const __Object_isSealed = (obj: any): boolean => {
+  if (Porffor.comptime.flag`hasFunc.Proxy`) if (Porffor.type(obj) == Porffor.TYPES.proxy) return __Porffor_proxy_isFixed(obj, false);
   if (!Porffor.object.isObject(obj)) {
     return true;
   }
@@ -809,13 +826,42 @@ export const __Object_getOwnPropertySymbols = (obj: any): symbol[] => {
 };
 
 
+// ToPropertyDescriptor and back: a new object with what the descriptor says, each asked for once
+export const __Porffor_object_descriptor = (desc: any): any => {
+  if (!Porffor.object.isObject(desc)) throw new TypeError('Descriptor is a non-object');
+  const hasEnumerable: boolean = 'enumerable' in desc;
+  const enumerable: boolean = hasEnumerable ? !!desc.enumerable : false;
+  const hasConfigurable: boolean = 'configurable' in desc;
+  const configurable: boolean = hasConfigurable ? !!desc.configurable : false;
+  const hasValue: boolean = 'value' in desc;
+  const value: any = hasValue ? desc.value : undefined;
+  const hasWritable: boolean = 'writable' in desc;
+  const writable: boolean = hasWritable ? !!desc.writable : false;
+  const hasGet: boolean = 'get' in desc;
+  const get: any = hasGet ? desc.get : undefined;
+  if (get !== undefined) if (typeof get != 'function') throw new TypeError('Getter must be a function');
+  const hasSet: boolean = 'set' in desc;
+  const set: any = hasSet ? desc.set : undefined;
+  if (set !== undefined) if (typeof set != 'function') throw new TypeError('Setter must be a function');
+  if (Porffor.fastOr(hasGet, hasSet)) if (Porffor.fastOr(hasValue, hasWritable)) throw new TypeError('Descriptor cannot define both accessor and data descriptor attributes');
+
+  const out: any = {};
+  if (hasValue) __Porffor_object_define(out, 'value', value, 0b1110);
+  if (hasWritable) __Porffor_object_define(out, 'writable', writable, 0b1110);
+  if (hasGet) __Porffor_object_define(out, 'get', get, 0b1110);
+  if (hasSet) __Porffor_object_define(out, 'set', set, 0b1110);
+  if (hasEnumerable) __Porffor_object_define(out, 'enumerable', enumerable, 0b1110);
+  if (hasConfigurable) __Porffor_object_define(out, 'configurable', configurable, 0b1110);
+  return out;
+};
+
 export const __Object_defineProperty = <T>(target: T, prop: any, desc: any): T => {
   if (!Porffor.object.isObject(target)) throw new TypeError('Target is a non-object');
-  if (!Porffor.object.isObject(desc)) throw new TypeError('Descriptor is a non-object');
   const p: any = ecma262.ToPropertyKey(prop);
+  if (!Porffor.object.isObject(desc)) throw new TypeError('Descriptor is a non-object');
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (Porffor.type(target) == Porffor.TYPES.proxy) {
-      if (!__Porffor_proxy_defineProperty(target, p, desc)) throw new TypeError('Proxy defineProperty trap returned false');
+      if (!__Porffor_proxy_defineProperty(target, p, __Porffor_object_descriptor(desc))) throw new TypeError('Proxy defineProperty trap returned false');
       return target;
     }
   }
@@ -920,6 +966,12 @@ export const __Object_defineProperty = <T>(target: T, prop: any, desc: any): T =
 
   if (arrayIndex != -1) if (!__Porffor_array_has(target as any[], arrayIndex)) if (__Porffor_object_isInextensible(target)) {
     if (__Porffor_object_find(__Porffor_object_underlying(target), p, __Porffor_object_hash(p)) == 0) throw new TypeError('Cannot define property, object is inextensible');
+  }
+
+  // an element that is there moves to the properties even when nothing can be added to them
+  if (arrayIndex != -1) if (__Porffor_array_has(target as any[], arrayIndex)) {
+    const u: any = __Porffor_object_underlying(target);
+    if (__Porffor_object_isInextensible(u)) __Porffor_object_fastAdd(u, p, undefined, 0b1110);
   }
 
   if (accessor) Porffor.object.defineAccessor(target, p, get, set, flags);
@@ -1152,6 +1204,14 @@ export const __Object_prototype_toString = function (this: any): string | bytest
     else if (Porffor.fastOr((t | 0b10000000) == Porffor.TYPES.bytestring, t == Porffor.TYPES.stringobject)) builtinTag = 'String';
     else if (t == Porffor.TYPES.date) builtinTag = 'Date';
     else if (t == Porffor.TYPES.regexp) builtinTag = 'RegExp';
+
+  if (Porffor.comptime.flag`hasFunc.Proxy`) {
+    if (t == Porffor.TYPES.proxy) {
+      let target: any = this;
+      while (Porffor.type(target) == Porffor.TYPES.proxy) target = __Porffor_proxy_target(target);
+      if (Porffor.type(target) == Porffor.TYPES.function) builtinTag = __Porffor_funcLut_coroKind(target) == 1 ? 'AsyncFunction' : 'Function';
+    }
+  }
 
   const tag: any = this[Symbol.toStringTag];
   if (Porffor.type(tag) == Porffor.TYPES.bytestring) builtinTag = tag;

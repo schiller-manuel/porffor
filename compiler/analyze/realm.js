@@ -115,6 +115,8 @@ natives['isNaN'] = (it, _, a) => isNaN(it.toNum(a[0]));
 natives['isFinite'] = (it, _, a) => isFinite(it.toNum(a[0]));
 for (const x of [ 'isInteger', 'isNaN', 'isFinite', 'isSafeInteger' ]) natives['Number.' + x] = (it, _, a) => Number[x](a[0]);
 
+// a set holds 0 where -0 was added, as the keys of maps are
+const unsigned = x => x === 0 ? 0 : x;
 const collection = type => (it, _, a, nt) => {
   if (!nt) it.throwError('TypeError', `Constructor ${type} requires 'new'`);
   if (it.get(it.realm[type + 'Prototype'], type.endsWith('Map') ? 'set' : 'add')?.native !== `${type}.prototype.${type.endsWith('Map') ? 'set' : 'add'}`) throw new Stop('another way to add');
@@ -126,7 +128,7 @@ const collection = type => (it, _, a, nt) => {
     if (map && !(x instanceof HObj)) it.throwError('TypeError', `Iterator value ${typeof x === 'symbol' ? 'Symbol()' : x} is not an entry object`);
     const k = map ? it.get(x, 0) : x;
     keep(it, type, k);
-    o.data.set(k, map ? it.get(x, 1) : x);
+    o.data.set(k, map ? it.get(x, 1) : unsigned(k));
   }
   return o;
 };
@@ -142,7 +144,7 @@ for (const type of [ 'Map', 'Set', 'WeakMap', 'WeakSet' ]) {
   if (type.endsWith('Map')) {
     natives[type + '.prototype.get'] = (it, t, a) => held(it, t, type).get(a[0]);
     natives[type + '.prototype.set'] = (it, t, a) => { const list = held(it, t, type, true); keep(it, type, a[0]); list.set(a[0], a[1]); return t; };
-  } else natives[type + '.prototype.add'] = (it, t, a) => { if (!held(it, t, type).has(a[0])) { keep(it, type, a[0]); held(it, t, type, true).set(a[0], a[0]); } return t; };
+  } else natives[type + '.prototype.add'] = (it, t, a) => { if (!held(it, t, type).has(a[0])) { keep(it, type, a[0]); held(it, t, type, true).set(a[0], unsigned(a[0])); } return t; };
   if (type.startsWith('Weak')) continue;
   natives[type + '.prototype.forEach'] = (it, t, a) => {
     const list = held(it, t, type), going = t.changes;
@@ -300,17 +302,28 @@ natives['Object.defineProperty'] = (it, _, [ o, key, d ]) => {
   if (!(o instanceof HObj) || !(d instanceof HObj)) throw new Stop('defineProperty');
   const k = it.key(key);
   if (o.kind === 'array' && (o.isArguments || k === 'length' || /^\d+$/.test(k))) throw new Stop('defineProperty');
-  const old = o.props.get(k) ?? (o.kind === 'function' && (k === 'name' || k === 'length') ? { ...prop(it.get(o, k), false), ro: true } : undefined), has = x => !!it.findProp(d, x);
+  const has = x => !!it.findProp(d, x);
+  let old = o.props.get(k) ?? (o.kind === 'function' && (k === 'name' || k === 'length') ? { ...prop(it.get(o, k), false), ro: true } : o.id < it.language ? it.realm.symbols.get(o)?.get(k) : undefined);
+  if (!old && it.hides(o, k)) {
+    if (o.methods?.has(k) && has('value')) old = prop(undefined, false);
+      else if (!has('configurable') || !has('enumerable') || !(has('get') && has('set') || has('value') && has('writable'))) throw new Stop('defined by the language');
+  }
   if (o.kind === 'regexp' && k === 'lastIndex') throw new Stop('lastIndex');
+  const says = {};
+  for (const x of [ 'enumerable', 'configurable', 'value', 'writable', 'get', 'set' ]) if (has(x)) {
+    says[x] = it.get(d, x);
+    if (x.endsWith('et') && says[x] !== undefined && says[x]?.kind !== 'function') it.throwError('TypeError', `${x === 'get' ? 'G' : 'S'}etter must be a function`);
+  }
+  if (('get' in says || 'set' in says) && ('value' in says || 'writable' in says)) it.throwError('TypeError', 'Descriptor cannot define both accessor and data descriptor attributes');
   if (o === it.realm.global && !old && ![ 'value', 'get', 'set' ].some(has)) it.findProp(o, k); // stops when it is not known yet
-  const pick = (x, was) => has(x) ? it.get(d, x) : was;
-  const e = has('enumerable') ? it.truthy(it.get(d, 'enumerable')) : old?.e ?? false;
+  const pick = (x, was) => x in says ? says[x] : was;
+  const e = 'enumerable' in says ? it.truthy(says.enumerable) : old?.e ?? false;
   const data = old && !old.get && !old.set;
   if (old?.fixed) throw new Stop('defined for good');
   const p = has('get') || has('set') || old && !data && !has('value') && !has('writable') ? { get: pick('get', old?.get), set: pick('set', old?.set), e } : prop(pick('value', data ? old.v : undefined), e);
   if ((has('get') || has('set')) && !p.get && !p.set) throw new Stop('neither a getter nor a setter');
-  if (!p.get && !p.set && (has('writable') ? !it.truthy(it.get(d, 'writable')) : !data || old.ro)) p.ro = true;
-  if (has('configurable') ? !it.truthy(it.get(d, 'configurable')) : !old) p.fixed = true;
+  if (!p.get && !p.set && ('writable' in says ? !it.truthy(says.writable) : !data || old.ro)) p.ro = true;
+  if ('configurable' in says ? !it.truthy(says.configurable) : !old) p.fixed = true;
   it.define(o, k, p);
   return o;
 };

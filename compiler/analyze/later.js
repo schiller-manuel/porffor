@@ -357,7 +357,8 @@ export class Later {
         return;
       case 'ArrayPattern': case 'ObjectPattern': this.apart(node); break;
       case 'YieldExpression': if (node.delegate) this.iterates(); break;
-      case 'SpreadElement': this.listsAny |= this.by; this.iterates(); break;
+      case 'SpreadElement': this.iterates(); break;
+      case 'ObjectExpression': if (node.properties.some(x => x.type === 'SpreadElement')) this.listsAny |= this.by; break;
       case 'BinaryExpression': if (node.operator === 'in') this.readsAny |= this.by; else if (node.operator === 'instanceof') { this.reads.add('prototype'); this.reads.add(this.it.known('hasInstance')); } break;
       case 'NewExpression':
         this.reads.add('prototype');
@@ -456,7 +457,7 @@ export class Later {
   writesProp(o, key) {
     if (this.moves(o, key)) return true;
     if (o === this.it.realm.global) return this.globalHeld && (this.readsAny | this.listsAny) >= PROGRAM || this.globals.has(String(key)) || this.globals.has('*') || this.reads.has(isIndex(key) ? ELEMENT : key);
-    if (o.id < this.it.language) return this.readsAny >= PROGRAM || this.gives(o, key) || this.asks(o, isIndex(key) ? ELEMENT : key) || this.unasked(o, key);
+    if (o.id < this.it.language) return (this.readsAny | this.listsAny) >= PROGRAM || this.whole.has(o) || this.gives(o, key) || this.asks(o, isIndex(key) ? ELEMENT : key) || this.unasked(o, key);
     if (this.exact.get(o)?.has(key)) return true;
     if (this.whole.has(o) || this.widely(o)) return true;
     if (!this.objects.has(o)) return false;

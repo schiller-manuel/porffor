@@ -5300,6 +5300,8 @@ ${st}int porf_table_step(u32 rec, jsbits* out) {
     rec = (u32)porf_unpack(r[0]).val;
     if (PORF_ARR_LEN(rec) < 8) return 0;
     r = (jsbits*)(MEM + PORF_ARR_ENT(rec));
+    // done, also when more was added since
+    if (porf_unpack(r[2]).val != 0.0) return 0;
   } else if (through != 0.0 || PORF_ARR_LEN(rec) < 8) return 0;
   const jsval of = porf_unpack(r[0]);
   if (of.type != ${TYPES.set} && of.type != ${TYPES.map}) return 0;

@@ -45,13 +45,15 @@ export const __Reflect_has = (target: any, prop: any): boolean => {
 
 export const __Reflect_defineProperty = (target: any, prop: any, descriptor: any): boolean => {
   if (!Porffor.object.isObject(target)) throw new TypeError('Target is a non-object');
-  if (!Porffor.object.isObject(descriptor)) throw new TypeError('Descriptor is a non-object');
+  const p: any = ecma262.ToPropertyKey(prop);
+  // what is wrong with the descriptor itself is thrown
+  const desc: any = __Porffor_object_descriptor(descriptor);
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
-    if (Porffor.type(target) == Porffor.TYPES.proxy) return __Porffor_proxy_defineProperty(target, ecma262.ToPropertyKey(prop), descriptor);
+    if (Porffor.type(target) == Porffor.TYPES.proxy) return __Porffor_proxy_defineProperty(target, p, desc);
   }
 
   try {
-    Object.defineProperty(target, prop, descriptor);
+    Object.defineProperty(target, p, desc);
     return true;
   } catch {
     return false;

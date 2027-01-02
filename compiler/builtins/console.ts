@@ -505,6 +505,23 @@ export const __Porffor_print = (arg: any, colors: boolean = __Porffor_consoleCol
     default: {
       if (Porffor.comptime.flag`hasFunc.Proxy`) {
         if (Porffor.type(arg) == Porffor.TYPES.proxy) {
+          // the exports of a module, its target only has their names
+          if (Porffor.IR.loadI32(arg, 0) == 3) {
+            const names: any[] = __Object_keys(arg), len: i32 = names.length;
+            if (len != 0) if (!__Porffor_printEnter(arg)) return;
+            Porffor.printStatic('[Module: null prototype] ');
+            if (len == 0) {
+              Porffor.printStatic('{}');
+              return;
+            }
+
+            const exports: object = Porffor.object.new(len);
+            for (let i: i32 = 0; i < len; i++) __Porffor_object_fastAdd(exports, names[i], arg[names[i]], 0b1110);
+            __Porffor_printProperties(exports, names, colors, depth);
+            __Porffor_printLeave();
+            return;
+          }
+
           Porffor.printStatic('Proxy(');
           __Porffor_print(__Porffor_proxy_target(arg), colors, depth);
           Porffor.printStatic(')');

@@ -526,6 +526,17 @@ export const __Porffor_iterator_inPlaceValue = (rec: any[]): any => {
 
   let value: any = undefined;
   const t: i32 = Porffor.type(src);
+  // keys don't read the elements
+  if (Porffor.fastAnd(kind == 1, t == Porffor.TYPES.array)) {
+    const index: i32 = rec[1];
+    if (rec[2] || index >= Porffor.as(src, Porffor.TYPES.array).length) {
+      rec[2] = true;
+      return undefined;
+    }
+    rec[1] = index + 1;
+    return index;
+  }
+
   if (__Porffor_iterator_inPlace(t)) {
     if (Porffor.fastAnd(t >= Porffor.TYPES.uint8clampedarray, t <= Porffor.TYPES.float64array, !rec[2]))
       if (__Porffor_typedArray_detached(src)) throw new TypeError('Typed array is detached');
