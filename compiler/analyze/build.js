@@ -1250,7 +1250,7 @@ export default (fn, body, rootScope) => {
         const at = emit('refine', [ read(i), emit('getprop', [ list ], 'length') ], '<');
         const k = emit('getelem', [ list, at ], 'sure');
         const there = block(), gone = block();
-        const has = emit('forinhas', [ o, k ]);
+        const has = emit('forinhas', [ o, k, at ]);
         has.list = list;
         branch(has, there, gone);
         start(gone); jump(update);

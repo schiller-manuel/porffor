@@ -83,3 +83,27 @@ same('all', `${all(10)} ${attempt(() => all(11))}`, '10 TypeError');
 same('no', `${no(10)} ${attempt(() => no(11))}`, '0 TypeError');
 same('unused', `${unused(10)} ${attempt(() => unused(11))}`, '10 TypeError');
 same('unused no', `${unusedNo(10)} ${attempt(() => unusedNo(11))}`, '10 TypeError');
+
+// some objects of a class never got a field, and nothing but the name is asked for
+class Maybe { constructor(n) { if (n > 1) this.x = 1; this.y = 2; } }
+class Lazy { constructor(n) { this.y = n; } fill() { this.x = 3; } }
+function Old(n) { this.y = n; if (n > 1) this.x = n; }
+const asked = 'x,y,z'.concat(later ? '' : ',x').split(',');
+const answers = o => asked.map(k => `${o.hasOwnProperty(k)} ${Object.hasOwn(o, k)}`).join();
+const filled = new Lazy(1);
+filled.fill();
+same('maybe', `${answers(new Maybe(2))} ${answers(new Maybe(0))}`, 'true true,true true,false false false false,true true,false false');
+same('lazy', `${answers(filled)} ${answers(new Lazy(1))}`, 'true true,true true,false false false false,true true,false false');
+same('old', `${answers(new Old(2))} ${answers(new Old(0))}`, 'true true,true true,false false false false,true true,false false');
+
+// taken away after it was asked for
+const gone = [];
+for (let i = 0; i < 2; i++) {
+  const o = { x: i, y: i };
+  for (let j = 0; j < 2; j++) { gone.push(asked.map(k => o.hasOwnProperty(k)).join()); if (j < asked.length) delete o.x; }
+}
+class Drops { constructor() { this.x = 1; this.y = 2; } drop() { delete this.x; } }
+const drops = new Drops(), whole = asked.map(k => Object.hasOwn(drops, k)).join();
+drops.drop();
+same('gone', gone.join(' '), 'true,true,false false,true,false true,true,false false,true,false');
+same('dropped', `${whole} ${asked.map(k => Object.hasOwn(drops, k)).join()}`, 'true,true,false false,true,false');

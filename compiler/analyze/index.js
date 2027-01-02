@@ -8,7 +8,7 @@ import { nativeCall, generalCall, SPREADS, PRINTS } from './natives.js';
 import { COLLECTIONS, covers, looks, instance, binds, binder } from './inline.js';
 import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, taken } from './effects.js';
 import { gives, resultOf } from './returns.js';
-import { ERRORS } from '../library/names.js';
+import { ANOTHER, ERRORS } from '../library/names.js';
 import { canMatch } from '../emit/regex.js';
 import { SHARED, strings } from '../syntax/scope.js';
 import { MEMBERS } from '../library/names.js';
@@ -966,6 +966,7 @@ export class Analysis {
   begin(f, o) {
     const p = o.props.get(f.name);
     if (!p) return false;
+    f.e = p.e;
     if (p.get || p.set) {
       this.accessor(f);
       if (p.get) f.getter.av = join(f.getter.av, this.avOf(p.get));
@@ -974,7 +975,6 @@ export class Analysis {
       return true;
     }
     this.start(f, this.avOf(p.v));
-    f.e = p.e;
     if (p.ro) f.ro = true;
     if (p.fixed) f.fixed = true;
     return true;
@@ -1013,7 +1013,7 @@ export class Analysis {
     const { deleted } = f.cls;
     if (!deleted || f.absent || !deleted.has(null) && !deleted.has(f.name) && !(deleted.has(NUMBERS) && NUMBERED_NAME.test(f.name))) return;
     f.absent = true;
-    for (const r of f.readers) this.push(r);
+    for (const r of [ ...f.readers, ...f.cls.enumerated ?? [] ]) this.push(r);
   }
   defines(name) {
     if (this.defined.has(name)) return;
@@ -1553,7 +1553,7 @@ export class Analysis {
   addAbsent(keys) {
     for (const c of this.classes) if (c.key) for (const f of c.fields.values()) if (!f.absent && keys.has(c.key + '.' + f.name)) {
       f.absent = true;
-      for (const n of f.readers) this.push(n);
+      for (const n of [ ...f.readers, ...c.enumerated ?? [] ]) this.push(n);
     }
     for (const e of this.envs.values()) for (const [ b, slot ] of e.vars) if (keys.has('var ' + b.id)) this.write(slot, UNDEF);
   }
@@ -2044,14 +2044,14 @@ export class Analysis {
           for (const y of [ x, p ]) if (y.leaked) this.looseSlot(y.protoSlot, true); else if (y.loose) this.exposeSlot(y.protoSlot, true);
           let unknown = again || (sup.f & O) !== 0;
           if (!again) {
-            if (sup.f & N) this.write(x.protoSlot, this.avOf(this.realm.FunctionPrototype));
+            if (sup.f & N) { this.write(x.protoSlot, this.avOf(this.realm.FunctionPrototype)); this.write(p.protoSlot, NULL); }
             if (sup.f & ~(O | N)) this.throws('TypeError');
             for (const s of sup.o) {
               const q = this.lookup(s, 'prototype');
               // one class can be many made by the same code, what it extends can be another of those
               if (this.loops(x, [ s ]) || this.loops(p, q.o)) { unknown = true; continue; }
               this.write(x.protoSlot, objOf(s, s.single));
-              this.write(p.protoSlot, q.f & (ANY.f & ~(O | N)) && !q.o.length ? OBJECT : V.withFlags(q, O));
+              this.write(p.protoSlot, q.f & (ANY.f & ~(O | N)) && !q.o.length ? OBJECT : V.withFlags(q, O | N));
             }
           }
           if (unknown && !(x.protoSlot.av.f & O)) {
@@ -2471,6 +2471,14 @@ export class Analysis {
     }
     return false;
   }
+  // whether what makes another array from one of these makes an array: their constructor decides
+  makesArrays(v) {
+    const { realm, SPECIES } = this, said = this.givenTo(SPECIES), own = this.field(this.clsOf(realm.globals.get('Array')), SPECIES);
+    const only = (v, f, is) => !(v.f & ~(f | O)) && !(v.f & O && said) && v.o.every(is);
+    this.read(own);
+    return !own.exists && only(v, -1, x => x.kind !== 'array' && x.single !== realm.ArrayPrototype ||
+      only(this.lookup(x, 'constructor'), U, y => y.native === 'Array' || only(this.lookup(y, SPECIES), NIL, () => false)));
+  }
   redefined(o, key, v) {
     const f = this.field(o, key);
     if (!f.exists) f.late = true;
@@ -2518,7 +2526,10 @@ export class Analysis {
     if (key === 'size' && p === o && p.kind === 'host' && (p.type === 'Map' || p.type === 'Set')) return LENGTH;
     const f = this.field(p, key);
     let r = this.read(f);
-    if (p === o && this.inExtra(p, key)) return join(join(r, this.read(p.extra)), UNDEF);
+    if (p === o && this.inExtra(p, key)) {
+      const g = p.anyAccess ? this.read(p.anyAccess.getter) : BOT;
+      return join(join(join(r, this.read(p.extra)), UNDEF), isBot(g) ? BOT : this.callBack(g, objOf(recv, recv.single), []));
+    }
     if (p.loose && p !== o && !p.realm && !o.realm) this.expose(o);
     if (p.realm) this.asking(p);
     if (p.loose && (p.realm || p.leaked)) {
@@ -3025,7 +3036,12 @@ export class Analysis {
     if (x.loose) this.throws('TypeError'); else this.asking(x);
     if (x.kind === 'array') {
       const facts = x.facts & V.keyFacts(k);
-      if (!x.anyText || facts !== x.facts) { x.anyText = true; x.facts = facts; for (const n of [ ...x.extra.readers, ...x.enumerated ?? [] ]) this.push(n); }
+      if (!x.anyText || facts !== x.facts) {
+        x.anyText = true;
+        x.facts = facts;
+        for (const n of [ ...x.extra.readers, ...x.enumerated ?? [] ]) this.push(n);
+        for (const f of x.fields.values()) for (const n of f.readers) this.push(n);
+      }
       this.write(x.elem, join(v, UNDEF)); this.write(x.extra, v);
       return;
     }
@@ -3984,11 +4000,11 @@ export class Analysis {
     const n = this.node(c.general ?? c, i), name = 'Array.prototype.' + key;
     args = taken(name, args);
     if (!this.frozen) {
-      const old = n.over, own = looks(this, key, args) ? this.lookup(this.clsOf(this.realm.ArrayPrototype), key) : null;
+      const old = n.over, proto = this.clsOf(this.realm.ArrayPrototype), own = looks(this, key, args) && (!ANOTHER.test(key) || this.makesArrays(objOf(proto))) ? this.lookup(proto, key) : null;
       const fn = own && !own.f && own.o.length === 1 && own.o[0].native === name ? old?.f.fn ?? instance(name, args.length, c.fn.unit) : null;
       n.over = null;
       if (fn) {
-        const ctx = this.context(c), some = this.keyed('some array', () => this.newCls('array', this.clsOf(this.realm.ArrayPrototype), 'array'));
+        const ctx = this.context(c), some = this.keyed('some array', () => this.newCls('array', proto, 'array'));
         const f = this.keyed(`over ${name} ${args.length} ${c.fn.id} ${i.id}${ctx ? ' in ' + ctx.id : ''}`, () => this.newCls('func', this.clsOf(this.realm.FunctionPrototype), 'func_' + fn.name));
         this.loosen(some);
         f.fn ??= fn;

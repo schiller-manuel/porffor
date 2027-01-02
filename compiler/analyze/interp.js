@@ -300,6 +300,9 @@ export class Interp {
     if (!old && this.later?.addsTo(o)) stop('order: ' + key);
     this.record(o, () => { if (old) o.props.set(key, old); else o.props.delete(key); });
     o.props.set(key, p);
+    // functions have these before all others
+    if (!old && o.kind === 'function' && (key === 'length' || key === 'name'))
+      for (const [ k, x ] of [ ...o.props ]) if (k !== key && k !== 'length') { o.props.delete(k); o.props.set(k, x); }
     if (o.id < this.language) {
       const l = this.touched.get(o);
       if (!own && this.later?.runtime()) {

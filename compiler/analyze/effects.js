@@ -3,7 +3,7 @@ import { hasNames } from '../emit/regex.js';
 import { Slot, known, LISTED } from './index.js';
 import { above, written, GENERAL } from './natives.js';
 import { ERRORS } from '../library/names.js';
-import { CALLING } from '../library/names.js';
+import { ANOTHER, CALLING } from '../library/names.js';
 import * as V from './value.js';
 import { ARGS, isBot, isPrivate, OBJECT, symbolName, constAV, SYMBOL, AV, BOT, U, S, I, NAN, O, TDZ, NIL, N, ANY, UNDEF, NULL, STRING, NUMBER, BOOLEAN, LENGTH, join, objOf, constOf, int, withFlags } from './value.js';
 
@@ -599,6 +599,7 @@ export const effects = (a, c, i, name, thisv, args, isNew = false) => {
   if (kind === 'String') return thisv.o.length || thisv.f & ~S ? null : (TEXT[key] ?? LOOKS[key])?.(a, c, i, thisv, args) ?? null;
   if (kind === 'RegExp') return all(thisv, 'regexp') ? REGEX[key]?.(a, c, i, thisv, args) ?? null : null;
   if (!ARRAY[key] || !all(thisv, 'array') || CALLING.has(key) && (!args.length || args[0].f & ~(O | NIL) || !args[0].o.length && !(args[0].f & O))) return null;
+  if (ANOTHER.test(key) && !a.makesArrays(thisv)) return null;
   // none given
   if (CALLING.has(key) && args[0].f & NIL) { a.throws('TypeError'); args = [ withFlags(args[0], O), ...args.slice(1) ]; }
   expose(a, thisv);

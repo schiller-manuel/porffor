@@ -190,6 +190,16 @@ export const __Object_keys = (obj: any): (string | bytestring)[] => {
   return __Porffor_object_ownKeys(obj, 0b101);
 };
 
+// whether getters can change which keys obj has while they are read
+export const __Porffor_object_listChanges = (obj: any): boolean => {
+  if (Porffor.type(obj) == Porffor.TYPES.object) return true;
+  return __Porffor_object_hasUnderlying(obj) != 0;
+};
+export const __Porffor_object_stillListed = (obj: any, key: any): boolean => {
+  const flags: i32 = __Porffor_object_ownFlags(obj, key, __Porffor_object_hash(key));
+  return Porffor.fastAnd(flags != -1, (flags & 0b0100) != 0);
+};
+
 export const __Object_values = (obj: any): any[] => {
   const list: any = __Porffor_object_shapeList(obj, 1);
   if (list !== undefined) return list;
@@ -201,9 +211,14 @@ export const __Object_values = (obj: any): any[] => {
   const keys: any[] = __Object_keys(obj);
   const size: i32 = keys.length;
   const out: any[] = Porffor.array.new(size);
+  const changes: boolean = __Porffor_object_listChanges(obj);
+  let n: i32 = 0;
+  for (let i: i32 = 0; i < size; i++) {
+    if (changes) if (!__Porffor_object_stillListed(obj, keys[i])) continue;
+    out[n++] = __Porffor_object_get(obj, keys[i]);
+  }
 
-  out.length = size;
-  for (let i: i32 = 0; i < size; i++) out[i] = __Porffor_object_get(obj, keys[i]);
+  out.length = n;
   return out;
 };
 
@@ -216,19 +231,21 @@ export const __Object_entries = (obj: any): [ string | bytestring, any ][] => {
   const keys: any[] = __Object_keys(obj);
   const size: i32 = keys.length;
   const out: any[] = Porffor.array.new(size);
-
-  out.length = size;
+  const changes: boolean = __Porffor_object_listChanges(obj);
+  let n: i32 = 0;
 
   for (let i: i32 = 0; i < size; i++) {
+    if (changes) if (!__Porffor_object_stillListed(obj, keys[i])) continue;
     const entry: any[] = Porffor.array.new(2);
 
     entry.length = 2;
     entry[0] = keys[i];
     entry[1] = __Porffor_object_get(obj, keys[i]);
 
-    out[i] = entry;
+    out[n++] = entry;
   }
 
+  out.length = n;
   return out;
 };
 

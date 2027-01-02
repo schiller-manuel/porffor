@@ -1707,7 +1707,7 @@ export const __Porffor_array_propertyKeyIndex = (key: any): i32 => {
 };
 
 export const __Porffor_array_isLengthKey = (key: any): boolean => {
-  if (Porffor.type(key) != Porffor.TYPES.bytestring) return false;
+  if (Porffor.type(key) != Porffor.TYPES.bytestring) if (Porffor.type(key) != Porffor.TYPES.string) return false;
   if (Porffor.IR.loadI32(key, 0) != 6) return false;
   return Porffor.strcmp(key, 'length');
 };

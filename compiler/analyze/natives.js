@@ -6,7 +6,7 @@ import { known } from './index.js';
 import * as V from './value.js';
 import { effects, iterator, pairs, converts, arr, CUSTOM, refuses } from './effects.js';
 import { gives, resultOf, isHost } from './returns.js';
-import { MUTATING } from '../library/names.js';
+import { ANOTHER, MUTATING } from '../library/names.js';
 import { AV, ARGS, BOT, U, N, S, I, D, NAN, NZ, O, BIG, SYM, NUM, ANY, OBJECT, UNDEF, NULL, STRING, NUMBER, BOOLEAN, LENGTH, TIME, join, objOf, constAV, constOf, int } from './value.js';
 
 // left to the general implementation
@@ -233,6 +233,7 @@ export const heap = {
   'Array.prototype.shift': (a, c, i, t) => join(elems(a, t), UNDEF),
   'Array.prototype.reverse': (a, c, i, t) => t,
   'Array.prototype.slice': (a, c, i, t) => {
+    if (!a.makesArrays(t)) bail();
     const r = a.arrayAt(i.x.node, 'slice');
     a.write(r.elem, elems(a, t));
     // they are taken over as they are
@@ -240,7 +241,7 @@ export const heap = {
     return objOf(r);
   },
   'Array.prototype.concat': (a, c, i, t, args) => {
-    if ([ t, ...args ].some(x => a.spreads(x))) bail();
+    if ([ t, ...args ].some(x => a.spreads(x)) || !a.makesArrays(t)) bail();
     const r = a.arrayAt(i.x.node, 'concat');
     a.write(r.elem, elems(a, t));
     for (const x of args) {
@@ -325,6 +326,7 @@ export const SPREADS = new Set([ 'Array.prototype.push', 'Array.prototype.unshif
 // more than their annotations say
 const RETURNS = [
   [ /^Array\.(of|from)$/, (a, name, thisv) => thisv.f || thisv.o.some(x => x.native !== 'Array') ? ANY : null ],
+  [ /^Array\.prototype\./, (a, name, thisv) => ANOTHER.test(name.slice(16)) && !a.makesArrays(thisv) ? OBJECT : null ],
   [ /^\w+Array\.(of|from)$/, (a, name, thisv) => { const x = name.slice(0, name.indexOf('.')); return isHost(x) && !thisv.f && thisv.o.every(o => o.native === x) ? objOf(a.host(x)) : null; } ],
   [ /^Promise\.resolve$/, () => OBJECT ], // promises are given back
   [ /^Promise\.prototype\.(then|catch|finally)$/, (a, name, thisv) => a.customizes(thisv, 'species') ? ANY : null ],

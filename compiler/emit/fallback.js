@@ -582,8 +582,11 @@ export default (Body, Emitter) => {
   B.forInHas = function (i) {
     const v = this.val(i.a[0]), k = this.val(i.a[1]), t = 'x' + this.temps++;
     this.line(`int ${t} = 1;`);
+    const arrays = this.arrays(v.av);
     // proxies were asked when the keys were listed
-    this.split(v, () => {}, v => {
+    this.split(v, o => {
+      if (arrays.length) this.dispatch(o.av.o, o.code, c => ({ text: c.kind, v: c.kind === 'array' }), array => { if (array) this.hasIndex({ ...o, av: { ...o.av, o: arrays } }, this.val(i.a[2]), r => this.line(`${t} = ${r.code};`)); });
+    }, v => {
       if (!(v.av.f & O) && !v.av.o.length) return;
       const b = this.em.conv(v, 'box'), shape = `fs${i.list.id}`, plain = this.moreVars?.has(shape);
       this.line(`if (${plain ? `!((${b} >> 43) == (NULL_B >> 43) && ${shape} && *(u16*)(MEM + (u32)${b} + 6) == (u16)${shape}) && ` : ''}ISOBJECT(${b}) && (${b} >> 43) != (PROXY_B >> 43)) {`);
@@ -618,8 +621,9 @@ export default (Body, Emitter) => {
   };
   const box2 = [ { name: '#o', type: C.u64 }, { name: '#k', type: C.u64 } ];
   const key = b => {
-    b.line('if (UNLIKELY(JMAYOBJECT(porf_unpack(tk)))) {');
-    b.line(`tk = ${b.em.conv(b.builtin('__ecma262_ToPrimitive_String', [ { av: ANY, rep: 'box', code: 'tk' } ]), 'box')};`);
+    const big = b.em.link.bigints();
+    b.line(`if (UNLIKELY(JMAYOBJECT(porf_unpack(tk))${big ? ` || (tk >> 43 & 0xFF) == ${TYPES.bigint}` : ''})) {`);
+    b.line(`tk = ${b.em.conv(b.builtin(big ? '__ecma262_ToPropertyKey' : '__ecma262_ToPrimitive_String', [ { av: ANY, rep: 'box', code: 'tk' } ]), 'box')};`);
     b.line('}');
   };
   E.typedHas = function () {
@@ -1123,7 +1127,7 @@ export default (Body, Emitter) => {
           this.dispatch(o.av.o, o.code, c => {
             const f = this.a.field(c, key);
             return !f.exists || !f.stored || this.layout.isConst(this.a.lookup(c, key)) ? { text: '', v: null } : { text: 'g' + this.layout.group(f).id, v: f };
-          }, f => { if (f) this.store(f, o.code, this.layout.group(f).off, this.em.constV(undefined)); });
+          }, f => { if (f) this.store(f, o.code, this.layout.group(f).off, this.constSource(this.layout.defaultOf(f)).v); });
           done(this.em.constV(true));
         }, o => done(this.gen({ type: 'UnaryExpression', operator: 'delete', prefix: true, argument: memberAt(this.operand(o), this.operand(v(1))) })));
         return;
