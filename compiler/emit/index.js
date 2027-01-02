@@ -24,6 +24,7 @@ import chars from './chars.js';
 import slices from './slices.js';
 import bounds from './bounds.js';
 import spots from './spots.js';
+import carry from './carry.js';
 import narrow from './narrow.js';
 
 export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL4', i64: 'EL8', f64: 'EL8', ti: 'EL8' };
@@ -619,6 +620,8 @@ export class Body {
     this.entries = this.handed = this.results = this.moreVars = this.points = this.iters = this.reads = this.dom = this.sums = this.shown = this.on = this.starts = this.safe = this.spots = this.unsure = this.small = this.tests = this.places = this.part = this.handlers = undefined;
     this.keeps = [];
     this.partials = new Map(); // see strings.js
+    this.carries = new Map(); // see carry.js
+    this.carried = new Map();
     this.walked = new Map(); // see ops.js
     this.near = false; // reads check the shape in place
     this.added = null;
@@ -1997,11 +2000,11 @@ export class Body {
       const arrays = this.arrays(o.av), objects = o.av.o.filter(x => x.kind !== 'array');
       const any = () => this.line(`${this.em.typedSet()}(TYPED_B | ${o.code}, ${this.em.conv(k, 'box')}, ${this.em.conv(v, 'box')});`);
       const array = arrays => this.byKey(k, k => {
-        if (arrays.every(x => isBot(x.extra.av)) || !(k.av.f & ~(I | NZ)) && k.av.lo >= 0) return this.putelem(o.code, arrays, this.index(k), v);
+        if (arrays.every(x => isBot(x.extra.av)) || !(k.av.f & ~(I | NZ)) && k.av.lo >= 0) return this.putelem(o.code, arrays, this.index(k), v, false, i);
         this.line(`if (UNLIKELY(${this.index(k)} < 0)) {`);
         any();
         this.line('} else {');
-        this.putelem(o.code, arrays, this.index(k), v);
+        this.putelem(o.code, arrays, this.index(k), v, false, i);
         this.line('}');
       }, any);
       const object = list => {
@@ -2029,13 +2032,14 @@ export class Body {
       this.buffered(o, k, (kind, e) => this.line(`${e} = ${s.get(kind)};`), () => this.starts?.has(i) ? this.line(this.exit(i)) : this.genericSetElem(i, o, k, v), () => {});
     });
   }
-  putelem(obj, arrays, index, v, append = false) {
+  putelem(obj, arrays, index, v, append = false, i = null) {
     const slot = arrays[0].elem, rep = this.em.rep(slot);
     this.line('{');
     const at = this.temp('i64', index);
     const s = this.temp(CTYPE[rep], this.em.conv(v, rep, this.layout.group(slot).av));
-    if (append) this.line(`if (LIKELY(${at} < CAP_ALONE(${obj}))) LEN(${obj}) = (u32)${at} + 1; else arr_grow(${obj}, ${KIND[rep]}, ${at});`);
-      else this.line(`if (UNLIKELY((u64)${at} >= LEN(${obj}))) arr_grow(${obj}, ${KIND[rep]}, ${at});`);
+    const grow = `arr_grow(${obj}, ${KIND[rep]}, ${at});`, one = `LEN(${obj}) = (u32)${at} + 1; else ${grow}`;
+    if (append) this.line(`if (LIKELY(${at} < CAP_ALONE(${obj}))) ${one}`);
+      else this.line(`if (UNLIKELY((u64)${at} >= LEN(${obj}))) ${i && !this.entries && this.often(i) ? `{ if (LIKELY(${at} == LEN(${obj}) && ${at} < CAP_ALONE(${obj}))) ${one} }` : grow}`);
     const e = this.temp('u32', `ELS(${obj})`);
     this.line(`M(${this.em.struct(slot)}, ${e}, 8 + ${at} * ${SIZE[rep]}) = ${s};`);
     this.notInts(rep, v, s, e);
@@ -2650,7 +2654,7 @@ export class Body {
   }
 
   passes(b) {
-    if (this.clean || b.ins.length !== 1 || b.ins[0].op !== 'jmp' || b.succs[0].id <= b.id || b === this.c.ssa.blocks[0] || b.phis.some(p => this.used.has(p))) return false;
+    if (this.clean || this.carries.has(b) || b.ins.length !== 1 || b.ins[0].op !== 'jmp' || b.succs[0].id <= b.id || b === this.c.ssa.blocks[0] || b.phis.some(p => this.used.has(p))) return false;
     return !this.views.get(b) && !this.views.get(b.succs[0]) && b.preds.every(p => !this.views.get(p));
   }
   entered(b) { return b.preds.reduce((sum, p, n) => sum + (!this.v.reach[p.id] || !this.v.edges[b.first + n] ? 0 : this.passes(p) ? this.entered(p) : this.views.get(p)?.twice ? 2 : 1), 0); }
@@ -2680,6 +2684,7 @@ export class Body {
       if (this.wide(p)) code = unpacked(code, this.av(p));
       if (code !== 'v' + p.id) moves.push([ this.ctype(p), 'v' + p.id, code ]);
     }
+    moves.push(...this.bring(to, k));
     const region = this.views.get(to), enters = region?.header === to && !region.set.has(from), enter = first + (enters ? this.setViews(region, region.own) + ' ' : '');
     const clean = enters ? region.twice : !!this.clean?.set.has(to), [ keep, test ] = this.tests?.size && this.loops.has(to) && !this.loops.get(to).has(from) ? this.testOf(to, clean) : [ '', '' ];
     const go = `${keep}${test && `if (UNLIKELY(!(${test}))) goto Lb${to.id}; `}goto ${clean ? 'La' : 'Lb'}${to.id};`;
@@ -2783,7 +2788,8 @@ export class Body {
         default: {
           this.line('{');
           const at = this.count, from = this.lines.length;
-          this.instr(i);
+          const r = this.carried.get(i);
+          if (r) this.take(i, r); else this.instr(i);
           // labels of entries need their code out of the braces declaring temporaries
           if (at === this.count) this.lines.pop();
             else if (at + 1 === this.count && this.lines.length === from + 1 && /^(?:v\d+ =|\*|\(void\))/.test(this.lines[from])) this.lines.splice(from - 1, 1);
@@ -2816,6 +2822,7 @@ export class Body {
     this.clean = null;
     this.cuts = null;
     if (this.em.main) return this.libraryBody();
+    this.findCarried();
     this.findBounds();
     if (this.c.fn.program || isWrapper(this.c)) { this.range = [ 0, Infinity ]; this.findCuts(); }
     this.findSpots();
@@ -3022,4 +3029,5 @@ chars(Body.prototype);
 slices(Body.prototype);
 bounds(Body.prototype);
 spots(Body.prototype);
+carry(Body.prototype);
 narrow(Emitter);

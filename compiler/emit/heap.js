@@ -616,10 +616,12 @@ static NOINLINE int iter_done(u64 r) { return box_true(arr_bits((u32)r, 2)); }
 static NOINLINE u64 box_add_slow(u64 a, u64 b) { return porf_pack(porf_add(porf_unpack(a), porf_unpack(b))); }
 static inline __attribute__((always_inline)) u64 box_add(u64 a, u64 b) { return LIKELY(ISNUM(a) && ISNUM(b)) ? BDC(UD(a) + UD(b)) : box_add_slow(a, b); }
 
+// the collector looks at everything there is room for. where it doesn't look, anything can be behind the end
 static inline __attribute__((always_inline)) void els_clear(u32 p, u32 kind, u32 cap) {
   LEN(p) = cap;
-  const u64 x = kind == ELREF ? (u64)UNDEF << 32 | UNDEF : kind == ELBOX ? JV_UNDEFINED_BITS : kind == EL8 ? UNDEF_N : 0;
-  const u32 n = kind == EL4 || kind == ELREF ? (cap + 1) >> 1 : cap;
+  if (kind != ELREF && kind != ELBOX) return;
+  const u64 x = kind == ELREF ? (u64)UNDEF << 32 | UNDEF : JV_UNDEFINED_BITS;
+  const u32 n = kind == ELREF ? (cap + 1) >> 1 : cap;
   // a loop would become a call of memset_pattern16
   if (__builtin_constant_p(n) && n <= 17) switch (n) {
 ${Array.from({ length: 17 }, (_, i) => `    case ${17 - i}: M(Raw8, p, ${(17 - i) * 8}) = x;`).join('\n')}
@@ -653,19 +655,33 @@ static u32 arr_new(u32 cid, u32 size, u32 kind, u32 len, u32 cap) {
 #endif
   return a;
 }
+static void arr_clear(u32 a, u32 kind, u32 from, u32 to) {
+  const u32 e = ELS(a);
+  if (kind == ELREF) for (u32 i = from; i < to; i++) M(Raw, e, 8 + i * 4) = UNDEF;
+    else if (kind == ELBOX) for (u32 i = from; i < to; i++) M(Raw8, e, 8 + i * 8) = JV_UNDEFINED_BITS;
+}
+// the caller writes those from the end to that one before anything else is allocated
+static NOINLINE void arr_more(u32 a, u32 kind, u32 to, u64 cap) {
+  if (cap > 0x1FFFFFFEu) porf_throw_new(${TYPES.rangeerror}, 0);
+  const u32 w = kind == EL4 || kind == ELREF ? 4 : 8, n = LEN(a), old = ELS(a), size = (8 + (u32)cap * w + 7) & ~7u, e = ALLOC(size);
+  M(Raw, e, 0) = M(Raw, old, 0) & ~(ASKED | MOVED | INSIDE);
+  if (n) memcpy(P(e, 8), P(old, 8), (size_t)n * w);
+  LEN(e) = CAP(a) = (porf_gc_alloc_size(e, size) - 8) / w;
+  ELS(a) = e;
+  WB(a, 12);
+  arr_clear(a, kind, to, CAP(a));
+}
+static NOINLINE void arr_gaps(u32 a, u32 kind, u32 from, u32 to) {
+  const u32 e = ELS(a);
+  if (kind == EL8) for (u32 i = from; i < to; i++) M(Raw8, e, 8 + i * 8) = UNDEF_N;
+  M(Raw, e, 0) = (M(Raw, e, 0) & ~INTS) | GAPS;
+}
 ${shifts ? 'static int arr_back(u32 a, u32 kind, i64 at);\n' : ''}static NOINLINE void arr_grow(u32 a, u32 kind, i64 at) {
   if (UNLIKELY(at < 0 || at > ${MAX_LENGTH})) porf_throw_new(${TYPES.rangeerror}, 0);
-  const u32 n = LEN(a), cap = CAP(a);
-  if (at >= cap${shifts ? ' && !arr_back(a, kind, at)' : ''}) {
-    const u32 c = ((u32)at + 1 + ((u32)at >> 1) + (at < 32 ? 4 : 16) + 1) & ~1u, old = ELS(a), e = els_new(kind, c);
-    M(Raw, e, 0) = M(Raw, old, 0) & ~(ASKED | MOVED | INSIDE);
-    memcpy(P(e, 8), P(old, 8), (size_t)n * (kind == EL4 || kind == ELREF ? 4 : 8));
-    CAP(a) = c;
-    ELS(a) = e;
-    WB(a, 12);
-  }
-  if (at != n) M(Raw, ELS(a), 0) = (M(Raw, ELS(a), 0) & ~INTS) | GAPS;
-  LEN(a) = (u32)at + 1;
+  const u32 n = LEN(a), i = (u32)at;
+  if (i >= CAP(a)${shifts ? ' && !arr_back(a, kind, i)' : ''}) arr_more(a, kind, n, i + 1 + (i >> 1) + (i < 32 ? 4 : 16));
+  if (i != n) arr_gaps(a, kind, n, i);
+  LEN(a) = i + 1;
 }
 // arrays often get filled out of order, so it is worth looking again
 static NOINLINE u32 arr_ints_slow(u32 e, u32 n) {
@@ -679,23 +695,17 @@ static NOINLINE u32 arr_ints_slow(u32 e, u32 n) {
   return n;
 }
 static inline __attribute__((always_inline)) u32 arr_ints(u32 e, u32 n) { return LIKELY(ELKIND(e) & INTS) ? n : arr_ints_slow(e, n); }
-static void arr_clear(u32 a, u32 kind, u32 from, u32 to) {
-  const u32 e = ELS(a);
-  if (kind == ELREF) for (u32 i = from; i < to; i++) M(Raw, e, 8 + i * 4) = UNDEF;
-    else if (kind == ELBOX) for (u32 i = from; i < to; i++) M(Raw8, e, 8 + i * 8) = JV_UNDEFINED_BITS;
-    else if (kind == EL8) for (u32 i = from; i < to; i++) M(Raw8, e, 8 + i * 8) = UNDEF_N;
-}
 static void arr_setlen(u32 a, u32 kind, double d) {
   const u32 n = LEN(a), m = (u32)d;
   if ((double)m != d) porf_throw_new(${TYPES.rangeerror}, 0);
-  if (m > n) { arr_grow(a, kind, m - 1); M(Raw, ELS(a), 0) = (M(Raw, ELS(a), 0) & ~INTS) | GAPS; return; }
+  if (m > n) { arr_grow(a, kind, m - 1); arr_gaps(a, kind, m - 1, m); return; }
   arr_clear(a, kind, m, n);
   LEN(a) = m;
 }
 static u32 arr_room(u32 cid, u32 size, u32 kind, i64 n) {
   if (UNLIKELY((u64)n > ${MAX_LENGTH})) porf_throw_new(${TYPES.rangeerror}, 0);
   const u32 a = arr_new(cid, size, kind, (u32)n, n ? ((u32)n + 1) & ~1u : 4);
-  M(Raw, ELS(a), 0) |= GAPS;
+  if (n) arr_gaps(a, kind, 0, (u32)n);
   return a;
 }
 static NOINLINE u32 arr_sized(u32 cid, u32 size, u32 kind, double n) { return arr_room(cid, size, kind, n >= 0 && n < 4294967296.0 && n == (double)(i64)n ? (i64)n : -1); }
@@ -712,21 +722,15 @@ static u32 arr_slice(u32 a, u32 cid, u32 size, u32 kind, double from, double to)
   return r;
 }
 ${shifts ? `static NOINLINE void arr_front(u32 a, u32 kind) {
-  const u32 w = kind == EL4 || kind == ELREF ? 4 : 8, old = ELS(a);
-  u32 e = old;
+  const u32 w = kind == EL4 || kind == ELREF ? 4 : 8;
 #if PORF_GC_ENABLED
-  if (old < porf_heap_base || M(Raw, old, 0) & INSIDE) {
-    e = els_new(kind, LEN(a));
-    M(Raw, e, 0) = M(Raw, old, 0) & ~(ASKED | INSIDE);
-    memcpy(P(e, 8), P(old, 8), (size_t)LEN(a) * w);
-    CAP(a) = LEN(a); ELS(a) = e;
-    WB(a, 12);
-  }
+  if (ELS(a) < porf_heap_base || M(Raw, ELS(a), 0) & INSIDE) arr_more(a, kind, LEN(a), LEN(a));
   // the collector looks at all from there on
   const u32 cap = CAP(a);
-  CAP(a) = (porf_gc_block_size((i32)e) - 8) / w;
+  CAP(a) = (porf_gc_block_size((i32)ELS(a)) - 8) / w;
   arr_clear(a, kind, cap, CAP(a));
 #endif
+  const u32 e = ELS(a);
   LEN(e) = w | MOVED;
   M(Raw8, e, w) = (u64)e << 32 | M(Raw, e, 0) | MOVED;
 }

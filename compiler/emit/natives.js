@@ -42,6 +42,8 @@ const arr = (b, t) => {
   const classes = b.arrays(t.av), slot = classes[0].elem, rep = b.em.rep(slot);
   return { classes, slot, rep, code: b.em.conv(t, 'ref'), kind: KIND[rep], elem: classes.reduce((r, x) => join(r, x.elem.av), classes[0].elem.av) };
 };
+// a fast version that goes on only with an element
+const wanted = (b, i, a) => b.fast && b.v.checks.has(i) && !(b.av(i).f & U) && !isBot(a.elem);
 
 const math1 = { __proto__: null, 'Math.sin': 'sin', 'Math.cos': 'cos', 'Math.tan': 'tan', 'Math.asin': 'asin', 'Math.acos': 'acos', 'Math.atan': 'atan', 'Math.exp': 'exp', 'Math.log': 'log', 'Math.log2': 'log2', 'Math.log10': 'log10', 'Math.cbrt': 'cbrt', 'Math.sinh': 'sinh', 'Math.cosh': 'cosh', 'Math.tanh': 'tanh', 'Math.sqrt': 'js_sqrt' };
 
@@ -501,15 +503,29 @@ const table = {
   'Array.prototype.pop': (b, i, t) => {
     const a = arr(b, t), av = join(a.elem, UNDEF), rep = valueRep(av);
     const n = b.temp('u32', `LEN(${a.code})`), G = b.em.struct(a.slot);
-    const at = b.temp('u32', `ELS(${a.code}) + (${n} - 1) * ${SIZE[a.rep]}`);
-    const v = b.temp(CTYPE[rep], `${n} ? ${b.em.conv({ av: a.elem, rep: a.rep, code: `M(${G}, ${at}, 8)` }, rep, av)} : ${b.em.conv(b.em.constV(undefined), rep, av)}`);
-    b.line(`if (${n}) { LEN(${a.code}) = ${n} - 1;${a.rep === 'i32' || a.rep === 'b' || a.rep === 'i64' ? '' : ` M(${G}, ${at}, 8) = ${b.em.conv(b.em.constV(undefined), a.rep)};`} }`);
+    const at = b.temp('u32', `ELS(${a.code}) + (${n} - 1) * ${SIZE[a.rep]}`), last = { av: a.elem, rep: a.rep, code: `M(${G}, ${at}, 8)` };
+    const less = `LEN(${a.code}) = ${n} - 1;${a.rep === 'ref' || a.rep === 'box' ? ` M(${G}, ${at}, 8) = ${b.em.conv(b.em.constV(undefined), a.rep)};` : ''}`;
+    if (wanted(b, i, a)) {
+      b.line(`if (UNLIKELY(!${n})) ${b.exit(i)}`);
+      const v = b.temp(CTYPE[a.rep], last.code);
+      b.line(less);
+      return { ...last, code: v };
+    }
+    const v = b.temp(CTYPE[rep], `${n} ? ${b.em.conv(last, rep, av)} : ${b.em.conv(b.em.constV(undefined), rep, av)}`);
+    b.line(`if (${n}) { ${less} }`);
     return { av, rep, code: v };
   },
   'Array.prototype.shift': (b, i, t) => {
     const a = arr(b, t), av = join(a.elem, UNDEF), rep = valueRep(av), n = b.temp('u32', `LEN(${a.code})`);
     (b.em.main ?? b.em).shifts = true;
-    const v = b.temp(CTYPE[rep], `${n} ? ${b.em.conv({ av: a.elem, rep: a.rep, code: `M(${b.em.struct(a.slot)}, ELS(${a.code}), 8)` }, rep, av)} : ${b.em.conv(b.em.constV(undefined), rep, av)}`);
+    const first = { av: a.elem, rep: a.rep, code: `M(${b.em.struct(a.slot)}, ELS(${a.code}), 8)` };
+    if (wanted(b, i, a)) {
+      b.line(`if (UNLIKELY(!${n})) ${b.exit(i)}`);
+      const v = b.temp(CTYPE[a.rep], first.code);
+      b.line(`arr_shift(${a.code}, ${a.kind});`);
+      return { ...first, code: v };
+    }
+    const v = b.temp(CTYPE[rep], `${n} ? ${b.em.conv(first, rep, av)} : ${b.em.conv(b.em.constV(undefined), rep, av)}`);
     b.line(`if (${n}) arr_shift(${a.code}, ${a.kind});`);
     return { av, rep, code: v };
   },
