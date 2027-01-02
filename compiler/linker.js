@@ -147,7 +147,7 @@ export class Linker {
     // one shape
     const f = {
       jsName: undefined, strict: undefined, async: undefined, generator: undefined, arrow: undefined, constr: undefined, onlyConstr: undefined, method: undefined, unit: undefined, part: undefined, keepsThis: undefined,
-      indirect: undefined, loops: undefined, once: undefined, cold: undefined, huge: undefined, hasAwait: undefined, coroFrame: undefined, coroInit: undefined, guard: undefined,
+      indirect: undefined, loops: undefined, once: undefined, cold: undefined, huge: undefined, hasAwait: undefined, coroFrame: undefined, coroInit: undefined, guard: undefined, tried: undefined, calm: undefined,
       ...rest, name: program ? this.entryName : name, topLevel: !!program || !!rest.part, index: this.funcs.length, params, retType, internal: !!rest.internal, body: [],
       jsLength: rest.jsLength ?? 0, returnType: program ? TYPES.undefined : undefined
     };
@@ -223,10 +223,10 @@ export class Linker {
     return piece(f.retType, name === '__Porffor_object_get_ic' ? `porf_ic_get(${texts.join(', ')})` : `\x01F${f.index}\x01(${texts.join(', ')})`);
   }
   // list: an array with all arguments
-  start(f, { callee = null, env = null, self = null, target = null, args = [], list = null }) {
+  start(f, { callee = null, env = null, self = null, target = null, args = [], list = null, direct = '0' }) {
     const of = callee ? convert(C.jsval, callee) : f.generator ? `porf_box((f64)\x01R${f.index}\x01, ${TYPES.function})` : 'JV_UNDEFINED';
     const given = list ? `*(i32*)(MEM + ${list}), (jsbits*)(MEM + *(u32*)(MEM + ${list} + 4))` : `${args.length}, ${packedList(args)}`;
-    return piece(C.jsval, `\x01S${f.index}\x01${of}, ${env ? convert(C.ptr, env) : '0'}, ${self ? convert(C.jsval, self) : 'JV_UNDEFINED'}, ${target ? convert(C.jsval, target) : 'JV_UNDEFINED'}, ${given})`);
+    return piece(C.jsval, `\x01S${f.index}\x01${direct}, ${of}, ${env ? convert(C.ptr, env) : '0'}, ${self ? convert(C.jsval, self) : 'JV_UNDEFINED'}, ${target ? convert(C.jsval, target) : 'JV_UNDEFINED'}, ${given})`);
   }
   functionValue(f) {
     if (typeof f === 'string') f = this.include(f);
@@ -403,7 +403,7 @@ export class Linker {
     this.entry.body.unshift({ text: this.setup.flat().join('\n') });
   }
 
-  hasPromises() { return this.funcs.some(f => f.async) || [ 'Promise', '__Porffor_promise_create', '__Porffor_promise_microtask', '__Promise_resolve', '__Promise_reject' ].some(x => this.included.has(x)); }
+  hasPromises() { return this.funcs.some(f => f.async || f.tried) || [ 'Promise', '__Porffor_promise_create', '__Porffor_promise_microtask', '__Promise_resolve', '__Promise_reject' ].some(x => this.included.has(x)); }
   errorType(name) { const t = TYPES[name.toLowerCase()]; this.uses(t); return t; }
   bigints() { return this.mentions.bigints; }
   ownArrayIterator() { return this.mentions.arrayIterator; }
