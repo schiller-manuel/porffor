@@ -287,9 +287,22 @@ export const __Porffor_typedArray_init = (ta: any, arg: any, byteOffset: any, le
     }
   } else if (Porffor.type(src) != Porffor.TYPES.undefined) {
     const big: boolean = __Porffor_typedArray_isBig(t);
+    let read: boolean = argType != Porffor.TYPES.array;
     for (let i: i32 = 0; i < len; i++) {
       const v: any = (src as any[])[i];
-      ta[i] = Porffor.fastAnd(Porffor.type(v) == Porffor.TYPES.number, !big) ? v : __Porffor_typedArray_coerce(t, v);
+      if (Porffor.fastAnd(Porffor.type(v) == Porffor.TYPES.number, !big)) {
+        ta[i] = v;
+        continue;
+      }
+
+      // converting one can change the list, all are read before
+      if (!read) if (Porffor.object.isObject(v)) {
+        const all: any[] = Porffor.array.new(len);
+        for (let j: i32 = i; j < len; j++) all[j] = (src as any[])[j];
+        src = all;
+        read = true;
+      }
+      ta[i] = __Porffor_typedArray_coerce(t, v);
     }
   }
 };

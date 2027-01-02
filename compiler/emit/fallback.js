@@ -12,6 +12,9 @@ import ops, { ident, literal, memberAt } from './ops.js';
 import general from './general.js';
 
 const IDENT = /^[A-Za-z_$][\w$]*$/;
+// a function of the constructor owner does the same on v as on its owner, some make what they are called on
+const sameOn = (name, owner, { f, o }) => /^(Promise\.|\w+Array\.(from|of)$)/.test(name) ? !f && o.every(x => x.single === owner) :
+  f && !/^Array\.(from|of|fromAsync)$/.test(name) || !(f & O) && o.every(x => x.realm && (x.kind !== 'native' || x.single === owner));
 // the value x is, whatever was learned about it on the way
 export const origin = x => {
   while (x.op === 'refine' || x.op === 'tdz') x = x.a[0];
@@ -304,7 +307,7 @@ export default (Body, Emitter) => {
     if (i.op === 'callm' && thisv && !thisv.av.o.some(isTyped) && name.endsWith('.prototype.' + i.x.key)) return this.finishCall(i, callOf(member(this.operand(thisv), i.x.key), this.operands(args)), done);
     if (callee.type === 'MemberExpression' && !/\.prototype\./.test(name)) {
       const owner = this.a.realm.globals.get(name.slice(0, name.indexOf('.')));
-      const own = !thisv || (thisv.av.f ? !name.startsWith('Promise.') : thisv.av.o.every(x => x.realm && (x.kind !== 'native' || x.single === owner)));
+      const own = !thisv || sameOn(name, owner, thisv.av);
       return this.finishCall(i, callOf(own ? callee : this.operand(this.gen(callee)), this.operands(args), own ? undefined : this.operand(thisv)), done);
     }
     if (callee.type !== 'MemberExpression') return this.finishCall(i, callOf(callee, this.operands(args), name.includes('.prototype.') && thisv ? this.operand(thisv) : undefined), done);
