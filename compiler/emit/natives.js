@@ -557,14 +557,14 @@ const table = {
   },
   'RegExp.prototype.exec': (b, i, t, args) => {
     const s = b.temp('u64', b.str(arg(b, args, 0)));
-    return matchResult(b, i, regex(b, t, b.used.has(i)), s);
+    return matchResult(b, i, regex(b, t, groupsAsked(b, i)), s);
   },
   'RegExp.prototype.test': (b, i, t, args) => {
     const s = b.temp('u64', b.str(arg(b, args, 0)));
     return bool(match(b, regex(b, t, false), s));
   },
   'String.prototype.match': (b, i, t, args) => {
-    const s = b.temp('u64', b.str(t)), re = regex(b, args[0], b.used.has(i), '(?:)');
+    const s = b.temp('u64', b.str(t)), re = regex(b, args[0], groupsAsked(b, i), '(?:)');
     if (!re.state) return matchResult(b, i, re, s);
     if (re.global !== '1') none();
     const c = madeAt(b, i, 'matches');
@@ -623,6 +623,7 @@ const regex = (b, v, caps, none_ = null, split = false) => {
     get fn() { return sel((o, k) => regexps.compile(of[k].source, of[k].flags, caps), nil && none_ && `(${code} == 1 ? ${regexps.compile(none_, '', caps)} : ${regexps.compile('null', '', caps)})`); },
     global: sel(o => regexOf(o).flags.includes('g') ? 1 : 0, 0),
     groups: sel(o => regexps.groups(regexOf(o).source, regexOf(o).flags), nil && none_ && regexps.groups(none_, '')),
+    get counts() { return [ ...of.map(r => regexps.groups(r.source, r.flags)), ...nil && none_ ? [ regexps.groups(none_, '') ] : [] ]; },
     state: of.some(r => /[gy]/.test(r.flags)), mixed: of.some(r => /[gy]/.test(r.flags)) && of.some(r => !/[gy]/.test(r.flags)),
     last(set) {
       const fields = list.filter(o => /[gy]/.test(regexOf(o).flags)).map(o => ({ o, f: b.a.field(o, 'lastIndex') })).filter(x => x.f.stored)
@@ -698,9 +699,11 @@ const match = (b, re, s) => {
   re.last(`(${ok} ? rx_cap[1] : 0)`);
   return ok;
 };
+const groupsAsked = (b, i) => b.used.has(i) && (!b.hit(i) || b.hit(i).groups.some(k => k));
 const matchResult = (b, i, re, s) => {
   const ok = match(b, re, s);
   if (!b.used.has(i)) return b.em.constV(null);
+  if (b.hit(i)) return b.madeHit(i, ok, s, re);
   const c = madeAt(b, i, 'match');
   return ref(b.av(i), `(${ok} ? rx_array(${s}, ${c.cid}, ${c.size}, ${KIND[b.em.rep(c.elem)]}, ${re.groups}) : 0u)`);
 };
