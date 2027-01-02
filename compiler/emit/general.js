@@ -1,5 +1,6 @@
 // values nothing is known about: quick checks inline, the rest in library functions
 import { ANY, U, O, S, NUM, NZ, OBJECT, STRING, NUMBER, BOOLEAN, LENGTH, constOf, constAV } from '../analyze/value.js';
+import { takes } from '../analyze/realm.js';
 import { TYPES, TYPE_NAMES, TYPE_FLAGS } from '../types.js';
 import { C, piece, num32, undef, convert, callValue } from './c.js';
 import { canMatch, textOf } from './regex.js';
@@ -355,7 +356,10 @@ ${cases}  }
   };
   B.callBuiltin = function (name, self, args, av = ANY, at = null) {
     const { link } = this;
-    if (name === '__JSON_parse' && (args.list || args.length > 1)) link.include('__Porffor_json_reviverUsed');
+    if (name === '__JSON_parse' && (args.list || args.length > 1)) {
+      link.include('__Porffor_json_reviverUsed');
+      if (args.list || args[1].av.f & O || args[1].av.o.some(x => x.kind !== 'func' || takes(x.fn) > 2)) link.include('__Porffor_json_sourcesUsed');
+    }
     if (name === '__Math_min' || name === '__Math_max') if (!args.list && args.length >= 2 && args.length <= 4) {
       const all = args.map(x => this.numberOf(x));
       return dbl(all.reduce((a, b) => this.temp('double', `${name === '__Math_min' ? 'porf_min' : 'porf_max'}(${a}, ${b})`)));

@@ -1,6 +1,9 @@
 // a linked program to C, with the runtime below
 import { TYPES, TYPE_NAMES, ITERATOR_TYPES, TYPED_ARRAY_TYPES } from './types.js';
 import { C, REGISTERS, written } from './emit/c.js';
+import JSON_RUNTIME, { JSON_CALLS } from './json.js';
+import JSON_PARSE_RUNTIME, { JSON_PARSE_CALLS, JSON_REVIVE_CALLS } from './json-parse.js';
+import { numbersOf } from './numbers.js';
 
 // ieee 754 binary64
 const ieee754Buffer = new Float64Array(1);
@@ -27,22 +30,8 @@ const NEVER_INLINE = new Set([
 const ALWAYS_INLINE = new Set([
   '__Porffor_object_lookup', '__Porffor_object_lookupEntry', '__Porffor_object_hash', '__Porffor_object_hashAvalanche', '__Porffor_object_underlyingPtr',
   '__Porffor_object_find', '__Porffor_object_shapeFind', '__Porffor_object_shapeDescriptors', '__Porffor_object_valueAt', '__Porffor_object_typeAt',
-  '__Porffor_object_slotFlags', '__Porffor_object_slotValue', '__Porffor_object_slotWrite', '__Porffor_object_slotRead', '__Porffor_object_entryIs', '__Porffor_strcmp', '__Porffor_object_getWith', '__Porffor_object_get_ic', '__Porffor_object_deleteWith',
-  '__Porffor_json_serializeThen'
+  '__Porffor_object_slotFlags', '__Porffor_object_slotValue', '__Porffor_object_slotWrite', '__Porffor_object_slotRead', '__Porffor_object_entryIs', '__Porffor_strcmp', '__Porffor_object_getWith', '__Porffor_object_get_ic', '__Porffor_object_deleteWith'
 ]);
-
-// ryu power of 5 tables: 5^i scaled to 125 bits, and 2^(bits + 124) / 5^i rounded up
-const RYU_SPLIT_N = 64, RYU_INV_N = 32;
-const ryuRow = v => `{ ${v & 0xffffffffffffffffn}ull, ${v >> 64n}ull }`;
-const ryuBits = v => v.toString(2).length;
-const ryuSplit = Array.from({ length: RYU_SPLIT_N }, (_, i) => {
-  const p = 5n ** BigInt(i), sh = ryuBits(p) - 125;
-  return ryuRow(sh >= 0 ? p >> BigInt(sh) : p << BigInt(-sh));
-}).join(', ');
-const ryuInv = Array.from({ length: RYU_INV_N }, (_, i) => {
-  const p = 5n ** BigInt(i);
-  return ryuRow((1n << BigInt(ryuBits(p) - 1 + 125)) / p + 1n);
-}).join(', ');
 
 // split builds: about how much C goes in a file, and the biggest function copied into other files to inline
 const SPLIT_BYTES = 128 * 1024;
@@ -722,8 +711,10 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
   };
 
   // runtime prelude: porf.h + porf_runtime.c in split mode
-  const runtimeRefs = [ ...promiseResolveFunc ? PROMISE_CALLS : [], ...combining ? COMBINE_CALLS : [] ].map(x => funcByName.get(x));
-  const runtimeSyms = {};
+  const jsonCalls = funcByName.has(JSON_CALLS[1]) ? JSON_CALLS : funcByName.has(JSON_CALLS[0]) ? JSON_CALLS.slice(0, 1) : [];
+  const parses = funcByName.has('__JSON_parse'), revive = funcByName.has('__Porffor_json_reviverUsed');
+  const runtimeRefs = [ ...promiseResolveFunc ? PROMISE_CALLS : [], ...combining ? COMBINE_CALLS : [], ...jsonCalls, ...parses ? JSON_PARSE_CALLS : [], ...revive ? JSON_REVIVE_CALLS : [] ].map(x => funcByName.get(x));
+  const runtimeSyms = { parses };
   for (const [ key, name ] of Object.entries(RUNTIME_BUILTINS)) {
     const f = funcByName.get(name);
     if (!f) continue;
@@ -739,6 +730,8 @@ ${usesCoro ? `    if (job == PORF_JOB_CORO) {
     if (runtimeSyms.promises) prelude.push(PROMISE_RUNTIME(combining));
     if (usesCoro) prelude.push(CORO_RUNTIME(runtimeSyms.promises));
     if (runtimeSyms.dates) prelude.push(DATE_RUNTIME);
+    if (jsonCalls.length) prelude.push(JSON_RUNTIME(x => fnSym(funcByName.get(x)), jsonCalls.length > 1));
+    if (parses) prelude.push(JSON_PARSE_RUNTIME(x => fnSym(funcByName.get(x)), { gc: prefs.gc !== false, split, revive, sources: funcByName.has('__Porffor_json_sourcesUsed') }));
     return prelude;
   };
 
@@ -967,7 +960,7 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
     if (users) parts = rt.keep([ ...outside, ...users.map(x => x.c), ...matching.map(x => x.header + x.impl), ...heavy.map(f => f.header + f.impl) ], parts);
     // hidden: addressed without going through the GOT
     const header = `#ifdef __clang__\n#pragma clang diagnostic ignored "-Wstatic-in-inline"\n#endif\n#ifdef __TINYC__\n#define PORF_HIDDEN\n#else\n#define PORF_HIDDEN __attribute__((visibility("hidden")))\n#endif\n` + rt.header +
-      `PORF_HIDDEN extern const u8 porf_fnflags[];\n${usesSyncAsync ? 'PORF_HIDDEN extern const u8 porf_fnneeds_coro[];\n' : ''}PORF_HIDDEN extern const u16 porf_fnlen[];\nPORF_HIDDEN extern const u32 porf_fnname[];\n` +
+      `PORF_HIDDEN extern const u8 porf_fnflags[];\n${usesSyncAsync ? 'PORF_HIDDEN extern const u8 porf_fnneeds_coro[];\n' : ''}PORF_HIDDEN extern const u16 porf_fnlen[];\n${funcByName.has('__Porffor_funcLut_takes') ? 'PORF_HIDDEN extern const u8 porf_fntakes[];\n' : ''}PORF_HIDDEN extern const u32 porf_fnname[];\n` +
       linkProtos.join('');
     // take long to compile, so they get files of their own
     const matchers = [];
@@ -1233,7 +1226,7 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
     for (const g of variables) {
       const name = g.c;
       if (g.type === C.jsval) roots.push(name);
-      else if (g.type === C.ptr || (g.type === C.i32 && /(?:underlyingStore|underlyingBuckets|shapeTable|shapeHash|icMega|keyCacheHit|__Porffor_json_buf|__Porffor_json_next|__Porffor_regex_cache)$/.test(g.name))) {
+      else if (g.type === C.ptr || (g.type === C.i32 && /(?:underlyingStore|underlyingBuckets|shapeTable|shapeHash|icMega|keyCacheHit|__Porffor_regex_cache)$/.test(g.name))) {
         if (g.name.endsWith('underlyingStore')) {
           const buckets = variableNamed(g.name.replace(/underlyingStore$/, 'underlyingBuckets'));
           const bucketsCap = variableNamed(g.name.replace(/underlyingStore$/, 'underlyingBucketsCap'));
@@ -1271,6 +1264,8 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
   link.push(`${st}const u8 porf_fnflags[] = { ${linkFuncs.map(fnFlags).join(', ') || '0'} };\n`);
   if (usesSyncAsync) link.push(`${st}const u8 porf_fnneeds_coro[] = { ${linkFuncs.map(f => needsCoro(f) ? 1 : 0).join(', ') || '0'} };\n`);
   link.push(`${st}const u16 porf_fnlen[] = { ${linkFuncs.map(f => f.jsLength ?? 0).join(', ') || '0'} };\n`);
+  // how many arguments a function can look at
+  if (funcByName.has('__Porffor_funcLut_takes')) link.push(`${st}const u8 porf_fntakes[] = { ${linkFuncs.map(f => dynRegThunk(f) ? Math.min(f.params.filter(p => p.name[0] !== '#').length, 255) : 255).join(', ')} };\n`);
   link.push(`${st}const u32 porf_fnname[] = { ${fnNameOff.join(', ') || '0'} };\n`);
   link.push(`const u32 porf_static_end = ${staticEnd}u;\n`);
   link.push(`const u32 porf_num_strs = ${numStrs}u;\nconst u32 porf_char_strs = ${charStrs}u;\nconst u32 porf_stack_text = ${stackText}u;\n`);
@@ -1789,7 +1784,7 @@ static u32 porf_gc_count = 0;
 `;
 };
 
-const PORF_GC_ALLOC = (shifts, promises) => {
+const PORF_GC_ALLOC = (shifts, promises, parses) => {
   const st = 'static ';
   const sti = 'static inline ';
 
@@ -3717,7 +3712,7 @@ static void porf_gc_cons_scan_range(const u64* lo, const u64* hi) {
   }
 }
 
-static void porf_gc_mark_cons_roots(void) {
+${parses ? 'static void parse_mark(void);\n' : ''}static void porf_gc_mark_cons_roots(void) {
   const u64* const hi = (const u64*)porf_c_stack_top;
   const u64* lo = porf_gc_stack_from;
   if (lo != NULL) porf_gc_cons_scan_range(porf_gc_regs, porf_gc_regs + 20);
@@ -3743,6 +3738,7 @@ static void porf_gc_mark_cons_roots(void) {
 #endif
   }
 ${promises ? `  porf_gc_mark_promise_jobs();
+` : ''}${parses ? `  parse_mark();
 ` : ''}  porf_gc_mark_coro_roots();
   porf_gc_drain_mark_queue();
 }
@@ -4178,7 +4174,7 @@ static void porf_gc_collect_now(i64 minor) {
 
 // jsval encoding: f64 numbers are themselves, else 0xFFF8 (sign + quiet-NaN) << 48 |
 // type:8 << 43 | payload:32
-const RUNTIME_HEAD = (prefs, bigints, { toStr, iterClose, fatal, compare, getIc, getIcOther, tables, dates, promises, getAt, setAt, setAtStrict }, shifts) => {
+const RUNTIME_HEAD = (prefs, bigints, { toStr, iterClose, fatal, compare, getIc, getIcOther, tables, dates, promises, parses, getAt, setAt, setAtStrict }, shifts) => {
   const st = 'static ';
   const sti = 'static inline ';
   return `// generated by porffor ${globalThis.version}
@@ -4890,7 +4886,7 @@ static u32 porf_str_builder_last = 0;
 static uintptr_t porf_gc_stack_lo = UINTPTR_MAX;
 
 // @file gc
-${prefs.gc === false ? PORF_BUMP_ALLOC() : PORF_GC_ALLOC(shifts, promises)}
+${prefs.gc === false ? PORF_BUMP_ALLOC() : PORF_GC_ALLOC(shifts, promises, parses)}
 // @file
 
 // zero the stack below before blocking, as deep as a gc has scanned, so stale words don't become false roots
@@ -5315,43 +5311,6 @@ ${st}i32 porf_regex_has(u32 blob, u32 input, i32 anchored) {
   }
   return 0;
 }
-// keys of a shape as JSON. state 1 seen, 2 not possible, 3 there
-typedef struct { u16 shape; u8 state; u8* text; u16 ends[65]; } porf_json_keys;
-static porf_json_keys porf_json_shapes[64];
-${st}const porf_json_keys* porf_json_keys_of(u32 shape, u32 desc, u32 n) {
-  porf_json_keys* const e = &porf_json_shapes[shape & 63u];
-  if (e->shape != shape) { e->shape = (u16)shape; e->state = 1; return NULL; }
-  if (e->state == 3) return e;
-  if (e->state == 2) return NULL;
-  e->state = 2;
-  if (n > 64) return NULL;
-  u32 total = 0;
-  for (u32 i = 0; i < n; i++) {
-    const u8* const d = MEM + desc + i * 12u;
-    if (d[9] != ${TYPES.bytestring}) return NULL;
-    const u8* const k = MEM + *(const u32*)(d + 4);
-    const u32 len = *(const u32*)k;
-    if (len > 8192) return NULL;
-    for (u32 j = 0; j < len; j++) if (k[4 + j] < 32 || k[4 + j] == 34 || k[4 + j] == 92) return NULL;
-    total += len + 3u;
-    if (total > 16384) return NULL;
-    e->ends[i + 1] = (u16)total;
-  }
-  // copied in pieces of 16
-  u8* p = (u8*)realloc(e->text, total + 16u);
-  if (!p) return NULL;
-  e->text = p;
-  for (u32 i = 0; i < n; i++) {
-    const u32 k = *(const u32*)(MEM + desc + i * 12u + 4), len = *(const u32*)(MEM + k);
-    *p++ = 34;
-    memcpy(p, MEM + k + 4, len);
-    p += len;
-    *p++ = 34; *p++ = 58;
-  }
-  memset(p, 0, 16);
-  e->state = 3;
-  return e;
-}
 ${sti}i32 porf_arr_plain(u32 a) { return PORF_ARR_UNDERLYING(a) == 0 && !porf_index_keys && PORF_ARR_LEN(a) >= 0 && PORF_ARR_LEN(a) < 2147483392; }
 // whether all elements are where porf_arr_find looks, unless there are holes
 ${sti}i32 porf_arr_listed(u32 a) { return PORF_ARR_LEN(a) >= 0 && (PORF_ARR_LEN(a) <= PORF_ARR_CAP(a) || porf_arr_plain(a)); }
@@ -5704,222 +5663,7 @@ static i32 porf_num_digits(f64 x, i32 prec, char* digits) {
   return e;
 }
 
-// ryu (Adams 2018), its tables only cover 1e-45 to 1e47
-#ifdef __SIZEOF_INT128__
-static const u64 porf_ryu_pow5[${RYU_SPLIT_N}][2] = { ${ryuSplit} };
-static const u64 porf_ryu_pow5inv[${RYU_INV_N}][2] = { ${ryuInv} };
-static inline u32 porf_ryu_pow5bits(i32 e) { return (u32)(((e * 1217359) >> 19) + 1); }
-static inline u32 porf_ryu_pow5factor(u64 v) { u32 n = 0; while (v % 5 == 0) { v /= 5; n++; } return n; }
-static inline u64 porf_ryu_mulshift(u64 m, const u64* mul, i32 j) {
-  const unsigned __int128 b0 = (unsigned __int128)m * mul[0], b2 = (unsigned __int128)m * mul[1];
-  return (u64)(((b0 >> 64) + b2) >> (j - 64));
-}
-static i32 porf_ryu(f64 x, u64* out, i32* exp10) {
-  u64 bits;
-  memcpy(&bits, &x, 8);
-  const u64 ieeeM = bits & ((1ull << 52) - 1);
-  const u32 ieeeE = (u32)(bits >> 52) & 0x7ffu;
-  if (ieeeE == 0 || ieeeE == 0x7ffu) return 0;
-  const i32 e2 = (i32)ieeeE - 1023 - 52 - 2;
-  const u64 m2 = (1ull << 52) | ieeeM;
-  const int acceptBounds = (m2 & 1) == 0;
-  const u64 mv = 4 * m2;
-  const u32 mmShift = ieeeM != 0 || ieeeE <= 1;
-  u64 vr, vp, vm;
-  i32 e10;
-  int vmTrailingZeros = 0, vrTrailingZeros = 0;
-  if (e2 >= 0) {
-    const u32 q = (u32)((e2 * 78913) >> 18) - (e2 > 3);
-    if (q >= ${RYU_INV_N}u) return 0;
-    e10 = (i32)q;
-    const i32 k = 125 + (i32)porf_ryu_pow5bits((i32)q) - 1;
-    const i32 i = -e2 + (i32)q + k;
-    vr = porf_ryu_mulshift(4 * m2, porf_ryu_pow5inv[q], i);
-    vp = porf_ryu_mulshift(4 * m2 + 2, porf_ryu_pow5inv[q], i);
-    vm = porf_ryu_mulshift(4 * m2 - 1 - mmShift, porf_ryu_pow5inv[q], i);
-    if (q <= 21) {
-      if (mv % 5 == 0) vrTrailingZeros = porf_ryu_pow5factor(mv) >= q;
-        else if (acceptBounds) vmTrailingZeros = porf_ryu_pow5factor(mv - 1 - mmShift) >= q;
-        else vp -= porf_ryu_pow5factor(mv + 2) >= q;
-    }
-  } else {
-    const u32 q = (u32)((-e2 * 732923) >> 20) - (-e2 > 1);
-    e10 = (i32)q + e2;
-    const i32 i = -e2 - (i32)q;
-    if (i >= ${RYU_SPLIT_N}) return 0;
-    const i32 k = (i32)porf_ryu_pow5bits(i) - 125;
-    const i32 j = (i32)q - k;
-    vr = porf_ryu_mulshift(4 * m2, porf_ryu_pow5[i], j);
-    vp = porf_ryu_mulshift(4 * m2 + 2, porf_ryu_pow5[i], j);
-    vm = porf_ryu_mulshift(4 * m2 - 1 - mmShift, porf_ryu_pow5[i], j);
-    if (q <= 1) {
-      vrTrailingZeros = 1;
-      if (acceptBounds) vmTrailingZeros = mmShift == 1;
-        else --vp;
-    } else if (q < 63) vrTrailingZeros = (mv & ((1ull << q) - 1)) == 0;
-  }
-  i32 removed = 0;
-  u32 lastRemoved = 0;
-  u64 output;
-  if (vmTrailingZeros || vrTrailingZeros) {
-    for (;;) {
-      const u64 vpDiv10 = vp / 10, vmDiv10 = vm / 10;
-      if (vpDiv10 <= vmDiv10) break;
-      const u32 vmMod10 = (u32)(vm - 10 * vmDiv10);
-      const u64 vrDiv10 = vr / 10;
-      const u32 vrMod10 = (u32)(vr - 10 * vrDiv10);
-      vmTrailingZeros &= vmMod10 == 0;
-      vrTrailingZeros &= lastRemoved == 0;
-      lastRemoved = vrMod10;
-      vr = vrDiv10; vp = vpDiv10; vm = vmDiv10;
-      removed++;
-    }
-    if (vmTrailingZeros) {
-      for (;;) {
-        const u64 vmDiv10 = vm / 10;
-        const u32 vmMod10 = (u32)(vm - 10 * vmDiv10);
-        if (vmMod10 != 0) break;
-        const u64 vpDiv10 = vp / 10, vrDiv10 = vr / 10;
-        const u32 vrMod10 = (u32)(vr - 10 * vrDiv10);
-        vrTrailingZeros &= lastRemoved == 0;
-        lastRemoved = vrMod10;
-        vr = vrDiv10; vp = vpDiv10; vm = vmDiv10;
-        removed++;
-      }
-    }
-    // exactly ...50..0: round to even
-    if (vrTrailingZeros && lastRemoved == 5 && vr % 2 == 0) lastRemoved = 4;
-    output = vr + ((vr == vm && (!acceptBounds || !vmTrailingZeros)) || lastRemoved >= 5);
-  } else {
-    int roundUp = 0;
-    const u64 vpDiv100 = vp / 100, vmDiv100 = vm / 100;
-    if (vpDiv100 > vmDiv100) {
-      const u64 vrDiv100 = vr / 100;
-      roundUp = vr - 100 * vrDiv100 >= 50;
-      vr = vrDiv100; vp = vpDiv100; vm = vmDiv100;
-      removed += 2;
-    }
-    for (;;) {
-      const u64 vpDiv10 = vp / 10, vmDiv10 = vm / 10;
-      if (vpDiv10 <= vmDiv10) break;
-      const u64 vrDiv10 = vr / 10;
-      roundUp = vr - 10 * vrDiv10 >= 5;
-      vr = vrDiv10; vp = vpDiv10; vm = vmDiv10;
-      removed++;
-    }
-    output = vr + (vr == vm || roundUp);
-  }
-  *out = output;
-  *exp10 = e10 + removed;
-  return 1;
-}
-#endif
-
-static i32 porf_num_shortest(f64 x, char* digits, i32* e) {
-#ifdef __SIZEOF_INT128__
-  u64 out;
-  i32 exp10;
-  if (porf_ryu(x, &out, &exp10)) {
-    char tmp[24];
-    i32 n = 0;
-    do tmp[n++] = (char)('0' + out % 10u); while (out /= 10u);
-    for (i32 i = 0; i < n; i++) digits[i] = tmp[n - 1 - i];
-    *e = exp10 + n - 1;
-    while (n > 1 && digits[n - 1] == '0') n--;
-    return n;
-  }
-#endif
-  char buf[32];
-  i32 prec = isnormal(x) ? 15 : 1;
-  for (; prec < 17; prec++) {
-    snprintf(buf, sizeof buf, "%.*e", prec - 1, x);
-    const f64 back = strtod(buf, NULL);
-    if (back == x) break;
-    // the neighbour toward x may read back as x
-    u64 m = (u64)(buf[0] - '0');
-    for (i32 i = 2; i <= prec; i++) m = m * 10u + (u64)(buf[i] - '0');
-    m = back < x ? m + 1u : m - 1u;
-    char num[24], alt[32];
-    if (snprintf(num, sizeof num, "%llu", (unsigned long long)m) == prec) {
-      snprintf(alt, sizeof alt, "%c%s%s%s", num[0], prec > 1 ? "." : "", num + 1, strchr(buf, 'e'));
-      if (strtod(alt, NULL) == x) { memcpy(buf, alt, sizeof buf); break; }
-    }
-  }
-  if (prec == 17) snprintf(buf, sizeof buf, "%.16e", x);
-  *e = atoi(strchr(buf, 'e') + 1);
-  digits[0] = buf[0];
-  memcpy(digits + 1, buf + 2, (size_t)(prec - 1));
-  while (prec > 1 && digits[prec - 1] == '0') prec--;
-  return prec;
-}
-
-static char* porf_num_write_exp(char* p, const char* digits, i32 k, i32 e) {
-  *p++ = digits[0];
-  if (k > 1) {
-    *p++ = '.';
-    memcpy(p, digits + 1, (size_t)(k - 1));
-    p += k - 1;
-  }
-  return p + sprintf(p, "e%+d", e);
-}
-
-#define PORF_TWO_DIGITS "${Array.from({ length: 100 }, (_, i) => String(i).padStart(2, '0')).join('')}"
-static inline u32 porf_digits(u32 v) {
-  return v < 10u ? 1 : v < 100u ? 2 : v < 1000u ? 3 : v < 10000u ? 4 : v < 100000u ? 5 : v < 1000000u ? 6 : v < 10000000u ? 7 : v < 100000000u ? 8 : v < 1000000000u ? 9 : 10;
-}
-static inline u8* porf_write_u32(u8* p, u32 v) {
-  u8* const end = p + porf_digits(v);
-  u8* q = end;
-  while (v >= 100u) {
-    const u32 rest = v / 100u;
-    memcpy(q -= 2, &PORF_TWO_DIGITS[(v - rest * 100u) * 2u], 2);
-    v = rest;
-  }
-  if (v >= 10u) memcpy(p, &PORF_TWO_DIGITS[v * 2u], 2);
-    else *p = (u8)('0' + v);
-  return end;
-}
-// a finite number in at most 25 chars
-${st}u32 porf_num_write(char* buf, f64 d) {
-  char* p = buf;
-  if (d < 0) {
-    *p++ = '-';
-    d = -d;
-  }
-
-  if (d == trunc(d) && d < 9007199254740992.0) {
-    char tmp[16];
-    i32 n = 0;
-    u64 v = (u64)d;
-    do tmp[n++] = (char)('0' + v % 10u); while (v /= 10u);
-    while (n) *p++ = tmp[--n];
-    return (u32)(p - buf);
-  }
-
-  char digits[17];
-  i32 e;
-  const i32 k = porf_num_shortest(d, digits, &e), n = e + 1;
-  if (k <= n && n <= 21) {
-    memcpy(p, digits, (size_t)k);
-    memset(p + k, '0', (size_t)(n - k));
-    p += n;
-  } else if (0 < n && n <= 21) {
-    memcpy(p, digits, (size_t)n);
-    p += n;
-    *p++ = '.';
-    memcpy(p, digits + n, (size_t)(k - n));
-    p += k - n;
-  } else if (-6 < n && n <= 0) {
-    *p++ = '0';
-    *p++ = '.';
-    memset(p, '0', (size_t)-n);
-    p += -n;
-    memcpy(p, digits, (size_t)k);
-    p += k;
-  } else p = porf_num_write_exp(p, digits, k, n - 1);
-  return (u32)(p - buf);
-}
-
+${numbersOf(st)}
 ${st}jsval porf_num_to_str(f64 d) {
   if (d > -1e9 && d < 1e9 && (f64)(i32)d == d) {
     u8 small[12];
@@ -5940,8 +5684,8 @@ ${st}jsval porf_num_to_str(f64 d) {
   if (d == INFINITY) return porf_bstr_of("Infinity", 8);
   if (d == -INFINITY) return porf_bstr_of("-Infinity", 9);
 
-  char buf[32];
-  return porf_bstr_of(buf, porf_num_write(buf, d));
+  u8 buf[32];
+  return porf_bstr_of((const char*)buf, (u32)(porf_num_write(buf, d) - buf));
 }
 
 ${st}jsval porf_num_to_fixed(f64 d, i32 f) {
