@@ -410,12 +410,11 @@ export class Layout {
 
   place() {
     this.cid = this.base?.cid ?? 1;
-    this.types = [];
-    for (const c of this.a.classes) if (isTyped(c)) {
-      c.cid = this.cid++;
+    this.types = this.a.classes.filter(isTyped);
+    for (const c of this.numbered()) c.cid = this.cid++;
+    for (const c of this.types) {
       c.header = c.match && c.asked ? 32 : { array: 16, func: 8, object: 4, regexp: 4 }[c.kind];
       c.taken = [];
-      this.types.push(c);
     }
     // the same offset in all their classes, wide ones first, then as the program makes them
     const groups = new Map();
@@ -446,6 +445,20 @@ export class Layout {
     this.groups = this.groups.filter(g => !g.up);
     this.groups.forEach((g, i) => { g.id = this.first + i; });
     this.placed = true;
+  }
+  // one kind after the other and what inherits from something right behind it: what programs ask for is mostly one range then
+  numbered() {
+    const all = new Set(this.types), heirs = new Map(), work = [ null ], order = [], kinds = [ 'regexp', 'array', 'func' ];
+    for (const c of all) {
+      const p = all.has(c.proto) ? c.proto : null, l = heirs.get(p);
+      if (l) l.push(c); else heirs.set(p, [ c ]);
+    }
+    while (work.length) {
+      const c = work.pop(), l = heirs.get(c) ?? [];
+      if (c) order.push(c);
+      for (const last of [ true, false ]) for (let k = l.length; k--;) if (heirs.has(l[k]) === last) work.push(l[k]);
+    }
+    return order.sort((x, y) => kinds.indexOf(y.kind) - kinds.indexOf(x.kind));
   }
   environments() {
     for (const e of new Set(this.a.newEnvs.splice(0).map(e => this.a.rootEnv(e)))) {

@@ -427,7 +427,7 @@ export class Interp {
     return this.named(o);
   }
   named(o) {
-    if (this.watched && o === this.realm.global) throw SHARED;
+    if (o === this.realm.global) { if (this.watched) throw SHARED; stop('which globals there are'); }
     const out = [], ints = [];
     for (const [ k, p ] of o.props) if (p.e && (k[0] !== '\0' || !isPrivate(k) && !isSymbolName(k))) (/^(0|[1-9]\d*)$/.test(k) ? ints : out).push(k);
     return ints.sort((a, b) => a - b).concat(out);
@@ -994,7 +994,10 @@ export class Interp {
     const p = this.realm.global.props.get(name);
     if (p) return p.get ? this.call(p.get, this.realm.global, []) : p.v;
     if (this.realm.lacks(name)) stop('global ' + name);
-    return HOLE;
+    // the global object inherits like any other
+    const up = this.realm.ObjectPrototype, q = up.props.get(name);
+    if (name === '__proto__' || this.later?.readsProp(up, name)) stop('changed later: ' + name);
+    return q ? q.get ? this.call(q.get, this.realm.global, []) : q.v : HOLE;
   }
 
   expr(node, env, frame, name = null) {

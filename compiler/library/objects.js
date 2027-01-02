@@ -1,7 +1,7 @@
 // the objects of the language: their properties and constants
 // a property: { key, symbol, flags, function | object | value | wellKnown | made, get, set }
 import { ERROR_NAMES } from '../types.js';
-import { WAITING } from './names.js';
+import { ENUMERATED, WAITING } from './names.js';
 import '../prefs.js';
 
 export const CONFIGURABLE = 2, ENUMERABLE = 4, WRITABLE = 8;
@@ -138,10 +138,10 @@ export default functions => {
     object(x, props, x in BYTES ? 'TypedArray' : ERROR_NAMES.includes(x) && x !== 'Error' ? 'Error' : WAITING.includes(x.slice(10)) ? 'Function' : undefined);
   }
 
-  const shown = [ 'atob', 'btoa', 'performance', 'navigator' ], globals = { globalThis: { flags: METHOD } };
+  const globals = { globalThis: { flags: METHOD } };
   for (const x of [ 'Infinity', 'NaN', 'undefined' ]) globals[x] = { ...constants.get(x), flags: 0 };
-  for (const x of [ ...functions.filter(x => !x.startsWith('__') && !x.startsWith('#') && x !== 'TypedArray' && !shown.includes(x)), 'Atomics', 'JSON', 'Math', 'Reflect', 'console' ]) globals[x] = { flags: METHOD };
-  for (const x of shown) globals[x] = { flags: ALL };
+  for (const x of [ ...functions.filter(x => !x.startsWith('__') && !x.startsWith('#') && x !== 'TypedArray' && !ENUMERATED.includes(x)), 'Atomics', 'JSON', 'Math', 'Reflect', 'console' ]) globals[x] = { flags: METHOD };
+  for (const x of ENUMERATED) globals[x] = { flags: ALL };
   object('globalThis', globals);
 
   for (const [ name, o ] of objects) for (const p of o.props) {

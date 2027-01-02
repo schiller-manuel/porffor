@@ -773,7 +773,7 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
   if (!STORES.test(name)) args = args.map((x, k) => {
     if (!loose(x) || V.onlyBig(x) && (name === 'String' || name === 'Number') || isNew && name === 'Date' && args.length === 1 && isDate(x)) return x;
     const hint = hintOf(name, k);
-    if (!hint || x.f & (O | V.SYM) && KEYS.test(name)) bail();
+    if (!hint || KEYS.test(name) && (x.f & (O | SYM) || x.o.some(y => !V.isTyped(y) && a.primOf(y).f & SYM))) bail();
     converts(a, V.withFlags(x, -1, x.o.filter(y => !V.isTyped(y))));
     a.unknown();
     return join(hint === 'string' ? STRING : NUMBER, V.withFlags(x, 0, x.o.filter(V.isTyped)));

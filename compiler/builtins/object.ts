@@ -173,6 +173,7 @@ export const __Object_keys = (obj: any): (string | bytestring)[] => {
 // whether getters can change which keys obj has while they are read
 export const __Porffor_object_listChanges = (obj: any): boolean => {
   if (Porffor.type(obj) == Porffor.TYPES.object) return true;
+  if (Porffor.type(obj) == Porffor.TYPES.array) return __Porffor_array_hasGetters(obj);
   return __Porffor_object_hasUnderlying(obj) != 0;
 };
 export const __Porffor_object_stillListed = (obj: any, key: any): boolean => {
@@ -491,6 +492,12 @@ export const __Porffor_object_hasGetters = (obj: object): boolean => {
   for (let n: i32 = 0; n < size; n++) if ((__Porffor_object_slotFlags(obj, n) & 0b0001) != 0) return true;
   return false;
 };
+// those of an array aren't where its other elements are
+export const __Porffor_array_hasGetters = (arr: any): boolean => {
+  const own: i32 = Porffor.IR.loadI32(arr, 12);
+  if (own == 0) return false;
+  return __Porffor_object_hasGetters(own as object);
+};
 
 export const __Object_assign = <T>(target: T, ...sources: any[]): T | NumberObject | StringObject | BooleanObject => {
   target = ecma262.ToObject(target);
@@ -508,6 +515,10 @@ export const __Object_assign = <T>(target: T, ...sources: any[]): T | NumberObje
     }
 
     if (Porffor.type(src) == Porffor.TYPES.array) {
+      if (__Porffor_array_hasGetters(src)) {
+        for (const key of __Porffor_object_ownKeys(src, 0b111)) if (__Porffor_object_stillListed(src, key)) target[key] = __Porffor_object_get(src, key);
+        continue;
+      }
       const arrayLen: i32 = (src as any[]).length;
       for (let j: i32 = 0; j < arrayLen; j++) {
         if (!__Porffor_array_has(src as any[], j)) continue;
@@ -1249,6 +1260,10 @@ export const __Object_prototype_isPrototypeOf = function (this: any, obj: any): 
 };
 
 
+// the last tag found and the text made of it
+let __Porffor_object_lastTag: any = 0;
+let __Porffor_object_lastTagged: any = 0;
+
 export const __Object_prototype_toString = function (this: any): string | bytestring {
   // 1. If the this value is undefined, return "[object Undefined]".
   if (this === undefined) return '[object Undefined]';
@@ -1257,55 +1272,65 @@ export const __Object_prototype_toString = function (this: any): string | bytest
   if (this === null) return '[object Null]';
 
   const t: i32 = Porffor.type(this);
-  let builtinTag: any = 'Object';
-  if (__Array_isArray(this)) builtinTag = 'Array';
-    else if (t == Porffor.TYPES.function) builtinTag = 'Function';
-    else if (Porffor.fastAnd(t >= Porffor.TYPES.error, t <= Porffor.TYPES.suppressederror)) builtinTag = 'Error';
-    else if (Porffor.fastOr(t == Porffor.TYPES.boolean, t == Porffor.TYPES.booleanobject)) builtinTag = 'Boolean';
-    else if (Porffor.fastOr(t == Porffor.TYPES.number, t == Porffor.TYPES.numberobject)) builtinTag = 'Number';
-    else if (Porffor.fastOr((t | 0b10000000) == Porffor.TYPES.bytestring, t == Porffor.TYPES.stringobject)) builtinTag = 'String';
-    else if (t == Porffor.TYPES.date) builtinTag = 'Date';
-    else if (t == Porffor.TYPES.regexp) builtinTag = 'RegExp';
-    else if (t == Porffor.TYPES.object) {
-      // the prototypes of these are such values themselves
-      if (Porffor.isPrototype(this, 'String')) builtinTag = 'String';
-        else if (Porffor.isPrototype(this, 'Number')) builtinTag = 'Number';
-        else if (Porffor.isPrototype(this, 'Boolean')) builtinTag = 'Boolean';
-        else if (Porffor.isPrototype(this, 'Function')) builtinTag = 'Function';
-    }
+  let builtin: any = '[object Object]';
+  if (t == Porffor.TYPES.object) {
+    // the prototypes of these are such values themselves
+    if (Porffor.isPrototype(this, 'String')) builtin = '[object String]';
+      else if (Porffor.isPrototype(this, 'Number')) builtin = '[object Number]';
+      else if (Porffor.isPrototype(this, 'Boolean')) builtin = '[object Boolean]';
+      else if (Porffor.isPrototype(this, 'Function')) builtin = '[object Function]';
+      else if (__Array_isArray(this)) builtin = '[object Array]';
+  } else if (__Array_isArray(this)) builtin = '[object Array]';
+    else if (t == Porffor.TYPES.function) builtin = '[object Function]';
+    else if (Porffor.fastAnd(t >= Porffor.TYPES.error, t <= Porffor.TYPES.suppressederror)) builtin = '[object Error]';
+    else if (Porffor.fastOr(t == Porffor.TYPES.boolean, t == Porffor.TYPES.booleanobject)) builtin = '[object Boolean]';
+    else if (Porffor.fastOr(t == Porffor.TYPES.number, t == Porffor.TYPES.numberobject)) builtin = '[object Number]';
+    else if (Porffor.fastOr((t | 0b10000000) == Porffor.TYPES.bytestring, t == Porffor.TYPES.stringobject)) builtin = '[object String]';
+    else if (t == Porffor.TYPES.date) builtin = '[object Date]';
+    else if (t == Porffor.TYPES.regexp) builtin = '[object RegExp]';
 
   if (Porffor.comptime.flag`hasFunc.Proxy`) {
     if (t == Porffor.TYPES.proxy) {
       let target: any = this;
       while (Porffor.type(target) == Porffor.TYPES.proxy) target = __Porffor_proxy_target(target);
-      if (Porffor.type(target) == Porffor.TYPES.function) builtinTag = 'Function';
+      if (Porffor.type(target) == Porffor.TYPES.function) builtin = '[object Function]';
     }
   }
 
   const tag: any = this[Symbol.toStringTag];
-  // what these inherit from is only there when the program could look at it
-  if (!Porffor.comptime.flag`hasObject.__Porffor_AsyncFunction_prototype`) if (Porffor.fastAnd(tag === undefined, t == Porffor.TYPES.function)) if (__Porffor_funcLut_coroKind(this) == 1) builtinTag = 'AsyncFunction';
-  if (Porffor.type(tag) == Porffor.TYPES.bytestring) builtinTag = tag;
-    else if (Porffor.type(tag) == Porffor.TYPES.string) builtinTag = tag;
-    else if (Porffor.fastAnd(tag === undefined, __Porffor_object_getPrototypeWithHidden(this, t) === __Porffor_object_getHiddenPrototype(Porffor.TYPES.object))) {
-      // builtin prototypes are built lazily: use their own toStringTag
-      if (t == Porffor.TYPES.map) builtinTag = 'Map';
-        else if (t == Porffor.TYPES.set) builtinTag = 'Set';
-        else if (t == Porffor.TYPES.weakmap) builtinTag = 'WeakMap';
-        else if (t == Porffor.TYPES.weakset) builtinTag = 'WeakSet';
-        else if (t == Porffor.TYPES.weakref) builtinTag = 'WeakRef';
-        else if (t == Porffor.TYPES.promise) builtinTag = 'Promise';
-        else if (t == Porffor.TYPES.symbol) builtinTag = 'Symbol';
-        else if (t == Porffor.TYPES.bigint) builtinTag = 'BigInt';
-        else if (t == Porffor.TYPES.arraybuffer) builtinTag = 'ArrayBuffer';
-        else if (t == Porffor.TYPES.sharedarraybuffer) builtinTag = 'SharedArrayBuffer';
-        else if (t == Porffor.TYPES.dataview) builtinTag = 'DataView';
-        else if (t == Porffor.TYPES.finalizationregistry) builtinTag = 'FinalizationRegistry';
-        else if (t == Porffor.TYPES.disposablestack) builtinTag = 'DisposableStack';
-        else if (t == Porffor.TYPES.asyncdisposablestack) builtinTag = 'AsyncDisposableStack';
-    }
+  if (Porffor.fastOr(Porffor.type(tag) == Porffor.TYPES.bytestring, Porffor.type(tag) == Porffor.TYPES.string)) {
+    if (Porffor.IR.ptr(tag) == Porffor.IR.ptr(__Porffor_object_lastTag)) if ((__Porffor_object_lastTagged as string).length == (tag as string).length + 9) return __Porffor_object_lastTagged;
+    const tagged: any = '[object ' + tag + ']';
+    __Porffor_object_lastTag = tag;
+    __Porffor_object_lastTagged = tagged;
+    return tagged;
+  }
+  if (Porffor.fastOr(tag !== undefined, t == Porffor.TYPES.object, t == Porffor.TYPES.array)) return builtin;
+  if (t == Porffor.TYPES.function) {
+    // what these inherit from is only there when the program could look at it
+    if (!Porffor.comptime.flag`hasObject.__Porffor_AsyncFunction_prototype`) if (__Porffor_funcLut_coroKind(this) == 1) return '[object AsyncFunction]';
+    return builtin;
+  }
 
-  return '[object ' + builtinTag + ']';
+  // builtin prototypes are built lazily: use their own toStringTag
+  let lazy: any = undefined;
+  if (t == Porffor.TYPES.map) lazy = '[object Map]';
+    else if (t == Porffor.TYPES.set) lazy = '[object Set]';
+    else if (t == Porffor.TYPES.weakmap) lazy = '[object WeakMap]';
+    else if (t == Porffor.TYPES.weakset) lazy = '[object WeakSet]';
+    else if (t == Porffor.TYPES.weakref) lazy = '[object WeakRef]';
+    else if (t == Porffor.TYPES.promise) lazy = '[object Promise]';
+    else if (t == Porffor.TYPES.symbol) lazy = '[object Symbol]';
+    else if (t == Porffor.TYPES.bigint) lazy = '[object BigInt]';
+    else if (t == Porffor.TYPES.arraybuffer) lazy = '[object ArrayBuffer]';
+    else if (t == Porffor.TYPES.sharedarraybuffer) lazy = '[object SharedArrayBuffer]';
+    else if (t == Porffor.TYPES.dataview) lazy = '[object DataView]';
+    else if (t == Porffor.TYPES.finalizationregistry) lazy = '[object FinalizationRegistry]';
+    else if (t == Porffor.TYPES.disposablestack) lazy = '[object DisposableStack]';
+    else if (t == Porffor.TYPES.asyncdisposablestack) lazy = '[object AsyncDisposableStack]';
+  // unless it was given another one
+  if (lazy !== undefined) if (Porffor.type(__Porffor_object_getPrototype(this)) == Porffor.TYPES.undefined) if (__Porffor_object_getHiddenPrototype(t) === __Object_prototype) return lazy;
+  return builtin;
 };
 
 export const __Object_prototype_toLocaleString = function (this: any): any {
@@ -1414,6 +1439,10 @@ export const __Porffor_object_spread = (dst: object, src: any): object => {
   }
 
   if (Porffor.type(src) == Porffor.TYPES.array) {
+    if (__Porffor_array_hasGetters(src)) {
+      for (const key of __Porffor_object_ownKeys(src, 0b111)) if (__Porffor_object_stillListed(src, key)) Porffor.object.expr.init(dst, key, __Porffor_object_get(src, key));
+      return dst;
+    }
     const arrayLen: i32 = (src as any[]).length;
     for (let j: i32 = 0; j < arrayLen; j++) {
       if (!__Porffor_array_has(src as any[], j)) continue;
@@ -1464,6 +1493,13 @@ export const __Porffor_object_rest = (dst: object, src: any, ...blocklist: any[]
   }
 
   if (Porffor.type(src) == Porffor.TYPES.array) {
+    if (__Porffor_array_hasGetters(src)) {
+      for (const key of __Porffor_object_ownKeys(src, 0b111)) {
+        if (Porffor.callThis(__Array_prototype_includes, blocklist, key)) continue;
+        if (__Porffor_object_stillListed(src, key)) Porffor.object.expr.init(dst, key, __Porffor_object_get(src, key));
+      }
+      return dst;
+    }
     const arrayLen: i32 = (src as any[]).length;
     for (let j: i32 = 0; j < arrayLen; j++) {
       if (!__Porffor_array_has(src as any[], j)) continue;

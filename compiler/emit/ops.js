@@ -41,7 +41,9 @@ export default B => {
       if (sup) this.dispatch(o.av.o, o.code, c => ({ text: String(c.id), v: c }), c => {
         if (c.up) this.store(c.up, o.code, this.layout.group(c.up).off, sup);
         const { up } = this.a.protoOf(c);
-        if (up) this.store(up, this.temp('u32', this.source(c, 'prototype', o.code).v.code), this.layout.group(up).off, this.source(sup.av.o[0], 'prototype', sup.code).v);
+        if (!up) return;
+        const own = this.temp('u32', this.source(c, 'prototype', o.code).v.code), [ from, ...others ] = sup.av.o;
+        this.store(up, own, this.layout.group(up).off, isTyped(from) && !others.length ? this.source(from, 'prototype', sup.code).v : this.gen(memberAt(this.operand(sup), literal('prototype'))));
       });
     }, f => {
       const proto = this.gen(memberAt(this.operand(f), literal('prototype')));
@@ -132,7 +134,7 @@ export default B => {
       const of = this.variableOf('u64', `io${i.id}`);
       this.line(`${of} = ${this.em.conv(v, 'box')};`);
       obj.code = `(u32)${of}`;
-      this.line(`if (ISTYPED(${of}) && (${to.own.map(x => `CID(${obj.code}) == ${x.cid}`).join(' || ')})) {`);
+      this.line(`if (ISTYPED(${of}) && (${this.among(`CID(${obj.code})`, to.own, v.av.o.filter(isTyped))})) {`);
       call();
       this.line('}');
     }
@@ -633,6 +635,7 @@ export default B => {
       }
 
       case 'objspread': {
+        if (this.firstCopies?.has(i)) return this.newCopy(this.firstCopies.get(i), v(1));
         if (this.isGeneral(i)) return this.builtinVoid('__Porffor_object_spread', [ v(0), v(1) ]);
         const to = v(0), made = this.untouched(i);
         return this.eachOwn(i, v(1), (k, x) => this.define1(to, k, x, made));
@@ -645,7 +648,7 @@ export default B => {
         return;
       }
       case 'objrest': {
-        if (this.isGeneral(i)) return done(this.gen(callOf(ident('__Porffor_object_rest'), [ { type: 'ObjectExpression', properties: [] }, ...i.a.map(x => this.operand(this.val(x))) ]), this.av(i)));
+        if (this.isGeneral(i)) return this.genericRest(i);
         const from = { ...v(0), av: withFlags(v(0).av, ~NIL) }, but = i.a.slice(1).map(k => String(constOf(this.av(k)).v));
         this.a.at = this.c;
         return this.split(from, o => this.dispatch(o.av.o, o.code, c => {
@@ -762,7 +765,7 @@ export default B => {
         const b = this.temp('u64', em.conv(r, 'box'));
         this.line(`if (ISOBJECT(${b})) {`);
         if (!skip && (r.av.o.length || r.av.f & O)) done(any(b, withFlags(r.av, O)));
-        this.line(`} else if (${b} != JV_UNDEFINED_BITS) { ${this.throwText('TypeError', 'Subclass can only return an object or undefined')} } else {`);
+        this.line(`} else if (${b} != JV_UNDEFINED_BITS) { ${this.throwText('TypeError', 'Derived constructors may only return object or undefined')} } else {`);
         own();
         this.line('}');
         return;
@@ -931,10 +934,10 @@ export default B => {
   B.pause = function (i) {
     const k = (this.points ??= []).length + 1, keep = this.keepAt(i), live = this.liveAt(i, true);
     for (const x of live) {
-      if (x.op === 'forinkeys' && this.moreVars?.has(`fi${x.id}`)) keep.push([ `fs${x.id}`, 'u32' ], [ `fi${x.id}`, 'u32' ]);
       if (x.op === 'rt' && x.x.name === 'getiter' && !this.placed(x.a[0]) && !this.placed(x)) for (const [ n, t ] of this.moreVars ?? []) if (/^i[a-z](\d+)/.exec(n)?.[1] === String(x.id)) keep.push([ n, t ]);
     }
     for (const x of this.grownOf(live)) if (this.measured(x)) keep.push([ `g${x.id}`, 'u64' ]);
+    for (const x of this.keyVars(live)) if (this.moreVars?.has(x)) keep.push([ x, 'u32' ]);
     const apart = this.goingOn(i).filter(p => p.kept);
     for (const { name, kept } of apart) {
       this.line(`${kept} = ${this.em.keepFrame()}(${kept}, &${name}, sizeof(${name}));`);

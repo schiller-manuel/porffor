@@ -145,7 +145,9 @@ static inline __attribute__((always_inline)) int ISSTR(u64 x) { return ((x >> 43
 static inline __attribute__((always_inline)) int ISBOOL(u64 x) { return (x >> 43) == (BOOL_B >> 43); }
 static inline __attribute__((always_inline)) int ISNUM(u64 x) { return x < JV_PATTERN || x == JV_ZERO_BITS; }
 static inline __attribute__((always_inline)) int ISNIL(u64 x) { return x == JV_UNDEFINED_BITS || x == NULL_B; }
-static inline __attribute__((always_inline)) int ISOBJECT(u64 x) { const u32 t = (u32)(x >> 43) & 0xFF; return x >= JV_PATTERN && t > ${TYPES.symbol} && x != NULL_B && (t | 0x80) != ${TYPES.bytestring}; }
+// the types are in this order: primitives, functions, null and all other objects. only texts are behind them
+static inline __attribute__((always_inline)) int ISOBJECT(u64 x) { return x >= FUNC_B && x != NULL_B && !ISSTR(x); }
+static inline __attribute__((always_inline)) int ABOVEFUNC(u64 x) { return x >= NULL_B; }
 static inline __attribute__((always_inline)) u64 BREF(u32 r) { return LIKELY(r > 1) ? TYPED_B | r : r ? JV_UNDEFINED_BITS : NULL_B; }
 static inline __attribute__((always_inline)) u32 UREF(u64 x) { return x == JV_UNDEFINED_BITS ? UNDEF : (u32)x; }
 #if defined(__x86_64__)
@@ -177,6 +179,7 @@ static inline __attribute__((always_inline)) int JMAYOBJECT(jsval x) { return po
 static inline __attribute__((always_inline)) int JISNULL(jsval x) { return x.b == NULL_B; }
 static inline __attribute__((always_inline)) int JISNIL(jsval x) { return x.b == JV_UNDEFINED_BITS || x.b == NULL_B; }
 static inline __attribute__((always_inline)) int JISOBJECT(jsval x) { return ISOBJECT(x.b); }
+static inline __attribute__((always_inline)) int JABOVEFUNC(jsval x) { return ABOVEFUNC(x.b); }
 #define JSLEN(x) (*(u32*)(MEM + porf_jv_ptr((x))))
 #define JUD(x) (porf_jv_num((x)))
 // a jsval never has the other zero
@@ -1459,8 +1462,14 @@ static NOINLINE u32 str_split(u64 s, u64 sep, u32 cid, u32 size) {
   return m == 1 || (m == 2 && c != d) ? str_split_at(s, c, d, m, cid, size) : str_split_far(s, sep, c, d, m, cid, size);
 }
 
-static inline __attribute__((always_inline)) double js_max(double a, double b) { return a != a || b != b ? NAN : a > b || (a == b && !signbit(a)) ? a : b; }
-static inline __attribute__((always_inline)) double js_min(double a, double b) { return a != a || b != b ? NAN : a < b || (a == b && signbit(a)) ? a : b; }
+// arm64 has just these
+#if defined(__aarch64__) && !defined(__TINYC__)
+#define MOST(op, c) if (!__builtin_constant_p(a) || !__builtin_constant_p(b)) { __asm__(op " %d0, %d0, %d1" : "+w"(a) : "w"(b)); return a; } return c;
+#else
+#define MOST(op, c) return c;
+#endif
+static inline __attribute__((always_inline)) double js_max(double a, double b) { MOST("fmax", a != a || b != b ? NAN : a > b || (a == b && !signbit(a)) ? a : b) }
+static inline __attribute__((always_inline)) double js_min(double a, double b) { MOST("fmin", a != a || b != b ? NAN : a < b || (a == b && signbit(a)) ? a : b) }
 static inline __attribute__((always_inline)) double js_mod(double a, double b) { return porf_mod(a, b); }
 static double js_power(double x, double y) {
   if (y != y) return NAN;

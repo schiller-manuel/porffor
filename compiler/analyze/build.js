@@ -1385,14 +1385,14 @@ export default (fn, body, rootScope, g = null) => {
           seal(head); seal(end); start(end);
           return;
         }
-        const list = emit('forinkeys', [ o ], node);
+        const list = emit('forinkeys', [ o ], node), count = emit('getprop', [ list ], 'length');
         const i = {};
         write(i, constant(0));
         jump(head); start(head);
-        branch(emit('bin', [ read(i), emit('getprop', [ list ], 'length') ], '<'), body, exit);
+        branch(emit('bin', [ read(i), count ], '<'), body, exit);
         start(exit); jump(end);
         start(body);
-        const at = emit('refine', [ read(i), emit('getprop', [ list ], 'length') ], '<');
+        const at = emit('refine', [ read(i), count ], '<');
         const k = emit('getelem', [ list, at ], 'sure');
         const there = block(), gone = block();
         const has = emit('forinhas', [ o, k, at ]);

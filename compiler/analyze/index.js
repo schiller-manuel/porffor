@@ -10,7 +10,7 @@ import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, given, ta
 import { gives, resultOf } from './returns.js';
 import { settled, later, startOf, checkPairs } from './proxies.js';
 import { Secrets, keyOf as secretKey } from './secrets.js';
-import { ANOTHER, ERRORS, kindOf } from '../library/names.js';
+import { ANOTHER, ENUMERATED, ERRORS, kindOf } from '../library/names.js';
 import { TYPES } from '../types.js';
 import { canMatch } from '../emit/regex.js';
 import { SHARED, mentions, strings } from '../syntax/scope.js';
@@ -379,6 +379,8 @@ const unsets = (ssa, fn) => {
   if (sets.size) for (const x of ssa.instrs) if (x.op === 'getprop' && own.has(x.a[0]) && sets.get(x.x)?.every(y => y.id > x.id) && !ssa.blocks.some(b => b.id <= x.b.id && b.preds.some(p => p.id >= x.b.id))) out.set(x, sets.get(x.x));
   return out;
 };
+// the calls that give a function an object without fields
+const CONSTRUCTS = /^(new|super)/;
 const SMALL_CALLER = 150, CALLBACKS = 60;
 // functions with a rest parameter up to COUNTED instructions get a version for each of COUNTS numbers of arguments
 const COUNTED = 200, COUNTS = 4;
@@ -1316,6 +1318,8 @@ export class Analysis {
     const f = this.field(c, key);
     if (f.exists) { this.maybeGone(f); this.write(f, UNDEF); } else for (const n of f.readers) this.push(n);
   }
+  // whether reading it can call a function
+  asksGlobal(name) { return [ this.realm.global, this.realm.ObjectPrototype ].some(o => this.field(this.clsOf(o), name).accessor); }
   keepsGlobal(name) { return this.realm.globals.has(name) && !this.clsOf(this.realm.global).deleted?.has(name); }
   // a runtime name can be any of them
   removes(c, key) {
@@ -2079,9 +2083,9 @@ export class Analysis {
     checkPairs(this);
     this.now = null;
   }
-  // finds the prototype at runtime, false when it can't
+  // finds the prototype at runtime, false when it can't. what a general object inherits from isn't kept in a field
   link(x, to) {
-    for (let p = x; p !== to; p = p.proto) if (!p.proto.single && !p.ctor && !p.late && !p.heir && !p.single) return false;
+    for (let p = x; p !== to; p = p.proto) if (!p.proto || !isTyped(p) && (p.protoSlot || !p.proto.single) || !p.proto.single && !p.ctor && !p.late && !p.heir && !p.single) return false;
     for (let p = x; p !== to; p = p.proto) if (!p.proto.single) p.linked = true;
     return true;
   }
@@ -2235,8 +2239,18 @@ export class Analysis {
           return i.x.typeof ? join(own, UNDEF) : own;
         }
         const named = this.read(this.nameSlot(name));
-        if (f.exists && !gc.leaked && isBot(named)) { this.asking(gc); this.throws('ReferenceError'); return i.x.typeof ? join(v, UNDEF) : v; }
+        // the global object inherits like any other
+        const above = this.field(this.clsOf(this.realm.ObjectPrototype), name);
+        this.read(above);
+        const inherited = above.exists || name === '__proto__';
+        if (f.exists && !gc.leaked && isBot(named) && !inherited) { this.asking(gc); this.throws('ReferenceError'); return i.x.typeof ? join(v, UNDEF) : v; }
         if (this.realm.lacks(name)) return ANY;
+        if (inherited) {
+          this.throws('ReferenceError');
+          if (above.accessor) { this.unknown(); return ANY; }
+          const own = this.lookup(gc, name, c, i);
+          return f.exists ? join(own, this.lookup(this.clsOf(this.realm.ObjectPrototype), name, c, i)) : own;
+        }
         if (f.exists || gc.loose || !isBot(named)) {
           this.throws('ReferenceError');
           return isBot(named) ? join(v, UNDEF) : join(join(v, named), ANY);
@@ -2390,7 +2404,7 @@ export class Analysis {
         for (const x of o.o) {
           if (x.kind === 'array' && isTyped(x) && this.numbers(k) && o.o.every(y => y.kind === 'array') && (!(k.f & ~(I | NZ)) && k.lo >= 0 && k.hi < 2 ** 32 - 1 || isBot(this.read(x.extra)))) { yes = no = true; continue; }
           const r = key !== null ? this.contains(x, key) : null;
-          if (r === null && isTyped(x) && (s || !this.searched(x, k))) this.expose(x);
+          if (r === null && isTyped(x) && (s || !this.searched(x, this.keyOf(c, i, k)))) this.expose(x);
           if (r !== false) yes = true;
           if (r !== true) no = true;
         }
@@ -2434,9 +2448,10 @@ export class Analysis {
         for (const o of v.o) {
           if (o.kind !== 'array' && o.kind !== 'object') this.expose(o);
           (o.enumerated ??= new Set()).add(this.now);
-          const named = o.kind === 'array' && !o.loose && (o.match || [ ...o.fields.values() ].some(f => f.exists && f.listed && !isPrivate(f.name) && !isSymbolName(f.name)));
+          const named = o.kind === 'array' && !o.loose && (o.match || !isBot(this.read(o.extra)) || [ ...o.fields.values() ].some(f => f.exists && f.listed && !isPrivate(f.name) && !isSymbolName(f.name)));
           if (o.loose || o.kind === 'array') { this.write(cls.elem, this.namesIn(objOf(o), false)); if (!o.loose && (named || this.keysOf(o.proto)?.length !== 0)) this.expose(o); continue; }
           const keys = this.keysOf(o);
+          if (o === this.global) for (const k of ENUMERATED) this.write(cls.elem, constAV(k));
           if (keys) for (const k of keys) this.write(cls.elem, constAV(k));
             else { this.loosen(o); this.write(cls.elem, STRING); }
         }
@@ -2822,7 +2837,8 @@ export class Analysis {
     if (o.realm && (o.anyName || !isBot(this.read(this.nameSlot(key))))) return null;
     const list = this.protosOf(o);
     if (list === null) return null;
-    let any;
+    // some of them can inherit from nothing
+    let any = list.length && o.protoSlot?.av.f & N ? false : undefined;
     for (const p of list) {
       const r = this.contains(p, key);
       if (r === null || any !== undefined && any !== r) return null;
@@ -2881,7 +2897,7 @@ export class Analysis {
     if (list === null) return null;
     // what is not enumerable hides inherited ones too
     for (const [ k, f ] of o.fields) if (f.exists && !f.e) hidden.add(k);
-    for (const p of list) if (!this.keysOf(p, out, false, hidden)) return null;
+    for (const p of list) if (p === this.global || !this.keysOf(p, out, false, hidden)) return null;
     return out;
   }
   // [ class, names of its own fields ] for objects that all have a layout. null when there can be something else
@@ -2897,7 +2913,7 @@ export class Analysis {
     for (const f of x.fields.values()) if ((f.exists || f.accessor) && !isPrivate(f.name) && !isSymbolName(f.name)) r &= V.textFacts(f.name);
     if (all) for (const k of x.kind === 'func' ? [ 'name', 'length', 'prototype' ] : x.kind === 'array' ? [ 'length' ] : x.kind === 'regexp' ? [ 'lastIndex' ] : x.kind === 'error' ? [ 'message', 'stack', 'cause', 'errors' ] : EMPTY) r &= V.textFacts(k);
     if (own) return r;
-    for (const p of this.protosOf(x) ?? [ this.global ]) r &= p.realm ? this.keysOf(p)?.reduce((r, k) => r & V.textFacts(k), V.ALL_FACTS) ?? 0 : this.namesAre(p, false);
+    for (const p of this.protosOf(x) ?? [ this.global ]) r &= p === this.global ? 0 : p.realm ? this.keysOf(p)?.reduce((r, k) => r & V.textFacts(k), V.ALL_FACTS) ?? 0 : this.namesAre(p, false);
     return r;
   }
   // these names, null when there can be others
@@ -3149,14 +3165,14 @@ export class Analysis {
     if (!c.custom || !unsets(c.ssa, c.fn).has(i) || i.x === 'length' && c.custom.kind === 'array') return false;
     let l = this.unsets.get(i);
     if (!l) this.unsets.set(i, l = { fn: c.fn, by: new Map() });
-    if (!l.by.has(c.custom)) { if (this.frozen) return false; l.by.set(c.custom, true); }
+    if (!l.by.has(c.custom)) { if (this.frozen) return false; l.by.set(c.custom, c.fn.kind === 'fields' || [ ...c.callers ].every(n => CONSTRUCTS.test(n.i.op))); }
     return l.by.get(c.custom);
   }
   checkUnsets() {
     for (const [ i, { fn, by } ] of this.unsets) for (const [ cls, unset ] of by) if (unset) {
       const all = this.perFn.get(fn).list.filter(t => t.custom === cls), sets = unsets(this.ssaOf(fn), fn).get(i);
       if (isTyped(cls) && !this.wild(cls, i.x) && !this.gotten(cls, i.x) && V.isStatic(this.inherited(cls, i.x)) &&
-        all.every(t => !t.adopts && !t.rooted && (fn.kind === 'fields' || [ ...t.callers ].every(n => /^(new|super)/.test(n.i.op)))) &&
+        all.every(t => !t.adopts && !t.rooted && (fn.kind === 'fields' || [ ...t.callers ].every(n => CONSTRUCTS.test(n.i.op)))) &&
         [ ...this.field(cls, i.x).writers ?? [] ].every(n => n.c.fn === fn && n.c.custom === cls && sets.includes(n.i))) continue;
       by.set(cls, false);
       for (const t of all) this.push(this.node(t, i));
@@ -4353,7 +4369,7 @@ export class Analysis {
   // general code does it
   primOf(o) {
     this.unknown();
-    const text = known(o) && quiet(this, o);
+    const text = known(o) && !o.leaked && quiet(this, o);
     converts(this, objOf(o));
     return text ? join(o.wraps ?? BOT, STRING) : PRIMITIVE;
   }

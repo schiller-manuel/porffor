@@ -86,6 +86,8 @@ const assume = a => (c, i, av) => {
   // each assumption is a way out that keeps values alive, and a call that nobody asks for a result needs none
   if (c.large && !nearLoop(c.ssa, i) || (i.op === 'call' || i.op === 'callm') && !i.uses.length) return av;
   if (loads(i)) {
+    // an object was made a key by then, and the general version would do that once more
+    if (i.op === 'getelem' && c.vals[i.a[1].id].o.some(isTyped)) return av;
     if (wantsString(c, i, av)) return STRING;
     if (c.general && counts(c.general, i, av)) return COUNT;
     if (constOf(av) || av.f & NUM && (av.lo > MAX32 || av.hi < MIN32 || av.hi === TIME.hi)) return av;

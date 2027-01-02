@@ -178,19 +178,7 @@ export default (Body, Emitter) => {
     this.line(`seen = (u32)${this.em.conv(this.builtin('__Porffor_private_check', [ { av: o.av, rep: 'box', code }, this.em.constV(key) ], NUMBER), 'f64')};`);
     this.line('} }');
   };
-  B.byProxy = function (o, proxy, other) {
-    const x = { ...o, rep: 'box', code: this.temp('u64', this.em.conv(o, 'box')) };
-    this.line(`if (UNLIKELY(ISTAG(${x.code}, ${TYPES.proxy}))) {`);
-    proxy(x);
-    this.line('} else {');
-    other(x);
-    this.line('}');
-  };
   B.genericGet = function (i, o, key) {
-    if (isPrivate(key) && this.link.proxies()) return this.byProxy(o, o => {
-      const v = this.builtin('__Porffor_private_load', [ o, this.em.constV(key) ], this.full(i));
-      if (this.used.has(i) && !this.known(i)) this.assign(i, v); else this.line(`(void)${v.code};`);
-    }, o => this.give(i, member(this.operand(o), key)));
     this.near = this.often(i);
     this.sight = this.sights?.get(i) ?? null;
     this.real = this.asksNumber(i);
@@ -263,27 +251,33 @@ export default (Body, Emitter) => {
     // nothing says the program makes such a name, calling the result says so
     const r = this.gen(node, this.full(i)), b = this.temp('u64', this.em.conv(r, 'box')), text = 'Function on a builtin object was looked up by a name made at runtime';
     const swap = this.full(i).f & O || this.full(i).o.some(c => c.some);
-    this.line(`if (UNLIKELY(ISTYPED(${b})) && (${[ ...new Set(hidden.map(c => c.cid ?? 0)) ].map(c => `CID((u32)${b}) == ${c}`).join(' || ')})) ${swap ? `${b} = ${FUNC_B} | \x01R${this.em.unlisted(text).index}\x01;` : this.throwText('TypeError', text)}`);
+    this.line(`if (UNLIKELY(ISTYPED(${b})) && (${this.among(`CID((u32)${b})`, hidden, [ ...hidden, ...this.full(i).o.filter(isTyped) ])})) ${swap ? `${b} = ${FUNC_B} | \x01R${this.em.unlisted(text).index}\x01;` : this.throwText('TypeError', text)}`);
     this.assign(i, { ...r, rep: 'box', code: b });
   };
   B.genericSet = function (i, o, key, v) {
-    if (isPrivate(key) && this.link.proxies()) return this.byProxy(o, o => this.builtinVoid('__Porffor_private_store', [ o, this.em.constV(key), v ]),
-      o => this.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(this.operand(o), key), right: this.operand(v) }));
     const at = this.operand(o), base = at.type === 'Value' || at.type === 'Identifier' && at.name === 'globalThis' ? at : { type: 'Value', v: { ...this.gen(at), av: OBJECT, type: typeOfAV(o.av) } };
     this.near = this.often(i);
     this.genVoid({ type: 'AssignmentExpression', operator: '=', left: member(base, key), right: this.operand(v) });
     this.near = false;
   };
-  // writes that give a new object properties, one after the other, are one. so are those of properties it got one after the other
+  // writes that give a new object properties, one after the other, are one. so are those of properties it got one after the other,
+  // and fields of a class
   const isNew = (c, x) => /^(object|super|superspread)$/.test(x.op) || x.op === 'this' && (c.fn.kind === 'constructor' || c.newt.av.o.length > 0 && !(c.newt.av.f & U));
   const hasSetter = (o, key) => { for (let p = o.proto; p; p = p.proto) if (p.fields?.has(key)) return !!p.fields.get(key).accessor; return false; };
-  B.joins = function (i) {
-    if (i.op !== 'setprop' || /^(\0|\d|length$|lastIndex$)/.test(i.x) || hashOf(i.x) === null || this.appendOf(i) || this.folded.has(i.a[1]) || this.fast && this.leaves(i)) return false;
-    const x = origin(i.a[0]), o = this.av(i.a[0]);
-    return isNew(this.c, x) && !(x.op === 'object' && x.x.keys.includes(i.x)) && !isBot(this.av(i.a[1])) && ((o.f & O) !== 0 || o.f === 0 && o.o.length > 0) &&
-      o.o.every(x => x.kind === 'object' && !isTyped(x) && !hasSetter(x, i.x)) && (!this.fast || this.a.likely(o, i, undefined) === o);
-  };
   const sameNew = (x, y) => x === y || x.op === 'this' && y.op === 'this';
+  // methods that are data like any other: private ones and those of object literals
+  const isData = i => i.op === 'defprop' || i.op === 'defmethod' && !/^[gs]et$/.test(i.x.kind) && (i.x.e || isPrivate(i.x.key));
+  const keyOf = i => i.op === 'defmethod' ? i.x.key : i.x;
+  const DEFINED = 1, AGAIN = 2, ADDED = 3;
+  B.joins = function (i) {
+    const defines = isData(i), key = defines || i.op === 'setprop' ? keyOf(i) : null, hidden = isPrivate(key);
+    if (key === null || (defines ? !this.hasSite(key) : /^(\0|\d|length$|lastIndex$)/.test(hidden ? '' : key) || hashOf(key) === null || this.appendOf(i)) || this.folded.has(i.a[1]) || this.fast && this.leaves(i)) return 0;
+    const x = origin(i.a[0]), o = this.av(i.a[0]);
+    if (isBot(this.av(i.a[1])) || !(o.f & O) && (o.f !== 0 || !o.o.length) || !o.o.every(x => x.kind === 'object' && !isTyped(x)) || this.fast && this.a.likely(o, i, undefined) !== o) return 0;
+    if (defines) return DEFINED;
+    if (!isNew(this.c, x) || x.op === 'object' && x.x.keys.includes(key) || o.o.some(x => hasSetter(x, key))) return 0;
+    return this.writesAgain(i) ? AGAIN : hidden ? 0 : ADDED;
+  };
   // its class declares the key, or it was written before
   B.writesAgain = function (i) {
     const x = origin(i.a[0]);
@@ -291,19 +285,22 @@ export default (Body, Emitter) => {
   };
   // whether a setter can't tell if it comes before or after this
   B.passive = function (i) {
-    return !this.used.has(i) || !this.effect(i) && !(this.fast && this.leaves(i)) && (this.isConst(i) || /^(const|param|this|self|env|refine|tdz|un|toprim|object|array|func|typeof)$/.test(i.op) || i.op === 'bin' && !(this.av(i).f & S));
+    return !this.used.has(i) || !this.effect(i) && !(this.fast && this.leaves(i)) && (this.isConst(i) || /^(const|param|this|self|env|refine|tdz|un|toprim|object|array|func|typeof)$/.test(i.op) || i.op === 'getvar' && i.x.kind === 'const' || i.op === 'bin' && !(this.av(i).f & S));
   };
   B.findRows = function (ins) {
-    if (!Prefs.ic || this.em.main || this.c.fn.program || this.c.steps || !this.c.ssa.ops.has('setprop')) return null;
+    const { ops } = this.c.ssa, order = this.c.fn.cls?._fieldKeys;
+    if (!Prefs.ic || this.em.main || this.c.fn.program || this.c.steps || ![ 'setprop', 'defprop', 'defmethod' ].some(x => ops.has(x))) return null;
     const rows = new Map();
-    let row = [], again = false;
+    let row = [], kind = 0;
     const end = () => { if (row.length > 1) for (const i of row) rows.set(i, row); row = []; };
+    // fields are where their class has them
+    const follows = (x, y) => { const n = kind === AGAIN && order ? order.indexOf(x) : -1; return n === -1 || order[n + 1] === y; };
     for (const i of ins) {
       if (this.cuts?.has(i) || this.unsure?.has(i) || this.carried.has(i) || this.falls.has(i) || this.entries?.some(e => e.i === i)) { end(); continue; }
-      if (this.joins(i)) {
-        const known = this.writesAgain(i);
-        if (row.length && (known !== again || !sameNew(origin(i.a[0]), origin(row[0].a[0])) || row.some(m => m.x === i.x))) end();
-        again = known;
+      const k = this.joins(i);
+      if (k) {
+        if (row.length && (k !== kind || row.length === 31 || !follows(keyOf(row.at(-1)), keyOf(i)) || !sameNew(origin(i.a[0]), origin(row[0].a[0])) || row.some(m => keyOf(m) === keyOf(i)))) end();
+        kind = k;
         row.push(i);
       } else if (!this.passive(i)) end();
     }
@@ -311,28 +308,52 @@ export default (Body, Emitter) => {
     return rows.size ? rows : null;
   };
   B.setRow = function (row) {
-    const { em, link } = this;
+    const { em, link } = this, keys = row.map(keyOf);
     const values = row.map(i => {
       this.at = i;
       this.makeTexts(i);
-      const v = this.val(i.a[1]), code = v.rep === 'x' ? 'JV_UNDEFINED_BITS' : `porf_pack(${em.conv(v, 'jv')})`;
+      const x = this.rowValue(this.val(i.a[1]));
       this.made.clear();
-      return { code: this.isConst(i.a[1]) ? code : this.temp('u64', code), heap: this.heapValue(v) };
+      return { ...x, code: this.isConst(i.a[1]) ? x.code : this.temp('u64', x.code) };
     });
+    const o = this.hold(this.val(row.at(-1).a[0])).code;
+    if (row[0].op !== 'setprop') return this.defineRow(o, keys, values, row[0].a[0].uses.some(u => u.op === 'rt' && u.x.name === 'objspread'));
     link.include('__Porffor_object_set_ic');
-    const o = this.hold(this.val(row.at(-1).a[0])).code, site = link.site(this.f).text, to = this.temp('u32', this.writesAgain(row[0]) ? `porf_ic_over(${o}, ${site})` : `porf_ic_extend(${o}, ${site}, ${row.length})`);
+    const site = link.site(this.f).text, to = this.temp('u32', this.writesAgain(row[0]) ? `porf_ic_over(${o}, ${site})` : `porf_ic_extend(${o}, ${site}, ${row.length})`);
+    this.storeRow(o, to, values);
+    const at = keys.map(k => { link.demand(k); return `(u32)${this.siteKey(em.constV(k))}, ${link.site(this.f).text}`; });
+    this.line(`static const u32 at[] = { ${at.join(', ')} };`);
+    this.line(`porf_ic_run(${o}, ${site}, ${row.length}, ${+!!this.f.strict + hiddenOf(keys) * 2}u, at, (const jsbits[]){ ${values.map(v => v.code).join(', ')} });`);
+    this.line('}');
+    if (keys.some(isPrivate)) this.asksPrivate();
+  };
+  B.rowValue = function (v) { return { code: v.rep === 'x' ? 'JV_UNDEFINED_BITS' : `porf_pack(${this.em.conv(v, 'jv')})`, heap: this.heapValue(v) }; };
+  // to: where values go, and what follows is for when that isn't known
+  B.storeRow = function (o, to, values) {
     this.line(`if (LIKELY(${to} != 0)) {`);
     values.forEach((v, n) => this.line(`((jsbits*)(MEM + ${to}))[${n}] = ${v.code};`));
     if (values.some(v => v.heap)) this.line(`porf_gc_card_inline(porf_jv_ptr(${o}));`);
     this.line('} else {');
-    const at = row.map(i => { link.demand(i.x); return `(u32)${this.siteKey(em.constV(i.x))}, ${link.site(this.f).text}`; });
-    this.line(`static const u32 at[] = { ${at.join(', ')} };`);
-    this.line(`porf_ic_run(${o}, ${site}, ${row.length}, ${+!!this.f.strict}, at, (const jsbits[]){ ${values.map(v => v.code).join(', ')} });`);
+  };
+  // bit n when the key n is a private name
+  const hiddenOf = keys => keys.reduce((r, k, n) => r | (isPrivate(k) ? 1 << n : 0), 0);
+  // whether a site can keep where an object has the key
+  B.hasSite = function (key) { return Prefs.ic && !this.em.main && !this.once() && !/^\d/.test(key) && (isSymbolName(key) || hashOf(key) !== null); };
+  // properties an object nobody knows gets, or has one after the other, whatever is above it
+  // some: whether it can have only some of them
+  B.defineRow = function (o, keys, values, some = false) {
+    const { em, link } = this, site = link.site(this.f).text, texts = keys.map(k => `(u32)${this.siteKey(em.constV(isSymbolName(k) ? symbolOf(k) : k))}`);
+    em.defining = true;
+    for (const x of [ 'object_set_ic', 'object_expr_init', 'object_keyIndex', ...keys.some(isPrivate) ? [ 'private_define' ] : [] ]) link.include('__Porffor_' + x);
+    this.storeRow(o, this.temp('u32', `porf_ic_place(${o}, ${site}, ${keys.length})`), values);
+    this.line(`${keys.some(isSymbolName) ? '' : 'static '}const u32 keys[] = { ${texts.join(', ')} };`);
+    if (some && keys.length > 1) this.line(`static const u32 sites[] = { ${keys.map(() => link.site(this.f).text).join(', ')} };`);
+    this.line(`porf_ic_init(${o}, ${site}, ${keys.length}, ${hiddenOf(keys)}u, keys, (const jsbits[]){ ${values.map(v => v.code).join(', ')} }, ${some && keys.length > 1 ? 'sites' : 'NULL'});`);
     this.line('}');
   };
   // whether only asking the runtime can change something
   B.onlyReads = function (i) {
-    if (i.op !== 'getprop' || !this.used.has(i) || isPrivate(i.x) || /^(length|lastIndex)$/.test(i.x) || !isSymbolName(i.x) && hashOf(i.x) === null) return false;
+    if (i.op !== 'getprop' || !this.used.has(i) || /^(length|lastIndex)$/.test(i.x) || !isSymbolName(i.x) && hashOf(i.x) === null) return false;
     const x = i.a[0], v = this.av(x);
     return v instanceof AV && ((v.f & O) !== 0 || v.o.some(x => !isTyped(x))) && !this.isConst(x) && !this.hit(x) && !this.accessible(v, i.x) && !this.legacy(v) && !this.appendOf(i);
   };
@@ -426,7 +447,7 @@ export default (Body, Emitter) => {
       const [ of, ...more ] = args, none = this.em.constV(undefined);
       const made = { av: OBJECT, rep: 'box', code: this.temp('u64', '0') }, keep = v => this.line(`${made.code} = ${this.em.conv(v, 'box')};`);
       this.split(of, o => {
-        const lists = this.arrays(o.av), list = lists.length === o.av.o.length ? '1' : lists.map(c => `CID(${o.code}) == ${c.cid}`).join(' || ') || '0';
+        const list = this.among(`CID(${o.code})`, this.arrays(o.av), o.av.o);
         keep(this.builtin('__Porffor_proxy_over', [ o, more[0] ?? none, piece(C.i32, `(${list})`) ], OBJECT));
       }, o => make([ o, ...more ], keep));
       return done(made);
@@ -488,7 +509,7 @@ export default (Body, Emitter) => {
   B.callAny = function (i, f, thisv, args, done, opts) {
     this.split(f, f => {
       const fns = f.av.o.filter(x => x.kind === 'func');
-      if (fns.length < f.av.o.length) this.line(`if (${f.av.o.filter(x => x.kind !== 'func').map(c => `CID(${f.code}) == ${c.cid}`).join(' || ')}) ${this.throwText('TypeError', 'value is not a function')}`);
+      if (fns.length < f.av.o.length) this.line(`if (${this.among(`CID(${f.code})`, f.av.o.filter(x => x.kind !== 'func'), f.av.o)}) ${this.throwText('TypeError', 'value is not a function')}`);
       if (fns.length) this.dispatch(fns, f.code, c => ({ text: String(c.id), v: c }), c => this.callTarget(i, c, { ...f, av: objOf(c, c.single) }, thisv, args, done, opts));
     }, f => {
       if (!(f.av.f & O) && !f.av.o.length) return this.line(this.throwText('TypeError', 'value is not a function'));
@@ -635,7 +656,7 @@ export default (Body, Emitter) => {
   B.genericNew = function (i, f, args, done, opts = {}) {
     this.split(f, f => {
       const fns = f.av.o.filter(x => x.kind === 'func' && x.fn.constructs);
-      if (fns.length < f.av.o.length) this.line(`if (${f.av.o.filter(x => !fns.includes(x)).map(c => `CID(${f.code}) == ${c.cid}`).join(' || ')}) ${this.throwText('TypeError', 'value is not a constructor')}`);
+      if (fns.length < f.av.o.length) this.line(`if (${this.among(`CID(${f.code})`, f.av.o.filter(x => !fns.includes(x)), f.av.o)}) ${this.throwText('TypeError', 'value is not a constructor')}`);
       if (fns.length) this.dispatch(fns, f.code, c => ({ text: String(c.id), v: c }), c => this.constructWith(i, c, { ...f, av: objOf(c, c.single) }, args, done, opts));
     }, f => this.finishCall(i, { type: 'NewExpression', callee: this.operand(f), arguments: opts.list ? this.spreadOf(opts.list) : this.operands(args) }, done));
   };
@@ -683,9 +704,11 @@ export default (Body, Emitter) => {
   };
   B.genericThisValue = function (v) { return this.receiverValue(v.av); };
   B.genericReturn = function (v) {
-    const code = v.rep === 'x' ? 'JV_UNDEFINED_BITS' : this.em.conv(v, 'box');
-    if (!this.c.sig.constructs) return this.line(`return ${unpacked(code)};`);
-    this.line(`return porf_jv_is(tnewtarget, 0) ? ${unpacked(code)} : porf_ctor_ret(${unpacked(code)}, tthis);`);
+    const code = v.rep === 'x' ? 'JV_UNDEFINED_BITS' : this.em.conv(v, 'box'), value = unpacked(code), { f, o } = v.av;
+    if (!this.c.sig.constructs) return this.line(`return ${value};`);
+    // new gives what it made unless this is an object
+    const made = !(f & O) && !o.length && /^\w+$/.test(code) ? 'tthis' : !(f & ~O) && (f || o.length) ? value : `porf_ctor_ret(${value}, tthis)`;
+    this.line(`return ${this.c.fn.cls ? made : `porf_jv_is(tnewtarget, 0) ? ${value} : ${made}`};`);
   };
   B.genericGlobal = function (i) {
     const name = i.x.name ?? i.x;
@@ -701,10 +724,36 @@ export default (Body, Emitter) => {
     this.assign(i, x);
   };
 
+  // { ...x, … }: the first copy makes the object, with room for what follows
+  B.firstCopy = function (i) {
+    const { ins } = i.b, first = i.x.keys.length ? null : ins.slice(ins.indexOf(i) + 1).find(x => i.uses.includes(x) || /^(await|yield|yieldstar)$/.test(x.op));
+    return first?.op === 'rt' && first.x.name === 'objspread' && first.a[0] === i && first.a[1] !== i && this.isGeneral(first) ? first : null;
+  };
+  B.newCopy = function (i, x) {
+    this.link.include('__Porffor_object_spread');
+    this.link.uses(TYPES.object);
+    const into = i.uses.filter(u => u.a[0] === i), more = new Set(into.filter(u => /^(defprop|defmethod|setprop)$/.test(u.op)).map(keyOf)).size;
+    const open = into.filter(u => u.op === 'rt' && u.x.name === 'objspread').length > 1;
+    this.assign(i, { av: this.av(i), rep: 'jv', code: `porf_obj_copy(${this.jv(x)}, ${Math.min(more, 16)}u, ${open ? 1 : 0})`, effect: true });
+  };
   B.genericObject = function (i) {
+    const copy = this.firstCopy(i);
+    if (copy) return void (this.firstCopies ??= new Map()).set(copy, i);
     const properties = [];
     for (const k of i.x.keys) properties.push({ type: 'Property', kind: 'init', method: false, shorthand: false, computed: false, key: IDENT.test(k) ? ident(k) : literal(k), value: this.operand(this.val(i.a[properties.length])) });
     this.give(i, { type: 'ObjectExpression', properties });
+  };
+  B.genericRest = function (i) {
+    const from = this.hold(this.val(i.a[0])), all = () => this.gen(callOf(ident('__Porffor_object_rest'), [ { type: 'ObjectExpression', properties: [] }, this.operand(from), ...i.a.slice(1).map(x => this.operand(this.val(x))) ]), this.av(i));
+    if (!Prefs.ic || this.once() || !this.used.has(i) || this.known(i) || !i.a.slice(1).every(k => constOf(this.av(k)))) return this.assign(i, all());
+    this.link.include('__Porffor_object_rest');
+    const site = this.link.site(this.f).text, to = this.temp('u32', `porf_obj_part(${this.jv(from)}, ${site})`);
+    const o = this.temp('jsval', `porf_box_ptr(${to}, ${TYPES.object})`);
+    this.line(`if (UNLIKELY(${to} == 0)) {`);
+    this.line(`${o} = ${this.jv(all())};`);
+    this.line(`porf_obj_part_learn(${this.jv(from)}, ${o}, ${site});`);
+    this.line('}');
+    this.assign(i, { av: this.av(i), rep: 'jv', code: o });
   };
   B.genericArray = function (i, room) {
     if (room !== null) {
@@ -792,11 +841,15 @@ export default (Body, Emitter) => {
     const v = this.val(i.a[0]), cls = this.av(i).o[0], { em } = this;
     // 0 when keys have to be looked for
     let shape = null;
-    if (v.av.f & O || v.av.o.some(x => !isTyped(x))) (this.moreVars ??= new Map()).set(shape = `fs${i.id}`, 'u32').set(`fi${i.id}`, 'u32');
+    if (v.av.f & O || v.av.o.some(x => !isTyped(x))) (this.moreVars ??= new Map()).set(shape = `fs${i.id}`, 'u32').set(`fi${i.id}`, 'u32').set(`fh${i.id}`, 'u32');
     const ownKeys = c => ({ text: String(c.id), v: this.a.keysOf(c) });
+    if (v.av.o.some(x => this.keysHave(x))) (this.moreVars ??= new Map()).set(`kb${i.id}`, 'u32').set(`kp${i.id}`, 'u32');
+    const numbered = ([ c ]) => { if (this.keysHave(c)) this.line(`kb${i.id} = ${em.keysFrom(c)};`); };
+    // in a loop around it the object before this one can have been an unknown one
+    const known = write => o => { if (shape) this.line(`${shape} = 0;`); write(o); };
     // no array has a layout then
-    if (!isTyped(cls)) return this.split(v, o => this.dispatch(o.av.o, o.code, ownKeys, keys => this.give(i, { type: 'ArrayExpression', elements: keys.map(literal) })),
-      v => this.keysMemo(v, shape, l => this.assign(i, { av: OBJECT, rep: 'box', code: `(${ARRAY_B} | (u64)${l})` }), v => { const l = this.keysOf(v, shape); this.assign(i, l); return `(u32)${l.code}`; }));
+    if (!isTyped(cls)) return this.split(v, known(o => this.dispatch(o.av.o, o.code, ownKeys, (keys, c) => { numbered(c); this.give(i, { type: 'ArrayExpression', elements: keys.map(literal) }); })),
+      v => this.assign(i, { av: OBJECT, rep: 'box', code: `(${ARRAY_B} | (u64)${this.keysOf(v, shape)})` }));
     const rep = em.rep(cls.elem), set = code => this.set(i, code);
     const list = keys => {
       const e = em.image.elements(keys, rep), p = em.image.alloc(cls.size);
@@ -804,49 +857,97 @@ export default (Body, Emitter) => {
       em.image.relocs.push([ p + 12, 0, em.image.seg, false, e ]);
       return `(IMG + ${p})`;
     };
-    const copy = v => {
-      const from = this.temp('u32', `(u32)${this.keysOf(v, shape).code}`), n = this.temp('u32', `*(u32*)(MEM + ${from})`), k = 'x' + this.temps++;
-      set(`arr_new(${cls.cid}, ${cls.size}, ${KIND[rep]}, ${n}, ${n} + 2)`);
-      this.line(`for (u32 ${k} = 0; ${k} < ${n}; ${k}++) M(${em.struct(cls.elem)}, ELS(v${i.id}), 8 + ${k} * 8) = arr_bits(${from}, ${k});`);
-      return `v${i.id}`;
-    };
     if (isBot(cls.elem.av)) return set(list([]));
-    this.split(v, o => this.dispatch(o.av.o, o.code, c => c.kind === 'array' ? { text: 'a', v: null } : ownKeys(c), keys => {
-      if (keys) return set(list(keys));
+    this.split(v, known(o => this.dispatch(o.av.o, o.code, c => c.kind === 'array' ? { text: 'a', v: null } : ownKeys(c), (keys, c) => {
+      if (keys) { numbered(c); return set(list(keys)); }
       const n = this.temp('u32', `LEN(${o.code})`), k = 'x' + this.temps++;
       set(`arr_new(${cls.cid}, ${cls.size}, ${KIND[rep]}, ${n}, ${n} + 2)`);
       // the list can be old before its last texts are made
       this.line(`for (u32 ${k} = 0; ${k} < ${n}; ${k}++) { M(${em.struct(cls.elem)}, ELS(v${i.id}), 8 + ${k} * 8) = num_str(${k}); WBA(v${i.id}, ELS(v${i.id}), 8 + ${k} * 8); }`);
-    }), v => {
+    })), v => {
       if (!(v.av.f & (S | O)) && !v.av.o.length && this.a.primitiveProto(v.av.f).every(p => this.a.keysOf(p)?.length === 0)) return set(list([]));
-      this.keysMemo(v, shape, set, copy);
+      set(this.keysOf(v, shape, cls));
     });
   };
-  // the same each time for a shape, until the next collection
-  B.keysMemo = function (v, shape, found, make) {
-    const { em } = this, site = shape && (this.link.keySites = (this.link.keySites ?? 0) + 1); // the library's loops use the same memo
-    if (!site || site > 0xffff) return make(v);
-    const o = { ...v, rep: 'box', code: this.temp('u64', em.conv(v, 'box')) }, m = 'x' + this.temps++;
-    const plain = `(${o.code} >> 43) == (NULL_B >> 43) && (u32)${o.code} && *(u16*)(MEM + (u32)${o.code} + 6)`;
-    this.line(`u64 ${m} = 0;`);
-    this.line(`if (${plain}) {`);
-    this.line(`if (!(u32)${em.conv(this.builtin('__Porffor_object_hasInheritedEnumerable', [ { ...o, av: ANY } ]), 'f64')}) ${m} = ${em.keyMemo()}(${o.code}, ${site}u, 0, 0);`);
-    this.line('}');
-    this.line(`if (${m}) {`);
-    this.line(`${shape} = (u32)(${m} >> 32);`);
-    found(`(u32)${m}`);
-    this.line('} else {');
-    const list = make(o);
-    this.line(`if (${shape} && ${shape} != ${DICTIONARY}u) (void)${em.keyMemo()}(${o.code}, ${site}u, ${shape}, ${list});`);
-    this.line('}');
+  // whether its keys are known, and which is which by number
+  B.keysHave = function (cls) { return isTyped(cls) && cls.kind !== 'array' && this.a.keysOf(cls) !== null; };
+  // the number of the first of them, the others follow
+  E.keysFrom = function (cls) {
+    const all = this.keyNumbers ??= new Map();
+    if (!all.has(cls)) { all.set(cls, this.keyCount ??= 1); this.keyCount += this.a.keysOf(cls).length; }
+    return all.get(cls);
   };
-  E.keyMemo = function () {
-    const u32 = name => ({ name, type: C.i32 });
-    return this.helper('#key_memo', [ { name: '#o', type: C.u64 }, u32('#site'), u32('#shape'), u32('#list') ], C.u64, b => {
-      b.line('static struct { u32 key, count, shape, list; } memo[512];');
-      b.line('const u32 shape = *(u16*)(MEM + (u32)to + 6), key = shape | (u32)tsite << 16, at = (shape * 37u ^ (u32)tsite * 101u) & 511u;');
-      b.line('if (tlist) { memo[at].key = key; memo[at].count = porf_gc_count; memo[at].shape = (u32)tshape; memo[at].list = (u32)tlist; return 0; }');
-      b.line('return memo[at].key == key && memo[at].count == porf_gc_count ? (u64)memo[at].shape << 32 | memo[at].list : 0;');
+  // how many there are, null when that isn't the same for all
+  B.keyCountOf = function (list) {
+    const { f, o } = this.av(list.a[0]), n = !f && o.length && o.every(x => this.keysHave(x)) ? new Set(o.map(x => this.a.keysOf(x).length)) : [];
+    return n.size === 1 ? [ ...n ][0] : null;
+  };
+  // for o[k] with k from for in over objects with known keys: the names k can be, where o can be one of these classes then, and the numbers that say so
+  B.keysAt = function (k, of, classes) {
+    const loop = loopOf(k);
+    if (!loop || !this.moreVars?.has(`kp${loop.id}`)) return null;
+    const from = this.av(loop.a[0]), same = !!of && origin(loop.a[0]) === origin(of), list = same ? classes : from.o, out = new Map();
+    if (!same && from.f & ~NIL || !list.every(x => this.keysHave(x))) return null;
+    for (const c of list) {
+      const first = this.em.keysFrom(c);
+      this.a.keysOf(c).forEach((name, n) => {
+        const key = same ? `${c.id} ${name}` : name, e = out.get(key);
+        if (e) e.numbers.push(first + n); else out.set(key, { name, classes: same ? [ c ] : classes, numbers: [ first + n ] });
+      });
+    }
+    return { at: `kp${loop.id}`, list: [ ...out.values() ] };
+  };
+  B.eachKey = function ({ at, list }, write) {
+    if (list.length === 1) return write(list[0]);
+    this.line(`switch (${at}) {`);
+    for (const e of list) {
+      this.line(`${e.numbers.map(n => `case ${n}:`).join(' ')} {`);
+      write(e);
+      this.line('break; }');
+    }
+    this.line('default: __builtin_unreachable(); }');
+  };
+  // what loops over keys go on with somewhere else
+  B.keyVars = function (live) {
+    const out = new Set();
+    for (const x of live) {
+      const loop = x.op === 'forinkeys' ? x : loopOf(x);
+      if (loop) for (const n of [ 'kb', 'kp', 'fs', 'fi', 'fh' ]) out.add(n + loop.id);
+    }
+    return [ ...out ];
+  };
+  // the keys of something unknown, as a list of cls or an unknown one
+  B.keysOf = function (v, shape = null, cls = null) {
+    const list = this.temp('u64', `${this.em.keyList(cls)}(${this.em.conv(v, 'box')})`);
+    if (shape) this.line(`${shape} = (u32)(${list} >> 32);`);
+    return `(u32)${list}`;
+  };
+  // the same list each time for a shape, until the next collection or change of a prototype. above it what #forin_list tells.
+  // lists with one kind of elements are the same wherever they're from
+  E.keyList = function (cls) {
+    const kind = cls ? this.rep(cls.elem) : 'any', u64 = name => ({ name, type: C.u64 });
+    return this.helper(`#key_list_${kind}`, [ u64('#o') ], C.u64, b => {
+      const make = this.helper(`#make_key_list_${kind}`, [ u64('#o'), u64('#memo') ], C.u64, b => {
+        b.line(`u64 r = ${this.forInList()}(to);`);
+        if (cls) {
+          b.line(`const u32 from = (u32)r, n = *(u32*)(MEM + from), list = arr_new(${cls.cid}, ${cls.size}, ${KIND[kind]}, n, n + 2);`);
+          b.line(`for (u32 k = 0; k < n; k++) M(${this.struct(cls.elem)}, ELS(list), 8 + k * 8) = arr_bits(from, k);`);
+          b.line('r = r >> 32 << 32 | list;');
+        }
+        b.line(`if (r >> 32 > ${DICTIONARY}u) {`);
+        b.line('u64* const memo = (u64*)(uintptr_t)tmemo;');
+        b.line('const u64 word = porf_load_un_u64(MEM + (u32)to + 4) >> 8;');
+        // that it inherits nothing to visit is only known for as long as somebody watches the prototypes
+        b.line('const u32 own = (u32)(word >> 24), * const e = porf_unlisted[own >> 4 & 15u];');
+        b.line(`if ((own == 0 && (word & 255) == ${TYPES.object}) || (e[0] == own && e[1] == (u32)${this.link.call('__Porffor_object_icEpoch', []).text} + 1)) { memo[0] = word; memo[1] = r; memo[2] = porf_gc_count; }`);
+        b.line('}');
+        b.line('return r;');
+      });
+      b.line('static u64 memo[512][4];');
+      b.line(`if (UNLIKELY((to >> 43) != (NULL_B >> 43) || (u32)to == 0)) return ${make}(to, 0);`);
+      // the shape, the prototype and its type
+      b.line('const u64 word = porf_load_un_u64(MEM + (u32)to + 4) >> 8; u64* const e = memo[word >> 8 & 511u];');
+      b.line(`return LIKELY(e[0] == word && e[2] == porf_gc_count) ? e[1] : ${make}(to, (u64)(uintptr_t)e);`);
     });
   };
   // the same variable or property, maybe written in between
@@ -865,11 +966,29 @@ export default (Body, Emitter) => {
     if (!list) return null;
     const fs = `fs${list.id}`, fi = `fi${list.id}`, b = this.temp('u64', this.em.conv(this.val(o), 'box'));
     const found = 'x' + this.temps++, v = 'x' + this.temps++;
-    this.line(`int ${found} = 0; u64 ${v} = 0;`);
-    const plain = origin(list.a[0]) === origin(o) ? '' : ` && (${b} >> 43) == (NULL_B >> 43)`;
-    this.line(`if (${fs} > 0xffffu${plain} && *(const u16*)(MEM + (u32)${b} + 6) == (u16)${fs}) { ${v} = ((const jsbits*)(MEM + *(const u32*)(MEM + (u32)${b} + 12)))[${fi}]; ${found} = 1; }`);
-    this.line(`else if (${fs} == ${DICTIONARY}u${plain}) { const u32 at = ${this.loopAt(list, b, this.val(k))}; if (at) { ${v} = porf_load_un_u64(MEM + at); ${found} = 1; } }`);
-    return { test: found, get: () => ({ av: ANY, rep: 'box', code: v }) };
+    this.line(`int ${found} = 0; jsval ${v} = {0};`);
+    // the visit found out whether the object it's about is still the same
+    const self = origin(list.a[0]) === origin(o), plain = self ? '' : ` && (${b} >> 43) == (NULL_B >> 43)`;
+    this.line(`if (LIKELY(${self ? `fh${list.id}` : fs + plain} && *(const u16*)(MEM + (u32)${b} + 6) == ${fs})) { ${v}.b = ((const jsbits*)(MEM + *(const u32*)(MEM + (u32)${b} + 12)))[${fi}]; ${found} = 1; }`);
+    this.line(`else if (${fs} == ${DICTIONARY}u${plain}) { const u32 at = ${this.loopAt(list, b, this.val(k))}; if (at) { ${v}.b = porf_load_un_u64(MEM + at); ${found} = 1; } }`);
+    return { test: found, get: () => ({ av: ANY, rep: 'jv', code: v }) };
+  };
+  // keys that only say which property is asked for: the text is read from the list when it isn't where the key is
+  B.foldKeys = function () {
+    if (!this.c.ssa.ops.has('forinkeys')) return;
+    for (const k of this.c.ssa.instrs) {
+      if (k.op !== 'getelem' || k.a[0].op !== 'forinkeys' || !this.used.has(k) || this.isConst(k) || this.checked(k) || this.slow && !this.slow.folded.has(k)) continue;
+      const [ of ] = k.a[0].a, v = this.av(of), unknown = av => (av.f & O) !== 0 || av.o.some(x => x.kind === 'object' && !isTyped(x));
+      if (this.av(k.a[0]).f || !this.av(k.a[0]).o.every(x => isTyped(x) && x.kind === 'array') || !unknown(v)) continue;
+      // o[k] and whether o has k
+      const asks = u => u.op === 'getelem' ? u.a[1] === k && u.a[0] !== k && (origin(u.a[0]) === origin(of) || unknown(this.av(u.a[0]))) && !this.appendOf(u) :
+        u.op === 'callm' && /^(call|hasOwn|hasOwnProperty)$/.test(u.x.key) && u.a.at(-1) === k && u.a.indexOf(k) === u.a.length - 1;
+      if (k.uses.every(u => !this.used.has(u) || u.op === 'forinhas' || asks(u))) this.folded.add(k);
+    }
+  };
+  B.keyText = function (k) {
+    const list = this.val(k.a[0]), g = this.layout.group(list.av.o[0].elem), rep = this.layout.repOf(g);
+    return { av: this.av(k), rep, i: k, code: `M(G${g.id}, ELS(${this.em.conv(list, 'ref')}), 8 + (i64)(${this.index(this.val(k.a[1]))}) * ${SIZE[rep]})` };
   };
   B.loopAt = function (list, o, k) { return `(u32)${this.em.loopAt()}((u32)${o}, fi${list.id}, (u32)${this.em.conv(k, 'box')})`; };
   // where the value of an entry of a dictionary is, 0 when it isn't the one whose key was listed
@@ -890,12 +1009,7 @@ export default (Body, Emitter) => {
     const all = this.a.keysOf(c), own = this.a.keysOf(c, [], true);
     return all !== null && own?.length === all.length;
   };
-  B.keysOf = function (v, shape = null) {
-    const list = this.temp('u64', `${this.em.forInList()}(${this.em.conv(v, 'box')})`);
-    if (shape) this.line(`${shape} = (u32)(${list} >> 32);`);
-    return { av: OBJECT, rep: 'box', code: `(${ARRAY_B} | (u64)(u32)${list})` };
-  };
-  // the array, and above it what the loop can use to find the properties: the shape, | 1 << 16 when each key is where its property is
+  // the array, and above it what the loop can use to find the properties: the shape, << 16 when not each key is where its property is
   E.forInList = function () {
     return this.helper('#forin_list', [ { name: '#o', type: C.u64 } ], C.u64, b => {
       const o = { av: ANY, rep: 'box', code: 'to' }, i32 = code => ({ av: NUMBER, rep: 'i32', code });
@@ -914,7 +1028,7 @@ export default (Body, Emitter) => {
       b.line(`if ((w & 4) && (w >> 8 & 255) != ${TYPES.symbol}) ((u64*)(MEM + PORF_ARR_ENT(r)))[m++] = JV_PATTERN | (u64)(w >> 8 & 255) << 43 | *(const u32*)(MEM + d + k * 12 + 4);`);
       b.line('}');
       b.line('PORF_ARR_LEN(r) = (i32)m;');
-      b.line('return (u64)(shape | (u32)(m == n && !(flags & 1)) << 16) << 32 | r;');
+      b.line('return (u64)(m == n && !(flags & 1) ? shape : shape << 16) << 32 | r;');
       b.line('} } }');
       b.line(`return (plain && !shape ? ${DICTIONARY}ull << 32 : 0) | (u32)${b.gen({ type: 'CallExpression', optional: false, callee: ident('__Porffor_object_forInKeys'), arguments: [ b.operand(o) ] }).code};`);
     });
@@ -922,22 +1036,29 @@ export default (Body, Emitter) => {
   B.forInHas = function (i) {
     const v = this.val(i.a[0]), k = this.val(i.a[1]), t = 'x' + this.temps++;
     this.line(`int ${t} = 1;`);
-    const arrays = this.arrays(v.av);
-    const proxies = this.link.proxies();
+    const arrays = this.arrays(v.av), shape = `fs${i.list.id}`, holds = `fh${i.list.id}`, known = this.moreVars?.has(shape);
     this.split(v, o => {
+      if (known) this.line(`${holds} = 0;`);
       if (arrays.length) this.dispatch(o.av.o, o.code, c => ({ text: c.kind, v: c.kind === 'array' }), array => { if (array) this.hasIndex({ ...o, av: { ...o.av, o: arrays } }, this.val(i.a[2]), r => this.line(`${t} = ${r.code};`)); });
     }, v => {
       if (!(v.av.f & O) && !v.av.o.length) return;
-      const b = this.em.conv(v, 'box'), shape = `fs${i.list.id}`, plain = this.moreVars?.has(shape);
-      this.line(`if (${plain ? `!((${b} >> 43) == (NULL_B >> 43) && ${shape} && (*(u16*)(MEM + (u32)${b} + 6) == (u16)${shape} || ${shape} == ${DICTIONARY}u && ${this.loopAt(i.list, b, k)})) && ` : ''}ISOBJECT(${b})${proxies ? '' : ` && (${b} >> 43) != (PROXY_B >> 43)`}) {`);
-      if (proxies) this.line(`${t} = ${this.link.call('__Porffor_object_visits', [ v, k ].map(x => this.arg(x))).text};`);
-      else {
-        const r = this.gen({ type: 'BinaryExpression', operator: 'in', left: this.operand(k), right: this.operand({ ...v, av: withFlags(v.av, O) }) }, BOOLEAN);
-        this.line(`${t} = ${this.em.conv(r, 'b')};`);
-      }
-      this.line('}');
+      const b = this.em.conv(v, 'box');
+      if (known) this.line(`${holds} = LIKELY(${shape} && *(const u16*)(MEM + (u32)${b} + 6) == ${shape});`);
+      const visits = `(int)${this.em.forInVisits()}(${b}, ${this.em.conv(k, 'box')}, ${known ? shape : 0})`;
+      this.line(known ? `if (!${holds}) ${t} = ${shape} == ${DICTIONARY}u && ${this.loopAt(i.list, b, k)} ? 1 : ${visits};` : `if (ISOBJECT(${b})) ${t} = ${visits};`);
     });
     return { av: BOOLEAN, rep: 'b', code: t };
+  };
+  // whether for in visits a key that isn't where it was listed
+  E.forInVisits = function () {
+    const proxies = this.link.proxies();
+    return this.helper('#forin_visits', [ { name: '#o', type: C.u64 }, { name: '#k', type: C.u64 }, { name: '#shape', type: C.i32 } ], C.i32, b => {
+      const o = { av: OBJECT, rep: 'box', code: 'to' }, k = { av: ANY, rep: 'box', code: 'tk' };
+      b.line('if ((u32)tshape >> 16 && *(const u16*)(MEM + (u32)to + 6) == (u32)tshape >> 16) return 1;');
+      b.line(`if (!ISOBJECT(to)${proxies ? '' : ' || (to >> 43) == (PROXY_B >> 43)'}) return 1;`);
+      if (proxies) b.line(`return ${this.link.call('__Porffor_object_visits', [ o, k ].map(x => b.arg(x))).text};`);
+        else b.line(`return ${this.conv(b.gen({ type: 'BinaryExpression', operator: 'in', left: b.operand(k), right: b.operand(o) }, BOOLEAN), 'b')};`);
+    });
   };
 
   B.copied = function (v) {
@@ -1632,8 +1753,8 @@ export default (Body, Emitter) => {
           : this.dispatch(o.av.o, o.code, c => { const yes = this.a.contains(c, key); return { text: String(yes), v: yes }; }, yes => done(this.em.constV(yes))),
           o => give({ type: 'BinaryExpression', operator: 'in', left: this.operand(v(0)), right: this.operand(o) }));
       }
-      case 'defprop': return this.define1(v(0), i.x, v(1), false, i.a[0].op === 'this');
-      case 'defmethod': return this.defMethod(v(0), literal(i.x.key), v(1), i.x);
+      case 'defprop': return this.define1(v(0), i.x, v(1), false, i.a[0].op === 'this' ? 'field' : 'own');
+      case 'defmethod': return this.defMethod(v(0), literal(i.x.key), v(1), i.x, true);
       case 'class': return this.makeClass(i);
       case 'protoof': return this.split(v(0), o => this.dispatch(o.av.o, o.code, c => this.source(c, 'prototype', o.code), r => done(r)), o => give(member(this.operand(o), 'prototype')));
       case 'callspread': return this.callList(i, v(0), v(1), this.listOf(i, 2), done);
@@ -1645,23 +1766,31 @@ export default (Body, Emitter) => {
     }
     throw new Error('emit ' + i.op);
   };
-  B.define1 = function (o, key, v, made = false, field = false) {
+  // kind: of what the program wrote, 'field' or 'own'
+  B.define1 = function (o, key, v, made = false, kind = null) {
     this.split(o, o => this.dispatch(o.av.o, o.code, c => {
       const f = this.a.field(c, key);
       const kept = f.stored && !this.layout.isConst(this.a.lookup(c, key)), mark = c.marks?.names.indexOf(f) ?? -1;
       if (mark >= 0) return { text: `m${mark} ${this.layout.group(c.marks).id} ${kept && this.layout.group(f).id}`, v: { marks: c.marks, mark, f: kept ? f : null } };
       if (!kept) return { text: '', v: null };
       return { text: 'g' + this.layout.group(f).id, v: f };
-    }, f => { if (f?.marks) this.adds(f, o.code, key, v, true); else if (f) this.store(f, o.code, this.layout.group(f).off, v, made); }), o => this.builtinVoid(isPrivate(key) ? '__Porffor_private_define' : field && /^\d/.test(key) ? '__Porffor_object_initElement' : '__Porffor_object_expr_init', [ o, isSymbolName(key) ? this.em.constV(symbolOf(key)) : this.em.constV(key), v ]));
+    }, f => { if (f?.marks) this.adds(f, o.code, key, v, true); else if (f) this.store(f, o.code, this.layout.group(f).off, v, made); }), o => this.defineAny(o, key, v, kind));
   };
-  B.defMethod = function (o, key, f, { kind, e }) {
+  B.defineAny = function (o, key, v, kind) {
+    if (kind && this.hasSite(key)) {
+      const x = this.rowValue(v);
+      return this.defineRow(this.hold(o).code, [ key ], [ { ...x, code: /^\w+$/.test(x.code) ? x.code : this.temp('u64', x.code) } ]);
+    }
+    this.builtinVoid(isPrivate(key) ? '__Porffor_private_define' : kind === 'field' && /^\d/.test(key) ? '__Porffor_object_initElement' : '__Porffor_object_expr_init', [ o, isSymbolName(key) ? this.em.constV(symbolOf(key)) : this.em.constV(key), v ]);
+  };
+  B.defMethod = function (o, key, f, { kind, e }, own = false) {
     if (kind !== 'get' && kind !== 'set' && key.type === 'Literal' && o.av.o.some(isTyped)) return this.define1(o, key.value, f);
     const hidden = key.type === 'Literal' && isPrivate(key.value);
     this.split(o, o => this.dispatch(o.av.o, o.code, c => {
       const s = key.type === 'Literal' && this.a.field(c, key.value)[kind + 'ter'];
       return s?.stored ? { text: 's' + s.id, v: s } : { text: '', v: null };
     }, s => { if (s) this.store(s, o.code, this.layout.group(s).off, f); }), o => {
-      if (hidden && kind !== 'get' && kind !== 'set') return this.builtinVoid('__Porffor_private_define', [ o, this.em.constV(key.value), f ]);
+      if (key.type === 'Literal' && kind !== 'get' && kind !== 'set' && (e || hidden)) return this.defineAny(o, key.value, f, own && 'own');
       if (hidden) return this.builtinVoid('__Porffor_private_accessor', [ o, this.em.constV(key.value), f, this.em.constV(kind === 'set') ]);
       this.builtinVoid(`__Porffor_object_${e ? 'expr' : 'class'}_${kind === 'get' || kind === 'set' ? kind : e ? 'init' : 'method'}`, [ o, key.type === 'Literal' ? this.em.constV(isSymbolName(key.value) ? symbolOf(key.value) : key.value) : key, f ]);
     });

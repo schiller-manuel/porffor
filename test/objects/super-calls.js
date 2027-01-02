@@ -172,6 +172,8 @@ for (let i = 0; i < 5; i++) {
   check('return nothing after', show(new Leaves(4)), 'a=4,t=Leaves,z=1');
   check('no return', show(new Leaves(5)), 'a=5,t=Leaves,z=1,y=1');
 }
+class GivesBack extends A { constructor(x) { super(x); return x; } }
+for (const x of [ 1, 'a', null, true, 1n, Symbol.iterator ]) { let said; try { new GivesBack(x); } catch (e) { said = `${e}`; } check('returns a ' + typeof x, said, 'TypeError: Derived constructors may only return object or undefined'); }
 class Branches extends A { constructor(x) { if (x > 1) super('many'); else if (x > 0) super('one'); this.z = x; } }
 check('branches', show(new Branches(2)) + show(new Branches(1)), 'a=many,t=Branches,z=2a=one,t=Branches,z=1');
 throws('no branch', ReferenceError, () => new Branches(0));
