@@ -9,7 +9,7 @@ import os from 'node:os';
 import process from 'node:process';
 import { join } from 'node:path';
 import readTest262, { readOne } from './read.js';
-import { execAsync, judge, loadPreludes, makeRunner, mkError, raiseStackLimit, startTccServer } from './shared.js';
+import { execAsync, judge, loadPreludes, makeRunner, mkError, raiseStackLimit, startTccServer, timeoutArg } from './shared.js';
 
 const __dirname = import.meta.dirname;
 const test262Path = join(__dirname, 'test262');
@@ -21,7 +21,7 @@ const resultsPath = join(__dirname, parseOnly ? 'selfhost-parse-results.json' : 
 const prevResultsPath = join(__dirname, parseOnly ? 'selfhost-parse-results.prev.json' : 'selfhost-results.prev.json');
 const nodeResultsPath = join(__dirname, parseOnly ? 'parse-results.json' : 'results.json');
 const diffPath = join(__dirname, parseOnly ? 'selfhost-parse-diff.json' : 'selfhost-diff.json');
-const execTimeout = 10000;
+const execTimeout = timeoutArg(10000);
 
 raiseStackLimit();
 
