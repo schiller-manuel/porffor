@@ -77,8 +77,12 @@ const pure = {
   'Array.prototype.indexOf': () => int(-1, 2 ** 30),
   'Object.prototype.valueOf': (a, c, i, t) => t.f ? bail() : t,
   'Function.prototype.toString': (a, c, i, t) => t.f || t.o.some(x => x.kind !== 'func') ? bail() : STRING,
+  // what has a tag, as functions that wait do, says it at run time
   'Object.prototype.toString': (a, c, i, t) => {
-    for (const x of t.o) if (V.isTyped(x) && a.has(x, a.TAG)) bail();
+    for (const x of t.o) if (V.isTyped(x)) {
+      const tag = a.gotten(x, a.TAG) ? ANY : a.lookup(x, a.TAG);
+      if (tag.f & ~U || tag.o.length) bail();
+    }
     return STRING;
   }
 };
@@ -647,7 +651,11 @@ const modelled = (a, c, i, name, thisv, args, isNew) => {
         if (y.match) { y.asked = y.input = true; if (a.now) (y.unnamed ??= new Set()).add(a.now); }
         if (y.accessors) { a.loosen(y); continue; }
         if (a.now && !a.frozen) (y.enumerated ??= new Set()).add(a.now);
-        if (y.ctor || y.heir) for (let p = y.proto; p && !p.realm; p = y.heir && p.proto) a.field(p, 'constructor'); // its name is printed
+        if (y.ctor || y.heir) for (let p = y.proto; p && !p.realm; p = y.heir && p.proto) {
+          // its name is printed
+          const { o } = a.read(a.field(p, 'constructor'));
+          if (y.ctor && o.some(x => x.fn && !V.isBot(a.read(a.field(x, 'name'))))) a.link(y, p);
+        }
         a.ownFields(y);
         for (const f of y.fields.values()) look(a.read(f));
         for (const s of [ y.elem, y.extra ]) if (s) look(a.read(s));

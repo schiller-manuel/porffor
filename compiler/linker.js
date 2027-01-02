@@ -2,6 +2,7 @@
 import { C, piece, convert, packedList, undef } from './emit/c.js';
 import { addFunction, definition, names } from './library/index.js';
 import describeObjects, { TYPED_ARRAY_NAMES } from './library/objects.js';
+import { kindOf } from './library/names.js';
 import { library } from './compile.js';
 import { TYPES, TYPE_NAMES, TYPED_ARRAY_TYPES, ITERATOR_TYPES } from './types.js';
 import { hashOf, ownerOf, oneByte } from './emit/general.js';
@@ -155,7 +156,7 @@ export class Linker {
   newFunc({ name, params, retType, program, ...rest }) {
     // one shape
     const f = {
-      jsName: undefined, strict: undefined, async: undefined, generator: undefined, arrow: undefined, constr: undefined, onlyConstr: undefined, method: undefined, unit: undefined, part: undefined, keepsThis: undefined,
+      jsName: undefined, strict: undefined, async: undefined, generator: undefined, arrow: undefined, constr: undefined, onlyConstr: undefined, standsFor: undefined, method: undefined, unit: undefined, part: undefined, keepsThis: undefined,
       indirect: undefined, loops: undefined, once: undefined, cold: undefined, huge: undefined, hasAwait: undefined, coroFrame: undefined, coroInit: undefined, guard: undefined, tried: undefined, tries: undefined, handled: undefined, calm: undefined,
       ...rest, name: program ? this.entryName : name, topLevel: !!program || !!rest.part, index: this.funcs.length, params, retType, internal: !!rest.internal, body: [],
       jsLength: rest.jsLength ?? 0, returnType: program ? TYPES.undefined : undefined
@@ -331,7 +332,17 @@ export class Linker {
     if (iterator) this.demandedIterators.add(name);
   }
   demandIterator(name) { this.demandedIterators.add(name); }
+  // what the program's async and generator functions inherit from has a constructor too
+  resolveKinds() {
+    const asks = x => this.mentions.members.has(x) || this.definesKey(x) || this.has('__Object_' + x) || this.has('__Reflect_' + x);
+    if (!this.asksConstructor && ![ 'toStringTag', 'getPrototypeOf', 'setPrototypeOf', '__proto__', 'isPrototypeOf' ].some(asks)) return;
+    for (const kind of new Set(this.funcs.filter(f => !f.internal).map(kindOf))) if (kind !== 'Function') {
+      this.object(`__Porffor_${kind}_prototype`);
+      if (this.asksConstructor) this.include('__Porffor_' + kind);
+    }
+  }
   resolveDemands() {
+    this.resolveKinds();
     const used = t => this.types.has(t) || this.types.has(BOXED[t]) || t === TYPES.string && this.types.has(TYPES.bytestring);
     for (const t of ITERATED) {
       const proto = TYPE_NAMES[t] + '_prototype';

@@ -8,7 +8,7 @@ import { nativeCall, generalCall, takesPart, SPREADS, PRINTS } from './natives.j
 import { COLLECTIONS, covers, looks, instance, binds, binder } from './inline.js';
 import { OTHERS, methodOfAny, fails, pairs, iterator, quiet, converts, given, taken } from './effects.js';
 import { gives, resultOf } from './returns.js';
-import { ANOTHER, ERRORS } from '../library/names.js';
+import { ANOTHER, ERRORS, kindOf } from '../library/names.js';
 import { TYPES } from '../types.js';
 import { canMatch } from '../emit/regex.js';
 import { SHARED, strings } from '../syntax/scope.js';
@@ -1995,7 +1995,7 @@ export class Analysis {
         if (e === BOT) return BOT;
         const env = this.rootEnv(e);
         return objOf(this.keyed(`fn ${i.x.id} ${env?.id}`, () => {
-          const f = this.newCls('func', this.clsOf(this.realm.FunctionPrototype), 'func_' + i.x.name);
+          const f = this.newCls('func', this.clsOf(this.realm[kindOf(i.x) + 'Prototype']), 'func_' + i.x.name);
           f.fn = i.x;
           f.env = e instanceof EnvD ? e : null;
           f.ctx = this.context(c);

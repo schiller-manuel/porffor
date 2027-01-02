@@ -264,7 +264,7 @@ export default ({ funcs, data = [], dataUnits = [], variables = [], entry = null
   const isCoro = f => !!(f && (f.async || f.generator));
   const needsCoro = f => !!(f && (f.generator || (f.async && f.hasAwait)));
   const isSyncAsync = f => !!(f && f.async && !f.generator && !needsCoro(f));
-  const fnFlags = f => f ? (coroFlags(f) | (f.returnType != null ? 1 << 3 : 0) | (f.constr ? 1 << 4 : 0) | (f.constr && !f.strict && !f.internal ? 1 << 6 : 0) | (f.onlyConstr ? 1 << 7 : 0) | (f.bound ? 1 << 5 : 0)) : 0;
+  const fnFlags = f => f ? (coroFlags(f) | coroKind(f.standsFor) | (f.returnType != null ? 1 << 3 : 0) | (f.constr ? 1 << 4 : 0) | (f.constr && !f.strict && !f.internal ? 1 << 6 : 0) | (f.onlyConstr ? 1 << 7 : 0) | (f.bound ? 1 << 5 : 0)) : 0;
   // dynamic calls with few args pass them in registers to a per-func thunk, found through a table
   // callee, argument count and this fill the rest of the argument registers
   const DYN_REGS = REGISTERS;

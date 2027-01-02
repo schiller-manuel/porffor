@@ -4,6 +4,7 @@ import { SHARED, makesFunctions, isFunc, isClass, isRaw } from '../syntax/scope.
 import { children } from '../syntax/walk.js';
 import { Later } from './later.js';
 import { symbolName, isSymbolName, isPrivate, nameOf, fold, foldBig } from './value.js';
+import { kindOf } from '../library/names.js';
 
 const NO_CONSTRUCTOR = /\.prototype\b|^(Math|JSON|Reflect|Object|Array|Number|String|Symbol|Date|Promise)\.|^(Symbol|BigInt|parseInt|parseFloat|isNaN|isFinite)$/;
 export const HOLE = Symbol('hole');
@@ -160,7 +161,7 @@ export class Interp {
     return o;
   }
   closure(node, env, name) {
-    const f = this.obj('function', this.realm.FunctionPrototype, node);
+    const f = this.obj('function', this.realm[kindOf(node._f) + 'Prototype'], node);
     f.fn = node._f;
     f.env = env;
     if (typeof name === 'string') {
@@ -252,7 +253,7 @@ export class Interp {
       if (!o.fn && o.arity === undefined) stop('length of a builtin');
       return o.fn ? o.fn.length : o.arity;
     } else if (o.kind === 'function' && key === 'name' && !o.props.has(key)) {
-      return o.fn ? o.fn.jsName : o.native.slice(o.native.lastIndexOf('.') + 1);
+      return o.fn ? o.fn.jsName : o.native.slice(o.native.lastIndexOf('.') + 1).replace('__Porffor_', '');
     }
     if (key === '__proto__' && this.asksProto(holder)) return this.realm.natives['Object.getPrototypeOf'](this, undefined, [ o ]);
     if (o.kind === 'regexp' && !o.props.has(key)) {
