@@ -104,9 +104,9 @@ export default (Body, Emitter) => {
   B.give = function (i, node) {
     if (this.used.has(i) && !this.known(i)) this.assign(i, this.gen(node, this.full(i))); else this.genVoid(node);
   };
-  B.isGeneral = function (i) { return !!i && !!this.c.nodes[i.id]?.general; };
+  B.isGeneral = function (i) { return !!i && !!this.v.nodes[i.id]?.general; };
   // how a native is called there, or while a class becomes a primitive there
-  B.howCalled = function (i) { const n = i && this.c.nodes[i.id]; return (this.converting ? n?.turns?.get(this.converting) : n) ?? {}; };
+  B.howCalled = function (i) { const n = i && this.v.nodes[i.id]; return (this.converting ? n?.turns?.get(this.converting) : n) ?? {}; };
 
   E.ownName = function (name) { const own = libraryName(name); return this.link.isName(own) ? own : null; };
   E.realmNode = function (o) {
@@ -238,15 +238,15 @@ export default (Body, Emitter) => {
     this.genVoid({ type: 'AssignmentExpression', operator: '=', left: memberAt(this.operand(o), this.operand(k)), right: this.operand(v) });
   };
   B.methodOf = function (o, key, av) { return this.gen(member(this.operand(o), key), av); };
-  B.genericMethod = function (i, o, key, args, done) {
-    if (key !== 'hasOwnProperty' || args.length !== 1 || !this.used.has(i) || this.known(i)) return this.finishCall(i, callOf(member(this.operand(o), key), this.operands(args)), done);
+  B.genericMethod = function (i, o, key, args, done, av) {
+    if (key !== 'hasOwnProperty' || args.length !== 1 || !this.used.has(i) || this.known(i)) return this.finishCall(i, callOf(member(this.operand(o), key), this.operands(args)), done, av);
     // reading the method can run a getter
     const f = { av: ANY, rep: 'box', code: this.temp('u64', this.em.conv(this.methodOf(o, key, ANY), 'box')) }, loop = this.loopList(o.i, args[0].i) && this.loopKey(o.i, args[0].i);
     const own = this.askOwn(o, args[0], `${f.code} == ${this.em.conv({ av: ANY, rep: 'jv', code: this.link.functionValue('__Object_prototype_hasOwnProperty').text }, 'box')}`, loop?.test);
     this.line(`if (LIKELY(${own} >= 0)) {`);
     done({ av: BOOLEAN, rep: 'b', code: `(${own} == 1)` });
     this.line('} else {');
-    this.finishCall(i, callOf(this.operand(f), this.operands(args), this.operand(o)), done);
+    this.finishCall(i, callOf(this.operand(f), this.operands(args), this.operand(o)), done, av);
     this.line('}');
   };
   // see porf_key_own: 1 when an object nobody knows has k itself, -1 when only the built-in can say it
@@ -254,8 +254,8 @@ export default (Body, Emitter) => {
     const own = `porf_key_own(${this.em.conv(o, 'box')}, ${this.em.conv(k, 'box')})`, known = sure ? `(${sure}) ? 1 : ${own}` : own;
     return this.temp('i32', when ? `${when} ? ${sure ? `(${known})` : known} : -1` : known);
   };
-  B.finishCall = function (i, node, done) {
-    if (this.used.has(i) && !this.known(i)) done(this.gen(node, this.full(i))); else this.genVoid(node);
+  B.finishCall = function (i, node, done, av = this.full(i)) {
+    if (this.used.has(i) && !this.known(i)) done(this.gen(node, av)); else this.genVoid(node);
   };
   B.genericNative = function (i, name, thisv, args, isNew, done) {
     const o = this.em.nativeObject(name);

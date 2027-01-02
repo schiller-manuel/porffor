@@ -2321,17 +2321,37 @@ export class Body {
     this.line('}');
   }
   callOthers(i, o, key, args, done) {
+    const text = o.av.f & O && (this.c.general ?? this.c).nodes[i.id]?.text;
+    if (!text) return this.callUntyped(i, o, key, args, done);
+    const jv = this.em.conv(o, 'jv'), v = /^\w+$/.test(jv) ? { av: o.av, rep: 'jv', code: jv } : { ...o, rep: 'box', code: this.temp('u64', this.em.conv(o, 'box')) };
+    const is = `${v.rep === 'jv' ? 'J' : ''}ISSTR(${v.code})`, typed = code => this.callTarget(i, text.f.o[0], this.em.constV(undefined), { av: STRING, rep: 'box', code }, args, done);
+    const given = this.em.conv({ ...v, av: STRING }, 'box');
+    if (!text.only) {
+      this.line(`if (${is}) {`);
+      typed(given);
+      this.line('} else {');
+      this.callUntyped(i, v, key, args, done);
+      return this.line('}');
+    }
+    const s = this.temp('u64', given);
+    this.line(`if (UNLIKELY(!${is})) {`);
+    this.line(`${s} = ${this.textFor(key, { ...v, av: ANY })};`);
+    this.line('}');
+    typed(s);
+  }
+  callUntyped(i, o, key, args, done) {
     const general = () => this.genericMethod(i, o, key, args, done);
     if ((this.c.general ?? this.c).nodes[i.id]?.outside || this.a.leaves(this.v, i, o.av)) return general();
     if (o.av.f & O || this.a.now?.general) {
       if (!(this.c.general ?? this.c).nodes[i.id]?.byName || !this.used.has(i) || this.known(i)) return general();
-      // the program has no method of that name
+      // the program has no method of that name, as far as it's known
       return this.genericMethod(i, o, key, args, v => {
-        const { f, o } = this.full(i), b = this.temp('u64', this.em.conv(v, 'box'));
-        const is = [ f & S && `ISSTR(${b})`, f & NUM && `ISNUM(${b})`, f & BOOL && `ISBOOL(${b})`, f & NIL && `ISNIL(${b})`, (f & O || o.length) && `ISOBJECT(${b})` ].filter(Boolean);
+        const av = this.full(i), { f } = av, b = this.temp('u64', this.em.conv(v, 'box')), end = n => this.em.conv(this.em.constV(n), 'f64');
+        const number = `ISNUM(${b})${f & (D | NAN) ? '' : ` && UD(${b}) >= ${end(av.lo)} && UD(${b}) <= ${end(av.hi)} && UD(${b}) == (double)(i64)UD(${b})`}${f & NZ ? '' : ` && ${b} != 1ull << 63`}`;
+        const is = [ f & S && `ISSTR(${b})`, f & NUM && number, f & BOOL && `ISBOOL(${b})`, f & NIL && `ISNIL(${b})`, (f & O || av.o.length) && `ISOBJECT(${b})` ].filter(Boolean);
         this.line(`if (UNLIKELY(!(${is.join(' || ')}))) ${this.throwText('TypeError', `The method ${key} was given to an object by a name made at runtime`)}`);
-        done({ ...v, rep: 'box', code: b });
-      });
+        done({ av, rep: 'box', code: b });
+      }, ANY);
     }
     const list = this.a.methods(this.v, o.av, key);
     if (!list.length) return this.line(this.throwText('TypeError', `${key} is not a function`));

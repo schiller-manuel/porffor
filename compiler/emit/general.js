@@ -357,6 +357,16 @@ ${direct}  return Porffor.invoke(${[ 'f', 'r', ...args ].join(', ')});
 }`);
   };
 
+  // the text a method only texts have is called on
+  B.textFor = function (k, o) {
+    return this.em.conv(this.lib(this.em.written(`__Porffor_text_${k}`, `(r: any): any => {
+  const f: any = Porffor.get(r, '${k}');
+  if (f === __String_prototype_${k}) return __ecma262_ToString(r);
+  if (Porffor.type(f) === Porffor.TYPES.function) throw new TypeError('The method ${k} was given to an object by a name made at runtime');
+  return Porffor.invoke(f, r);
+}`), [ o ], STRING), 'box');
+  };
+
   // args: a list of values, or { list: a value with all of them }
   B.argumentsOf = function (nodes) {
     if (nodes.length === 1 && nodes[0].argument?.v?.plain) return { list: nodes[0].argument.v };
