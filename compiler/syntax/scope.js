@@ -100,6 +100,11 @@ export class FuncInfo {
 const FUNC = new Set([ 'FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression' ]);
 export const isFunc = node => FUNC.has(node?.type);
 export const isClass = node => node?.type === 'ClassDeclaration' || node?.type === 'ClassExpression';
+// internals written in place
+export const isIntrinsic = c => c.type === 'MemberExpression' ? !c.computed && (c.object.type === 'Identifier' ? c.object.name === 'Porffor' && !c.object._b : c.object.type === 'MemberExpression' && isIntrinsic(c.object)) : c.type === 'Identifier' && c.name.startsWith('__Porffor_') && !c._b;
+// the tag of inline C
+export const isRaw = tag => tag.type === 'MemberExpression' && tag.object.type === 'Identifier' && tag.object.name === 'Porffor' && !tag.object._b ||
+  tag.type === 'MemberExpression' && tag.object.type === 'MemberExpression' && tag.object.object.type === 'Identifier' && tag.object.object.name === 'Porffor' && !tag.object.object._b;
 
 export const within = (node, test) => { let r = test(node); if (!r) children(node, x => { r ||= within(x, test); }); return r; };
 

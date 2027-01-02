@@ -331,7 +331,7 @@ const WRAPPERS = { __proto__: null, String: STRING, Number: V.NUMBER, Boolean: B
 export const LISTED = new Set([ 'object', 'func', 'array' ]);
 export const WRAPPED = S | NUM | NZ | BOOL | BIG | SYM;
 // what an expression of inline C gives, text after the variable
-const IN_C = [ [ /^porf_(node_(str|cstr|utf16le)|bstr_of|num_to_(str|radix|fixed|exponential|precision))\(/, STRING ], [ /^JV_UNDEFINED$/, UNDEF ] ];
+const IN_C = [ [ /^porf_(node_(str|cstr|utf16le)|bstr_of|num_to_(str|radix|fixed|exponential|precision))\(/, STRING ], [ /^porf_ada_take\(/, join(STRING, UNDEF) ], [ /^JV_UNDEFINED$/, UNDEF ] ];
 const madeInC = text => {
   const parts = [ '' ];
   let depth = 0;
@@ -3556,7 +3556,14 @@ export class Analysis {
         return v[0].o.length || v[0].f & O ? join(r, V.withFlags(v[0], O)) : r;
       }
       case 'privatein': return BOOLEAN;
-      case 'template': { const cls = this.arrayAt(i.x.node); this.write(cls.elem, STRING); this.loosen(cls); return objOf(cls); }
+      case 'template': {
+        const made = this.it.templates.get(i.x.node);
+        if (made) return this.avOf(made);
+        const cls = this.arrayAt(i.x.node);
+        this.write(cls.elem, STRING);
+        this.loosen(cls);
+        return objOf(cls);
+      }
       case 'toobject': this.escape(v[0]); return OBJECT;
       case 'import': case 'importmeta': this.unknown(); return ANY;
       case 'rawout': {

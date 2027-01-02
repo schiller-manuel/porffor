@@ -1,6 +1,6 @@
 // evaluates top-level code at compile time, a statement that reaches anything impure is undone and left for runtime
 
-import { SHARED, makesFunctions, isFunc, isClass } from '../syntax/scope.js';
+import { SHARED, makesFunctions, isFunc, isClass, isRaw } from '../syntax/scope.js';
 import { children } from '../syntax/walk.js';
 import { Later } from './later.js';
 import { symbolName, isSymbolName, isPrivate, nameOf, fold } from './value.js';
@@ -84,7 +84,8 @@ const isCallThis = c => c.type === 'MemberExpression' && c.object.type === 'Iden
 const movable = x => x._movable ??= moves(x, false, false, []);
 const moves = (x, loop, leaves, labels) => {
   switch (x.type) {
-    case 'ReturnStatement': case 'Super': case 'AwaitExpression': case 'YieldExpression': case 'TaggedTemplateExpression': case 'EvalCode': case 'WithStatement': return false;
+    case 'ReturnStatement': case 'Super': case 'AwaitExpression': case 'YieldExpression': case 'EvalCode': case 'WithStatement': return false;
+    case 'TaggedTemplateExpression': if (isRaw(x.tag)) return false; break;
     case 'BreakStatement': return x.label ? labels.includes(x.label.name) : leaves;
     case 'ContinueStatement': return x.label ? labels.includes(x.label.name) : loop;
     case 'ThisExpression': return !!x._b;
@@ -118,9 +119,11 @@ export class Interp {
     this.later = null; // what statements left for runtime do
     this.late = new Map(); // names they add, with the old values
     this.symbols = new Map(); // made by Symbol.for
+    this.templates = new Map(); // what tags are given, one for each place
     this.watched = null; // program variables the global object is not to be asked for
     this.language = nextId; // objects from before are the language's own
     this.touched = new Map(); // given to those by the program, done again at startup
+    this.replaced = new Map(); // of these, what they had before
     this.installing = false; // in a statement of the runtime, nothing of the program ran yet
     this.left = []; // for runtime, those of functions with the variables around them
     this.times = new Map(); // how often those were
@@ -189,6 +192,15 @@ export class Interp {
     if (typeof v === 'symbol') return symbolName(v);
     return this.toStr(v);
   }
+  // whether __proto__ is the language's accessor there
+  asksProto(o) {
+    for (; o; o = this.protoOf(o)) {
+      if (o === this.realm.ObjectPrototype) return true;
+      if (this.later?.readsProp(o, '__proto__')) stop('changed later: __proto__');
+      if (o.props.has('__proto__')) return false;
+    }
+    return false;
+  }
   known(name) { return symbolName(this.realm.globals.get('Symbol').props.get(name).v); }
   protoOfPrimitive(v) {
     switch (typeof v) {
@@ -224,7 +236,7 @@ export class Interp {
     } else if (o.kind === 'function' && key === 'name' && !o.props.has(key)) {
       return o.fn ? o.fn.jsName : o.native.slice(o.native.lastIndexOf('.') + 1);
     }
-    if (key === '__proto__') stop('__proto__');
+    if (key === '__proto__' && this.asksProto(holder)) return this.realm.natives['Object.getPrototypeOf'](this, undefined, [ o ]);
     if (o.kind === 'regexp' && !o.props.has(key)) {
       if (key === 'source' || key === 'flags') return o[key];
       if (FLAGS[key]) return o.flags.includes(FLAGS[key]);
@@ -243,7 +255,11 @@ export class Interp {
   // strict: null when that is not known
   set(o, key, v, strict = null) {
     if (o === undefined || o === null) this.throwError('TypeError', `Cannot set properties of ${o} (setting '${String(key)}')`);
-    if (!(o instanceof HObj) || key === '__proto__') stop('set on primitive');
+    if (!(o instanceof HObj)) stop('set on primitive');
+    if (key === '__proto__' && this.asksProto(o)) {
+      if (v === null || v instanceof HObj) this.realm.natives['Object.setPrototypeOf'](this, undefined, [ o, v ]);
+      return;
+    }
     if (o.kind === 'array') {
       if (this.later?.writesProp(o, key)) stop('seen later: ' + key);
       const i = typeof key === 'number' ? key : /^(0|[1-9]\d*)$/.test(key) ? +key : -1;
@@ -318,6 +334,7 @@ export class Interp {
             this.record(null, () => list.pop());
           }
       }
+      if (old && !l?.has(key)) if (this.replaced.has(o)) this.replaced.get(o).add(key); else this.replaced.set(o, new Set([ key ]));
       if (l) l.add(key); else this.touched.set(o, new Set([ key ]));
     }
   }
@@ -433,6 +450,10 @@ export class Interp {
       }
     }
     const fn = f.fn, node = fn.node;
+    if (args.length === 1 && fn.jsName in this.realm.ours && this.root.ours.has(fn.unit)) {
+      const r = this.realm.ours[fn.jsName](args[0]);
+      if (r !== undefined) return r;
+    }
     if (fn.async || fn.generator) stop('async function or generator');
     if (fn.cls && (fn.kind === 'constructor' || fn.kind === 'derived') && !newTarget) this.throwError('TypeError', `Class constructor ${fn.jsName} cannot be invoked without 'new'`);
     if (this.depth > 400) stop('too deep');
@@ -1087,13 +1108,15 @@ export class Interp {
           this.site = node;
           return this.call(g, self, args);
         }
-        if (c.type === 'MemberExpression') {
-          const r = this.ref(c, env, frame);
-          thisv = r.thisv;
-          f = r.get();
-        } else f = this.expr(c, env, frame);
+        [ f, thisv ] = this.callee(c, env, frame);
         if (node.optional && (f === undefined || f === null)) throw MISSING;
         const args = this.args(node.arguments, env, frame);
+        this.site = node;
+        return this.call(f, thisv, args);
+      }
+      case 'TaggedTemplateExpression': {
+        if (isRaw(node.tag)) stop('inline C');
+        const [ f, thisv ] = this.callee(node.tag, env, frame), args = [ this.template(node), ...this.args(node.quasi.expressions, env, frame) ];
         this.site = node;
         return this.call(f, thisv, args);
       }
@@ -1105,6 +1128,22 @@ export class Interp {
       }
     }
     stop(node.type);
+  }
+  callee(node, env, frame) {
+    if (node.type !== 'MemberExpression') return [ this.expr(node, env, frame), undefined ];
+    const r = this.ref(node, env, frame);
+    return [ r.get(), r.thisv ];
+  }
+  template(node) {
+    let o = this.templates.get(node);
+    if (o) return o;
+    const [ cooked, raw ] = [ 'cooked', 'raw' ].map(k => this.array(node.quasi.quasis.map(x => x.value[k] ?? undefined), node));
+    o = cooked;
+    o.props.set('raw', { ...prop(raw, false), ro: true, fixed: true });
+    o.closed = raw.closed = 'freeze';
+    this.templates.set(node, o);
+    this.undo.push(() => this.templates.delete(node));
+    return o;
   }
   elemKey(v) { return typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : this.key(v); }
 

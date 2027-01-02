@@ -198,7 +198,7 @@ export class Emitter {
     this.queue = [];
     this.near = 2000; // so many reads are checked in place, more would only be more code
     // all are set here so objects have one shape
-    this.staticSlots = this.realmRefs = this.realmPaths = this.names = this.records = this.start = this.finished = this.inits = this.uncaught = undefined;
+    this.staticSlots = this.templates = this.realmRefs = this.realmPaths = this.names = this.records = this.start = this.finished = this.inits = this.uncaught = undefined;
     this.symbolNodes();
   }
   later(o, at) {
