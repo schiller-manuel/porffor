@@ -23,6 +23,7 @@ import local, { localOf } from './local.js';
 import strings, { findAppends } from './strings.js';
 import chars from './chars.js';
 import slices from './slices.js';
+import parts, { decideGiven } from './parts.js';
 import matches from './matches.js';
 import bounds from './bounds.js';
 import spots from './spots.js';
@@ -31,7 +32,7 @@ import carry from './carry.js';
 import narrow from './narrow.js';
 
 export const KIND = { __proto__: null, ref: 'ELREF', box: 'ELBOX', i32: 'EL4', b: 'EL4', i64: 'EL8', f64: 'EL8', ti: 'EL8' };
-const IRT = { __proto__: null, b: C.i32, i32: C.i32, ref: C.u32, i64: C.i64, f64: C.f64, ti: C.u64, big: C.u64, box: C.u64 };
+const IRT = { __proto__: null, b: C.i32, i32: C.i32, ref: C.u32, i64: C.i64, f64: C.f64, ti: C.u64, big: C.u64, box: C.u64, slice: 'slice' };
 const f64 = new Float64Array(1), bits64 = new BigUint64Array(f64.buffer);
 export const FUNC_B = hex(boxBits(TYPES.function)), ARRAY_B = hex(boxBits(TYPES.array));
 const STR_B = [ hex(boxBits(TYPES.string)), hex(boxBits(TYPES.bytestring)) ];
@@ -213,6 +214,7 @@ export class Emitter {
     this.image = new Image(this, main?.image);
     this.regexps = main?.regexps ?? new RegexCompiler();
     this.extra = main?.extra ?? [];
+    this.cuts = null; // see parts.js
     this.makers = main?.makers ?? new Map();
     this.allocs = new Map();
     this.lateWides = [];
@@ -312,6 +314,7 @@ export class Emitter {
 
   // toAv: what it's for, when that tells undefined from NaN
   conv(v, to, toAv = null) {
+    if (to === 'slice') return v.slice ?? (v.rep === 'x' ? '(slice){ 0 }' : this.layout.isConst(v.av) ? `(slice){ ${this.literal(v.av, 'box')}, 0, ${constOf(v.av).v.length} }` : this.sliceOf(this.conv(v, 'box')));
     if (v.rep === 'jv' && to === 'jv') return v.code;
     if (to === 'big') {
       if (v.rep === 'big') return v.code;
@@ -449,6 +452,7 @@ export class Emitter {
       const slot = (s, name, kind, n) => {
         if (c.lent?.includes(n ?? kind)) return p.push({ name, rep: 'ref', kind, slot: s, n, local: true });
         if (isBot(s.av) || layout.isConst(s.av)) return;
+        if (this.cuts?.has(s)) { this.withSlices(''); return p.push({ name, rep: 'slice', kind, slot: s, n }); }
         const rep = argRep(s.av, !!s.nz);
         const any = (s.av.f & (O | BIG | SYM)) !== 0, wide = kind !== 'arg' ? any : any ? !(c.given?.[n] && this.looked(c, n)) : (s.av.f & NUM) !== 0 && paramsOf(c, n).some(i => summed(c, i));
         p.push({ name, rep, kind, slot: s, n, jsval: rep === 'box' && wide });
@@ -510,6 +514,7 @@ export class Emitter {
     const { a } = this;
     if (a.ownIterators) this.link.patchArrayIterator();
     findAppends(this);
+    decideGiven(this, c => { const b = new Body(this, c, c, null); b.prepare(); return b; });
     // a method can be on several types, added when nothing new can be
     const given = new Set(), asked = new Set(), of = name => name.replace(/^__\w+?_prototype_/, '');
     if (a.standIns.size) this.link.standIn = (name, look = false) => {
@@ -597,7 +602,7 @@ export class Emitter {
       seg: image.seg, types: Array.from({ length: last.cid }, (_, i) => types[i] ?? '{0}'), slots: slots.length ? slots : [ 0 ], roots: [ 0, ...image.roots ], used: this.link.types, shifts: this.shifts,
       tables: regexps.done.size ? regexps.tables() : null, matchers: regexps.text, extra: [ ...this.extra.map(x => x.text), ...regexps.listed.size ? [ regexps.lookup() ] : [] ].join('\n')
     });
-    return { text, matchers: this.regexps.text, kinds: new Map(groups.map(g => [ g.id, CTYPE[layout.repOf(g)] ])), makers: this.makers, shifts: this.shifts, frames: this.frames };
+    return { text, matchers: this.regexps.text, kinds: new Map(groups.map(g => [ g.id, CTYPE[layout.repOf(g)] ])), makers: this.makers, shifts: this.shifts, frames: this.frames, slices: this.extra.some(x => x.slices) };
   }
 }
 
@@ -629,7 +634,7 @@ const looksInto = (v, i, x) => {
   }
   return false;
 };
-const wideArg = (c, n) => c.sig.params.some(p => p.kind === 'arg' && p.n === n && p.jsval);
+const wideArg = (c, n) => !!c.sig && c.sig.params.some(p => p.kind === 'arg' && p.n === n && p.jsval);
 const isIter = i => i.op === 'rt' && /^(getiter$|iter)/.test(i.x.name);
 const passes = i => i.op === 'phi' || i.op === 'toprim' || i.op === 'refine';
 const unknown = (v, i) => (v.vals[i.id].f & (O | BIG | SYM)) !== 0 || (i.op === 'toprim' || i.op === 'refine') && unknown(v, i.a[0]);
@@ -2161,6 +2166,7 @@ export class Body {
     if (isBot(slot.av)) return { av: BOT, rep: 'x', code: '0' };
     if (this.layout.isConst(slot.av)) { const rep = valueRep(slot.av); return { av: slot.av, rep, code: this.em.literal(slot.av, rep) }; }
     if (!p) throw new Error('missing parameter ' + kind);
+    if (p.rep === 'slice') return { av: slot.av, rep: 'box', code: `slice_text(${p.code})` };
     return { av: slot.av, rep: p.rep, code: p.code };
   }
 
@@ -2257,7 +2263,9 @@ export class Body {
           return em.conv({ av: join(withFlags(thisv.av, ~NIL), g), rep: 'box', code: `(ISNIL(${b}) ? ${gv.code} : ${b})` }, p.rep, p.slot?.av ?? null);
         }
       }
-      return em.conv(args[p.n] ?? em.constV(undefined), p.rep, told(p.slot));
+      const v = args[p.n] ?? em.constV(undefined);
+      if (v.slice && p.rep !== 'slice' && v.i && this.sliced(v.i) && !this.made.has(v.i)) return em.conv({ ...v, code: this.ownText(v.i) }, p.rep, told(p.slot));
+      return em.conv(v, p.rep, told(p.slot));
     });
     const given = list.map((x, n) => sig.params[n].jsval ? unpacked(x, sig.params[n].slot?.av) : x);
     if (place) return this.begins(place, given);
@@ -2971,13 +2979,17 @@ export class Body {
     this.line(sig.ret ? `return ${(sig.wide ? unpacked : x => x)(this.em.conv(v, sig.ret, told(this.c.ret)))};` : this.c.fn.program ? 'goto L_end;' : 'return;');
   }
 
-  body() {
+  // what has to be known before values can be asked for their form
+  prepare() {
     let n = 0;
     if (this.c.ssa.ops.has('trypush')) for (const i of this.c.ssa.instrs) if (i.op === 'trypush') i.x.n = n++;
     this.tries = n;
     if (!this.loops) this.findLoops();
     this.findViews();
     this.findSums();
+  }
+  body() {
+    this.prepare();
     this.proofs = [];
     this.falls = new Set();
     this.clean = null;
@@ -2988,7 +3000,7 @@ export class Body {
     this.findBounds();
     if (this.c.fn.program || isWrapper(this.c)) { this.range = [ 0, Infinity ]; this.findCuts(); }
     this.findSpots();
-    if (n && !this.c.fn.generator && !this.c.fn.async && !this.cuts?.size) { this.part = { within: undefined, behind: undefined }; this.handlers = this.handling(); }
+    if (this.tries && !this.c.fn.generator && !this.c.fn.async && !this.cuts?.size) { this.part = { within: undefined, behind: undefined }; this.handlers = this.handling(); }
     for (const b of this.c.ssa.blocks) if (this.v.reach[b.id]) {
       const region = this.views.get(b);
       if (region?.twice && region.header === b && !region.around) {
@@ -3028,11 +3040,13 @@ export class Body {
     for (const [ n, t ] of this.moreVars ?? []) out.push(/^(struct|union) /.test(t) ? `${t} ${n};` : `${t} ${n} = ${t === 'jsval' ? 'JV_UNDEFINED' : 0};`);
     return out.join(' ');
   }
+  // whether its code ends up in several functions
+  inPieces() { return (this.c.fn.program || isWrapper(this.c)) && this.c.ssa.instrs.length >= 1500; }
   // where little computed is needed any more, the rest goes into its own function
   findCuts() {
     this.cuts = new Map();
     const { instrs, blocks } = this.c.ssa;
-    if (instrs.length < 1500) return;
+    if (!this.inPieces()) return;
     const live = this.liveOut(), reach = b => this.v.reach[b.id];
     const grown = x => this.growing.has(x) || !!this.appendOf(this.ropeOf(x)), busy = [];
     const range = new Map(), touch = (k, i) => { const r = range.get(k); if (r) r[1] = i.id; else range.set(k, [ i.id, i.id ]); };
@@ -3099,13 +3113,15 @@ export class Body {
     if (this.c.ssa.instrs.length - (this.range?.[0] ?? 0) > 4000 && !this.depths.some(x => x)) this.f.huge = true;
     this.at = null;
     this.exits.forEach((e, n) => {
-      const slots = this.c.sig.params.map(p => p.jsval ? `porf_pack(${p.code})` : bits({ rep: p.rep, code: p.code }));
+      const part = code => `(u64)(uintptr_t)(const slice[1]){ ${code} }`;
+      const slots = this.c.sig.params.map(p => p.jsval ? `porf_pack(${p.code})` : p.rep === 'slice' ? part(p.code) : bits({ rep: p.rep, code: p.code }));
       if (e.after) slots.push(bits({ rep: this.slow.rep(e.i), code: this.slow.rep(e.i) === 'x' ? '0' : this.em.conv(e.raw, this.slow.rep(e.i), this.slow.told(e.i)) }));
       for (const x of e.live) {
         if (this.homes?.has(x)) continue;
         if (this.slow.openIter(x)) continue;
         const hit = this.hit(x);
         if (hit) { slots.push(`(u64)(uintptr_t)(const ${hit.type}[1]){ ${this.hitOf(x, hit.type)} }`); continue; }
+        if (this.sliced(x)) { slots.push(part(`v${x.id}`)); continue; }
         const r = this.ropeOf(x), info = this.appendOf(r);
         if (info?.general && (x === r ? info.get === r : this.ropeCopy(x))) slots.push((x === r ? this.slow.appendOf(r)?.general : this.slow.ropeCopy(x)) ? `v${r.id}` : this.em.conv(this.builtin('__Porffor_rope_flat', [ { av: this.av(x), rep: 'box', code: `v${r.id}` } ], this.av(x)), 'box'));
           else slots.push(this.rep(x) === 'env' ? `(u64)${this.envCode(x)}` : bits({ rep: this.slow.rep(x), code: this.em.conv(this.closed(x), this.slow.rep(x), this.slow.told(x)) }));
@@ -3132,7 +3148,7 @@ export class Body {
     this.body();
     const { sig } = this.c;
     let s = 'const u64 *L = (const u64*)(uintptr_t)tL;\n';
-    sig.params.forEach((p, n) => { s += p.local ? `u64 *${p.code} = (u64*)(uintptr_t)L[${n}];\n` : p.jsval ? `jsval ${p.code} = porf_unpack(L[${n}]);\n` : `${CTYPE[p.rep]} ${p.code} = ${unbits(p.rep, `L[${n}]`)};\n`; });
+    sig.params.forEach((p, n) => { s += p.local ? `u64 *${p.code} = (u64*)(uintptr_t)L[${n}];\n` : p.jsval ? `jsval ${p.code} = porf_unpack(L[${n}]);\n` : p.rep === 'slice' ? `slice ${p.code} = *(const slice*)(uintptr_t)L[${n}];\n` : `${CTYPE[p.rep]} ${p.code} = ${unbits(p.rep, `L[${n}]`)};\n`; });
     s += 'switch (tat) {\n';
     for (const e of this.entries) {
       let at = sig.params.length;
@@ -3144,7 +3160,8 @@ export class Body {
         if (this.rep(x) === 'env') { if (x.op !== 'env' && this.layout.dynamic(this.av(x))) s += ` v${x.id} = (u32)L[${at}];`; at++; continue; }
         if (this.ropeCopy(x)) { s += ` v${this.ropeOf(x).id} = L[${at++}];`; continue; }
         if (this.hit(x)) { s += ` memcpy(&v${x.id}, (const void*)(uintptr_t)L[${at++}], sizeof(v${x.id}));`; continue; }
-        s += ` v${x.id} = ${this.wide(x) ? `porf_unpack(L[${at++}])` : this.char(x) ? this.charOf(`L[${at++}]`) : this.sliced(x) ? this.sliceOf(`L[${at++}]`) : unbits(this.rep(x), `L[${at++}]`)};`;
+        const given = fast.sliced(x) ? `slice_text(*(const slice*)(uintptr_t)L[${at++}])` : `L[${at++}]`;
+        s += ` v${x.id} = ${this.wide(x) ? `porf_unpack(${given})` : this.char(x) ? this.charOf(given) : this.sliced(x) ? this.sliceOf(given) : unbits(this.rep(x), given)};`;
       }
       for (const x of this.grownOf(e.live)) s += ` g${x.id} = L[${at++}];`;
       for (const g of this.openIters(e)) for (const [ type, name ] of this.openVars(g, e)) s += type in WORDS ? ` ${name} = ${unbits(WORDS[type], `L[${at++}]`)};` : ` memcpy(&${name}, (const void*)(uintptr_t)L[${at++}], sizeof(${name}));`;
@@ -3193,7 +3210,8 @@ json(Body, Emitter);
 local(Body, Emitter);
 strings(Body.prototype, Emitter.prototype);
 chars(Body.prototype);
-slices(Body.prototype);
+slices(Body.prototype, Emitter.prototype);
+parts(Body.prototype);
 matches(Body.prototype);
 bounds(Body.prototype);
 spots(Body.prototype);

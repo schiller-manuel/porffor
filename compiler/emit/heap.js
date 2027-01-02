@@ -455,8 +455,7 @@ static inline __attribute__((always_inline)) u64 byte_marks(const u8 *x, u32 c) 
 }
 #endif
 // goes on to the unit c, or at most 32 bytes before it
-static NOINLINE u32 str_skip(u64 s, u32 i, u32 c) {
-  const u32 n = SLEN(s);
+static NOINLINE u32 str_skip(u64 s, u32 i, u32 n, u32 c) {
   const u8 *x = SWIDE(s) ? 0 : memchr(SCHARS(s) + i, c, n - i);
   if (!SWIDE(s)) return x ? x - SCHARS(s) : n;
   for (u16 any = 0; i < n; i += 16) {
@@ -479,12 +478,12 @@ static inline __attribute__((always_inline)) int str_has(u64 s, u64 t, u32 at) {
   memcpy(&b, SCHARS(t), 8);
   return !((a ^ b) << (64 - l * 8));
 }
-static inline __attribute__((always_inline)) int str_look(u64 s, u64 t, u32 i, int wide) {
-  const u32 last = SLEN(s) - SLEN(t), c = str_unit(t, 0), d = str_unit(t, 1), step = wide ? 4 : BYTES;
+static inline __attribute__((always_inline)) int str_look(u64 s, u64 t, u32 i, u32 last, int wide) {
+  const u32 c = str_unit(t, 0), d = str_unit(t, 1), step = wide ? 4 : BYTES;
   for (u32 none = 0; i <= last; i += step) {
     const u8 *p = SCHARS(s) + ((size_t)i << wide);
     u64 x = wide ? unit_marks(p, c, 1) & unit_marks(p + 2, d, 1) : byte_marks(p, c) & byte_marks(p + 1, d);
-    if (x) none = 0; else if (++none == 4) i = str_skip(s, i, c) - step;
+    if (x) none = 0; else if (++none == 4) i = str_skip(s, i, last + 1, c) - step;
     for (x &= wide ? ~0ull : FIRSTS; x; x &= x - 1) {
       const u32 at = i + (u32)__builtin_ctzll(x) / (64 / step);
       if (at > last) return -1;
@@ -494,21 +493,20 @@ static inline __attribute__((always_inline)) int str_look(u64 s, u64 t, u32 i, i
   return -1;
 }
 // two-byte texts, and what is far away
-static NOINLINE int str_index_far(u64 s, u32 c, u32 from) {
-  const u32 n = SLEN(s);
+static NOINLINE int str_unit_far(u64 s, u32 c, u32 from, u32 n) {
   for (u32 k = 0; SWIDE(s) && k < 4; k++, from += 4) {
     const u64 x = unit_marks(SCHARS(s) + ((size_t)from << 1), c, 1);
     if (x) from += (u32)__builtin_ctzll(x) >> 4;
     if (x || n - from <= 4) return x && from < n ? (int)from : -1;
   }
-  from = str_skip(s, from, c);
+  from = str_skip(s, from, n, c);
   while (SWIDE(s) && from < n && ((const u16*)SCHARS(s))[from] != c) from++;
   return from < n ? (int)from : -1;
 }
-static int str_index_unit(u64 s, u32 c, u32 from) {
-  const u32 n = SLEN(s);
+// the first c, or t of two units and more, that starts between two places
+static int str_unit_between(u64 s, u32 c, u32 from, u32 n) {
   if (from >= n) return -1;
-  if (UNLIKELY(SWIDE(s))) return str_index_far(s, c, from);
+  if (UNLIKELY(SWIDE(s))) return str_unit_far(s, c, from, n);
   if (UNLIKELY(c > 255)) return -1;
   const u32 far = from + 64;
   do {
@@ -519,15 +517,18 @@ static int str_index_unit(u64 s, u32 c, u32 from) {
     }
     if ((from += BYTES) >= n) return -1;
   } while (from < far);
-  return str_index_far(s, c, from);
+  return str_unit_far(s, c, from, n);
 }
+static int str_text_between(u64 s, u64 t, u32 from, u32 last) {
+  if (SWIDE(s)) return str_look(s, t, from, last, 1);
+  return str_unit(t, 0) > 255 ? -1 : str_look(s, t, from, last, 0);
+}
+static int str_index_unit(u64 s, u32 c, u32 from) { return str_unit_between(s, c, from, SLEN(s)); }
 static int str_index(u64 s, u64 t, u32 from) {
   const u32 n = SLEN(s), m = SLEN(t);
   if (m == 0) return from < n ? from : n;
-  const u32 c = str_unit(t, 0), wide = SWIDE(s);
-  if (m == 1) return str_index_unit(s, c, from);
-  if (m > n || from > n - m || (!wide && c > 255)) return -1;
-  return wide ? str_look(s, t, from, 1) : str_look(s, t, from, 0);
+  if (m == 1) return str_index_unit(s, str_unit(t, 0), from);
+  return m > n || from > n - m ? -1 : str_text_between(s, t, from, n - m);
 }
 
 static u64 num_str(double d) { return porf_pack(porf_num_to_str(d)); }
@@ -787,7 +788,7 @@ static inline __attribute__((always_inline)) u32 str_finds_in(u64 s, u64 t, u32 
     const u8 *p = SCHARS(s) + ((size_t)i << wide);
     u64 x = wide ? unit_marks(p, c, 1) : byte_marks(p, c) & FIRSTS;
     if (m > 1) x &= wide ? unit_marks(p + 2, d, 1) : byte_marks(p + 1, d);
-    if (x) none = 0; else if (++none == 4) i = str_skip(s, i, c) - step;
+    if (x) none = 0; else if (++none == 4) i = str_skip(s, i, SLEN(s), c) - step;
     for (; x; x &= x - 1) {
       const u32 at = i + (u32)__builtin_ctzll(x) / (64 / step);
       if (at >= n) return k;

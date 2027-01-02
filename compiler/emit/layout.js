@@ -1,6 +1,7 @@
 // how values are kept in C variables and in memory
 import { Field, goesOver } from '../analyze/index.js';
 import { tellUndefined } from './told.js';
+import { findGiven } from './parts.js';
 import { AV, U, N, T, F, S, I, D, NAN, NZ, ARGS, O, BIG, SYM, TDZ, BOOL, NUM, BOT, UNDEF, OBJECT, MAX_INT, join, objOf, isStatic, isTyped, isBot, isPrivate, isSymbolName, symbolName, constAV, constOf, onlyBig, unsigned } from '../analyze/value.js';
 
 const OTHER = U | N | T | F | S | ARGS | O | BIG | SYM | TDZ;
@@ -30,7 +31,7 @@ export const slotRep = (av, nz = true) => {
   return r === 'big' ? 'box' : r;
 };
 export const SIZE = { __proto__: null, b: 4, ref: 4, i32: 4, i64: 8, f64: 8, ti: 8, big: 8, box: 8, jv: 16 };
-export const CTYPE = { __proto__: null, b: 'int', ref: 'u32', i32: 'int', i64: 'i64', f64: 'double', ti: 'u64', big: 'u64', box: 'u64', jv: 'jsval' };
+export const CTYPE = { __proto__: null, b: 'int', ref: 'u32', i32: 'int', i64: 'i64', f64: 'double', ti: 'u64', big: 'u64', box: 'u64', jv: 'jsval', slice: 'slice' };
 
 // whether the sign of a zero can be seen
 const PUTS = new Set([ 'setprop', 'setelem', 'defprop', 'defmethod' ]), CALLS = new Set([ 'call', 'callm', 'new', 'super', 'callspread', 'newspread', 'superspread' ]), LEAVES = new Set([ 'throw', 'await', 'yield', 'yieldstar' ]);
@@ -183,6 +184,7 @@ export class Layout {
     if (!base) { signedZeros(a); tellUndefined(a); }
     this.collect();
     if (!base) asDoubles(a, this);
+    this.given = base ? null : findGiven(a, this);
     a.forgetFlow();
     this.place();
   }
