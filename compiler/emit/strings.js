@@ -365,7 +365,7 @@ export default (B, E) => {
   B.ropeOf = i => { while (COPIES.has(i.op)) i = i.a[0]; return i; };
   B.ropeCopy = function (i) { return COPIES.has(i.op) && this.appendOf(this.ropeOf(i))?.general === true && i.uses.length === 1; };
   B.glanced = function (i) {
-    const at = i.b.ins.indexOf(i), still = x => /^(const|tdz)$/.test(x.op) || x.op === 'rt' && x.x.name === 'coercible' || /^(getvar|getmem|env|param|this|refine|getprop|typeof|un|bin|toprim)$/.test(x.op) && !this.acts(x);
+    const at = i.b.ins.indexOf(i), still = x => /^(const|tdz)$/.test(x.op) || x.op === 'rt' && x.x.name === 'coercible' && !this.early.get(x)?.runs || /^(getvar|getmem|env|param|this|refine|getprop|typeof|un|bin|toprim)$/.test(x.op) && !this.acts(x);
     return at !== -1 && i.uses.every(u => {
       if (u.op === 'tdz') { if (u.uses.length) return false; } else if (/^(getelem|callm|rt)$/.test(u.op)) { if (!this.looks(u)) return false; } else if (u.op === 'getprop' ? u.x !== 'length' : u.op === 'bin' ? !/^[=!]==?$/.test(u.x) || !this.isConst(u.a[0]) && !this.isConst(u.a[1]) : u.op !== 'br' && u.op !== 'typeof' && !(u.op === 'un' && u.x === '!')) return false;
       const to = u.b === i.b ? i.b.ins.indexOf(u) : -1;
@@ -380,7 +380,7 @@ export default (B, E) => {
       // a rope gives what is added to an empty text itself
       case 'bin': return i.x !== '+' || this.extended.has(i) || !this.c.appends?.has(i) && isSum(this.v.vals, i) && !i.a.some(x => this.av(x).o.length || this.av(x).f & (O | ARGS));
       case 'getprop': return i.x === 'length';
-      case 'rt': return i.x.name === 'coercible';
+      case 'rt': return i.x.name === 'coercible' && !this.early.get(i)?.rest;
       case 'setmem': return true; // see findSums
       case 'setvar': return this.heldIn.get(this.ropeOf(i.a[1])) === i.x;
       case 'callm': return METHODS.has(i.x.key) && this.ofText(i, this.av(i.a[0]));

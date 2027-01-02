@@ -102,8 +102,9 @@ const assume = a => (c, i, av) => {
   return av;
 };
 
-export default (a, c) => {
-  try { return specialize(a, c); } catch (e) {
+// early: methods read before the arguments of their call, see early.js
+export default (a, c, early) => {
+  try { return specialize(a, c, early); } catch (e) {
     // a call that would need a version nothing else does
     if (!(e instanceof NoClone)) throw e;
     return null;
@@ -155,7 +156,7 @@ export const narrow = (a, c, args) => {
   } finally { a.only = only; a.assume = assume; a.work = work; a.at = at; a.now = now; }
 };
 const repeated = c => { for (const n of c.callers) if (n.c !== c && inLoop(n.c.ssa).has(n.i.b)) return true; return false; };
-const specialize = (a, c) => {
+const specialize = (a, c, early) => {
   if (c.fn.program || c.fn.async || c.fn.generator) return null;
   // compiled for size, and as fast without
   if (c.fn.unit === 'temporal') return null;
@@ -175,7 +176,8 @@ const specialize = (a, c) => {
       const raw = a.eval(f, i);
       if (raw instanceof AV && join(f.vals[i.id], raw) !== f.vals[i.id]) f.checks.add(i);
     }
-    if (/^([gs]et(prop|elem)|callm)$/.test(i.op)) {
+    if (early.has(i)) f.vals[i.id] = c.vals[i.id];
+    if (/^([gs]et(prop|elem)|callm)$/.test(i.op) || early.has(i)) {
       const v = f.vals[i.a[0].id];
       if (a.recv(v, i, /elem/.test(i.op) ? f.vals[i.a[1].id] : undefined) !== v) f.checks.add(i);
     }

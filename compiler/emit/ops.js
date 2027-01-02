@@ -662,6 +662,7 @@ export default B => {
       }
       case 'restargs': return skip || this.c.argc !== null ? undefined : done(this.listGiven('rest', this.av(i)));
       case 'coercible': {
+        if (this.early.has(i)) return this.readEarly(i);
         const x = v(0);
         if (x.av.f & NIL) this.throwNil(x, i);
         return;
